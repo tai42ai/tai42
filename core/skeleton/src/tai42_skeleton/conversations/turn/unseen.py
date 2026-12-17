@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from tai42_contract.interactions import served_media_id
@@ -24,6 +24,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.context import _event_block, _inbound_id_and_source, _record_inbound_fields
+from tai42_skeleton.interactions.served_media import held_media_ids
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -145,12 +146,31 @@ def _line_media(record: ConversationRecord) -> tuple[str, ...]:
     return tuple(media_ids)
 
 
+async def _held_lines(lines: tuple[MemoryLine, ...]) -> tuple[MemoryLine, ...]:
+    """``lines`` with each file the platform no longer holds left out, logged, the line's text standing."""
+    held = await held_media_ids({media_id for line in lines for media_id in line.attachments})
+    return tuple(_held_line(line, held) for line in lines)
+
+
+def _held_line(line: MemoryLine, held: frozenset[str]) -> MemoryLine:
+    """``line`` with its files ``held`` holds; each one left out logged by its record, the id being a secret."""
+    kept = tuple(media_id for media_id in line.attachments if media_id in held)
+    if len(kept) == len(line.attachments):
+        return line
+    for media_id in line.attachments:
+        if media_id not in held:
+            logger.warning(
+                "conversations: a file of record %s is no longer held; its line is handed without it", line.record_id
+            )
+    return replace(line, attachments=kept)
+
+
 def _projected_lines(
     records: list[ConversationRecord], target: TurnTarget, reread: frozenset[str]
 ) -> tuple[MemoryLine, ...]:
-    """The thread lines ``records`` project for ``target``, oldest first, before those handed already are left out.
+    """The thread lines ``records`` project for ``target``, oldest first, their files not yet read.
 
-    For each record, a ``user`` line for a participant's text, with its files, whose turn did not start or resume
+    For each record, a ``user`` line for a participant's text whose turn did not start or resume
     ``target`` (a merged or superseded record takes its successor's action and target) and that is not re-read, then
     an ``assistant`` line for every line the participant read, except a taken finished outcome of ``target``, which is
     its own output. A failed turn that started or resumed ``target`` contributes its line only: the target received
@@ -164,7 +184,7 @@ def _projected_lines(
         own = _target_of(turn) == target
         received = own and action in ("started", "resumed")
         if record.origin == "client" and record.inbound_text and not received and record.message_id not in reread:
-            lines.append(MemoryLine(record.message_id, "user", record.inbound_text, _line_media(record)))
+            lines.append(MemoryLine(record.message_id, "user", record.inbound_text))
         answer = record.caller_view()["answer"]
         produced = own and action == "taken" and record.answer_status == "answered"
         if isinstance(answer, str) and answer and not produced:
@@ -172,47 +192,42 @@ def _projected_lines(
     return tuple(lines)
 
 
+async def _owed_lines(
+    records: list[ConversationRecord], projected: tuple[MemoryLine, ...], handed: frozenset[tuple[str, str]]
+) -> tuple[MemoryLine, ...]:
+    """The ``projected`` lines not ``handed`` already, a ``user`` line with its message's files the platform holds."""
+    by_id = {record.message_id: record for record in records}
+    owed = tuple(
+        replace(line, attachments=_line_media(by_id[line.record_id])) if line.role == "user" else line
+        for line in projected
+        if (line.record_id, line.role) not in handed
+    )
+    return await _held_lines(owed)
+
+
 @dataclass(frozen=True)
 class ThreadUnseen:
     """The unseen records of a thread for ``target``, oldest first, and what the walk learned on the way.
 
-    ``truncated`` is set when the walk ended on its budget. ``memory_handed`` holds the
-    ``(record_id, role)`` lines the records the walk read stamp as handed to ``target``; ``reread``
-    the ids of the records the stop's own read left pending, read again, whose ``user`` line that
-    read handed. ``waiting`` holds the ids of the records older than the turn's own that the read
-    left waiting and listed none of, oldest first: each participant message waiting for its own turn
-    and every record that rides with it. ``lines`` are the records' lines, projected once as the read
-    is built, so a file a line leaves out is logged once per read.
+    ``truncated`` is set when the walk ended on its budget. ``lines`` are the lines the read lists, oldest first: the
+    thread lines ``target`` neither produced nor received and was not handed already, each with its files, as
+    :func:`thread_unseen` reads them once per read. ``projected`` holds, as ``(record_id, role)``, the lines the read
+    lists and those it left out as handed already, oldest first. ``waiting`` holds the ids of the records older than
+    the turn's own that the read left waiting and listed none of, oldest first: each participant message waiting for
+    its own turn and every record that rides with it.
     """
 
     records: list[ConversationRecord]
     truncated: bool
     target: TurnTarget
-    memory_handed: frozenset[tuple[str, str]] = frozenset()
-    reread: frozenset[str] = frozenset()
+    projected: tuple[tuple[str, MemoryRole], ...]
+    lines: tuple[MemoryLine, ...]
     waiting: tuple[str, ...] = ()
-    lines: tuple[MemoryLine, ...] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        """Project the records' lines once, as the read is built."""
-        object.__setattr__(self, "lines", _projected_lines(self.records, self.target, self.reread))
 
     @property
     def pending_ids(self) -> list[str]:
         """The ids of the participant records listed still pending, oldest first."""
         return [record.message_id for record in self.records if record.origin == "client" and _status(record) is None]
-
-    def memory_lines(self) -> list[MemoryLine]:
-        """The thread lines ``target`` neither produced nor received, oldest first.
-
-        Owed is ``lines`` less every line in ``memory_handed``. A re-read record has no ``user`` line: the stop listed
-        it pending, so its handing, or an earlier one, carried that line.
-        """
-        return [line for line in self.lines if (line.record_id, line.role) not in self.memory_handed]
-
-    def read_lines(self) -> list[MemoryLine]:
-        """The thread lines the read projects, oldest first, before those handed already are left out."""
-        return list(self.lines)
 
     def block(self) -> dict[str, object]:
         """The ``turn.unseen`` block: ``{truncated, entries}``, each entry as the participant saw it.
@@ -223,8 +238,35 @@ class ThreadUnseen:
         return {"truncated": self.truncated, "entries": [_entry(record) for record in self.records]}
 
     def lines_block(self) -> list[dict[str, object]]:
-        """The ``turn.lines`` block: the owed lines (:meth:`memory_lines`), each ``{role, content, attachments}``."""
-        return [line.block() for line in self.memory_lines()]
+        """The ``turn.lines`` block: the listed ``lines``, each ``{role, content, attachments}``."""
+        return [line.block() for line in self.lines]
+
+
+async def thread_unseen(
+    records: list[ConversationRecord],
+    *,
+    truncated: bool,
+    target: TurnTarget,
+    memory_handed: frozenset[tuple[str, str]] = frozenset(),
+    reread: frozenset[str] = frozenset(),
+    waiting: tuple[str, ...] = (),
+) -> ThreadUnseen:
+    """The read of ``records`` for ``target``, its lines projected once, a file an owed line leaves out logged once.
+
+    ``memory_handed`` holds the ``(record_id, role)`` lines the records the walk read stamp as handed to ``target``:
+    such a line is not owed, and its files are never read. ``reread`` holds the ids of the records the stop's own read
+    left pending, read again, whose ``user`` line that read handed. Each owed line's files are those the platform still
+    holds.
+    """
+    projected = _projected_lines(records, target, reread)
+    return ThreadUnseen(
+        records=records,
+        truncated=truncated,
+        target=target,
+        projected=tuple((line.record_id, line.role) for line in projected),
+        lines=await _owed_lines(records, projected, memory_handed),
+        waiting=waiting,
+    )
 
 
 def _entry(record: ConversationRecord) -> dict[str, object]:
@@ -391,8 +433,8 @@ async def read_unseen(
         target=target, skip=skip, classify=lambda record: _classify(record, target=target, skip=skip, after=after)
     )
     end = await _walk_thread(route_name, thread_id, walk)
-    return ThreadUnseen(
-        records=sorted(end.unseen, key=_key),
+    return await thread_unseen(
+        sorted(end.unseen, key=_key),
         truncated=end.truncated,
         target=target,
         memory_handed=walk.memory_handed(),
@@ -437,8 +479,8 @@ async def read_session_unseen(
     waits = [record for record in read if record.message_id in messages_waiting or _anchor(record) in messages_waiting]
     waiting_ids = {record.message_id for record in waits}
     listed = [record for record in end.unseen if record.message_id not in waiting_ids]
-    return ThreadUnseen(
-        records=sorted(listed, key=_key),
+    return await thread_unseen(
+        sorted(listed, key=_key),
         truncated=end.truncated,
         target=target,
         memory_handed=walk.memory_handed(),

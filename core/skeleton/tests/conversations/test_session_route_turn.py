@@ -18,17 +18,22 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import route_turn as route_turn_module
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.session_replies import send_session_reply
+from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn import unseen as unseen_module
+from tai42_skeleton.interactions import served_media as served_media_module
+from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, InputBindingError
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
@@ -42,7 +47,9 @@ from .conftest import (
     FakeManager,
     _store,
     _wire,
+    media_meta_on_fakeredis,
     opened_route_turn,
+    put_media_meta,
     serve_stores,
 )
 from .session_route_wiring import (
@@ -51,6 +58,7 @@ from .session_route_wiring import (
     TargetConfigs,
     TurnStates,
     admitting,
+    alice_s_upload,
     bound_input,
     client_message,
     delivered_message,
@@ -58,6 +66,7 @@ from .session_route_wiring import (
     operator_send,
     recorded_settles,
     said,
+    serve_media,
     session_reply,
     session_route,
     started_message,
@@ -638,6 +647,26 @@ async def test_a_media_an_injection_adds_that_the_input_act_refuses_fails_the_op
     assert admission.calls == [[_INJECTED]]
 
 
+async def test_the_principal_s_pending_upload_an_injection_adds_fails_the_opening_and_is_left_as_it_was(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    _injecting_files(monkeypatch, target_kind, [_INJECTED])
+    await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        horizon = await alice_s_upload(store, _INJECTED)
+        serve_media(monkeypatch, store)
+        with pytest.raises(
+            InputBindingError, match=f"does not take: media {_INJECTED} is a pending upload no record holds"
+        ):
+            await opened_route_turn(turn_opening("m1", "hi"))
+        meta = await store.get(_INJECTED)
+        assert meta is not None
+        assert (meta.pending, meta.claims, await store.score(_INJECTED)) == (True, (), horizon)
+
+
 async def test_an_injection_that_leaves_an_empty_input_fails_the_opening(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     wire_session_route(
@@ -799,25 +828,25 @@ async def test_a_settle_whose_replies_cannot_be_read_is_logged(route, monkeypatc
     assert "were not settled" in caplog.text
 
 
-def test_the_lines_of_a_record_read_as_the_participant_saw_them():
+async def test_the_lines_of_a_record_read_as_the_participant_saw_them():
     record = client_message("m1", THREAD_BASE_EPOCH, status="error", target=("tool", "echo"), target_action="started")
-    unseen = unseen_module.ThreadUnseen(records=[record], truncated=False, target=("session", SESSION))
+    unseen = await unseen_module.thread_unseen([record], truncated=False, target=("session", SESSION))
 
-    assert unseen.memory_lines() == [
+    assert unseen.lines == (
         unseen_module.MemoryLine("m1", "user", "text m1"),
         unseen_module.MemoryLine("m1", "assistant", "line m1"),
-    ]
+    )
 
 
 # -- the cost: the store's reads and writes of a turn ------------------------------------------------
 
 
 class _Costs:
-    """The route-record store's calls a turn makes, counted: writes of its record, records its read walked, reply reads,
-    and the session's queue queries."""
+    """The store calls a turn makes, counted: writes of its record, records its read walked, reply reads, the session's
+    queue queries, and the media stores' reads of which of its lines' files they hold, each one round trip."""
 
     def __init__(self, monkeypatch) -> None:
-        self.handed = self.taken_back = self.walked = self.reply_reads = self.queue_queries = 0
+        self.handed = self.taken_back = self.walked = self.reply_reads = self.queue_queries = self.held_reads = 0
         store = ConversationRecordStore
         mark, take_back, walk, load = (
             store.mark_turn_handed,
@@ -848,6 +877,19 @@ class _Costs:
         monkeypatch.setattr(store, "iter_thread_records", counted_walk)
         monkeypatch.setattr(store, "load_records", counted_load)
 
+        inbound_held, outbound_held = InboundMediaMetaStore.pending_states, served_media_module.stored_media_ids
+
+        async def counted_inbound_held(this, media_ids: Any) -> dict[str, bool]:
+            self.held_reads += 1
+            return await inbound_held(this, media_ids)
+
+        async def counted_outbound_held(*args: Any) -> frozenset[str]:
+            self.held_reads += 1
+            return await outbound_held(*args)
+
+        monkeypatch.setattr(InboundMediaMetaStore, "pending_states", counted_inbound_held)
+        monkeypatch.setattr(served_media_module, "stored_media_ids", counted_outbound_held)
+
     def opening(self, message_id: str) -> RouteTurnOpening:
         async def read_queued() -> frozenset[str]:
             self.queue_queries += 1
@@ -855,8 +897,8 @@ class _Costs:
 
         return replace(turn_opening(message_id, "hi"), read_queued=read_queued)
 
-    def counts(self) -> tuple[int, int, int, int, int]:
-        return self.handed, self.taken_back, self.walked, self.reply_reads, self.queue_queries
+    def counts(self) -> tuple[int, int, int, int, int, int]:
+        return self.handed, self.taken_back, self.walked, self.reply_reads, self.queue_queries, self.held_reads
 
 
 async def test_a_handed_turn_writes_its_record_once_and_queries_the_queue_once(route, monkeypatch):
@@ -870,7 +912,45 @@ async def test_a_handed_turn_writes_its_record_once_and_queries_the_queue_once(r
     opened = await opened_route_turn(costs.opening("m1"))
     await opened.hand()
 
-    assert costs.counts() == (1, 0, 3, 0, 1)
+    assert costs.counts() == (1, 0, 3, 0, 1, 0)
+
+
+_HELD_FILES = tuple(f"held{n}{'a' * 38}" for n in range(3))
+_GONE_FILE = "gone" + "a" * 39
+
+
+@pytest.mark.parametrize(
+    ("files", "held_reads"),
+    [((), 0), (_HELD_FILES[:1], 1), (_HELD_FILES, 1), ((*_HELD_FILES, _GONE_FILE), 2)],
+    ids=["no file", "one held file", "three held files", "three held files and one held nowhere"],
+)
+async def test_a_read_asks_each_media_store_once_which_of_its_lines_files_it_holds(
+    route, monkeypatch, fake_client_ctx, files, held_reads
+):
+    monkeypatch.setattr(served_media_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(served_media_module, "interactions_settings", InteractionsSettings)
+    monkeypatch.setattr(served_media_module, "interactions_store_configured", lambda: True)
+    async with media_meta_on_fakeredis(monkeypatch):
+        media = InboundMediaMetaStore(ConversationsSettings())
+        for media_id in _HELD_FILES:
+            await put_media_meta(media, media_id, pending=False, bound_record_id="m1", expiry_at=time.time() + 1000)
+        await seed(
+            started_message("m0", THREAD_BASE_EPOCH),
+            client_message(
+                "m1",
+                THREAD_BASE_EPOCH + 1,
+                status="error",
+                inbound_attachments=[MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{f}") for f in files]
+                or None,
+            ),
+            delivered_message("m2", THREAD_BASE_EPOCH + 2),
+        )
+        costs = _Costs(monkeypatch)
+
+        opened = await opened_route_turn(costs.opening("m2"))
+
+    assert costs.held_reads == held_reads
+    assert [line.attachments for line in opened.input.unseen if line.role == "user"] == [list(files[:3])]
 
 
 async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writes_once_more(route, monkeypatch):
@@ -953,7 +1033,7 @@ async def test_a_binding_costs_a_turn_a_state_read_per_injection_and_update_one_
     if bound:
         await bound_input(opened).apply_updates(fake_app(states), "the answer", input_id="in-1")
 
-    assert costs.counts() == (1, 0, 3, 0, 1)
+    assert costs.counts() == (1, 0, 3, 0, 1, 0)
     assert (len(states.read_calls), len(states.enqueue_batch_calls)) == ((2, 1) if bound else (0, 0))
     assert (opened.shaped is not None, opened.binding is not None) == (bound, bound)
 

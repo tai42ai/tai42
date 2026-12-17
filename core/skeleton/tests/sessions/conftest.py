@@ -35,7 +35,7 @@ from tai42_contract.sandbox import (
     SandboxError,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
-from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership, SessionInput
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -54,6 +54,7 @@ from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.session_ask import AnsweredAddress, SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
@@ -76,7 +77,7 @@ from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kin
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -205,8 +206,9 @@ class RecordedRouteTurns:
 
     Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
     ``builds_none`` has it build no input, as a start program's null; ``admits`` are the media its start program adds,
-    admitted to the input before the opening goes on; ``open_raises`` and ``hand_raises`` have the step raise. An
-    opening sets ``opening_reached``, then waits for ``hold_open``. ``ends`` holds each settle and take-back, in order.
+    admitted to the input before the opening goes on, a refusal failing it as the start program's; ``open_raises``
+    and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``.
+    ``ends`` holds each settle and take-back, in order.
     ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id)``, recorded in place of the
     states side; ``apply_raises`` has it raise.
     """
@@ -230,8 +232,11 @@ class RecordedRouteTurns:
         self.opening_reached.set()
         await park_until(self.hold_open)
         if self.admits:
-            built = SessionInput(text=opening.body.text, attachments=[*opening.body.attachments, *self.admits])
-            await opening.admit_input(built, opening.body.attachments)
+            built = ShapedInput(text=opening.body.text, attachments=[*opening.body.attachments, *self.admits])
+            try:
+                await opening.admit_input(built, opening.body.attachments)
+            except BadRequestError as exc:
+                raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
         if self.open_raises is not None:
             raise self.open_raises
         if self.builds_none:

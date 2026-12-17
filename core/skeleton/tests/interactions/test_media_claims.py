@@ -2,7 +2,8 @@
 
 A write claims the caller's pending upload before its record's write, settles once its record is written and drops
 its claim where the write fails; the ingest settles a written record's claim where it first meets the media (a read,
-a claim, a bind, the reaper) by asking the claiming kind's reader.
+a claim, a bind, a held check, a step's admission, the reaper) by asking the claiming kind's reader. A media a start
+program or a binding's injection adds is admitted only where a record holds it, and claimed by nothing.
 """
 
 from __future__ import annotations
@@ -24,12 +25,15 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import media_claims, media_ingest
 from tai42_skeleton.interactions.media_claims import (
     ClaimingKind,
+    admit_added_media,
     claim_media,
     drop_media_claim,
+    refuse_added_pending_media,
     register_claiming_kind,
     release_owned_media,
     settle_media_claim,
 )
+from tai42_skeleton.interactions.served_media import held_media_ids
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
@@ -262,7 +266,18 @@ async def _served(media_id: str) -> bytes:
 
 
 @pytest.mark.parametrize("past", [False, True], ids=["before its horizon", "past its horizon"])
-@pytest.mark.parametrize("meeting", ["read_media", "the served route", "a second write's claim", "bind_media"])
+@pytest.mark.parametrize(
+    "meeting",
+    [
+        "read_media",
+        "the served route",
+        "a second write's claim",
+        "bind_media",
+        "the catch-up's held check",
+        "a step's admission",
+        "a step's line",
+    ],
+)
 async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets_the_media(store, notes, meeting, past):
     media_id = await _upload()
     await _written(notes, "n-1", media_id)
@@ -275,6 +290,12 @@ async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets
         assert await _served(media_id) == _TEXT
     elif meeting == "a second write's claim":
         assert await _claim(media_id, "n-2") is False
+    elif meeting == "the catch-up's held check":
+        assert await held_media_ids({media_id}) == {media_id}
+    elif meeting == "a step's admission":
+        assert (await admit_added_media(media_id, principal="bob")).bound_record_id == "n-1"
+    elif meeting == "a step's line":
+        await refuse_added_pending_media(media_id, principal="alice")
     else:
         held = await media_ingest.bind_media(
             media_id, origin=MediaOrigin(channel_id="web", participant_identity="v-1", message_id="m-1")
@@ -302,6 +323,82 @@ async def test_a_claim_of_a_kind_no_reader_is_registered_for_raises_where_it_is_
     monkeypatch.setattr(media_claims, "_KINDS", {})
     with pytest.raises(LookupError, match="no reader is registered"):
         await _read_media(media_id)
+
+
+# -- a media a start program or a binding's injection adds -------------------------------------------
+
+_PENDING_ADDED = (
+    "is a pending upload no record holds: a start program and a state binding add only a media a record holds"
+)
+
+
+async def _unchanged_pending(store: InboundMediaMetaStore, media_id: str, horizon: float | None) -> None:
+    meta = await store.get(media_id)
+    assert meta is not None
+    assert (meta.pending, meta.claims) == (True, ())
+    assert await store.score(media_id) == horizon
+
+
+@pytest.mark.parametrize("admission", [admit_added_media, refuse_added_pending_media], ids=["attachment", "line"])
+async def test_the_principal_s_own_pending_upload_a_step_adds_is_refused_unclaimed_its_horizon_unmoved(
+    store, notes, clock, admission
+):
+    media_id = await _upload()
+    horizon = await store.score(media_id)
+    clock.now += 100
+    with pytest.raises(BadRequestError) as refused:
+        await admission(media_id, principal="alice")
+    assert str(refused.value) == f"media {media_id} {_PENDING_ADDED}"
+    await _unchanged_pending(store, media_id, horizon)
+    assert await _claim(media_id, "n-1")
+    await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
+    assert await _owner(store, media_id) == (False, _NOTE, "n-1")
+
+
+@pytest.mark.parametrize("admission", [admit_added_media, refuse_added_pending_media], ids=["attachment", "line"])
+@pytest.mark.parametrize("case", ["another principal's", "expired"])
+async def test_another_s_or_an_expired_pending_upload_a_step_adds_is_refused_as_any_write_refuses_it(
+    store, notes, case, admission
+):
+    media_id = await _upload("bob" if case == "another principal's" else "alice")
+    if case == "expired":
+        await _past_horizon(store, media_id)
+    horizon = await store.score(media_id)
+    with pytest.raises(BadRequestError) as refused:
+        await admission(media_id, principal="alice")
+    assert str(refused.value) == f"media {media_id} is unknown, expired or not yours"
+    await _unchanged_pending(store, media_id, horizon)
+
+
+async def test_an_unknown_id_a_step_adds_is_refused_as_an_attachment_and_left_to_its_reader_in_a_line(store, notes):
+    media_id = "u" * 43
+    with pytest.raises(BadRequestError) as refused:
+        await admit_added_media(media_id, principal="alice")
+    assert str(refused.value) == f"media {media_id} is unknown, expired or not yours"
+    await refuse_added_pending_media(media_id, principal="alice")
+
+
+async def test_a_media_a_record_holds_is_admitted_to_any_step_past_the_pending_life_and_stays_that_record_s(
+    store, notes, clock
+):
+    media_id = await _upload()
+    assert await _claim(media_id, "n-1")
+    await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
+    clock.now += _TTL * 3
+    assert (await admit_added_media(media_id, principal="bob")).media_id == media_id
+    await refuse_added_pending_media(media_id, principal="bob")
+    assert await _owner(store, media_id) == (False, _NOTE, "n-1")
+    assert await store.score(media_id) is None
+
+
+# -- the catch-up's held check ---------------------------------------------------------------------
+
+
+async def test_the_held_check_leaves_out_a_pending_upload_no_written_record_claims(store, notes):
+    unclaimed, claimed = await _upload(), await _upload()
+    assert await _claim(claimed, "n-1")
+    assert await held_media_ids({unclaimed, claimed}) == frozenset()
+    assert await _owner(store, claimed) == (True, None, None)
 
 
 # -- the reaper ---------------------------------------------------------------------------------

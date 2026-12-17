@@ -142,7 +142,7 @@ async def execute_input(holder: Holder, command: Command) -> None:
 
 
 async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping) -> ResolvedInput | None:
-    """The input the kind's turn runs on as its shaping left it: the media it adds bound, its files placed, the handing.
+    """The input the kind's turn runs on as its shaping left it: its files placed, then the handing.
 
     A shaping or a step that fails ends the turn failed before the kind runs (:func:`_end_failed_before_kind`), and a
     turn stopped by then ends as its stop ends it, its handing taken back (:func:`_end_stopped_before_kind`): ``None``.
@@ -152,7 +152,6 @@ async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping)
         await _end_failed_before_kind(holder, turn, shaping.failure)
         return None
     try:
-        await shaping.bind_added_media(held.record)
         resolved = await resolve_attachments(held, turn.number, shaping.input)
         await hand_route_turn(turn, shaping.opened)
     except Exception as exc:

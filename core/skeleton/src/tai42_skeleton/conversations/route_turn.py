@@ -21,7 +21,6 @@ from typing import cast
 from pydantic import ValidationError
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.interactions import served_media_id
-from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.door_contract import evaluate_door_contract, parked_entries_for_jq
 
@@ -148,8 +147,7 @@ async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted:
 
     A media the written input or ``admitted`` holds was admitted before.
     """
-    body = SessionInput(text=shaped.text, attachments=shaped.attachments)
-    await opening.admit_input(body, (*opening.body.attachments, *admitted))
+    await opening.admit_input(shaped, (*opening.body.attachments, *admitted))
 
 
 async def _start_program_input(
@@ -221,7 +219,7 @@ class RouteTurns:
             attachments=opening.body.attachments,
             unseen=[
                 ShapedLine(role=line.role, content=line.content, attachments=list(line.attachments))
-                for line in unseen.memory_lines()
+                for line in unseen.lines
             ],
         )
         config = await cache.get_conversations_manager().target_configs.get(route.target_kind, route.target_name)

@@ -22,7 +22,7 @@ from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.media import store_data_image
-from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.interactions.served_media import held_media_ids, load_served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -217,3 +217,29 @@ async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outb
         await tai42_app.media.read_media(media_id, max_bytes=1)
     with pytest.raises(MediaNotFoundError):
         await tai42_app.media.read_media("q" * 43, max_bytes=1_000)
+
+
+async def test_the_held_ids_are_those_either_store_holds_a_pending_inbound_item_not_among_them(inbound):
+    bound, pending = "h" * 43, "g" * 43
+    await _seed_inbound(inbound, bound)
+    await _seed_inbound(inbound, pending, pending=True)
+    outbound_id = await store_data_image(inbound.outbound.store, inbound.outbound.redis, _DATA_PNG, ttl_seconds=60)
+
+    held = await held_media_ids({bound, pending, outbound_id, "u" * 43, "too-short"})
+
+    assert held == {bound, outbound_id}
+    assert inbound.provider.loads == []
+
+
+async def test_no_media_store_configured_holds_no_id(outbound):
+    outbound.monkeypatch.setattr(served_media, "interactions_store_configured", lambda: False)
+    assert await held_media_ids({"n" * 43}) == frozenset()
+
+
+async def test_no_ids_read_no_store(monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise AssertionError("no store is read for no ids")
+
+    monkeypatch.setattr(served_media, "get_conversations_manager", unreachable)
+    monkeypatch.setattr(served_media, "interactions_store_configured", unreachable)
+    assert await held_media_ids(set()) == frozenset()

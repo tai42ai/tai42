@@ -10,6 +10,8 @@ and the message are owed to the next turn.
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -28,8 +30,11 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, 
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools import door_run as door_run_module
@@ -42,6 +47,8 @@ from .conftest import (
     _settle,
     _store,
     _wire,
+    media_meta_on_fakeredis,
+    put_media_meta,
     record_is,
     serve_tool,
 )
@@ -52,6 +59,8 @@ _THREAD = f"bridge:model-line:{_ADDR}"
 _TARGET = "model-call"
 _PHOTO_ID = "p" * 43
 _PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_PHOTO_ID}")
+_DOC_ID = "d" * 43
+_DOC = MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{_DOC_ID}", filename="notes.pdf")
 
 Step = Callable[[], Awaitable[str]]
 
@@ -195,6 +204,25 @@ async def test_the_lines_are_stamped_before_the_dispatch_and_stand_where_the_cal
     assert handed.target_action == "started"
     assert handed.memory_appended == at_dispatch.memory_appended
     assert _lines(tools.calls[2]) == []
+
+
+async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_the_model_call_s_unseen_logged(
+    conversations_env, monkeypatch, caplog
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_fails_before_its_write, _answers)
+    _serve(monkeypatch, tools)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        await put_media_meta(store, _DOC_ID, pending=False, bound_record_id="m1", expiry_at=time.time() + 1000)
+        first = await _accept("first", "P1", attachments=[_PHOTO, _DOC])
+        await _settle()
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            await _turn("second", "P2")
+
+    assert tools.calls[1]["input"]["unseen"][0] == {"role": "user", "content": "first", "attachments": [_DOC_ID]}
+    assert f"a file of record {first} is no longer held; its line is handed without it" in caplog.text
 
 
 @pytest.mark.parametrize("ending", [_fails_before_its_write, _refused_before_its_write], ids=["a failure", "a refusal"])

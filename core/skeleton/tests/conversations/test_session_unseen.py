@@ -11,6 +11,8 @@ record store on the faked Redis; the session's queue is the ids each case passes
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,11 +21,16 @@ from tai42_contract.conversations import Person, PersonAddress
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations.models import ConversationRecord, TurnTarget
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended, TurnTarget
+from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import unseen as unseen_module
+from tai42_skeleton.conversations.turn_handing import TurnHanding
+from tai42_skeleton.interactions import media_claims
+from tai42_skeleton.interactions.media_claims import ClaimingKind, claim_media
 
-from .conftest import FakeManager, _channel_route, _store, _wire
+from .conftest import FakeManager, _channel_route, _store, _wire, media_meta_on_fakeredis, put_media_meta
 from .session_route_wiring import SESSION
 from .thread_records import (
     THREAD,
@@ -185,7 +192,7 @@ async def test_two_messages_ended_before_the_kind_are_both_unseen_oldest_first(t
     unseen = await _read()
 
     assert _ids(unseen) == ["c1", "c2"]
-    assert [line.record_id for line in unseen.memory_lines()] == ["c1", "c1", "c2", "c2"]
+    assert [line.record_id for line in unseen.lines] == ["c1", "c1", "c2", "c2"]
 
 
 async def test_a_message_at_intake_older_than_the_turn_s_own_waits_and_is_never_listed(thread):
@@ -195,7 +202,7 @@ async def test_a_message_at_intake_older_than_the_turn_s_own_waits_and_is_never_
 
     assert _ids(unseen) == []
     assert unseen.waiting == ("c1",)
-    assert unseen.memory_lines() == []
+    assert unseen.lines == ()
 
 
 async def test_a_newer_message_neither_listed_nor_left_waiting(thread):
@@ -350,7 +357,7 @@ async def test_a_line_is_what_the_participant_saw_and_never_the_error_detail(thr
         _operator("op2", THREAD_BASE_EPOCH + 2),
     )
 
-    lines = (await _read()).memory_lines()
+    lines = (await _read()).lines
 
     assert [(line.record_id, line.role, line.content) for line in lines] == [
         ("c1", "user", "text c1"),
@@ -367,10 +374,33 @@ _DOC = MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{_DOC_ID}", 
 
 
 def _lines(unseen: unseen_module.ThreadUnseen) -> list[tuple[str, str, str, tuple[str, ...]]]:
-    return [(line.record_id, line.role, line.content, line.attachments) for line in unseen.memory_lines()]
+    return [(line.record_id, line.role, line.content, line.attachments) for line in unseen.lines]
 
 
-async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_media_ids(thread):
+Hold = Callable[..., Awaitable[None]]
+
+
+@pytest.fixture
+async def hold(monkeypatch) -> AsyncIterator[Hold]:
+    """The media store on a faked Redis; ``hold(*ids, pending=False)`` stores each id, bound to a record or pending."""
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+
+        async def stored(*media_ids: str, pending: bool = False) -> None:
+            for media_id in media_ids:
+                await put_media_meta(
+                    store,
+                    media_id,
+                    pending=pending,
+                    bound_record_id=None if pending else "c1",
+                    expiry_at=time.time() + 1000,
+                )
+
+        yield stored
+
+
+async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_media_ids(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
     await seed(
         _started("c0", THREAD_BASE_EPOCH), _before_kind("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[_PHOTO, _DOC])
     )
@@ -381,7 +411,8 @@ async def test_a_missed_message_s_files_are_its_line_s_attachments_by_their_medi
     ]
 
 
-async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line_logged(thread, caplog):
+async def test_an_attachment_the_platform_does_not_serve_is_left_out_of_its_line_logged(thread, hold, caplog):
+    await hold(_DOC_ID)
     elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
     await seed(
         _started("c0", THREAD_BASE_EPOCH),
@@ -401,15 +432,15 @@ async def test_a_read_logs_a_file_it_leaves_out_once_whatever_views_of_its_lines
 
     with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
         unseen = await _read()
-        unseen.memory_lines()
         unseen.lines_block()
-        unseen.read_lines()
+        unseen.lines_block()
 
     left_out = [r for r in caplog.records if "is no medium the platform serves" in r.getMessage()]
     assert len(left_out) == 1
 
 
-async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from_the_same_records(thread):
+async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from_the_same_records(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
     await seed(
         _before_kind("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[_DOC]),
         _operator("op2", THREAD_BASE_EPOCH + 2),
@@ -423,7 +454,7 @@ async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from
         "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
     )
 
-    assert tool.lines_block() == [line.block() for line in session.memory_lines()]
+    assert tool.lines_block() == [line.block() for line in session.lines]
     assert tool.lines_block() == [
         {"role": "user", "content": "text c1", "attachments": [_DOC_ID]},
         {"role": "assistant", "content": "answer c1", "attachments": []},
@@ -431,6 +462,123 @@ async def test_a_tool_target_s_turn_lines_are_the_lines_a_session_is_handed_from
         {"role": "user", "content": "[photo]", "attachments": [_PHOTO_ID]},
     ]
     assert _ids(tool) == ["c1", "op2", "c3"]
+
+
+async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_every_target_s_lines_logged(thread, hold, caplog):
+    await hold(_DOC_ID)
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, target=None, inbound_attachments=[_PHOTO, _DOC]),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        session = await _read()
+        own = await _store().get_record(OWN)
+        assert own is not None
+        tool = await unseen_module.read_unseen(
+            "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+        )
+
+    assert _lines(session) == [("c1", "user", "text c1", (_DOC_ID,))]
+    assert tool.lines_block() == [
+        {"role": "user", "content": "text c0", "attachments": []},
+        {"role": "user", "content": "text c1", "attachments": [_DOC_ID]},
+    ]
+    left_out = [r.getMessage() for r in caplog.records if "is no longer held" in r.getMessage()]
+    assert left_out == ["conversations: a file of record c1 is no longer held; its line is handed without it"] * 2
+
+
+async def test_a_line_handed_already_has_its_files_neither_asked_after_nor_logged(thread, hold, monkeypatch, caplog):
+    await hold(_DOC_ID)
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH, target=("tool", "echo"), target_action="started", status="answered"),
+        _client("c1", THREAD_BASE_EPOCH + 1, target=None, inbound_attachments=[elsewhere, _PHOTO, _DOC]),
+        _client("m1", THREAD_BASE_EPOCH + 2, target=("tool", "echo"), target_action="started", status="error"),
+    )
+    stamp = MemoryAppended(target_kind="tool", target_name="echo", lines={"c1": ["user"]})
+    await _store().mark_turn_handed(
+        "m1", TurnHanding(target=("tool", "echo"), unseen_pending=[], memory_appended=stamp)
+    )
+    own = _client(OWN, _OWN_AT, target=("tool", "echo"))
+    await seed(own)
+    asked: list[str] = []
+    held_media_ids = unseen_module.held_media_ids
+
+    async def asking(media_ids: Collection[str]) -> frozenset[str]:
+        asked.extend(media_ids)
+        return await held_media_ids(media_ids)
+
+    monkeypatch.setattr(unseen_module, "held_media_ids", asking)
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        tool = await unseen_module.read_unseen(
+            "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+        )
+
+    assert tool.lines_block() == [{"role": "assistant", "content": "answer m1", "attachments": []}]
+    assert asked == []
+    assert [r.getMessage() for r in caplog.records if r.name == unseen_module.logger.name] == []
+
+
+async def test_a_missed_line_s_pending_file_no_written_record_claims_is_left_out_logged(thread, hold, caplog):
+    await hold(_PHOTO_ID, pending=True)
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, target=None, inbound_attachments=[_PHOTO]),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        assert _lines(await _read()) == [("c1", "user", "text c1", ())]
+    assert "a file of record c1 is no longer held" in caplog.text
+
+
+async def test_a_missed_line_s_file_whose_record_is_written_unsettled_is_settled_by_the_held_check_and_handed(
+    thread, hold, monkeypatch
+):
+    noted: set[tuple[str, str]] = set()
+
+    async def names_media(record_id: str, media_id: str) -> bool:
+        return (record_id, media_id) in noted
+
+    monkeypatch.setitem(
+        media_claims._KINDS, "note", ClaimingKind(name="note", names_media=names_media, retention_seconds=None)
+    )
+    store = InboundMediaMetaStore(ConversationsSettings())
+    await store.put(
+        _PHOTO_ID,
+        mime="image/png",
+        size=42,
+        sha256="abc",
+        filename="pic.png",
+        kind=MediaKind.IMAGE,
+        storage_path=f"inbound-media/{_PHOTO_ID}",
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + 1000,
+        owner_principal="alice",
+    )
+    assert await claim_media(_PHOTO_ID, kind="note", record_id="n-1", principal="alice")
+    noted.add(("n-1", _PHOTO_ID))
+    await seed(
+        _started("c0", THREAD_BASE_EPOCH),
+        _client("c1", THREAD_BASE_EPOCH + 1, target=None, inbound_attachments=[_PHOTO]),
+    )
+
+    session = await _read()
+    own = await _store().get_record(OWN)
+    assert own is not None
+    tool = await unseen_module.read_unseen(
+        "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+    )
+
+    assert _lines(session) == [("c1", "user", "text c1", (_PHOTO_ID,))]
+    assert {"role": "user", "content": "text c1", "attachments": [_PHOTO_ID]} in tool.lines_block()
+    meta = await store.get(_PHOTO_ID)
+    assert meta is not None
+    assert (meta.pending, meta.bound_record_kind, meta.bound_record_id) == (False, "note", "n-1")
 
 
 # -- below the stop: what the stop's own read left waiting ----------------------------------
@@ -469,9 +617,9 @@ async def test_what_rides_with_a_waiting_message_waits_with_it_and_reaches_the_t
     await seed(_started("s", THREAD_BASE_EPOCH + 3, unseen_pending=list(waiting.waiting)))
     after = await _read()
 
-    assert (_ids(waiting), waiting.waiting, waiting.memory_lines()) == ([], ("m1", "c2", "s1"), [])
+    assert (_ids(waiting), waiting.waiting, waiting.lines) == ([], ("m1", "c2", "s1"), ())
     assert _ids(after) == ["m1", "c2", "s1"]
-    assert ("m1", "user") in [(line.record_id, line.role) for line in after.memory_lines()]
+    assert ("m1", "user") in [(line.record_id, line.role) for line in after.lines]
 
 
 @pytest.mark.parametrize(
@@ -503,7 +651,7 @@ async def test_a_route_moved_to_the_session_hands_it_another_target_s_whole_thre
     unseen = await _read()
 
     assert _ids(unseen) == ["a0", "a1"]
-    assert [(line.record_id, line.role) for line in unseen.memory_lines()] == [("a0", "user"), ("a1", "user")]
+    assert [(line.record_id, line.role) for line in unseen.lines] == [("a0", "user"), ("a1", "user")]
 
 
 async def test_a_route_moved_back_stops_at_the_session_s_own_last_turn(thread):

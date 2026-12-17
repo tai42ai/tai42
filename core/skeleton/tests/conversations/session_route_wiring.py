@@ -7,6 +7,7 @@ thread meets on a channel thread, each address's own.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import replace
 from types import SimpleNamespace
@@ -14,17 +15,19 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import ConversationRoute, TargetConversationConfig
+from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput, SessionRecord
 from tai42_contract.states import StateAttach, StateBinding
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.sessions import input_media
+from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
-from tai42_skeleton.sessions.input_shaping import ShapedLine
+from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 
@@ -201,9 +204,9 @@ def turn_opening(
 _SESSION_RECORD = SessionRecord.model_construct(id=SESSION, owner="alice", kind="neutral")
 
 
-async def admitted_by_the_act(body: SessionInput, admitted: Collection[str]) -> None:
-    """The input act's admission of ``body`` as a route-delivered input of :data:`SESSION`, acting as alice."""
-    await admit_input(_SESSION_RECORD, body, principal="alice", admitted=admitted)
+async def admitted_by_the_act(shaped: ShapedInput, admitted: Collection[str]) -> None:
+    """The input act's admission of ``shaped`` as a route-delivered input of :data:`SESSION`, acting as alice."""
+    await admit_input(_SESSION_RECORD, shaped, principal="alice", admitted=admitted)
 
 
 class _HoldsNoMedia:
@@ -215,7 +218,27 @@ class _HoldsNoMedia:
 
 def serve_media(monkeypatch: pytest.MonkeyPatch, media: object) -> None:
     """Have the input act's admission read its media from ``media``, a store answering ``get``."""
-    monkeypatch.setattr(input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=media))
+    monkeypatch.setattr(media_claims, "get_conversations_manager", lambda: SimpleNamespace(media_meta=media))
+
+
+async def alice_s_upload(store: InboundMediaMetaStore, media_id: str) -> float | None:
+    """Store ``media_id`` as alice's pending upload of the media door, before its horizon; its horizon."""
+    await store.put(
+        media_id,
+        mime="text/plain",
+        size=5,
+        sha256="abc",
+        filename="notes.txt",
+        kind=MediaKind.DOCUMENT,
+        storage_path=f"inbound-media/{media_id}",
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + 1000,
+        owner_principal="alice",
+    )
+    return await store.score(media_id)
 
 
 class MediaAdmission:
@@ -234,11 +257,11 @@ class MediaAdmission:
             return None
         return SimpleNamespace(media_id=media_id, pending=False, owner_principal=None, kind=None)
 
-    async def __call__(self, body: SessionInput, admitted: Collection[str]) -> None:
+    async def __call__(self, shaped: ShapedInput, admitted: Collection[str]) -> None:
         looked_up: list[str] = []
         self._looked_up = looked_up
         try:
-            await admitted_by_the_act(body, admitted)
+            await admitted_by_the_act(shaped, admitted)
         finally:
             if looked_up:
                 self.calls.append(looked_up)

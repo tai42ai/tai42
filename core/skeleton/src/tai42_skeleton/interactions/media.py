@@ -69,6 +69,15 @@ async def store_data_image(store: InteractionStore, r: Redis, data_url: str, ttl
     return media_id
 
 
+async def stored_media_ids(store: InteractionStore, r: Redis, media_ids: Sequence[str]) -> frozenset[str]:
+    """The ids among ``media_ids`` whose media is stored and not expired, read in one round trip."""
+    pipe = r.pipeline()
+    for media_id in media_ids:
+        pipe.exists(store.media_key(media_id))
+    found = await pipe.execute()
+    return frozenset(media_id for media_id, count in zip(media_ids, found, strict=True) if count)
+
+
 async def read_media(store: InteractionStore, r: Redis, media_id: str) -> tuple[str, bytes] | None:
     """Return ``(mime, bytes)`` for a stored media id, or None when absent/expired."""
     # redis-py's async stubs type ``hgetall`` with the sync (non-awaitable) return; it

@@ -11,6 +11,7 @@ parked questions are read only where one is set.
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from typing import Any
 
@@ -21,22 +22,26 @@ from tai42_contract.states import StateInjection
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.route_turn import RouteTurns
+from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import StartProgramError
 
-from .conftest import opened_route_turn
+from .conftest import media_meta_on_fakeredis, opened_route_turn, put_media_meta
 from .session_route_wiring import (
     SESSION,
     MediaAdmission,
     admitting,
+    alice_s_upload,
     client_message,
     delivered_message,
     operator_line,
     operator_send,
     recorded_settles,
     said,
+    serve_media,
     session_reply,
     session_route,
     started_message,
@@ -88,7 +93,7 @@ async def test_the_start_program_builds_the_whole_input_the_turn_is_handed(conve
     )
     assert opened.shaped == opened.input
     assert opened.binding is None
-    assert admitted.calls == [[X1, OWN]]
+    assert admitted.calls == [[X1, OWN, X3]]
 
 
 async def test_a_line_the_start_program_left_out_is_handed_neither_then_nor_later(
@@ -241,6 +246,36 @@ async def test_a_media_the_input_act_refuses_fails_the_opening(conversations_env
     assert admitted.calls == [[X1]]
 
 
+@pytest.mark.parametrize(
+    ("start", "params"),
+    [
+        pytest.param(f'{{text: .message, attachments: ["{OWN}"]}}', {}, id="in its attachments"),
+        pytest.param("{text: .message, attachments: [.params.file]}", {"file": OWN}, id="from the message's params"),
+        pytest.param(
+            f'{{text: .message, unseen: [{{role: "user", content: "c", attachments: ["{OWN}"]}}]}}',
+            {},
+            id="in a line of unseen",
+        ),
+    ],
+)
+async def test_the_principal_s_pending_upload_the_start_program_adds_fails_the_opening_and_is_left_as_it_was(
+    conversations_env, monkeypatch, target_kind, start, params
+):
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, _program_route(target_kind, start))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH, inbound_params=params))
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        horizon = await alice_s_upload(store, OWN)
+        serve_media(monkeypatch, store)
+        with pytest.raises(StartProgramError, match=f"does not take: media {OWN} is a pending upload no record holds"):
+            await RouteTurns().open(turn_opening("m1", "hi"))
+        meta = await store.get(OWN)
+        assert meta is not None
+        assert (meta.pending, meta.claims, await store.score(OWN)) == (True, (), horizon)
+
+
 async def test_the_message_s_own_media_named_by_its_served_reference_need_no_admission(
     conversations_env, monkeypatch, target_kind
 ):
@@ -296,13 +331,16 @@ async def test_a_missed_line_s_files_reach_the_program_in_turn_lines_and_the_def
     await seed(delivered_message("m2", THREAD_BASE_EPOCH + 2))
     line = ShapedLine(role="user", content="text m1", attachments=[X1])
 
-    wire_session_route(monkeypatch, session_route(target_kind))
-    default = await opened_route_turn(turn_opening("m2", "hi"))
-    wire_session_route(
-        monkeypatch,
-        _program_route(target_kind, '{text: .message, unseen: (.turn.lines | map(select(.role == "user")))}'),
-    )
-    built = await opened_route_turn(turn_opening("m2", "hi"))
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        await put_media_meta(store, X1, pending=False, bound_record_id="m1", expiry_at=time.time() + 1000)
+        wire_session_route(monkeypatch, session_route(target_kind))
+        default = await opened_route_turn(turn_opening("m2", "hi"))
+        wire_session_route(
+            monkeypatch,
+            _program_route(target_kind, '{text: .message, unseen: (.turn.lines | map(select(.role == "user")))}'),
+        )
+        built = await opened_route_turn(turn_opening("m2", "hi"))
 
     assert default.input.unseen[0] == line
     assert built.input == ShapedInput(text="hi", unseen=[line])

@@ -3,14 +3,15 @@
 The inbound blob-backed store (the metadata record on the conversations Redis, then the bytes via
 the storage provider) is consulted first, else the outbound Redis media store. The served-media
 HTTP route and ``app.media.read_media`` both read through :func:`load_served_media`, so the two
-apply the same rules. The id is a capability secret: the errors this module raises never carry
-it; the operator's warning log names it.
+apply the same rules; :func:`held_media_ids` answers which ids the two stores hold. The id is a
+capability secret: the errors this module raises never carry it; the operator's warning log names it.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from tai42_contract.interactions import (
@@ -24,8 +25,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.interactions.media import read_media
-from tai42_skeleton.interactions.media_claims import settle_written_claims
+from tai42_skeleton.interactions.media import read_media, stored_media_ids
+from tai42_skeleton.interactions.media_claims import read_settled_media
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -74,6 +75,33 @@ async def load_served_media(media_id: str, *, max_bytes: int | None) -> ServedMe
     return await _load_outbound(media_id, max_bytes=max_bytes)
 
 
+async def held_media_ids(media_ids: Collection[str]) -> frozenset[str]:
+    """The ids among ``media_ids`` the platform holds, inbound or outbound, without loading their bytes.
+
+    A pending inbound item is held only once settled to a written record that claims it: none else owns it. A
+    malformed id and an unconfigured store hold none. One read per store, the outbound one asked only for the ids the
+    inbound one does not store.
+    """
+    candidates = sorted(media_id for media_id in media_ids if MEDIA_ID_RE.fullmatch(media_id) is not None)
+    if not candidates:
+        return frozenset()
+    manager = get_conversations_manager()
+    stored = await manager.media_meta.pending_states(candidates) if manager.durable else {}
+    inbound = {media_id for media_id, pending in stored.items() if not pending or await _settled(media_id)}
+    rest = [media_id for media_id in candidates if media_id not in stored]
+    if not rest or not interactions_store_configured():
+        return frozenset(inbound)
+    settings = interactions_settings()
+    async with client_ctx(RedisClient, settings.redis) as r:
+        outbound = await stored_media_ids(InteractionStore(settings.key_prefix), r, rest)
+    return frozenset(inbound) | outbound
+
+
+async def _settled(media_id: str) -> bool:
+    meta = await read_settled_media(media_id)
+    return meta is not None and not meta.pending
+
+
 async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord | None:
     # A present record answers here; only the absence of a record (or an unconfigured
     # conversations store) falls through to the outbound store. A pending item is not found: a
@@ -82,14 +110,9 @@ async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaR
     manager = get_conversations_manager()
     if not manager.durable:
         return None
-    store = manager.media_meta
-    meta = await store.get(media_id)
+    meta = await read_settled_media(media_id)
     if meta is None:
         return None
-    if meta.pending and await settle_written_claims(meta):
-        meta = await store.get(media_id)
-        if meta is None:
-            raise MediaNotFoundError(_NOT_FOUND)
     if meta.pending:
         raise MediaNotFoundError(_NOT_FOUND)
     _require_within(meta.size, max_bytes)
@@ -105,7 +128,7 @@ async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaR
         logger.warning("inbound media %s record present but its blob %r is absent", media_id, meta.storage_path)
         # Not chained: the provider's error names the blob path, which carries the id.
         raise MediaNotFoundError(_NOT_FOUND) from None
-    score = await store.score(media_id)
+    score = await manager.media_meta.score(media_id)
     expires_in = 0 if score is None else max(0, int(score - time.time()))
     return ServedMediaRecord(
         mime=meta.mime, data=payload, kind=meta.kind, filename=meta.filename, expires_in=expires_in

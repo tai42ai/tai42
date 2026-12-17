@@ -2,8 +2,8 @@
 
 The input claims each attachment before its write, drops its claims where the write is refused or fails and settles
 them once it is written: a pending upload of the caller is then owned by the input, its life the input's record's,
-and a media a record owns stays that record's, the input holding its id. The input act's admission of an input its
-route's turn shapes binds no media.
+and a media a record owns stays that record's, the input holding its id. A media a route's turn adds to the input it
+shapes is admitted only where a record holds it, and claimed by nothing.
 """
 
 from __future__ import annotations
@@ -17,7 +17,12 @@ from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
-from tai42_skeleton.interactions.media_claims import claim_media, drop_media_claim, media_refusal, settle_media_claim
+from tai42_skeleton.interactions.media_claims import (
+    admit_added_media,
+    claim_media,
+    drop_media_claim,
+    settle_media_claim,
+)
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND
 from tai42_skeleton.sessions.kind_registry import kind_reads_images
@@ -30,22 +35,14 @@ def _refuse_images(record: SessionRecord, metas: Sequence[InboundMediaMeta]) -> 
         raise BadRequestError(f"kind {record.kind} accepts no images")
 
 
-async def _usable(media_id: str, principal: str) -> InboundMediaMeta:
-    meta = await get_conversations_manager().media_meta.get(media_id)
-    if meta is None:
-        raise media_refusal(media_id)
-    if meta.pending and meta.owner_principal == principal:
-        return meta
-    if not meta.pending and meta.owner_principal is None:
-        return meta
-    raise media_refusal(media_id)
-
-
 async def admit_input_media(
     record: SessionRecord, media_ids: Sequence[str], *, principal: str
 ) -> list[InboundMediaMeta]:
-    """Each attachment of a shaped input as the input act takes it; refuse one not ``principal``'s and an image."""
-    metas = [await _usable(media_id, principal) for media_id in media_ids]
+    """Each media a route's turn adds to its shaped input, admitted as a step's (:func:`admit_added_media`).
+
+    An image for a kind reading none is refused.
+    """
+    metas = [await admit_added_media(media_id, principal=principal) for media_id in media_ids]
     _refuse_images(record, metas)
     return metas
 

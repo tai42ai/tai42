@@ -1,8 +1,12 @@
-"""An input's attachments: claimed around its write, dropped where it fails, settled once it is written."""
+"""An input's attachments: claimed around its write, dropped where it fails, settled once it is written.
+
+A media a route's turn adds to the input it shapes is admitted only where a record holds it, with no claim.
+"""
 
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +14,7 @@ import pytest
 from tai42_contract.interactions import MediaKind
 
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
+from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions import input_media
@@ -53,9 +58,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if state["settle_fails"]:
             raise ConnectionError("the media store is gone")
 
-    monkeypatch.setattr(
-        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
-    )
+    async def score(media_id: str) -> float:
+        return time.time() + 3600
+
+    store = SimpleNamespace(get=get, score=score)
+    monkeypatch.setattr(input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=store))
+    monkeypatch.setattr(media_claims, "get_conversations_manager", lambda: SimpleNamespace(media_meta=store))
     monkeypatch.setattr(input_media, "claim_media", claim)
     monkeypatch.setattr(input_media, "drop_media_claim", drop)
     monkeypatch.setattr(input_media, "settle_media_claim", settle)
@@ -120,12 +128,24 @@ async def test_an_image_is_refused_for_a_kind_without_images_before_any_claim(wo
 
 @pytest.mark.parametrize(
     "meta",
-    [_meta("m1"), _meta("m1", pending=False, owner_principal=None, bound_record_id="msg")],
-    ids=["the principal's pending upload", "a channel message's media"],
+    [
+        _meta("m1", pending=False, owner_principal=None, bound_record_id="msg"),
+        _meta("m1", pending=False, owner_principal="bob", bound_record_kind="input", bound_record_id="in-0"),
+    ],
+    ids=["a channel message's media", "another input's media"],
 )
-async def test_a_shaped_input_s_media_is_admitted_with_no_claim(world: dict[str, Any], meta: InboundMediaMeta) -> None:
+async def test_a_media_a_record_holds_is_admitted_to_a_shaped_input_with_no_claim(
+    world: dict[str, Any], meta: InboundMediaMeta
+) -> None:
     world["metas"]["m1"] = meta
     assert await input_media.admit_input_media(_RECORD, ["m1"], principal="alice") == [meta]
+    assert world["calls"] == []
+
+
+async def test_the_principal_s_own_pending_upload_is_refused_to_a_shaped_input(world: dict[str, Any]) -> None:
+    world["metas"]["m1"] = _meta("m1")
+    with pytest.raises(BadRequestError, match=r"^media m1 is a pending upload no record holds: "):
+        await input_media.admit_input_media(_RECORD, ["m1"], principal="alice")
     assert world["calls"] == []
 
 

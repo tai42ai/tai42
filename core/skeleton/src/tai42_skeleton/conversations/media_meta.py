@@ -14,7 +14,7 @@ premature reap). A media the reaper is removing is ``retiring``: no script claim
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -383,6 +383,15 @@ class InboundMediaMetaStore:
             claims=_claims_of(hashed),
             retiring=hashed["retiring"] == "1",
         )
+
+    async def pending_states(self, media_ids: Sequence[str]) -> dict[str, bool]:
+        """Each stored id among ``media_ids`` to whether it is pending, read in one round trip."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            pipe = r.pipeline()
+            for media_id in media_ids:
+                pipe.hget(self.meta_key(media_id), "pending")
+            found = await pipe.execute()
+        return {media_id: flag == "1" for media_id, flag in zip(media_ids, found, strict=True) if flag is not None}
 
     async def score(self, media_id: str) -> float | None:
         """The expiry-index score (the remaining-horizon source for the served route), or ``None``."""

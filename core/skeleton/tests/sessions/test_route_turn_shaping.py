@@ -1,23 +1,26 @@
-"""An input turn's shaping by the route that delivered it: the media its input adds, admitted as the input act.
+"""An input turn's shaping by the route that delivered it: the media its input adds, admitted as a step's.
 
-A media the route's turn built into the input that the written input did not carry is admitted where it is the pending
-file of the principal the turn acts as — its identity's, else the session's owner — and refused as the input act
-refuses it otherwise; the shaping binds none, and the turn binds it once its ``turn.started`` holds the shaped input. A
-start program that builds no input marks the shaping so, and the input is dropped with no turn.
+A media the route's turn built into the input that the written input did not carry is admitted where a record holds it,
+and claimed by nothing; the pending upload of the principal the turn acts as — its identity's, else the session's
+owner — is refused as a pending upload no record holds, and any other id as the input act refuses it. A start
+program that builds no input marks the shaping so, and the input is dropped with no turn.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.sessions import SessionInput
+from tai42_contract.interactions import MediaKind
 
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.conversations.media_meta import InboundMediaMeta
+from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions import input_media, route_turn
 from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
@@ -36,32 +39,60 @@ class _AddingRoute:
     async def open(self, opening: RouteTurnOpening) -> object | None:
         if self.builds_none:
             return None
-        await opening.admit_input(SessionInput(text="hi", attachments=self.added), ())
+        await opening.admit_input(ShapedInput(text="hi", attachments=self.added), ())
         return SimpleNamespace(input=ShapedInput(text="hi", attachments=self.added), binding=None)
 
 
+def _meta(media_id: str, **over: Any) -> InboundMediaMeta:
+    fields: dict[str, Any] = {
+        "media_id": media_id,
+        "mime": "text/plain",
+        "size": 5,
+        "sha256": "0" * 64,
+        "filename": "notes.txt",
+        "kind": MediaKind.DOCUMENT,
+        "storage_path": f"inbound-media/{media_id}",
+        "pending": True,
+        "owner_channel_id": "",
+        "owner_participant_identity": "",
+        "owner_principal": "alice",
+    }
+    return InboundMediaMeta(**(fields | over))
+
+
+class _Media:
+    """The media store a step's admission reads: ``own-1`` alice's pending upload, ``held-1`` a record's media.
+
+    Every mutation it is asked for is recorded in ``changed``: a step claims nothing.
+    """
+
+    def __init__(self) -> None:
+        self.metas = {
+            "own-1": _meta("own-1"),
+            "held-1": _meta("held-1", pending=False, owner_principal=None, bound_record_id="msg-1"),
+        }
+        self.changed: list[str] = []
+
+    async def get(self, media_id: str) -> InboundMediaMeta | None:
+        return self.metas.get(media_id)
+
+    async def score(self, media_id: str) -> float:
+        return time.time() + 3600
+
+    def __getattr__(self, name: str) -> Any:
+        async def changed(*args: Any, **kwargs: Any) -> int:
+            self.changed.append(name)
+            return 0
+
+        return changed
+
+
 @pytest.fixture
-def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """The input act's media taken for the input: ``own-1`` alice's pending file, ``gone-1`` one it does not hold."""
-    calls: list[tuple[str, str]] = []
-    metas = {"own-1": SimpleNamespace(media_id="own-1", pending=True, owner_principal="alice", kind=None)}
-
-    async def get(media_id: str) -> object | None:
-        return metas.get(media_id)
-
-    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
-        return True
-
-    async def settle(media_id: str, *, kind: str, record_id: str) -> None:
-        calls.append((media_id, record_id))
-
+def media(monkeypatch: pytest.MonkeyPatch) -> _Media:
+    store = _Media()
     monkeypatch.setattr(input_media, "kind_reads_images", lambda name: False)
-    monkeypatch.setattr(
-        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
-    )
-    monkeypatch.setattr(input_media, "claim_media", claim)
-    monkeypatch.setattr(input_media, "settle_media_claim", settle)
-    return calls
+    monkeypatch.setattr(media_claims, "get_conversations_manager", lambda: SimpleNamespace(media_meta=store))
+    return store
 
 
 # The identity the turn acts as: alice's.
@@ -86,21 +117,35 @@ def _row() -> InputRecord:
     )
 
 
-async def test_the_owner_s_own_file_the_input_adds_is_admitted_and_bound_once_its_turn_starts(
-    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
+async def test_a_media_a_record_holds_that_the_input_adds_is_admitted_and_claimed_by_nothing(
+    monkeypatch: pytest.MonkeyPatch, media: _Media
+) -> None:
+    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["held-1"]))
+
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
+
+    assert (shaping.failure, shaping.no_input) == (None, False)
+    assert shaping.input.attachments == ["held-1"]
+    assert media.changed == []
+
+
+@pytest.mark.parametrize(
+    "identity", [_ALICE, CallerIdentity(user_id="alice")], ids=["the identity's", "the session owner's"]
+)
+async def test_the_principal_s_own_pending_upload_the_input_adds_is_refused_and_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, media: _Media, identity: CallerIdentity
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
-    held = _held()
 
-    shaping = await shape_turn_input(held, _row(), _ALICE)
+    shaping = await shape_turn_input(_held(), _row(), identity)
 
-    assert (shaping.failure, shaping.no_input, bound) == (None, False, [])
-    await shaping.bind_added_media(held.record)
-    assert bound == [("own-1", "i-1")]
+    assert isinstance(shaping.failure, BadRequestError)
+    assert str(shaping.failure).startswith("media own-1 is a pending upload no record holds: ")
+    assert media.changed == []
 
 
 async def test_the_input_act_refuses_a_media_the_platform_does_not_hold(
-    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
+    monkeypatch: pytest.MonkeyPatch, media: _Media
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["gone-1"]))
 
@@ -108,24 +153,10 @@ async def test_the_input_act_refuses_a_media_the_platform_does_not_hold(
 
     assert isinstance(shaping.failure, BadRequestError)
     assert str(shaping.failure) == "media gone-1 is unknown, expired or not yours"
-    assert bound == []
-
-
-async def test_a_turn_whose_identity_has_no_principal_binds_the_session_owner_s_file(
-    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
-) -> None:
-    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
-    held = _held()
-
-    shaping = await shape_turn_input(held, _row(), CallerIdentity(user_id="alice"))
-    await shaping.bind_added_media(held.record)
-
-    assert (shaping.failure, shaping.principal) == (None, "alice")
-    assert bound == [("own-1", "i-1")]
 
 
 async def test_a_start_program_that_builds_no_input_marks_the_shaping(
-    monkeypatch: pytest.MonkeyPatch, bound: list[tuple[str, str]]
+    monkeypatch: pytest.MonkeyPatch, media: _Media
 ) -> None:
     monkeypatch.setattr(route_turn, "_hooks", _AddingRoute([], builds_none=True))
 
@@ -138,34 +169,20 @@ class _CancelledRoute:
     """The route's side of the turn, its holder's task cancelled once its start program's media were admitted."""
 
     async def open(self, opening: RouteTurnOpening) -> object | None:
-        await opening.admit_input(SessionInput(text="hi", attachments=["own-1"]), ())
+        await opening.admit_input(ShapedInput(text="hi", attachments=["held-1"]), ())
         raise asyncio.CancelledError
 
 
-async def test_a_cancel_during_the_shaping_binds_nothing_and_the_next_execution_shapes_the_input(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_cancel_during_the_shaping_changes_no_media_and_the_next_execution_shapes_the_input(
+    monkeypatch: pytest.MonkeyPatch, media: _Media
 ) -> None:
-    meta = SimpleNamespace(media_id="own-1", pending=True, owner_principal="alice", kind=None, bound_record_id=None)
-
-    async def get(media_id: str) -> object | None:
-        return meta if media_id == "own-1" else None
-
-    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
-        meta.pending, meta.bound_record_id = False, record_id
-        return True
-
-    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: False)
-    monkeypatch.setattr(
-        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
-    )
-    monkeypatch.setattr(input_media, "claim_media", claim)
     monkeypatch.setattr(route_turn, "_hooks", _CancelledRoute())
 
     with pytest.raises(asyncio.CancelledError):
         await shape_turn_input(_held(), _row(), _ALICE)
-    assert (meta.pending, meta.bound_record_id) == (True, None)
+    assert media.changed == []
 
-    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["own-1"]))
+    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute(["held-1"]))
     shaping = await shape_turn_input(_held(), _row(), _ALICE)
 
-    assert shaping.failure is None
+    assert (shaping.failure, shaping.input.attachments) == (None, ["held-1"])

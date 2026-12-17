@@ -5,7 +5,8 @@ record is written — the first settle makes its record the owner, a later one l
 drops them where it is refused or fails. A media a record owns stays that record's, the writing record holding its
 id. Where the ingest meets a pending media holding claims (a read, a claim, a bind, the reaper) it asks each claiming
 record's kind, first claim first, whether that record names the media, and settles it to the first that does, so a
-written record's media is never read as pending.
+written record's media is never read as pending. A start program or a binding's injection claims nothing: a media it
+adds is admitted only where a record holds it.
 """
 
 from __future__ import annotations
@@ -123,6 +124,51 @@ async def drop_media_claim(media_id: str, *, kind: str, record_id: str) -> None:
     await get_conversations_manager().media_meta.drop(media_id, kind=kind, record_id=record_id)
 
 
+async def read_settled_media(media_id: str) -> InboundMediaMeta | None:
+    """The stored media, a pending one a written record claims settled to that record first; ``None`` where absent."""
+    store = get_conversations_manager().media_meta
+    meta = await store.get(media_id)
+    if meta is not None and await settle_written_claims(meta):
+        meta = await store.get(media_id)
+    return meta
+
+
+async def admit_added_media(media_id: str, *, principal: str) -> InboundMediaMeta:
+    """Admit a media a start program or a binding's injection adds: one a record holds, the step claiming nothing.
+
+    Raises the pending-upload refusal for ``principal``'s own pending upload before its horizon, which stays as it
+    was, and the write's refusal (:func:`media_refusal`) for any other id.
+    """
+    meta = await read_settled_media(media_id)
+    if meta is None:
+        raise media_refusal(media_id)
+    if meta.pending:
+        raise await _pending_refusal(meta, principal)
+    return meta
+
+
+async def refuse_added_pending_media(media_id: str, *, principal: str) -> None:
+    """Refuse a pending media a step names where no write claims it, as :func:`admit_added_media` does.
+
+    A media a record holds passes, and so does an id the platform does not hold, which its reader leaves out.
+    """
+    meta = await read_settled_media(media_id)
+    if meta is not None and meta.pending:
+        raise await _pending_refusal(meta, principal)
+
+
+async def _pending_refusal(meta: InboundMediaMeta, principal: str) -> BadRequestError:
+    if meta.retiring or meta.owner_principal != principal:
+        return media_refusal(meta.media_id)
+    horizon = await get_conversations_manager().media_meta.score(meta.media_id)
+    if horizon is None or horizon < time.time():
+        return media_refusal(meta.media_id)
+    return BadRequestError(
+        f"media {meta.media_id} is a pending upload no record holds: "
+        "a start program and a state binding add only a media a record holds"
+    )
+
+
 async def settle_written_claims(meta: InboundMediaMeta) -> bool:
     """Settle a pending media to the first claiming record that names it; whether one did."""
     if not meta.pending or meta.retiring:
@@ -145,9 +191,12 @@ async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> No
 __all__ = [
     "REFUSED",
     "ClaimingKind",
+    "admit_added_media",
     "claim_media",
     "drop_media_claim",
     "media_refusal",
+    "read_settled_media",
+    "refuse_added_pending_media",
     "register_claiming_kind",
     "release_owned_media",
     "run_resolving_claims",
