@@ -65,6 +65,7 @@ from typing import Any
 import fakeredis
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.config.manager import CONFIG_DIR_ENV
 from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 from tai42_contract.states import StateContext
 from tai42_contract.tools import tool_call_frame
@@ -140,6 +141,12 @@ from .versioning.conftest import FakeVersioningPg, serve_fake_versioning_pg
 # and the door the suite's own routes register under.
 declare_core_doors()
 register_door(TEST_ROUTES_DOOR)
+
+# The ``file`` provider's config dir, an empty one of this process's own, set before the process
+# app is built: the app keeps the dir it is built with, and the default is the host's ``/app``.
+# A test of a config dir sets its own.
+os.environ[CONFIG_DIR_ENV] = tempfile.mkdtemp(prefix="tai42_config_dir_")
+atexit.register(shutil.rmtree, os.environ[CONFIG_DIR_ENV], ignore_errors=True)
 
 
 @pytest.fixture

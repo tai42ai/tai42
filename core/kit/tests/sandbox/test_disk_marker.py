@@ -17,6 +17,7 @@ from tai42_kit.sandbox.disk_marker import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .bare_user_namespace import argv_without_capabilities
 from .host_tools import host_tool
 
 _KEY = "the-key"
@@ -151,7 +152,7 @@ async def test_a_marker_in_a_directory_that_cannot_be_searched_fails_the_read(
     disk.chmod(0)
     try:
         with pytest.raises(SandboxError) as failed:
-            await _read(shell, markers)
+            await _read(argv_without_capabilities(shell), markers)
     finally:
         disk.chmod(0o700)
     assert type(failed.value) is SandboxError

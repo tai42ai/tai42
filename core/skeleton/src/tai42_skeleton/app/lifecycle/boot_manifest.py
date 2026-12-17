@@ -156,8 +156,8 @@ class BootManifestMixin(LifecycleState):
         """Graft the manifest's current MCP rows into the boot-time snapshot.
 
         A row written after boot becomes reloadable / a removed one deregisterable.
-        When no external manifest is readable (embedded/test runtimes) the in-memory
-        copy stays authoritative.
+        Where there is no external manifest file (embedded/test runtimes) the in-memory
+        copy stays authoritative; one that is there and cannot be read raises.
         """
         try:
             fresh = Manifest.model_validate(self._config_manager.read_manifest())

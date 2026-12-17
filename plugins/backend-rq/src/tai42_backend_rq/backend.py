@@ -81,7 +81,7 @@ class RqBeatRuntime(_InlineRuntime):
 
 
 class RqDashboardRuntime(_VendorCliRuntime):
-    """``rq-dashboard``: the read-only web view over the queues.
+    """``rq-dashboard``: the web view over the queues, which also requeues, deletes and empties jobs and queues.
 
     An orchestrator probes it over HTTP on ``/favicon.ico``, which the dashboard serves from
     its own package without reading Redis, so a store outage does not restart a healthy
