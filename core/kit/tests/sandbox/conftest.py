@@ -1,5 +1,5 @@
-"""The sandbox tests' shared fixtures: the ledger's in-process Redis, the commands an image's scripts use, and the
-platform's resolver."""
+"""The sandbox tests' shared fixtures: the ledger's in-process Redis, the commands an image's scripts use, the
+platform's resolver, and the failure of a ``process_namespace`` test run outside a process namespace of its own."""
 
 from __future__ import annotations
 
@@ -17,6 +17,22 @@ from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
 from . import fake_network
 from .host_tools import host_tool
+
+_PROCESS_NAMESPACE_ENV = "TAI42_KIT_PROCESS_NAMESPACE"
+
+
+@pytest.fixture
+def own_process_namespace() -> None:
+    """Fail the calling ``process_namespace`` test, naming ``TAI42_KIT_PROCESS_NAMESPACE``, unless it says the test runs
+    in a process namespace of its own."""
+    if os.environ.get(_PROCESS_NAMESPACE_ENV) not in ("1", "true", "True"):
+        pytest.fail(
+            f"{_PROCESS_NAMESPACE_ENV}=1 is not set: the exec scripts' /proc scan must see only the test's own "
+            "processes, so this test runs in a process namespace of its own (`pytest -m process_namespace` in a "
+            "`docker run --init` container, CONTRIBUTING.md); deselect it with -m 'not process_namespace'",
+            pytrace=False,
+        )
+
 
 # Where a session image's commands come from: the host's own, or busybox's applets.
 _COMMAND_SOURCES = ("host-commands", "busybox-commands")

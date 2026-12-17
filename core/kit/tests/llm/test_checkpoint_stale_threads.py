@@ -23,34 +23,18 @@ from langgraph.checkpoint.base import empty_checkpoint
 from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
-from ._checkpoint_store_params import checkpoint_store_params
-from ._real_redis import real_redis_url
+from ._checkpoint_store_params import checkpoint_store_conn_string, checkpoint_store_params
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
 
-def _conn_string(provider: str, tmp: Path) -> str | None:
-    if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
-        return str(tmp / "checkpoints.db")
-    if provider == "redis":
-        return real_redis_url()
-    if provider == "postgres":
-        require_real_pg("the Postgres saver's stale-thread query")
-        from tai42_kit.db import database_settings
-
-        return database_settings("default").pg_dsn
-    return None
-
-
 @pytest.fixture(params=checkpoint_store_params())
 async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[tuple[str, Any, Any]]:
     """``(provider, saver, ledger)`` of one registered store, built through the checkpoint registry."""
     provider = request.param
-    conn_string = _conn_string(provider, tmp_path)
+    conn_string = checkpoint_store_conn_string(provider, tmp_path)
     registry = CheckpointRegistry()
     try:
         saver = await registry.get_checkpointer(provider, conn_string)

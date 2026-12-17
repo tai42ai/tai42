@@ -40,12 +40,12 @@ without one of them its cases fail.
 
 The tests marked `process_namespace` (in `core/kit` and `plugins/sandbox-docker`)
 run the sandbox exec scripts under a real shell. The scripts' `/proc` scan must
-see only the test's own processes, so these tests skip on the host and run in a
-container of their own. The container needs `busybox` and `strace`, as in CI:
-the tests run every scan under busybox `ls` as well as coreutils `ls`, and
-hold the kill's opens with `strace`; without `busybox` or `strace` those cases
-fail. After the
-member's `uv sync`, this builds that image and runs the tests with the checkout
+see only the test's own processes, so these tests run in a container of their
+own; selected without their variable, they fail naming it, and
+`-m "not process_namespace"` deselects them. The container needs `busybox` and
+`strace`, as in CI: the tests run every scan under busybox `ls` as well as
+coreutils `ls`, and hold the kill's opens with `strace`; without `busybox` or
+`strace` those cases fail. After the member's `uv sync`, this builds that image and runs the tests with the checkout
 and the uv-managed interpreter mounted read-only (for `plugins/sandbox-docker`,
 set `SANDBOX_DOCKER_PROCESS_NAMESPACE=1` and its directory instead):
 
@@ -64,8 +64,9 @@ docker run --init --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 The test marked `module_isolation` (in `core/skeleton`) imports every skeleton
 module first in a fresh process of its own, which takes minutes of CPU, so it
-skips unless `TAI42_SKELETON_MODULE_ISOLATION=1` is set, and CI runs it in a job
-of its own. From `core/skeleton`, this runs it alone:
+runs on its own with `TAI42_SKELETON_MODULE_ISOLATION=1` set, and CI runs it in a
+job of its own; selected without the variable, it fails naming it, and
+`-m "not module_isolation"` deselects it. From `core/skeleton`, this runs it alone:
 
 ```bash
 TAI42_SKELETON_MODULE_ISOLATION=1 uv run --package tai42-skeleton pytest -m module_isolation

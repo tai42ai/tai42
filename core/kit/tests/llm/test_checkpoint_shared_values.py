@@ -36,24 +36,14 @@ from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDI
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ._checkpoint_store_params import real_store_conn_string
 from ._delta_reducer import extend_with_writes
-from ._real_redis import real_redis_url
 from .conftest import CHECKPOINT_METADATA, install_counting_encode, put_checkpoint
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 
 SWITCH_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
 SIZE_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES"
-
-
-def _conn_string(provider: str) -> str:
-    if provider == "redis":
-        return real_redis_url()
-    require_real_pg("the Postgres saver's shared values")
-    from tai42_kit.db import database_settings
-
-    return database_settings("default").pg_dsn
 
 
 @dataclass
@@ -127,7 +117,7 @@ async def _open(
         monkeypatch.setenv(SWITCH_ENV, shared)
     monkeypatch.setenv(SIZE_ENV, size)
     reset_all_settings()
-    resource, closer = await create_checkpoint_resource(provider, _conn_string(provider))
+    resource, closer = await create_checkpoint_resource(provider, real_store_conn_string(provider))
     return Store(provider, get_saver_from_resource(provider, resource), resource), closer
 
 

@@ -217,7 +217,7 @@ timeout = 120
 timeout_method = "thread"
 markers = [
     "integration: runs against a live external service (a Postgres, a Redis) its environment variables name; deselected with -m 'not integration', and fails, naming the missing variable, when selected without it",
-    "process_namespace: runs the sandbox exec scripts under a real shell, whose /proc scan must see only the test's own processes, so the tests run in a process namespace of their own (a container); skips VISIBLY with the reason when TAI42_KIT_PROCESS_NAMESPACE is not set; not run in the host gate",
+    "process_namespace: runs the sandbox exec scripts under a real shell, whose /proc scan must see only the test's own processes, so the tests run in a process namespace of their own (a container) with TAI42_KIT_PROCESS_NAMESPACE=1; deselected with -m 'not process_namespace', and fails, naming the variable, when selected without it",
 ]
 # Turn warnings into errors so a real defect that only surfaces as a warning
 # (e.g. a missing await -> "coroutine was never awaited") fails the suite loudly

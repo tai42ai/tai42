@@ -205,7 +205,7 @@ timeout = 120
 timeout_method = "thread"
 markers = [
     "integration: runs against a live external service (a Postgres, a Redis) its environment variables name; deselected with -m 'not integration', and fails, naming the missing variable, when selected without it",
-    "module_isolation: imports every tai42_skeleton module first in a fresh process of its own, minutes of CPU, so the test runs on its own; skips VISIBLY with the reason when TAI42_SKELETON_MODULE_ISOLATION is not set; not run in the unit gate",
+    "module_isolation: imports every tai42_skeleton module first in a fresh process of its own, minutes of CPU, so the test runs on its own with TAI42_SKELETON_MODULE_ISOLATION=1; deselected with -m 'not module_isolation', and fails, naming the variable, when selected without it",
 ]
 # Warnings are errors so a real bug (e.g. an un-awaited coroutine) fails the
 # suite instead of scrolling past. The one ignore is a third-party test-infra

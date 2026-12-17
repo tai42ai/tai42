@@ -226,8 +226,8 @@ jobs:
           # (imports + plugin registration, no live infra); the live pytest is
           # the services-backed e2e job. Any other value -> full pytest with cov.
           # process_namespace_variable non-empty -> the member carries
-          # ``process_namespace``-marked tests, and setting the variable lets them
-          # run (the process-namespace job); empty -> it carries none.
+          # ``process_namespace``-marked tests, which run in the process-namespace
+          # job with the variable set; empty -> it carries none.
           read -r -d '' TABLE <<'EOF' || true
           contract|core/contract|tai42-contract||--extra dev|arq,celery,rq|cov|
           kit|core/kit|tai42-kit||--extra dev --extra llm --extra jq --extra uvicorn --extra redis --extra curl --extra postgres --extra langgraph-checkpoint-postgres --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring|arq,celery,rq|cov|TAI42_KIT_PROCESS_NAMESPACE
@@ -452,14 +452,16 @@ jobs:
         # The skeleton, kit, and accounts-postgres members are handled by the two-pass
         # steps below (each needs its real-Postgres integration suite for its floor).
         # The Celery and RQ backends' ``integration`` tests run real workers against
-        # the job's Redis service, named here; selected without it, they fail.
+        # the job's Redis service, named here; selected without it, they fail. The
+        # ``process_namespace`` tests are deselected: they run in the process-namespace
+        # job, and fail, naming their variable, when selected without it.
         if: ${{ matrix.dir != 'core/skeleton' && matrix.dir != 'core/kit' && matrix.dir != 'plugins/accounts-postgres' }}
         working-directory: ${{ matrix.dir }}
         env:
           TAI_TEST_CELERY_BROKER: redis://localhost:6379/0
           TAI_TEST_RQ_REDIS: redis://localhost:6379/15
         run: >-
-          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && format('--collect-only -q {0}', env.E2E_IGNORED_SETS) || '--cov --cov-report=term-missing' }}
+          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && format('--collect-only -q {0}', env.E2E_IGNORED_SETS) || '-m "not process_namespace" --cov --cov-report=term-missing' }}
       - name: Served-document schema freshness
         # The committed served-document schema bundle must describe the contract's
         # models exactly; a shape change that forgets to regenerate it reds here.
@@ -580,12 +582,12 @@ jobs:
   # table holds only the job's steps, with an init that reaps the processes
   # reparented to it, as the exec's own container has. The tests run serially,
   # since tests sharing the one table would see each other's processes. The
-  # check matrix runs the rest of each member's suite on the runner: the kit's
-  # offline pass deselects these tests, and a plugin's unit pass skips them
-  # visibly. The scripts must hold under every shell a session image may carry
-  # as ``sh``, busybox's included, so the container installs busybox; it
-  # installs strace too, which holds a script's open of a file for the tests
-  # of what the script decides from that open.
+  # check matrix runs the rest of each member's suite on the runner and deselects
+  # these tests, which fail, naming the variable, when selected without it. The
+  # scripts must hold under every shell a session image may carry as ``sh``,
+  # busybox's included, so the container installs busybox; it installs strace
+  # too, which holds a script's open of a file for the tests of what the script
+  # decides from that open.
   process-namespace:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && fromJSON(needs.changes.outputs.process_namespace_matrix).include[0] != null }}
@@ -618,9 +620,10 @@ jobs:
   # The ``module_isolation``-marked test imports every skeleton module first in a
   # fresh process of its own, with nothing imported before it, so each module's
   # own import order and its dependencies' own state are the ones judged. That
-  # costs minutes of CPU, so it skips unless TAI42_SKELETON_MODULE_ISOLATION is
-  # set: the check matrix's skeleton pass deselects it, and it runs here, a heavy
-  # lane, gated off a release train and a bookkeeping-only diff.
+  # costs minutes of CPU, so it runs on its own with TAI42_SKELETON_MODULE_ISOLATION
+  # set, and fails, naming the variable, when selected without it: the check
+  # matrix's skeleton pass deselects it, and it runs here, a heavy lane, gated off a
+  # release train and a bookkeeping-only diff.
   module-isolation:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_module_isolation == 'true' && needs.changes.outputs.needs_heavy == 'true' }}

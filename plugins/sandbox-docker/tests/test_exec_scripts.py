@@ -2,9 +2,9 @@
 
 The scripts' ``/proc`` scan must see only the test's own processes, as in the exec's container it
 sees only that container's. So the module runs only in a container of its own, with
-``SANDBOX_DOCKER_PROCESS_NAMESPACE=1`` set. Each script's ``/tmp`` pidfile path is moved into the
-test's own directory, and the wrapper is started as a session leader, as the engine starts every
-exec. The container needs ``setsid``.
+``SANDBOX_DOCKER_PROCESS_NAMESPACE=1`` set; selected without it, each test fails naming the variable.
+Each script's ``/tmp`` pidfile path is moved into the test's own directory, and the wrapper is started
+as a session leader, as the engine starts every exec. The container needs ``setsid``.
 """
 
 from __future__ import annotations
@@ -24,17 +24,23 @@ from tai42_kit.sandbox.exec_status_scripts import STATUS_WAIT_SECONDS
 
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER, KILL_WRAPPER
 
-pytestmark = [
-    pytest.mark.process_namespace,
-    pytest.mark.skipif(
-        os.environ.get("SANDBOX_DOCKER_PROCESS_NAMESPACE") not in ("1", "true", "True"),
-        reason=(
-            "SANDBOX_DOCKER_PROCESS_NAMESPACE is not set: the exec scripts' /proc scan must see only the "
-            "test's own processes, so these tests run in a process namespace of their own; run "
-            "`pytest -m process_namespace` in a `docker run --init` container (CONTRIBUTING.md)"
-        ),
-    ),
-]
+_PROCESS_NAMESPACE_ENV = "SANDBOX_DOCKER_PROCESS_NAMESPACE"
+
+pytestmark = [pytest.mark.process_namespace, pytest.mark.usefixtures("own_process_namespace")]
+
+
+@pytest.fixture
+def own_process_namespace() -> None:
+    """Fail the calling test, naming ``SANDBOX_DOCKER_PROCESS_NAMESPACE``, unless it says the test runs in a process
+    namespace of its own."""
+    if os.environ.get(_PROCESS_NAMESPACE_ENV) not in ("1", "true", "True"):
+        pytest.fail(
+            f"{_PROCESS_NAMESPACE_ENV}=1 is not set: the exec scripts' /proc scan must see only the test's own "
+            "processes, so this test runs in a process namespace of its own (`pytest -m process_namespace` in a "
+            "`docker run --init` container, CONTRIBUTING.md); deselect it with -m 'not process_namespace'",
+            pytrace=False,
+        )
+
 
 _SCRIPT_TIMEOUT = 10
 
@@ -210,16 +216,21 @@ async def test_a_kill_whose_command_status_never_comes_fails_with_one_line(tmp_p
         await proc.wait()
 
 
-# The shells a session image may carry as ``sh``: each one present on the host is run.
+# The shells a session image may carry as ``sh``: each one is run, and a host without one fails its cases.
 _SHELLS = (("sh",), ("dash",), ("bash",), ("busybox", "sh"))
+
+
+def _require_shell(shell: tuple[str, ...]) -> None:
+    """Fail the calling case when the host lacks ``shell``'s program."""
+    if shutil.which(shell[0]) is None:
+        pytest.fail(f"{shell[0]} is not on this host: this case runs it", pytrace=False)
 
 
 @pytest.mark.parametrize("shell", _SHELLS, ids=" ".join)
 async def test_a_killed_command_leaves_nothing_on_its_stderr(tmp_path, shell: tuple[str, ...]) -> None:
     # A shell that waits on a job ended by a signal reports it on its own stderr ("Killed"):
     # the wrapper's stderr is not the command's, so the killed exec's stderr stays empty.
-    if shutil.which(shell[0]) is None:
-        pytest.skip(f"{shell[0]} is not on this host")
+    _require_shell(shell)
     started = tmp_path / "started"
     proc = await asyncio.create_subprocess_exec(
         *shell,
@@ -250,8 +261,7 @@ async def test_a_wrapped_command_keeps_its_own_stderr_and_no_wrapper_descriptor(
 ) -> None:
     # The command writes to the exec's own stderr, and holds none of the descriptors the
     # wrapper keeps for itself (3 and 4).
-    if shutil.which(shell[0]) is None:
-        pytest.skip(f"{shell[0]} is not on this host")
+    _require_shell(shell)
     proc = await asyncio.create_subprocess_exec(
         *shell,
         "-c",

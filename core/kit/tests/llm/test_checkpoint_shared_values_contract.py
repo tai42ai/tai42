@@ -25,9 +25,7 @@ from tai42_kit.llm.checkpoint import (
 )
 from tai42_kit.settings import reset_all_settings
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
-from ._checkpoint_store_params import checkpoint_store_params
-from ._real_redis import real_redis_url
+from ._checkpoint_store_params import checkpoint_store_conn_string, checkpoint_store_params
 from .conftest import put_checkpoint
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
@@ -38,21 +36,6 @@ COMPRESS_ENV = "LLM_PROVIDER_CHECKPOINT_INLINE_COMPRESS_BYTES"
 
 # One document above the 1 KiB threshold whose fields are each below it: stored once, one digest.
 DOC = {"title": "document", "a": "a" * 600, "b": "b" * 600}
-
-
-def _conn_string(provider: str, tmp: Path) -> str | None:
-    if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
-        return str(tmp / "checkpoints.db")
-    if provider == "redis":
-        return real_redis_url()
-    if provider == "postgres":
-        require_real_pg("the Postgres saver's shared-value contract")
-        from tai42_kit.db import database_settings
-
-        return database_settings("default").pg_dsn
-    # The in-process stores take no connection; the probe stores keep one store per string.
-    return f"contract-{uuid.uuid4().hex}" if provider.startswith("probe") else None
 
 
 class Store:
@@ -90,7 +73,7 @@ class Store:
 async def store(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Store]:
-    opened = Store(str(request.param), _conn_string(str(request.param), tmp_path), monkeypatch)
+    opened = Store(str(request.param), checkpoint_store_conn_string(str(request.param), tmp_path), monkeypatch)
     try:
         yield opened
     finally:
