@@ -49,7 +49,8 @@ from tai42_skeleton.operations.storage import list_resources as _list_resources_
 from tai42_skeleton.operations.storage import read_resource as _read_resource_op
 from tai42_skeleton.operations.storage import stat_resource as _stat_resource_op
 from tai42_skeleton.operations.storage import upload_resource as _upload_resource_op
-from tai42_skeleton.operations.storage_provider import NO_PROVIDER_MESSAGE, storage_provider
+from tai42_skeleton.operations.storage_provider import require_storage_provider
+from tai42_skeleton.template.errors import NoStorageProviderError
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 
@@ -148,9 +149,10 @@ async def download_resource(request: Request) -> Response:
         safe_template_path(resource_id)
     except UnsafeTemplatePathError as exc:
         return _error(str(exc), 400)
-    provider = storage_provider()
-    if provider is None:
-        return _error(NO_PROVIDER_MESSAGE, 501)
+    try:
+        provider = require_storage_provider()
+    except NoStorageProviderError as exc:
+        return _error(exc.message, exc.status)
     try:
         stored = await provider.load_object(resource_id)
     except FileNotFoundError:

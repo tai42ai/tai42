@@ -18,13 +18,16 @@ pytest.importorskip("jq")
 
 from tai42_contract.app import tai42_app
 from tai42_contract.states.models import StateTemplateDocument
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
 
 import tai42_skeleton.jq_library.writes as writes_mod
 import tai42_skeleton.operations.state_templates as template_ops
+from tai42_skeleton.app import instance
 from tai42_skeleton.jq_library import library_candidate
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.states.template_install import install_templates
+from tai42_skeleton.template import NoStorageProviderError
 
 from .._fakes.jq_library_place import LibraryPlace, install_library_place
 
@@ -262,3 +265,32 @@ async def test_a_template_named_with_its_stored_file_is_compiled_in_its_new_docu
     assert stored is not None
     assert stored.model_dump(mode="json", exclude_none=True)["template_jq"]["uses"]["jq"]["content"] == "g > 0"
     await _stored_library_verifies()
+
+
+# -- no storage provider: a stored jq file is the storage doors' 501 -----------------
+
+
+@pytest.fixture
+def no_store(place: LibraryPlace, monkeypatch: pytest.MonkeyPatch) -> LibraryPlace:
+    """The place with no storage provider registered (dead by default)."""
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    monkeypatch.setattr(instance.app._resource_manager_cache, "_provider", None)
+    return place
+
+
+async def test_without_a_storage_provider_a_template_with_a_jq_file_is_the_501(no_store: LibraryPlace) -> None:
+    with pytest.raises(NoStorageProviderError) as caught:
+        await template_ops.put_state_template("one", _PLAIN, jq="def helper: 1;")
+    assert (caught.value.status, caught.value.message) == (501, "storage needs a storage-provider plugin")
+    assert await no_store.states_store.list_templates() == []
+
+
+async def test_without_a_storage_provider_the_library_after_a_stored_text_is_the_501(no_store: LibraryPlace) -> None:
+    with pytest.raises(NoStorageProviderError):
+        await writes_mod.library_after(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
+
+
+async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_empty_library(
+    no_store: LibraryPlace,
+) -> None:
+    assert await writes_mod.library_after(lambda _stored: {"jq-library/files/base.jq": None}) is NO_LIBRARY

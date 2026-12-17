@@ -2,16 +2,40 @@
 
 A refusal the operations door answers with a status carries the contract's ``ErrorKind``
 (``__tai_error_kind__``), so a caller with no HTTP door classifies it the same way.
+:class:`NoStorageProviderError` is the one that carries its status itself: every door
+reaches storage through the resource manager or the provider lookup, not only the
+operations door, so the condition answers the same ``501`` wherever it is raised.
 """
 
 from collections.abc import Sequence
+from typing import ClassVar
 
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import ErrorKind, OperationError
 from tai42_contract.tools import ReferenceHolder
 
 # The machine-readable code every content load answers when the skeleton's ``files``
 # extra is not installed; the message is the install line.
 FILES_NOT_CONFIGURED_CODE = "files-not-configured"
+
+NO_PROVIDER_MESSAGE = "storage needs a storage-provider plugin"
+"""What every door answers when no storage provider is registered."""
+
+
+class NoStorageProviderError(OperationError):
+    """No storage provider is registered, so no stored object can be read or written.
+
+    The skeleton ships no storage backend (dead by default): a capability the deployment
+    lacks until a storage-provider plugin is installed, so the ``501`` with
+    :data:`NO_PROVIDER_MESSAGE`, never a silent no-op.
+    """
+
+    status: ClassVar[int] = 501
+    # A missing capability, classified as the operations layer's ``501`` is.
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self) -> None:
+        """Build the error with :data:`NO_PROVIDER_MESSAGE`."""
+        super().__init__(NO_PROVIDER_MESSAGE)
 
 
 class HoldersRefusalError(Exception):

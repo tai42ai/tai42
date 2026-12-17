@@ -35,6 +35,7 @@ from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.response_models.jq_library import JqLibraryFilesResult
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.template_door import template_door
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 
 class JqLibraryFilesPut(BaseModel):
@@ -47,7 +48,14 @@ class JqLibraryFilesPut(BaseModel):
     summary="Replace the jq library files",
     tags=["jq-library"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError, ValidationRejectedError],
+    errors=[
+        BadRequestError,
+        ConflictError,
+        NoStorageProviderError,
+        NotSupportedError,
+        OperationFailedError,
+        ValidationRejectedError,
+    ],
     request_model=JqLibraryFilesPut,
     response_model=JqLibraryFilesResult,
 )

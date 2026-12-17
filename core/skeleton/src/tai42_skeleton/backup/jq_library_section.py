@@ -32,18 +32,18 @@ from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibrary
 
 from tai42_skeleton.backup.registry import current_import_mode, restored_view
-from tai42_skeleton.jq_library import NoLibraryStoreError, library_after
+from tai42_skeleton.jq_library import library_after
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.states.backup import export_templates
 from tai42_skeleton.states.template_install import templates_library_changes
-from tai42_skeleton.template.errors import HolderUnreadableError, StoredObjectHeldError
+from tai42_skeleton.template.errors import HolderUnreadableError, NoStorageProviderError, StoredObjectHeldError
 
 _SECTION = "jq_library"
 _VERSION = 2
 
 # What a refused unit raises: a document or an attach the states service refuses (its feature gate included), the
 # library refusing, no storage provider for a file, or a stored object holding a jq file the restore removes.
-_REFUSALS = (StatesError, JqLibraryError, NoLibraryStoreError, StoredObjectHeldError, HolderUnreadableError)
+_REFUSALS = (StatesError, JqLibraryError, NoStorageProviderError, StoredObjectHeldError, HolderUnreadableError)
 
 ArchivedTemplate = tuple[StateTemplateDocument, str | None]
 

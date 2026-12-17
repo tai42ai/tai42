@@ -304,3 +304,11 @@ async def test_storage_absent_provider_is_honest(bare_stack: TaiStack, uniq: Cal
     )
     assert upload.status_code == 501, upload.text
     assert "storage-provider plugin" in upload.json()["error"]
+
+    templates = await api.request_raw("GET", "/api/templates")
+    assert templates.status_code == 501, templates.text
+    assert templates.json() == {"error": "storage needs a storage-provider plugin"}
+
+    render = await api.request_raw("POST", "/api/render-template", json={"text": {"id": f"{uniq('t')}.j2"}})
+    assert render.status_code == 501, render.text
+    assert render.json() == {"error": "storage needs a storage-provider plugin"}

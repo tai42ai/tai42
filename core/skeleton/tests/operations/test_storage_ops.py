@@ -39,7 +39,12 @@ from tai42_skeleton.operations.storage import (
     storage_info,
     upload_resource,
 )
-from tai42_skeleton.template import HolderUnreadableError, PartialDirectoryDeleteError, ResourceManager
+from tai42_skeleton.template import (
+    HolderUnreadableError,
+    NoStorageProviderError,
+    PartialDirectoryDeleteError,
+    ResourceManager,
+)
 
 from .._fakes.bus import FakeBus
 from .._fakes.content_fixtures import (
@@ -144,7 +149,7 @@ async def test_list_resources_returns_sorted_resources_object(install) -> None:
 
 async def test_list_resources_501_without_provider(install) -> None:
     install(None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await list_resources()
 
 
@@ -518,7 +523,7 @@ async def test_read_resource_missing_is_not_found(install) -> None:
 
 async def test_read_resource_without_a_provider_is_the_501(install) -> None:
     install(None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await read_resource("a.txt")
 
 

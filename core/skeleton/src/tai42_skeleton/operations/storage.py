@@ -4,7 +4,7 @@ A thin skin over the registered :class:`~tai42_contract.storage.Storage` provide
 Storage is dead by default (the skeleton ships no provider); a backend registers
 one as a manifest-loaded plugin. Every operation reads the provider through the
 concrete storage facet (``instance.app.storage.provider``) and reports honestly
-when none is installed — a loud ``501`` (``NotSupportedError``) rather than a
+when none is installed — a loud ``501`` (``NoStorageProviderError``) rather than a
 fabricated default (except ``storage_info``, which answers ``present: false``).
 
 Every id or path input is a canonical store key, checked by the shared key guard
@@ -63,7 +63,7 @@ from tai42_skeleton.operations.store_keys import checked_store_key, writable_sto
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
 from tai42_skeleton.storage.listing import listed_keys
-from tai42_skeleton.template.errors import PartialDirectoryDeleteError
+from tai42_skeleton.template.errors import NoStorageProviderError, PartialDirectoryDeleteError
 
 if TYPE_CHECKING:
     from tai42_skeleton.template.resource_manager import ResourceManager
@@ -167,7 +167,7 @@ async def storage_info() -> dict:
 @operation(
     summary="List storage resources",
     tags=["storage"],
-    errors=[NotSupportedError],
+    errors=[NoStorageProviderError, NotSupportedError],
     response_model=ResourceList,
 )
 async def list_resources() -> dict:
@@ -179,7 +179,7 @@ async def list_resources() -> dict:
 @operation(
     summary="Stat a storage resource",
     tags=["storage"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError],
     response_model=ResourceStat,
 )
 async def stat_resource(resource_id: str) -> dict:
@@ -199,7 +199,7 @@ async def stat_resource(resource_id: str) -> dict:
 @operation(
     summary="Read a stored object as a text, document or binary entry",
     tags=["storage"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError],
     response_model=StoredEntry,
 )
 async def read_resource(resource_id: str) -> dict:
@@ -217,7 +217,7 @@ async def read_resource(resource_id: str) -> dict:
     summary="Upload a storage resource",
     tags=["storage"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NotSupportedError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, OperationFailedError],
     request_model=StorageUpload,
     response_model=ResourceStored,
 )
@@ -270,7 +270,14 @@ async def upload_resource(
 @operation(
     summary="Delete a storage resource",
     tags=["storage"],
-    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError],
+    errors=[
+        BadRequestError,
+        ConflictError,
+        NotFoundError,
+        NoStorageProviderError,
+        NotSupportedError,
+        OperationFailedError,
+    ],
     response_model=ResourceDeleted,
 )
 async def delete_resource(resource_id: str) -> dict:
@@ -295,7 +302,14 @@ async def delete_resource(resource_id: str) -> dict:
 @operation(
     summary="Delete a storage directory",
     tags=["storage"],
-    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError],
+    errors=[
+        BadRequestError,
+        ConflictError,
+        NotFoundError,
+        NoStorageProviderError,
+        NotSupportedError,
+        OperationFailedError,
+    ],
     response_model=DirDeleted,
 )
 async def delete_dir(dir_path: str) -> dict:

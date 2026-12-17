@@ -72,8 +72,8 @@ async def read_stored_entry(resource_id: str) -> dict[str, Any]:
 
     Raises ``BadRequestError`` for a non-canonical key, a provider boundary ``ValueError``,
     and content the classifier refuses (over the cap, non-UTF-8 text, an extractor's
-    failure); ``NotFoundError`` for a missing object; ``NotSupportedError`` with no
-    provider, and without the ``files`` extra (before any storage call). Any other
+    failure); ``NotFoundError`` for a missing object; ``NoStorageProviderError`` with no
+    provider; ``NotSupportedError`` without the ``files`` extra (before any storage call). Any other
     provider failure propagates.
     """
     checked_store_key(resource_id)

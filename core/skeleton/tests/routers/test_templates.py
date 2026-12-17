@@ -618,3 +618,47 @@ async def test_get_without_the_files_extra_is_501_while_a_by_id_render_still_ren
     render = await router.render_template(_req({"text": {"id": "greet.j2", "kwargs": {"name": "Ada"}}}))
     assert render.status_code == 200
     assert _data(render)["data"]["rendered"] == "Hello Ada"
+
+
+# --- no storage provider: every template door answers the storage doors' 501 ---
+
+_NO_PROVIDER = {"error": "storage needs a storage-provider plugin"}
+
+
+@pytest.fixture
+def no_provider(monkeypatch) -> None:
+    """The route wired to a REAL ResourceManager with no storage provider registered (dead by default)."""
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    tm = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
+    monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+
+
+@pytest.mark.usefixtures("no_provider")
+@pytest.mark.parametrize(
+    ("handler", "body"),
+    [
+        ("list_templates", None),
+        ("get_template", {"template_id": "a.j2"}),
+        ("upload_template", {"path": "a.j2", "content": "hi"}),
+        ("delete_template", {"path": "a.j2"}),
+        ("delete_template_dir", {"path": "docs"}),
+        ("render_template", {"text": {"id": "a.j2"}}),
+        ("render_template", {"text": {"content": "{% include 'a.j2' %}"}}),
+    ],
+)
+async def test_without_a_storage_provider_every_template_door_is_the_501(handler, body):
+    resp = await getattr(router, handler)(_req(body))
+    assert (resp.status_code, _data(resp)) == (501, _NO_PROVIDER)
+
+
+@pytest.mark.usefixtures("no_provider")
+async def test_without_a_storage_provider_an_inline_render_with_no_stored_reference_still_renders():
+    resp = await router.render_template(_req({"text": {"content": "Hello {{ name }}", "kwargs": {"name": "Ada"}}}))
+    assert resp.status_code == 200
+    assert _data(resp)["data"]["rendered"] == "Hello Ada"

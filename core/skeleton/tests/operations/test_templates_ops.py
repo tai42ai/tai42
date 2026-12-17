@@ -49,6 +49,7 @@ from tai42_skeleton.operations.templates import (
 )
 from tai42_skeleton.template import (
     HolderUnreadableError,
+    NoStorageProviderError,
     PartialDirectoryDeleteError,
     ResourceManager,
 )
@@ -289,7 +290,7 @@ async def test_get_template_refuses_a_non_canonical_key(entry_store: RecordingSt
 
 async def test_get_template_without_a_provider_is_the_501(entry_store: RecordingStorage, monkeypatch) -> None:
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await get_template("a.j2")
 
 
@@ -694,3 +695,39 @@ def test_upload_and_delete_project_with_destructive_hint() -> None:
     assert app.tools.registered["delete_template"]["annotations"].destructiveHint is True
     assert app.tools.registered["delete_template_dir"]["annotations"].destructiveHint is True
     assert app.tools.registered["get_template"]["annotations"] is None  # read, not destructive
+
+
+# -- no storage provider: the tool edge answers the storage doors' message --------
+
+
+async def test_without_a_storage_provider_a_projected_template_tool_raises_the_storage_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    tm = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
+    _install(monkeypatch, tm)  # type: ignore[arg-type]
+    reg = OperationRegistry()
+    reg.register(operation_metadata_of(list_templates))
+
+    class _Rec:
+        def __init__(self) -> None:
+            self.registered: dict[str, object] = {}
+
+        def tool(self, *, force, name, tags, annotations):
+            def _register(fn):
+                self.registered[name] = fn
+                return fn
+
+            return _register
+
+    app = SimpleNamespace(tools=_Rec())
+    project_operations(app, ApiToolsConfig(), registry=reg)
+
+    with pytest.raises(ToolError, match=r"^storage needs a storage-provider plugin$"):
+        await app.tools.registered["list_templates"]()  # type: ignore[operator]
