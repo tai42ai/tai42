@@ -28,9 +28,9 @@ from ..attach.engine_peer import (  # noqa: TID252 shared with the exec-attachme
     read_request,
 )
 
-# How long the engine takes to answer the client's close_notify with its own: the close ends after
-# the block would have ended without waiting for it.
-_CLOSE_NOTIFY_DELAY_SECONDS = 0.5
+# How long a busy engine waits after the client's close_notify before it ends the connection (with its
+# own close_notify or a reset): the close ends after the block would have ended without waiting for it.
+_ENGINE_LATE_END_SECONDS = 0.5
 
 # How long the client waits for the engine to answer its close_notify before it drops the connection.
 _SSL_SHUTDOWN_TIMEOUT_SECONDS = 0.5
@@ -49,7 +49,7 @@ def _stream_then_close_late(conn: PeerConnection) -> None:
     """A busy engine: it starts an event stream, then answers the client's close_notify late."""
     conn.sock.sendall(_STREAM_HEAD + _EVENT_CHUNK)
     conn.wait_for_client_end()
-    time.sleep(_CLOSE_NOTIFY_DELAY_SECONDS)
+    time.sleep(_ENGINE_LATE_END_SECONDS)
     conn.end_output()
 
 
@@ -64,7 +64,7 @@ def _stream_then_reset(conn: PeerConnection, *, before_reset: Callable[[], None]
 
 # A busy engine: the close the release asked for ends after the block would have ended without waiting for it.
 _stream_then_reset_late = functools.partial(
-    _stream_then_reset, before_reset=functools.partial(time.sleep, _CLOSE_NOTIFY_DELAY_SECONDS)
+    _stream_then_reset, before_reset=functools.partial(time.sleep, _ENGINE_LATE_END_SECONDS)
 )
 
 
