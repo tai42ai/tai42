@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
@@ -164,7 +165,7 @@ async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_s
 
     async def claimed_together(media: str, **kwargs: Any) -> bool:
         taken = await claim(media, **kwargs)
-        await both_claimed.wait()
+        await asyncio.wait_for(both_claimed.wait(), WAIT_TIMEOUT_S)
         return taken
 
     monkeypatch.setattr(input_media, "claim_media", claimed_together)
