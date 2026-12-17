@@ -1,7 +1,7 @@
 """A person erase against person-subject writes on a REAL Postgres: the gate barrier and the drain's replay.
 
-OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly. The persons
+Like every real-Postgres states test it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; selected without them, the tests fail. The persons
 run the real script text on ``fakeredis[lua]``; the erase is stopped at a chosen step by a pause.
 """
 
@@ -41,7 +41,7 @@ from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute
 from .conftest import (

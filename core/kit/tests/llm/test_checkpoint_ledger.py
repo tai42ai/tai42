@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
@@ -22,6 +21,7 @@ from tai42_kit.llm.checkpoint.stores.redis import REDIS_FINISHED_THREADS_KEY, Re
 from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger
 from tai42_kit.settings import reset_all_settings
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 _T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -65,10 +65,7 @@ async def _redis_server_ledger(_tmp: Path) -> AsyncIterator[Any]:
 
 
 async def _postgres_ledger(_tmp: Path) -> AsyncIterator[Any]:
-    if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip(
-            "real-Postgres ledger test is opt-in: set TAI42_KIT_REAL_PG=1 and the TAI_DATABASE_DEFAULT_PG_* env"
-        )
+    require_real_pg("the Postgres finished-thread ledger")
     from tai42_kit.clients.impl.postgres import open_dedicated_pool
     from tai42_kit.db import database_settings
     from tai42_kit.llm._langgraph_postgres import LANGGRAPH_CONNECTION_KWARGS

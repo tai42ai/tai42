@@ -1,7 +1,7 @@
 """A REAL Postgres exercise of the boot seed of the deployment's own principal: concurrent boots create one row.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
-Postgres. Without the opt-in the tests SKIP VISIBLY.
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations

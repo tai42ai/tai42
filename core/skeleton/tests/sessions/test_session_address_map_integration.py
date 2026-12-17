@@ -5,7 +5,7 @@ address, and the map's entry names it, in the open's write; two first messages t
 over an entry whose session ended or is another principal's, and the next open rewrites it. An entry is removed with
 the session it names.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

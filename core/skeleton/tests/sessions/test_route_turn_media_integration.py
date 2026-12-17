@@ -5,7 +5,7 @@ removal makes it due for the retention reaper as it does the input's sent ones. 
 opening failed, the binding dropped it, or the input was dropped before its ``turn.started`` — stays its principal's
 pending file; one lost between its admission and that write fails the turn before its kind.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

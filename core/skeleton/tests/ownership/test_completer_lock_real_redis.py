@@ -1,11 +1,10 @@
 """The ownership completer's one-at-a-time lock, taken on the Redis its own settings name.
 
-Opt-in: set ``TAI42_SKELETON_REAL_REDIS_URL``.
+Needs a live Redis: set ``TAI42_SKELETON_REAL_REDIS_URL``.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator
 
 import pytest
@@ -14,14 +13,14 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.ownership import completer
 
+from .._real_backends import require_real_redis
+
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def redis_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
-    url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-    if not url:
-        pytest.skip("the completer's real-Redis lock test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL")
+    url = require_real_redis("the completer's lock on a real Redis")
     monkeypatch.setenv("TAI_OWNERSHIP_COMPLETE_REDIS_URL", url)
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://unreachable.invalid:6379")
     monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", "redis://unreachable.invalid:6379")

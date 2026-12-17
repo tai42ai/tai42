@@ -2,7 +2,7 @@
 its cause ``engine gone``, the loss and the session's one ``error`` in its ``turn.ended`` write, and one end in either
 order of the report and another door that stops the turn.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

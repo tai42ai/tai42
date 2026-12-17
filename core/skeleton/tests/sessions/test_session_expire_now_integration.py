@@ -1,12 +1,11 @@
 """A REAL Postgres exercise of a session expired at once for a cause: its deadline, its cause and its command.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
-Postgres. Without the opt-in the tests SKIP VISIBLY.
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -20,6 +19,8 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.sessions.expire_now import expire_session_now, session_expired_for
 
+from .._real_backends import require_real_pg
+
 pytestmark = pytest.mark.integration
 
 _OWNER = f"expiring-{uuid.uuid4().hex[:8]}"
@@ -27,8 +28,7 @@ _OWNER = f"expiring-{uuid.uuid4().hex[:8]}"
 
 @pytest.fixture(autouse=True)
 async def store() -> AsyncIterator[None]:
-    if os.environ.get("TAI42_SKELETON_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip("the session expiry's real-store tests are opt-in: set TAI42_SKELETON_REAL_PG=1")
+    require_real_pg("the session expiry's real store")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     yield

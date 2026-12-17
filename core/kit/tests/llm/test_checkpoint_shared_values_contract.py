@@ -7,7 +7,6 @@ and Postgres when they are configured. Each assertion goes through the seam a re
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -26,6 +25,7 @@ from tai42_kit.llm.checkpoint import (
 )
 from tai42_kit.settings import reset_all_settings
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 from .conftest import put_checkpoint
 
@@ -47,10 +47,7 @@ def _conn_string(provider: str, tmp: Path) -> str | None:
     if provider == "redis":
         return real_redis_url()
     if provider == "postgres":
-        if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip(
-                "real-Postgres contract test is opt-in: set TAI42_KIT_REAL_PG=1 and the TAI_DATABASE_DEFAULT_PG_* env"
-            )
+        require_real_pg("the Postgres saver's shared-value contract")
         from tai42_kit.db import database_settings
 
         return database_settings("default").pg_dsn

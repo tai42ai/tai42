@@ -8,7 +8,6 @@ and sqlite stores always run; real Redis and Postgres run when they are configur
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -24,6 +23,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts, checkpoint_providers
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
@@ -38,11 +38,7 @@ def _conn_string(provider: str, tmp: Path) -> str | None:
     if provider == "redis":
         return real_redis_url()
     if provider == "postgres":
-        if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip(
-                "real-Postgres stale-thread test is opt-in: set TAI42_KIT_REAL_PG=1 and the "
-                "TAI_DATABASE_DEFAULT_PG_* env"
-            )
+        require_real_pg("the Postgres saver's stale-thread query")
         from tai42_kit.db import database_settings
 
         return database_settings("default").pg_dsn

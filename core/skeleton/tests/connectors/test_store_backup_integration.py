@@ -6,10 +6,9 @@ import's create/skip counts — behavior the fake pool cannot exhibit (the real 
 the real bytea, the real savepoint).
 
 The SQL round-trip is pinned without a live store in ``test_store_backup.py``; only a real
-database exercises the constraint + savepoint. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1``
+database exercises the constraint + savepoint. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1``
 and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres (plus a live
-``CONNECTOR_STORE_REDIS_URL`` for the cache invalidation). Without the opt-in it SKIPS
-VISIBLY (never a silent skip)."""
+``CONNECTOR_STORE_REDIS_URL`` for the cache invalidation). Selected without them, it fails."""
 
 from __future__ import annotations
 

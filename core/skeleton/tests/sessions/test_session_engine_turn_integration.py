@@ -1,6 +1,6 @@
 """The engine-originated turn on a REAL Postgres and Redis: the kind's ``open_turn``, its command, turn and refusals.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

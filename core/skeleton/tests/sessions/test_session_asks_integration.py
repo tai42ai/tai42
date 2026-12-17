@@ -1,6 +1,6 @@
 """A session's asks on a REAL Postgres and Redis: the raise, the ``answer`` command, the expiry, the cancel, the stop.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

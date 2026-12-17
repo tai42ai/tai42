@@ -5,9 +5,8 @@ row is recorded — and a re-run is idempotent (roll-forward applies only the re
 
 The wiring/ordering is pinned without a database in ``test_installer_migrations.py`` (the
 runner is faked); this exercises the real ``apply_migrations`` against Postgres so the chain
-truly lands. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without the opt-in the tests SKIP VISIBLY
-(never a silent skip)."""
+truly lands. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
@@ -30,7 +29,7 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

@@ -6,7 +6,7 @@ engine-originated turn of a route-opened session sends its finals to the record'
 ends with none. Each send follows the commit of the event it answers, the command done after the last; a holder
 lost before a send is followed by one that sends it.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

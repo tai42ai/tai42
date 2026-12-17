@@ -4,7 +4,7 @@ A file stored under one store is no stored file under the other: none listed, it
 reach, an upload naming its key and a restore's row naming it refused with the one text, its
 object and its record left where they were. Both stores run over one local-filesystem provider.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres; the baseline migration is applied first.
 """
 
@@ -41,7 +41,7 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

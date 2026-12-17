@@ -1,6 +1,6 @@
 """The files door on a REAL Postgres and Redis: the state decides, the compute is woken by a command, the clock moves.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

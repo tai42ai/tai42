@@ -5,13 +5,11 @@ pool, with the saver's own ``setup()`` migrations applied by
 unit tests only mock.
 
 This needs real Postgres semantics (the saver's checkpoint tables and migration
-chain); there is no fake here. It is OPT-IN: set ``TAI42_KIT_REAL_PG=1`` and point
-the ``TAI_DATABASE_DEFAULT_PG_*`` env at a live Postgres. Without the opt-in the
-test SKIPS VISIBLY with a clear reason (never a silent skip)."""
+chain); there is no fake here. It needs a live backend: set ``TAI42_KIT_REAL_PG=1`` and point
+the ``TAI_DATABASE_DEFAULT_PG_*`` env at a live Postgres. Selected without them, the test fails."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -26,9 +24,9 @@ from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
 from tai42_kit.db import database_settings
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 
-_OPT_IN_ENV = "TAI42_KIT_REAL_PG"
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
@@ -39,12 +37,7 @@ def _config(thread_id: str, checkpoint_ns: str = "") -> dict[str, Any]:
 
 @pytest.fixture
 async def real_saver() -> AsyncIterator[Any]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres kit checkpoint test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the saver's real "
-            "checkpoint tables + migration chain — no fake)"
-        )
+    require_real_pg("the saver's real checkpoint tables + migration chain")
     # The DSN comes from the kit's own settings under the DEFAULT database prefix
     # (TAI_DATABASE_DEFAULT_PG_*); create_checkpoint_resource opens the pool and
     # runs the saver's setup() migrations.

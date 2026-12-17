@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, cast
@@ -26,6 +25,7 @@ from tai42_kit.llm.checkpoint.store_format import (
 from tai42_kit.llm.checkpoint.stores import redis as redis_store_mod
 from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, MemoryFinishedThreadLedger
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
@@ -192,8 +192,7 @@ async def test_sqlite_marked_store_with_data_proceeds(sqlite_store):
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 async def postgres_store() -> AsyncIterator[tuple[Any, CheckpointResource]]:
-    if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip("real-Postgres store-format test is opt-in: set TAI42_KIT_REAL_PG=1 and the PG env")
+    require_real_pg("the Postgres saver's stored format")
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from psycopg import AsyncConnection, sql
     from psycopg.conninfo import conninfo_to_dict, make_conninfo

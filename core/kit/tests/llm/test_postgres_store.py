@@ -1,12 +1,11 @@
 """The kit's SQL against a real Postgres checkpoint store, on the saver's own ``setup()`` schema.
 
 The stale-thread query reads the Postgres saver's ``checkpoints`` table; a schema change in the
-saver turns this suite red. Opt-in: ``TAI42_KIT_REAL_PG=1`` and the ``TAI_DATABASE_DEFAULT_PG_*`` env.
+saver turns this suite red. Needs a live Postgres: ``TAI42_KIT_REAL_PG=1`` and the ``TAI_DATABASE_DEFAULT_PG_*`` env.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -20,13 +19,14 @@ from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import postgres_store
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def saver_and_pool() -> AsyncIterator[tuple[Any, Any]]:
-    if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip("real-Postgres checkpoint store test is opt-in: set TAI42_KIT_REAL_PG=1 and the PG env")
+    require_real_pg("the saver's own checkpoints table")
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     from tai42_kit.clients.impl.postgres import open_dedicated_pool

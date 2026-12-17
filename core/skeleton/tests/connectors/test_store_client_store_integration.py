@@ -1,8 +1,8 @@
 """The client store on a REAL Postgres: the baseline table, its constraints, the lookup of a new flow, the
 writes, the backup round-trip in each import mode and the key-rotation sweep through the store's own methods.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without
-the opt-in it SKIPS VISIBLY.
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
+Selected without them, it fails.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, c
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 from .conftest import TEST_KEK_B64
 
 pytestmark = pytest.mark.integration

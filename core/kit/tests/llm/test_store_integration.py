@@ -4,13 +4,11 @@ builds over a psycopg pool, with the store's own ``setup()`` migrations applied 
 ``create_store_resource``.
 
 This needs real Postgres semantics (the store's jsonb tables and migration chain);
-there is no fake here. It is OPT-IN: set ``TAI42_KIT_REAL_PG=1`` and point the
-``TAI_DATABASE_DEFAULT_PG_*`` env at a live Postgres. Without the opt-in the test
-SKIPS VISIBLY with a clear reason (never a silent skip)."""
+there is no fake here. It needs a live backend: set ``TAI42_KIT_REAL_PG=1`` and point the
+``TAI_DATABASE_DEFAULT_PG_*`` env at a live Postgres. Selected without them, the test fails."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -23,19 +21,14 @@ pytest.importorskip("langgraph.store.postgres")
 from tai42_kit.db import database_settings
 from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 
-pytestmark = pytest.mark.integration
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 
-_OPT_IN_ENV = "TAI42_KIT_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 async def real_store() -> AsyncIterator[tuple[Any, tuple[str, str]]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres kit store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the store's real "
-            "jsonb tables + migration chain — no fake)"
-        )
+    require_real_pg("the store's real jsonb tables + migration chain")
     # The DSN comes from the kit's own settings under the DEFAULT database prefix
     # (TAI_DATABASE_DEFAULT_PG_*); create_store_resource opens the pool and runs
     # the store's setup() migrations.

@@ -3,7 +3,7 @@ machinery's close is a command of the queue, executed again by the next holder w
 that lands before its ask's persist refuses that persist, in every order of the two; a take-over withdraws the kind's
 ask a lost holder logged and never persisted.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

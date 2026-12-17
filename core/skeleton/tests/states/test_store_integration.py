@@ -3,9 +3,8 @@
 origin + touched paths, subject fold/alias resolution, and content search.
 
 This needs real Postgres semantics (jsonb ``@>``, ``clock_timestamp()``, row locks) — there
-is no fake here. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without the opt-in the test SKIPS VISIBLY
-with a clear reason (never a silent skip)."""
+is no fake here. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them, the test fails."""
 
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
 from tai42_skeleton.states.templates import compose_effective_schema, validate_template
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

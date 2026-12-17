@@ -6,8 +6,8 @@ earns, an input program that reads without writing, and the built-in reconciler 
 orphan through a keyed op.
 
 This needs real Postgres semantics (jsonb, row locks, the idempotency ledger) — there is no
-fake here. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
-at a live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason.
+fake here. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
+at a live Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service import StatesService
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 from .conftest import REAL_POSTGRES_FIXTURES
 from .fake_service_store import counted_begins
 

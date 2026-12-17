@@ -1,6 +1,6 @@
 """A session's tool reach on a REAL Postgres and Redis: kept on its row, its change a ``tools.changed``.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

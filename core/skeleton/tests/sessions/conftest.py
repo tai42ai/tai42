@@ -1,6 +1,6 @@
 """The sessions' real-store harness: a live Postgres and Redis, an in-memory sandbox provider and a scripted kind.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and ``TAI42_SKELETON_REAL_REDIS_URL``, and point
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and ``TAI42_SKELETON_REAL_REDIS_URL``, and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres whose user may create a database. Access control is off, so every
 act is the deployment principal's.
 """
@@ -11,7 +11,6 @@ import asyncio
 import io
 import json
 import logging
-import os
 import posixpath
 import tarfile
 import uuid
@@ -83,7 +82,7 @@ from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg, require_real_redis
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
@@ -172,8 +171,6 @@ class PreparingSandbox(InMemorySandbox):
 
 #: The door every input of these tests enters through.
 SESSIONS_DOOR = StateContext(door=API_SESSIONS_DOOR.name, candidates=None, thread=None)
-
-_REDIS_OPT_IN = "TAI42_SKELETON_REAL_REDIS_URL"
 
 
 def _set_event() -> asyncio.Event:
@@ -674,13 +671,13 @@ async def input_pending(session_id: str) -> bool:
 
 def conversations_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the conversations store, the media door's metadata among it, on the live Redis of these tests."""
-    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
+    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", require_real_redis("the conversations store's live Redis"))
     reset_all_settings()
 
 
 def notifications_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the owner's notifications feed write to the live Redis of these tests."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
+    monkeypatch.setenv("INTERACTIONS_REDIS_URL", require_real_redis("the notifications feed's live Redis"))
     reset_all_settings()
 
 
@@ -1102,7 +1099,8 @@ def worlds_database() -> Iterator[str]:
 
     Every world acts as the deployment principal, whose open sessions count against one limit across the database.
     """
-    require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    require_real_pg("the session actor's real stores")
+    require_real_redis("the session actor's real stores")
     reset_all_settings()
     server_dsn = database_settings("default").pg_dsn
     name = f"tai42_sessions_{uuid.uuid4().hex[:12]}"
@@ -1119,9 +1117,9 @@ def worlds_database() -> Iterator[str]:
 async def world(
     monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None, worlds_database: str
 ) -> AsyncIterator[SessionWorld]:
-    require_real_pg("the session actor's real stores", redis_env=_REDIS_OPT_IN)
+    require_real_pg("the session actor's real stores")
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", worlds_database)
-    monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", os.environ[_REDIS_OPT_IN])
+    monkeypatch.setenv("TAI_SESSIONS_REDIS_URL", require_real_redis("the session actor's real stores"))
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     monkeypatch.setenv("TAI_SESSIONS_STREAM_BLOCK_SECONDS", "0.2")
     monkeypatch.setenv("TAI_SESSIONS_STOP_SECONDS", "2")

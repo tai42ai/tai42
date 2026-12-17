@@ -8,9 +8,8 @@ expiry filter over a live ``timestamptz``, and the version-fenced Redis cache-mi
 repopulate — behavior no fake pool + fake redis can prove.
 
 The durable Postgres is the operator-provided ``TAI_DATABASE_DEFAULT_PG_*``; the redis
-cache is the shared instance named by ``CONNECTOR_STORE_REDIS_URL``. It is OPT-IN: set
-``TAI42_SKELETON_REAL_PG=1``. Without the opt-in the tests SKIP VISIBLY (never a silent
-skip)."""
+cache is the shared instance named by ``CONNECTOR_STORE_REDIS_URL``. It needs a live backend: set
+``TAI42_SKELETON_REAL_PG=1``. Selected without them, the tests fail."""
 
 from __future__ import annotations
 

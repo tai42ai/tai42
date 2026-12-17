@@ -12,7 +12,6 @@ module's tests.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -42,9 +41,8 @@ from tai42_skeleton.sessions.ownership import session_registration
 
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
+from .._real_backends import require_real_pg
 from ._held import Held
-
-OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 
 class Link(OwnedRecord):
@@ -250,11 +248,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> None:
 @pytest.fixture
 async def acts_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActsWorld]:
     """The world, its principals' rows written and removed after the test."""
-    if os.environ.get(OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"the ownership acts' real-store tests are opt-in: set {OPT_IN_ENV}=1 and point "
-            "TAI_DATABASE_DEFAULT_PG_* at a live Postgres (the principal guard's advisory locks have no fake)"
-        )
+    require_real_pg("the principal guard's advisory locks")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     tag = uuid.uuid4().hex[:8]

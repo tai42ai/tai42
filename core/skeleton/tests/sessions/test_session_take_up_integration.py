@@ -2,7 +2,7 @@
 ``mid_turn`` and the turn reads on, the kind handed the input's text as recorded, the usage the lost holder logged the
 turn's until the kind reports a newer one.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

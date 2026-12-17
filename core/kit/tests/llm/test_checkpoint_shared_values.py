@@ -3,8 +3,8 @@
 Redis stores values once by default and Postgres stores every value inline by default; the deployment's
 switch turns it on or off. A value above the threshold is stored once per thread and referenced; a later
 checkpoint carrying it adds nothing; reads restore it whatever the switch says now; deletes and retention
-remove it; a value removed behind the saver's back fails the read loudly. Opt-in like the kit's other
-real-store tests: ``TAI42_KIT_REAL_REDIS_URL`` for Redis, ``TAI42_KIT_REAL_PG=1`` and the
+remove it; a value removed behind the saver's back fails the read loudly. Like the kit's other
+real-store tests it needs live backends: ``TAI42_KIT_REAL_REDIS_URL`` for Redis, ``TAI42_KIT_REAL_PG=1`` and the
 ``TAI_DATABASE_DEFAULT_PG_*`` env for Postgres.
 """
 
@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import operator
-import os
 import random
 import time
 import uuid
@@ -37,27 +36,21 @@ from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDI
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._delta_reducer import extend_with_writes
-from ._real_redis import REAL_REDIS_ENV
+from ._real_redis import real_redis_url
 from .conftest import CHECKPOINT_METADATA, install_counting_encode, put_checkpoint
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 
 SWITCH_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
 SIZE_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES"
-_PG_OPT_IN = "TAI42_KIT_REAL_PG"
 
 
 def _conn_string(provider: str) -> str:
     if provider == "redis":
-        url = os.environ.get(REAL_REDIS_ENV)
-        if not url:
-            pytest.skip(f"real-Redis shared-value test is opt-in: set {REAL_REDIS_ENV} to a Redis 8 URL")
-        return url
-    if os.environ.get(_PG_OPT_IN) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres shared-value test is opt-in: set {_PG_OPT_IN}=1 and the TAI_DATABASE_DEFAULT_PG_* env"
-        )
+        return real_redis_url()
+    require_real_pg("the Postgres saver's shared values")
     from tai42_kit.db import database_settings
 
     return database_settings("default").pg_dsn

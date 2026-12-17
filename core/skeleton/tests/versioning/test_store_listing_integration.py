@@ -1,8 +1,7 @@
 """The versioned store's population reads on real Postgres: active, newest and every version, and the owned count.
 
-There is no fake here. These are OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without the opt-in they SKIP VISIBLY
-with a clear reason (never a silent skip).
+There is no fake here. These need a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them, they fail.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

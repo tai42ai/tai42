@@ -14,7 +14,6 @@ life after the terminal, and on a swept store their declared waiting is their ow
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -37,7 +36,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg, require_real_redis
 
 
 def _append(left: list[str], right: list[str]) -> list[str]:
@@ -90,10 +89,7 @@ def _store(request: pytest.FixtureRequest, tmp_path: Any) -> tuple[str, str | No
         pytest.importorskip("aiosqlite")
         return provider, str(tmp_path / "probe.db")
     if provider == "redis":
-        url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-        if not url:
-            pytest.skip("real-Redis consumer test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL to a Redis 8 URL")
-        return provider, url
+        return provider, require_real_redis("the consumer's real Redis 8 checkpoint saver")
     if provider == "postgres":
         require_real_pg("the consumer's real database")
         from tai42_kit.db import database_settings

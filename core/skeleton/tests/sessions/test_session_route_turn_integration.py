@@ -12,7 +12,7 @@ runs, whichever way, leaves no handing of its message standing, and the address'
 handed; where the owner cannot be bound, the session fails and that next message runs in the address's next session,
 the owner bound there.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

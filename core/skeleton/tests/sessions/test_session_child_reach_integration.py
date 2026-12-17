@@ -3,7 +3,7 @@
 The open reads the version it opens, the fork the source session's template at its ``agent_version``, the move the
 version moved to; a run that is no session is not checked.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 a failure the kind writes as the hold ends: left on the queue for the next holder, and the hold's end settled under a
 cancel during its cleanup.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

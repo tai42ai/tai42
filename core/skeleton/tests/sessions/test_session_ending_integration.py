@@ -1,7 +1,7 @@
 """A session's end met by its holder on a REAL Postgres and Redis: the deadline read first, an expiry, a forced close,
 and a deadline that passes during a kind's call outside a turn.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

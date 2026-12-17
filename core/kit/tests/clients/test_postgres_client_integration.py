@@ -5,15 +5,13 @@ lets a pooled caller ride out a connection the server dropped (killed here with
 
 The pooled client's ``check=AsyncConnectionPool.check_connection`` is what makes
 the reconnect real — a dead connection is discarded and replaced on checkout
-instead of handed to the caller. There is no fake here. It is OPT-IN: set
+instead of handed to the caller. There is no fake here. It needs a live backend: set
 ``TAI42_KIT_REAL_PG=1`` and point the ``TAI_DATABASE_DEFAULT_PG_*`` env at a live
-Postgres. Without the opt-in the test SKIPS VISIBLY with a clear reason (never a
-silent skip)."""
+Postgres. Selected without them, the test fails."""
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from typing import Any
 
@@ -32,19 +30,14 @@ from tai42_kit.clients.impl.postgres_json import configure_platform_json, platfo
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.db import database_settings
 
-pytestmark = pytest.mark.integration
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
 
-_OPT_IN_ENV = "TAI42_KIT_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 def real_pg_settings() -> PostgresConnectionSettings:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres kit client test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs real pool "
-            "checkout/reconnect semantics — no fake)"
-        )
+    require_real_pg("real pool checkout/reconnect semantics")
     # The connection identity comes from the kit's own settings under the DEFAULT
     # database prefix (TAI_DATABASE_DEFAULT_PG_*).
     return database_settings("default")

@@ -7,9 +7,9 @@ self-referential ``parent_id`` FK, the ``folder_id`` FK, and the ``hidden`` NULL
 distinction all intact.
 
 The SQL round-trip is pinned without a live store in ``test_backup.py``; only a real
-database exercises the FKs and the composite unique. It is OPT-IN: set
+database exercises the FKs and the composite unique. It needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in it SKIPS VISIBLY (never a silent skip)."""
+Selected without them, it fails."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

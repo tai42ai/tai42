@@ -1,6 +1,6 @@
 """The per-person overrides on a real Postgres: one row per person, written under its lock, removed with its person.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres; the baseline migration is applied first.
 """
 
@@ -19,7 +19,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, PostgresPersonLimits
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

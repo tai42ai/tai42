@@ -120,7 +120,7 @@ from ._integration_loop_release import integration_test_releases_its_loop, loop_
 from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
 from ._probe_state import declare_probe_state
-from ._real_pg_opt_in import real_pg_opted_in
+from ._real_backends import real_pg_given
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge
@@ -894,11 +894,11 @@ def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
     instantly. The runs-index store's own suite re-patches this seam with its own fresh
     fake to assert the index behavior.
 
-    Under the real-Postgres integration opt-in (``TAI42_SKELETON_REAL_PG``) this stands
+    Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands
     down: the ``integration`` suite drives the genuine store against the operator-provided
     TAI_DATABASE_DEFAULT_PG_*, where the ``run_index`` CHECK constraint and COALESCE
     write rules must fire — a fake would mask them."""
-    if real_pg_opted_in():
+    if real_pg_given():
         return
     fake = FakeRunIndexPg()
 
@@ -914,9 +914,9 @@ def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
     a real Postgres and Redis. Fake the store's seam with an empty in-memory
     ``FakeAccessControlPg`` and the policy-version counter's with an in-memory Redis so the
     real audit and seed run against them; the access-control suites re-patch these seams with
-    their own fakes. Stands down under the real-Postgres integration opt-in
-    (``TAI42_SKELETON_REAL_PG``)."""
-    if real_pg_opted_in():
+    their own fakes. Stands down under the live Postgres
+    ``TAI42_SKELETON_REAL_PG`` gives."""
+    if real_pg_given():
         return
     install_access_control_pg(monkeypatch, FakeAccessControlPg())
     monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(AccessControlRedis(strings={})))

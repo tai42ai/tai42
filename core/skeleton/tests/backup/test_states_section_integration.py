@@ -5,9 +5,9 @@ that one refused entity is reported while the rest still lands.
 
 The gate/version/registration seams are pinned without a live store in
 ``test_states_section.py``; this exercise needs the real facet + Postgres so the import's
-validation, ordering and provenance run exactly as production. It is OPT-IN: set
+validation, ordering and provenance run exactly as production. It needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in it SKIPS VISIBLY with a clear reason (never a silent skip)."""
+Selected without them, it fails."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
 from .._fakes.access_control_gate import set_execution_gate
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 

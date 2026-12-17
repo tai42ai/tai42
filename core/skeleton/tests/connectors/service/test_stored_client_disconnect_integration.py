@@ -1,9 +1,9 @@
 """Disconnect of a connection whose stored client is dead or gone, with the REAL client store on Postgres.
 
 The token store and the registry of installed connectors are the service harness's; the client the grant names is read
-from the real ``connector_oauth_clients`` table. Opt-in like its ``*_integration.py`` siblings: set
-``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without them the
-test SKIPS VISIBLY.
+from the real ``connector_oauth_clients`` table. Like its ``*_integration.py`` siblings it needs a live backend: set
+``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; selected without them, the
+test fails.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from tai42_skeleton.connectors.service.connection_service import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.db import skeleton_entry
 
-from ..._real_pg_opt_in import require_real_pg
+from ..._real_backends import require_real_pg
 from ..conftest import CID, make_discovered_descriptor
 from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place

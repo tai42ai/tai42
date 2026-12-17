@@ -3,8 +3,9 @@
 Two owned writes hold their shares together; a guarded principal mutation waits for an owned
 write in flight; an owned write that starts while the guard is held waits for it and reads the
 standing it left; owned writes as many as the skeleton pool holds, each body leasing it, all
-land, and so does a directory delete over as many owners. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Without the opt-in the tests SKIP VISIBLY.
+land, and so does a directory delete over as many owners. It needs a live backend: set
+``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them,
+the tests fail.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, Stored
 from tai42_skeleton.storage.stored_files import delete_stored_files
 
 from .._fakes.stored_file_ownership import install_stored_file_ownership
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

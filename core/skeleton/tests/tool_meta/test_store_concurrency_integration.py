@@ -14,9 +14,9 @@ primitive locks the row in the upsert itself (``ON CONFLICT DO UPDATE ... RETURN
 a concurrent delete blocks instead of racing, and a delete that already committed just
 re-materializes a clean base.
 
-This needs real Postgres row locking — there is no fake here. It is OPT-IN: set
+This needs real Postgres row locking — there is no fake here. It needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in the test SKIPS VISIBLY with a clear reason (never a silent skip).
+Selected without them, the test fails.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import tai42_skeleton.tool_meta.store as tool_meta_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

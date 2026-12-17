@@ -5,9 +5,8 @@ scope-strip cascade running as genuine ``array_remove`` over a ``TEXT[]`` column
 JSON operator, and the grant-vs-remove lock coupling under true MVCC (``FOR SHARE`` on the
 route rows vs the removal's exclusive delete) — none of which a fake can exhibit.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason (never a
-silent skip)."""
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 
@@ -40,7 +39,7 @@ pytestmark = pytest.mark.integration
 async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresAccessControlStore, str]]:
     require_real_pg("UNIQUE constraints + array_remove + row locking")
     # This suite's autouse ``_default_database`` pins the password to a fake value for the
-    # offline transport; under the real-Postgres opt-in it stands down (see conftest), so the
+    # offline transport; under the live Postgres it stands down (see conftest), so the
     # operator-provided TAI_DATABASE_DEFAULT_PG_* is honored — rebuild the cached settings to
     # read it.
     reset_all_settings()

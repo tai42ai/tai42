@@ -1,8 +1,8 @@
 """Use keeps a connection alive on the REAL token store: a used record about to lapse is still listed after
 one more use, and two processes serving one record write it once (the Redis marker holds across them).
 
-Opt-in like its ``*_integration.py`` siblings: set ``TAI42_SKELETON_REAL_PG=1``, the
-``TAI_DATABASE_DEFAULT_PG_*`` env and ``CONNECTOR_STORE_REDIS_URL``; without them the tests SKIP VISIBLY.
+Like its ``*_integration.py`` siblings it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1``, the
+``TAI_DATABASE_DEFAULT_PG_*`` env and ``CONNECTOR_STORE_REDIS_URL``; selected without them, the tests fail.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg, require_real_redis
 from .conftest import install, make_oauth_descriptor
 
 pytestmark = pytest.mark.integration
@@ -38,9 +38,8 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, str]]:
-    require_real_pg(
-        "a live Redis at CONNECTOR_STORE_REDIS_URL too: the session-expiry filter and the cross-process marker"
-    )
+    require_real_pg("the session-expiry filter")
+    require_real_redis("the cross-process marker", env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
     refresh_owner.reset()
     refresh_mod.reset_keep_alive_stamps()

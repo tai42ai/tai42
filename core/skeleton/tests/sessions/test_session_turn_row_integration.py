@@ -4,7 +4,7 @@ its figures the turn's usage with its works' added.
 A holder lost while a turn opens leaves the log and the runs index agreeing: no ``turn.started`` without its row,
 no row without its ``turn.started``.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

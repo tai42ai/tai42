@@ -1,6 +1,6 @@
 """The session and its actor on a REAL Postgres and Redis: the open, a turn, the stop, the close and the expiry.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

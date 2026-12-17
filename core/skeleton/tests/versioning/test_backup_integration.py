@@ -6,8 +6,8 @@ opaque JSONB bodies, the tag arrays, and the ``is_active`` soft-delete flag all 
 
 The SQL round-trip is pinned without a live store in ``test_backup.py``; only a real
 database exercises the FK link, jsonb, and the ``ON CONFLICT (id) DO UPDATE`` upserts. It is
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
-Postgres. Without the opt-in it SKIPS VISIBLY (never a silent skip)."""
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, it fails."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

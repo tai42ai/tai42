@@ -18,8 +18,8 @@ The create door reaches that same lock, so a create of a name a sibling already 
 conflicts on the stored row before the cascade — the second test drives it over the real
 stores.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in it SKIPS VISIBLY with a clear reason.
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, it fails.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 # Presets seeded over a real Postgres; access control is not these tests' to exercise.
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("access_control_off")]

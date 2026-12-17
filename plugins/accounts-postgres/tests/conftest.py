@@ -696,7 +696,7 @@ def wire(monkeypatch, users_store, sessions_store, invites_store, admin):
     )
 
 
-# -- the opt-in live-Postgres fixture for the integration suites ----------------
+# -- the live-Postgres fixture for the integration suites ----------------
 
 _ACCOUNTS_REAL_PG_ENV = "TAI42_ACCOUNTS_REAL_PG"
 
@@ -724,17 +724,17 @@ async def accounts_db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Postgres
     """The account stores' database, migrated and empty, for a real-Postgres integration
     test — the store settings resolved from the live connection env.
 
-    OPT-IN: set ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-    live Postgres. Without the opt-in the requesting test SKIPS VISIBLY with a clear reason
-    (never a silent skip). The plugin's own shipped migration chain is applied through the
-    kit runner; the account tables are truncated on entry and exit so each test owns an
-    empty roster.
+    Needs a live backend: set ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
+    at a live Postgres; selected without them, the requesting test fails naming the variable.
+    The plugin's own shipped migration chain is applied through the kit runner; the account
+    tables are truncated on entry and exit so each test owns an empty roster.
     """
     if os.environ.get(_ACCOUNTS_REAL_PG_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres accounts store test is opt-in: set {_ACCOUNTS_REAL_PG_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (proves the named unique "
-            "constraints and advisory-lock serialization the fakes only script — no fake)"
+        pytest.fail(
+            f"{_ACCOUNTS_REAL_PG_ENV}=1 is not set: this integration test runs against the live Postgres the "
+            "TAI_DATABASE_DEFAULT_PG_* env names (needs the named unique constraints and advisory-lock "
+            "serialization the fakes only script, no fake); deselect it with -m 'not integration'",
+            pytrace=False,
         )
     for key, value in _LIVE_PG_ENV.items():
         monkeypatch.setenv(key, value)

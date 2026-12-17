@@ -2,9 +2,9 @@
 
 A holder cancelled by ``asyncio.wait_for`` and one cancelled by an anyio cancel scope (which delivers
 its cancellation again at every wake-up) each leave the key absent, so the next acquire succeeds at
-once; the same for a full refresh driven through the real lock. Opt-in like its ``*_integration.py``
-siblings: set ``TAI42_SKELETON_REAL_PG=1`` and ``CONNECTOR_STORE_REDIS_URL``; without them the tests
-SKIP VISIBLY.
+once; the same for a full refresh driven through the real lock. Like its ``*_integration.py``
+siblings it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and ``CONNECTOR_STORE_REDIS_URL``; selected
+without them, the tests fail.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from tai42_skeleton.connectors.runtime.locks import _acquire, _lock_key, _releas
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store import client_store
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg, require_real_redis
 from .client_store_fake import FakeClientStore
 from .conftest import install, make_discovered_descriptor
 from .oauth_fakes import FakeOAuthServer, Reply
@@ -44,9 +44,8 @@ _CALLER_BUDGET_S = 0.2
 
 @pytest.fixture
 async def real_redis() -> AsyncIterator[list[str]]:
-    require_real_pg(
-        "a real round trip for the lock's release under cancellation", redis_env="CONNECTOR_STORE_REDIS_URL"
-    )
+    require_real_pg("a real round trip for the lock's release under cancellation")
+    require_real_redis("a real round trip for the lock's release under cancellation", env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
     touched: list[str] = []
     yield touched

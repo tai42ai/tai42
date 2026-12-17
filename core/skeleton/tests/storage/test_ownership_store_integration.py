@@ -1,6 +1,6 @@
 """The ownership column of a versioned document on a real Postgres.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
 Postgres; the baseline migration is applied first.
 """
 
@@ -18,7 +18,7 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

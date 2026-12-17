@@ -18,7 +18,7 @@ from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg, require_real_redis
 
 
 @dataclass
@@ -51,9 +51,10 @@ class TokenStoreRun:
 async def real_token_store_run(token_prefix: str, *, needs: str) -> AsyncIterator[TokenStoreRun]:
     """A run of the real token store over the migrated live Postgres and Redis, its connections dropped after it.
 
-    Opt-in: without ``TAI42_SKELETON_REAL_PG`` the test skips visibly, naming ``needs`` — what only a real
-    backend proves."""
-    require_real_pg(f"a live Redis at CONNECTOR_STORE_REDIS_URL too: {needs}")
+    Without ``TAI42_SKELETON_REAL_PG`` or ``CONNECTOR_STORE_REDIS_URL`` the test fails, naming the variable and
+    ``needs``, what only a real backend proves."""
+    require_real_pg(needs)
+    require_real_redis(needs, env="CONNECTOR_STORE_REDIS_URL")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     run = TokenStoreRun(store=RedisPgConnectorTokenStore(), token=f"{token_prefix}-{uuid.uuid4().hex[:12]}")

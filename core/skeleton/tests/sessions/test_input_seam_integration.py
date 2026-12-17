@@ -1,6 +1,6 @@
 """The input seam on a REAL Postgres and Redis: what the sender is answered and what the log reads.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

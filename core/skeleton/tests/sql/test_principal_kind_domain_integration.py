@@ -1,7 +1,7 @@
 """A REAL Postgres reading of the baseline's one principal-kind domain and the columns it types.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
-Postgres. Without the opt-in the tests SKIP VISIBLY.
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

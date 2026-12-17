@@ -2,8 +2,8 @@
 
 The ``marks`` bed and its helpers hold writes on a conversation turn for its reply's outcome.
 
-OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly.
+Like every real-Postgres states test it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; selected without them, the tests fail.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
 from ..._held_door import held_door
-from ..._real_pg_opt_in import require_real_pg
+from ..._real_backends import require_real_pg
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
 

@@ -5,7 +5,7 @@ session's one ``error``, its sender answered once and no ``turn.started``; an en
 there. A later raise of the step's call writes its ``session.failed`` alone, as does an owner the step cannot bind. A
 report that waits on the ``turn.started`` write is the turn's.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

@@ -7,7 +7,6 @@ server in ``TAI42_KIT_REAL_REDIS_URL``; a run of this set with the URL unset fai
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -27,24 +26,20 @@ from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import SandboxSettings
 from tai42_kit.time_testing import poll_until
 
+from ..real_backends import require_real_redis  # noqa: TID252 shared across the suite's packages
 from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
 from .fakes import FakeSandbox, fake_config
 from .ledger_cases import LEDGER_CASES
 
 pytestmark = pytest.mark.integration
 
-REAL_REDIS_ENV = "TAI42_KIT_REAL_REDIS_URL"
-
 
 @pytest.fixture
 async def real_settings() -> AsyncIterator[SandboxSettings]:
     """The ledger's settings on the real server, under a key prefix unique to the test."""
-    url = os.environ.get(REAL_REDIS_ENV)
-    if not url:
-        pytest.fail(f"the sandbox ledger's real-Redis set needs {REAL_REDIS_ENV}: it is unset")
     from redis.asyncio import Redis
 
-    client = Redis.from_url(url, decode_responses=True)
+    client = Redis.from_url(require_real_redis("the sandbox ledger on a real Redis"), decode_responses=True)
     prefix = f"tai42-kit-test:{uuid.uuid4().hex}:"
     try:
         with ledger_on(client):

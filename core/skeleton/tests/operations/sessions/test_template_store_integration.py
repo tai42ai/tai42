@@ -1,6 +1,6 @@
 """A REAL Postgres exercise of the agent templates' store view: a version's stored body, its ownership, the reads.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
 
-from ..._real_pg_opt_in import require_real_pg
+from ..._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

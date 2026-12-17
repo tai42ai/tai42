@@ -8,7 +8,7 @@ configuration's write holds the file's record the same. A restore of several rol
 file they name in one hold through its commit, answering each role. Every taker of the principal
 guard's key waits on the guard's own pool, so as many guarded writes waiting as the pool holds leave
 the skeleton pool to the holder's body: an assignment's role read, a file act's gather of the
-configurations naming the file, a plain store read. OPT-IN: set
+configurations naming the file, a plain store read. Needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; the
 baseline migration is applied first.
 """
@@ -59,7 +59,7 @@ from .._fakes.configuration_race import lowering_reads_the_configurations
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

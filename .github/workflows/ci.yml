@@ -392,10 +392,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.check_matrix) }}
     services:
-      # The skeleton member carries OPT-IN real-Postgres tests (TAI42_SKELETON_REAL_PG)
+      # The skeleton member carries real-Postgres integration tests (TAI42_SKELETON_REAL_PG)
       # for the states/versioning/tool_meta/backup stores whose SQL cannot be faked;
-      # they hold the skeleton's 96% coverage floor. Without a live database they skip
-      # and the floor is missed. A cheap alpine service — idle for every other member —
+      # they hold the skeleton's 96% coverage floor. Selected without a live database they
+      # fail. A cheap alpine service — idle for every other member —
       # lets the skeleton row's real-Postgres pass reach them. Empty on every CI runner
       # image restart, so each job gets a fresh, uncontended database. The connector
       # token store keeps a Redis cache beside its Postgres rows, so its integration
@@ -468,7 +468,7 @@ jobs:
         run: uv run --no-sync tai42-contract-schemas --check
       - name: Pytest (skeleton — offline suite + real-Postgres integration suite)
         # The states/versioning/tool_meta/backup stores are exercised against a real
-        # Postgres by the opt-in ``integration`` suite (their SQL — jsonb @>, row locks,
+        # Postgres by the ``integration`` suite (their SQL — jsonb @>, row locks,
         # audit triggers — cannot be faked); that coverage is what carries the 96% floor.
         # The rest of the suite runs OFFLINE and must NOT see a configured database: a
         # configured default database turns on DB-backed run-recording inside plain unit
@@ -503,7 +503,7 @@ jobs:
       - name: Pytest (kit — offline suite + real-Postgres integration suite)
         # The Postgres client pool, the LangGraph postgres checkpoint saver, and the
         # LangGraph postgres store are exercised against a real Postgres, and the
-        # LangGraph Redis checkpoint saver against a real Redis 8, by the opt-in
+        # LangGraph Redis checkpoint saver against a real Redis 8, by the
         # ``integration`` suite (their SQL and driver behavior cannot be faked); that
         # coverage carries part of the kit floor. The rest of the suite runs OFFLINE and
         # must NOT see a configured database. So the two halves run as two passes with
@@ -524,7 +524,7 @@ jobs:
       - name: Pytest (accounts-postgres — offline suite + real-Postgres integration suite)
         # The stores' named-constraint split, advisory-locked bootstrap/last-admin guard,
         # session sweeping, invite consumption, and backup round-trip are exercised against
-        # a real Postgres by the opt-in ``integration`` suite (their SQL cannot be faked
+        # a real Postgres by the ``integration`` suite (their SQL cannot be faked
         # without re-implementing Postgres). The rest of the suite runs OFFLINE against the
         # scripted-cursor fakes, which alone carry the package's coverage floor. The two
         # halves run as two passes with coverage accumulated (--cov-append); the final

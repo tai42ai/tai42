@@ -1,7 +1,7 @@
 """The kind's ``fail`` as a command of the session's queue on a REAL Postgres and Redis: executed at the exit of the
 kind call it lands in, in the write that would start a turn, and committed with its ``session.failed`` or not at all.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

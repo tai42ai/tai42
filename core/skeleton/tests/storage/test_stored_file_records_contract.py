@@ -1,7 +1,7 @@
 """The stored files' records store's contract, held by both stores: the skeleton database's and the provider's.
 
 The provider-backed store runs offline over a local-filesystem provider on a temporary root. The
-Postgres store is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
+Postgres store needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
 at a live Postgres; the baseline migration is applied first.
 """
 
@@ -28,7 +28,7 @@ from tai42_skeleton.storage.ownership import (
 from tai42_skeleton.storage.provider_records import ProviderStoredFileOwnership
 
 from .._fakes.local_storage import install_local_storage
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5

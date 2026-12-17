@@ -1,6 +1,6 @@
 """A run's face of a session on a REAL Postgres and Redis: ``session_input``, ``session_wait``, ``interaction_answer``.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

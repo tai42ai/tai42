@@ -4,7 +4,7 @@ with the session's one ``error``; then the one rule: the engine brought up again
 ``kind.shutdown`` called where an end was written. A report once ``attach`` returned is kept on the turn the take-over
 holds open and written in that turn's end write, whichever door ends it.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

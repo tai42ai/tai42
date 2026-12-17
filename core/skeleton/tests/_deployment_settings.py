@@ -6,7 +6,7 @@ import pytest
 
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
-from ._real_pg_opt_in import real_pg_opted_in
+from ._real_backends import real_pg_given
 
 
 def set_public_base_url(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
@@ -20,8 +20,8 @@ def set_public_base_url(monkeypatch: pytest.MonkeyPatch, value: str | None) -> N
 
 def turn_default_database_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Model a configured deployment with the default database on, for a store whose Postgres the test fakes. Under
-    the real-Postgres opt-in (``TAI42_SKELETON_REAL_PG``) this does nothing: the store connects to the operator's
+    the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this does nothing: the store connects to the operator's
     ``TAI_DATABASE_DEFAULT_PG_*``, which a fake password would break."""
-    if real_pg_opted_in():
+    if real_pg_given():
         return
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")

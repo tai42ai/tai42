@@ -1,6 +1,6 @@
 """A sensitive ask raised inside a session, on a REAL Postgres and Redis: its answer returned wrapped, kept nowhere.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

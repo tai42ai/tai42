@@ -1,7 +1,7 @@
 """The shared pending-reply store.
 
 Every test runs on ``fakeredis`` (with Lua) and, as an ``integration`` case, on a real Redis: set
-``TAI42_KIT_REAL_REDIS_URL`` to any Redis. Without it the real leg skips visibly with the reason.
+``TAI42_KIT_REAL_REDIS_URL`` to any Redis. Selected without it, the real leg fails.
 """
 
 from __future__ import annotations

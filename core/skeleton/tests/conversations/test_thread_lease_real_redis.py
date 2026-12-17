@@ -1,6 +1,6 @@
 """The thread lease's release announcement over a real Redis.
 
-Opt-in: set ``TAI42_SKELETON_REAL_REDIS_URL``. The conversations Redis is configured with a short
+Needs a live Redis: set ``TAI42_SKELETON_REAL_REDIS_URL``. The conversations Redis is configured with a short
 read timeout, so a waiter that waits longer than it proves the release listener's read does not
 expire while the holder runs.
 """
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 import uuid
 
@@ -20,6 +19,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
 
+from .._real_backends import require_real_redis
+
 pytestmark = pytest.mark.integration
 
 _READ_TIMEOUT_SECONDS = 0.5
@@ -27,9 +28,7 @@ _READ_TIMEOUT_SECONDS = 0.5
 
 @pytest.fixture
 def redis_url(monkeypatch: pytest.MonkeyPatch) -> str:
-    url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-    if not url:
-        pytest.skip("real-Redis thread lease test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL")
+    url = require_real_redis("the release listener's read on a real connection")
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", url)
     monkeypatch.setenv("CONVERSATIONS_SOCKET_TIMEOUT", str(_READ_TIMEOUT_SECONDS))
     monkeypatch.setenv("CONVERSATIONS_PREFIX", f"lease-test-{uuid.uuid4().hex}")

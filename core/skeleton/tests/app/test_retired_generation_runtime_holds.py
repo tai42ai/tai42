@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import gc
-import os
 import sys
 import threading
 import types
@@ -39,6 +38,7 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
+from .._real_backends import require_real_redis
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,
@@ -284,10 +284,7 @@ def test_the_first_streaming_response_keeps_no_retired_generation_reachable(
 def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_reachable(
     loop_factory: Callable[[], asyncio.AbstractEventLoop], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-    if not url:
-        pytest.fail("the pooled-connection test needs TAI42_SKELETON_REAL_REDIS_URL at a live Redis")
-    monkeypatch.setenv(POOLED_STORE_URL_ENV, url)
+    monkeypatch.setenv(POOLED_STORE_URL_ENV, require_real_redis("a pooled connection a request opened"))
     served_manifest = {**manifest("none"), "routers_modules": [_POOLED_STORE_ROUTER]}
     monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: served_manifest)
 

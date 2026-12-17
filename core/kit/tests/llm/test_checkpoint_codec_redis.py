@@ -2,7 +2,7 @@
 
 Every value goes through both of the saver's stored shapes: the checkpoint document (a channel
 value inside ``aput``, read back by ``aget_tuple``'s document walk) and a pending write
-(``aput_writes``, read back through ``loads_typed``). Opt-in real Redis (see ``_real_redis``).
+(``aput_writes``, read back through ``loads_typed``). On a live Redis (see ``_real_redis``).
 """
 
 from __future__ import annotations

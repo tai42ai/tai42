@@ -3,9 +3,9 @@ live unique violation, opportunistic session-expiry sweeping, session revocation
 atomic single-use/TTL invite consumption.
 
 These need real Postgres semantics (named unique constraints, ``now()``) that the
-scripted ``FakeCursor`` in :mod:`tests.conftest` can only imitate. It is OPT-IN: set
+scripted ``FakeCursor`` in :mod:`tests.conftest` can only imitate. It needs a live backend: set
 ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in the tests SKIP VISIBLY with a clear reason (never a silent skip)."""
+Selected without them, the tests fail."""
 
 from __future__ import annotations
 

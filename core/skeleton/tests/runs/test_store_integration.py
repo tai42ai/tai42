@@ -9,9 +9,8 @@ whole-or-facts read in the one list statement, the trace read through its row, t
 a usage's figures added to a row's under SQL NULL semantics — SQL behavior a fake only
 approximates.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason (never a
-silent skip)."""
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
@@ -34,7 +33,7 @@ from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
-from .._real_pg_opt_in import require_real_pg
+from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

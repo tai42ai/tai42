@@ -2,14 +2,13 @@
 
 Every builder opens its own dedicated pool, so the builds run on separate Postgres sessions, as
 separate processes booting at once do. Each round builds on a database no builder has touched;
-every builder must come back with a ready resource. Opt-in: ``TAI42_KIT_REAL_PG=1`` and the
+every builder must come back with a ready resource. Needs a live Postgres: ``TAI42_KIT_REAL_PG=1`` and the
 ``TAI_DATABASE_DEFAULT_PG_*`` env.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -22,6 +21,8 @@ pytest.importorskip("langgraph.store.postgres")
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
 from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 
+from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 
 _BUILDERS = 8
@@ -32,8 +33,7 @@ FreshDatabase = Callable[[], Awaitable[str]]
 
 @pytest.fixture
 async def fresh_database() -> AsyncIterator[FreshDatabase]:
-    if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip("real-Postgres first-build test is opt-in: set TAI42_KIT_REAL_PG=1 and the PG env")
+    require_real_pg("a fresh database for every builder's first build")
     from psycopg import AsyncConnection, sql
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
 

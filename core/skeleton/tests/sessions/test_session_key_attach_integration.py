@@ -1,6 +1,6 @@
 """A restricted key's attach on a REAL Postgres and Redis: the key reads the turns whose row's ``key`` it is.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations
