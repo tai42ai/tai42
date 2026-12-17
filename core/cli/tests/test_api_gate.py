@@ -13,6 +13,8 @@ import pytest
 
 from tai42_cli import api_gate, api_gate_values
 
+from .ascii_locale import run_python_under_ascii_locale
+
 # ----------------------------------------------------------------- version parse
 
 
@@ -436,6 +438,38 @@ def test_read_voided_tags_maps_tag_to_reason(tmp_path: Path):
         "mode: label-honesty\nvoided_tags:\n  - tag: widget-v2.1.0\n    reason: release job failed before publishing\n"
     )
     assert api_gate._read_voided_tags(config) == {"widget-v2.1.0": "release job failed before publishing"}
+
+
+_READER_UNDER_ASCII_LOCALE = """
+import sys
+from pathlib import Path
+from tai42_cli import api_gate
+print(ascii(getattr(api_gate, sys.argv[1])(Path(sys.argv[2]))))
+"""
+
+
+@pytest.mark.parametrize(
+    ("reader", "content", "expected"),
+    [
+        ("_read_mode", b"# caf\xc3\xa9\nmode: strict\n", "'strict'"),
+        (
+            "_read_voided_tags",
+            b"mode: strict\nvoided_tags:\n  - tag: widget-v2.1.0\n    reason: caf\xc3\xa9\n",
+            "{'widget-v2.1.0': 'caf\\xe9'}",
+        ),
+        ("_read_pyproject", b'[project]\nname = "caf\xc3\xa9"\n', "{'project': {'name': 'caf\\xe9'}}"),
+    ],
+)
+def test_a_config_reader_decodes_utf8_whatever_the_locale(
+    tmp_path: Path, reader: str, content: bytes, expected: str
+) -> None:
+    path = tmp_path / "config"
+    path.write_bytes(content)
+
+    exit_code, output = run_python_under_ascii_locale(_READER_UNDER_ASCII_LOCALE, reader, str(path))
+
+    assert exit_code == 0, output
+    assert output == expected + "\n"
 
 
 def test_read_voided_tags_missing_file_fails_loudly(tmp_path: Path):

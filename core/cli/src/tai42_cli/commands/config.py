@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -22,6 +21,7 @@ from tai42_cli.commands._common import (
     merge_assignments,
     parse_assignment_arg,
     parse_env_lines,
+    read_stdin_text,
     seg,
 )
 from tai42_cli.commands._reload_roll_help import RELOAD_ROLL_HELP
@@ -122,7 +122,7 @@ def set_env(
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(overrides, env_file_pairs, source="--env-file")
     if stdin:
-        stdin_pairs = parse_env_lines(sys.stdin.read(), source="--stdin")
+        stdin_pairs = parse_env_lines(read_stdin_text(), source="--stdin")
         if not stdin_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
         merge_assignments(overrides, stdin_pairs, source="--stdin")
@@ -296,7 +296,7 @@ def set_profile(
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(env, env_file_pairs, source="--env-file")
     if stdin:
-        stdin_pairs = parse_env_lines(sys.stdin.read(), source="--stdin")
+        stdin_pairs = parse_env_lines(read_stdin_text(), source="--stdin")
         if not stdin_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
         merge_assignments(env, stdin_pairs, source="--stdin")

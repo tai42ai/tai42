@@ -12,7 +12,6 @@ read from a JSON ``--data`` string, a ``--file`` path, or stdin.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -26,6 +25,7 @@ from tai42_cli.commands._common import (
     emit_result,
     parse_json_object,
     parse_json_value,
+    read_json_document,
     seg,
 )
 
@@ -42,24 +42,6 @@ _KEY = Annotated[str, typer.Option("--key", help="The subject key within its kin
 
 def _record_path(name: str, target_kind: str, target_name: str, kind: str, key: str) -> str:
     return f"/api/states/{seg(name)}/records/{seg(target_kind)}/{seg(target_name)}/{seg(kind)}/{seg(key)}"
-
-
-def _read_document(data: str | None, file: Path | None) -> Any:
-    """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
-
-    A document must be supplied through exactly one source.
-    """
-    sources = [s for s in (data is not None, file is not None) if s]
-    if len(sources) > 1:
-        raise typer.BadParameter("pass the document through only one of --data / --file")
-    if data is not None:
-        return parse_json_value(data, param_hint="--data")
-    if file is not None:
-        return parse_json_value(file.read_text(), param_hint="--file")
-    text = sys.stdin.read()
-    if not text.strip():
-        raise typer.BadParameter("no document on stdin (pass --data, --file, or pipe JSON)")
-    return parse_json_value(text, param_hint="stdin")
 
 
 # -- declarations -------------------------------------------------------------
@@ -93,7 +75,7 @@ def put_state(
 ) -> None:
     """Create or re-declare a state from a declaration document."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_json_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}", json=body))
 
@@ -168,7 +150,7 @@ def attach_state_template(
 ) -> None:
     """Attach a template on a state at a path with its parameters and declarations."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_json_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
 
@@ -256,7 +238,7 @@ def validate_state_record(
 ) -> None:
     """Check a candidate document against a state's effective schema without storing it."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_json_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.post(f"/api/states/{seg(name)}/records/validate", json=body))
 
@@ -307,7 +289,7 @@ def replace_state_record(
 ) -> None:
     """Replace a subject's whole document."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_json_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(_record_path(name, target_kind, target_name, kind, key), json=body))
 
@@ -326,7 +308,7 @@ def merge_state_record(
 ) -> None:
     """Shallow-merge a patch into a subject's document."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_json_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.patch(_record_path(name, target_kind, target_name, kind, key), json=body))
 
@@ -346,7 +328,7 @@ def apply_state_record(
 ) -> None:
     """Apply an ordered op batch to a subject's document."""
     ctx_obj = app_context(ctx)
-    payload = _read_document(data, file)
+    payload = read_json_document(data, file)
     if isinstance(payload, dict) and "ops" in payload:
         body = {"ops": payload["ops"], "op_id": payload.get("op_id", op_id)}
     else:
@@ -417,7 +399,7 @@ def apply_state_template_jq(
     body: dict[str, Any] = {}
     if input_ is not None:
         if input_.startswith("@"):
-            body["input"] = parse_json_value(Path(input_[1:]).read_text(), param_hint=input_)
+            body["input"] = parse_json_value(Path(input_[1:]).read_text(encoding="utf-8"), param_hint=input_)
         else:
             body["input"] = parse_json_value(input_, param_hint="--input")
     if op_id is not None:

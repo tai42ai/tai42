@@ -7,7 +7,8 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import Handler, data_response, run_cli, run_cli_under_ascii_locale, visible
+from .ascii_locale import run_cli_under_ascii_locale
+from .remote_harness import Handler, data_response, run_cli, visible
 
 
 def test_config_env_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -127,11 +128,14 @@ def test_config_profile_set_reads_env_file(monkeypatch: pytest.MonkeyPatch, tmp_
 
 
 @pytest.mark.parametrize("command", [["config", "env", "set"], ["config", "profile", "set", "staging"]])
-def test_an_env_file_is_read_as_utf8_whatever_the_locale(tmp_path, command: list[str]) -> None:
+@pytest.mark.parametrize("source", ["--env-file", "--stdin"])
+def test_env_assignments_are_read_as_utf8_whatever_the_locale(tmp_path, command: list[str], source: str) -> None:
+    band = b"GREETING=caf\xc3\xa9\n"
     env_file = tmp_path / "band.env"
-    env_file.write_bytes(b"GREETING=caf\xc3\xa9\n")
+    env_file.write_bytes(band)
+    args = [*command, "--env-file", str(env_file)] if source == "--env-file" else [*command, "--stdin"]
 
-    exit_code, output, bodies = run_cli_under_ascii_locale([*command, "--env-file", str(env_file)])
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=band)
 
     assert exit_code == 0, output
     assert [body["env"] for body in bodies] == [{"GREETING": "caf\u00e9"}]

@@ -138,7 +138,7 @@ def test_load_text_arg_reads_a_file_as_written(tmp_path) -> None:
 
 
 def test_load_text_arg_reads_stdin_for_dash(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sys.stdin", io.StringIO("{x: .y}"))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"{x: .y}")))
     assert _common.load_text_arg(None, "-", param_hint="--m", file_param_hint="--m-file") == "{x: .y}"
 
 

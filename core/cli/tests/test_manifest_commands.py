@@ -7,7 +7,8 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli, run_cli_under_ascii_locale
+from .ascii_locale import run_cli_under_ascii_locale
+from .remote_harness import data_response, run_cli
 
 
 def test_manifest_show(monkeypatch: pytest.MonkeyPatch) -> None:

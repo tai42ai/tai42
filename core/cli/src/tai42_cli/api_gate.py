@@ -100,7 +100,7 @@ def _allowed_bumps(mode: str, new_major: int) -> frozenset[str]:
 def _read_mode(config_path: Path) -> str:
     if not config_path.is_file():
         _fail(f"api-gate config not found at {config_path}")
-    mode = yaml.safe_load(config_path.read_text()).get("mode")
+    mode = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("mode")
     if mode not in _MODES:
         _fail(f"api-gate config mode {mode!r} not one of {_MODES}")
     return mode
@@ -115,7 +115,7 @@ def _read_voided_tags(config_path: Path) -> dict[str, str]:
     """
     if not config_path.is_file():
         _fail(f"api-gate config not found at {config_path}")
-    raw = yaml.safe_load(config_path.read_text()).get("voided_tags", [])
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8")).get("voided_tags", [])
     if not isinstance(raw, list):
         _fail("api-gate config 'voided_tags' must be a list of {tag, reason} entries")
     voided: dict[str, str] = {}
@@ -278,7 +278,8 @@ def _normalized_dist_name(name: str) -> str:
 
 def _read_pyproject(path: Path) -> dict:
     try:
-        return tomllib.loads(path.read_text())
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
     except FileNotFoundError:
         _fail(f"pyproject.toml not found at {path}")
 

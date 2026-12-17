@@ -11,6 +11,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, run_cli, visible
 
 
@@ -135,3 +136,16 @@ def test_delete_surfaces_an_attached_conflict(monkeypatch: pytest.MonkeyPatch) -
     result = run_cli(monkeypatch, handler, ["state-templates", "delete", "counters"])
     assert result.exit_code != 0
     assert "is attached on state" in visible(result.output)
+
+
+@pytest.mark.parametrize("source", ["--file", "stdin"])
+def test_state_templates_put_reads_its_document_as_utf8_whatever_the_locale(tmp_path, source: str) -> None:
+    document = '{"label": "caf\u00e9"}'.encode()
+    (tmp_path / "doc.json").write_bytes(document)
+    file_args = ["--file", str(tmp_path / "doc.json")] if source == "--file" else []
+    args = ["state-templates", "put", "counters", *file_args]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=document)
+
+    assert exit_code == 0, output
+    assert bodies == [{"label": "caf\u00e9"}]

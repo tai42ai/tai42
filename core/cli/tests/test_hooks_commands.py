@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, run_cli, visible
 
 
@@ -255,6 +256,18 @@ def test_hooks_register_reads_params_from_stdin(monkeypatch: pytest.MonkeyPatch)
     )
     assert result.exit_code == 0, result.output
     assert seen["topic"] == "gh"
+
+
+@pytest.mark.parametrize("params_file", ["file", "-"])
+def test_hooks_register_reads_params_as_utf8_whatever_the_locale(tmp_path, params_file: str) -> None:
+    params = '{"name":"h1","topic":"caf\u00e9","tool":"notify","runs_as":"svc"}'.encode()
+    (tmp_path / "file").write_bytes(params)
+    source = str(tmp_path / "file") if params_file == "file" else "-"
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(["hooks", "register", "--params-file", source], stdin=params)
+
+    assert exit_code == 0, output
+    assert [body["topic"] for body in bodies] == ["caf\u00e9"]
 
 
 def test_hooks_register_rejects_both_params_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

@@ -251,6 +251,28 @@ def merge_assignments(target: dict[str, str], pairs: Iterable[tuple[str, str]], 
         target[key] = value
 
 
+def read_stdin_text() -> str:
+    """The whole of stdin decoded as UTF-8, the encoding of every file a command reads."""
+    return sys.stdin.buffer.read().decode("utf-8")
+
+
+def read_json_document(data: str | None, file: Path | None) -> Any:
+    """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
+
+    A document must be supplied through exactly one source.
+    """
+    if data is not None and file is not None:
+        raise typer.BadParameter("pass the document through only one of --data / --file")
+    if data is not None:
+        return parse_json_value(data, param_hint="--data")
+    if file is not None:
+        return parse_json_value(file.read_text(encoding="utf-8"), param_hint="--file")
+    text = read_stdin_text()
+    if not text.strip():
+        raise typer.BadParameter("no document on stdin (pass --data, --file, or pipe JSON)")
+    return parse_json_value(text, param_hint="stdin")
+
+
 def read_file_or_stdin(source: str, *, param_hint: str) -> str:
     """Read the whole text of ``source``, or of stdin when ``source`` is ``-``.
 
@@ -258,9 +280,9 @@ def read_file_or_stdin(source: str, *, param_hint: str) -> str:
     shell history). A missing/unreadable file raises a usage error naming the option.
     """
     if source == "-":
-        return sys.stdin.read()
+        return read_stdin_text()
     try:
-        return Path(source).read_text()
+        return Path(source).read_text(encoding="utf-8")
     except OSError as exc:
         raise typer.BadParameter(f"cannot read {source!r}: {exc}", param_hint=param_hint) from exc
 

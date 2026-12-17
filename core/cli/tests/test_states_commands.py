@@ -12,6 +12,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, run_cli, visible
 
 _RECORD_PATH = "/api/states/status/records/agent/relay/person/alice"
@@ -880,3 +881,44 @@ def test_pending_saves_retry_surfaces_the_conflict(monkeypatch: pytest.MonkeyPat
     result = run_cli(monkeypatch, handler, ["states", "pending-saves", "retry", "17"])
     assert result.exit_code != 0
     assert "pending save 17 is not failed" in visible(result.output)
+
+
+_UTF8_DOCUMENT = '{"label": "caf\u00e9"}'.encode()
+
+
+@pytest.mark.parametrize("source", ["--file", "stdin"])
+def test_states_put_reads_its_document_as_utf8_whatever_the_locale(tmp_path, source: str) -> None:
+    (tmp_path / "doc.json").write_bytes(_UTF8_DOCUMENT)
+    file_args = ["--file", str(tmp_path / "doc.json")] if source == "--file" else []
+    args = ["states", "put", "status", *file_args]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=_UTF8_DOCUMENT)
+
+    assert exit_code == 0, output
+    assert bodies == [{"label": "caf\u00e9"}]
+
+
+def test_states_template_jq_apply_reads_an_input_file_as_utf8_whatever_the_locale(tmp_path) -> None:
+    (tmp_path / "input.json").write_bytes(_UTF8_DOCUMENT)
+    args = [
+        "states",
+        "template-jq",
+        "apply",
+        "status",
+        "--target-kind",
+        "agent",
+        "--target-name",
+        "relay",
+        "--kind",
+        "person",
+        "--key",
+        "alice",
+        "outcome",
+        "--input",
+        f"@{tmp_path / 'input.json'}",
+    ]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args)
+
+    assert exit_code == 0, output
+    assert [body["input"] for body in bodies] == [{"label": "caf\u00e9"}]
