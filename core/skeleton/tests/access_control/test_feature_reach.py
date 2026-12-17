@@ -54,7 +54,12 @@ def _acting(user_id: str | None, *, admin: bool = False) -> Iterator[None]:
         yield
         return
     identity = CallerIdentity(
-        user_id=user_id, principal=user_id, claims={"sub": user_id}, is_admin=admin, key_fingerprint=""
+        user_id=user_id,
+        principal=user_id,
+        claims={"sub": user_id},
+        is_admin=admin,
+        principal_is_admin=admin,
+        key_fingerprint="",
     )
     with execution_identity_scope(identity):
         yield

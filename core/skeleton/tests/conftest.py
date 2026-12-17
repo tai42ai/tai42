@@ -352,7 +352,9 @@ def admin_caller() -> Iterator[None]:
     from tai42_skeleton.authz.execution import execution_identity_scope
     from tai42_skeleton.authz.identity import CallerIdentity
 
-    admin = CallerIdentity(user_id="admin", principal="admin", is_admin=True, key_fingerprint="")
+    admin = CallerIdentity(
+        user_id="admin", principal="admin", is_admin=True, principal_is_admin=True, key_fingerprint=""
+    )
     with execution_identity_scope(admin):
         yield
 

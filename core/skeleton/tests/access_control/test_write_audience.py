@@ -62,8 +62,8 @@ def join_asks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 ALICE_ACCOUNT = CallerIdentity(user_id="alice", principal="alice")
 ALICE_KEY = CallerIdentity(user_id="k-alice", principal="alice")
 ROBOT_KEY = CallerIdentity(user_id="k-robot", principal="robot")
-ROOT_ACCOUNT = CallerIdentity(user_id="root", principal="root", is_admin=True)
-ROOT_KEY = CallerIdentity(user_id="k-root", principal="root", is_admin=True)
+ROOT_ACCOUNT = CallerIdentity(user_id="root", principal="root", is_admin=True, principal_is_admin=True)
+ROOT_KEY = CallerIdentity(user_id="k-root", principal="root", is_admin=True, principal_is_admin=True)
 ROOT_NARROWED_KEY = CallerIdentity(user_id="k-root-narrowed", principal="root", principal_is_admin=True)
 
 

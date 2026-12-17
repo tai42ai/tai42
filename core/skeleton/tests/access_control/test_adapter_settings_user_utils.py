@@ -420,7 +420,7 @@ def test_restricted_identity_and_request_identity_for_owned_key():
 
 def test_restricted_identity_none_for_admin_owned_key():
     # An administrator is never restricted: its owned key keeps the full view.
-    with execution_identity_scope(_identity("k-admin", "root", is_admin=True)):
+    with execution_identity_scope(_identity("k-admin", "root", is_admin=True, principal_is_admin=True)):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
 

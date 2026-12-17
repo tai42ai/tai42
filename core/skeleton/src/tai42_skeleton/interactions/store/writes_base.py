@@ -113,7 +113,7 @@ class _StoreWritesBase(_StoreKeys):
         its deadline; past the deadline every hold the channel kept has lapsed. The record lapses at
         the deadline and joins the settle-due index due now.
         """
-        deadline_ms = ttl._instant_ms(timeout_at)
+        deadline_ms = ttl.instant_ms(timeout_at)
         if channel is None or to != "user" or now_ms >= deadline_ms:
             return
         key = self.settle_due_key(interaction_id)

@@ -1,7 +1,6 @@
 """The process route registry.
 
-Records and matches routes, stages the route generation the epoch serves, rolls back an owner, and audits epoch
-route preservation.
+Records and matches routes, stages the route generation the epoch serves, and audits epoch route preservation.
 """
 
 from __future__ import annotations

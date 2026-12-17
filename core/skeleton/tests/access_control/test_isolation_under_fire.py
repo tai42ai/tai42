@@ -53,7 +53,12 @@ def _admin_owned_key(key: str = "k-admin", owner: str = "root") -> CallerIdentit
     # An owner's OWN admin key: identity-first stamps an owner claim on it, yet the backend
     # classified it admin, so it is never confined to its slice.
     return CallerIdentity(
-        user_id=key, principal=owner, effective_scopes=("*",), claims={OWNER_USER_ID_CLAIM: owner}, is_admin=True
+        user_id=key,
+        principal=owner,
+        effective_scopes=("*",),
+        claims={OWNER_USER_ID_CLAIM: owner},
+        is_admin=True,
+        principal_is_admin=True,
     )
 
 

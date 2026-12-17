@@ -32,6 +32,7 @@ import yaml
 from tai42_contract.sandbox import SandboxError
 
 from tai42_e2e import child_env, diagnostics, port_ownership, ports, readiness, restarts, spawning
+from tai42_e2e.harness import drop_service_db
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.metrics import Scrape, scrape
@@ -245,11 +246,7 @@ class TaiStack:
             self.infra.pg.drop_stack_db(self.resources.pg_db)
         except Exception as exc:
             errors.append(f"drop database {self.resources.pg_db}: {exc!r}")
-        if self.resources.service_pg_db is not None:
-            try:
-                self.infra.pg.drop_stack_db(self.resources.service_pg_db)
-            except Exception as exc:
-                errors.append(f"drop database {self.resources.service_pg_db}: {exc!r}")
+        errors.extend(drop_service_db(self.infra, self.resources))
         self.infra.redis.release_db(self.resources.redis_idx)
         if self.resources.checkpoint_redis_idx is not None:
             if self.infra.checkpoint_redis is None:

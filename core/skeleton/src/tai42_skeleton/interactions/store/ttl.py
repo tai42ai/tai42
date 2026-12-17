@@ -12,8 +12,13 @@ from datetime import UTC, datetime
 from tai42_contract.interactions import InteractionRequest, served_media_id
 
 
+def instant_ms(at: datetime) -> int:
+    """``at`` in epoch milliseconds, the unit every stored deadline and index score is kept in."""
+    return int(at.timestamp() * 1000)
+
+
 def _now_ms() -> int:
-    return int(datetime.now(UTC).timestamp() * 1000)
+    return instant_ms(datetime.now(UTC))
 
 
 def owed_record_timing(horizon: int, ttl_horizons: int) -> tuple[int, int]:
@@ -25,15 +30,11 @@ def owed_record_timing(horizon: int, ttl_horizons: int) -> tuple[int, int]:
 
 
 def _created_ms(request: InteractionRequest) -> int:
-    return int(request.created_at.timestamp() * 1000)
+    return instant_ms(request.created_at)
 
 
 def _timeout_ms(request: InteractionRequest) -> int:
-    return _instant_ms(request.timeout_at)
-
-
-def _instant_ms(at: datetime) -> int:
-    return int(at.timestamp() * 1000)
+    return instant_ms(request.timeout_at)
 
 
 def _expiry_ms(request: InteractionRequest) -> int:
@@ -41,7 +42,7 @@ def _expiry_ms(request: InteractionRequest) -> int:
     # call site); a None here is a caller bug, never a silent 0.
     if request.expiry_at is None:
         raise ValueError("_expiry_ms called on a request with no expiry_at")
-    return int(request.expiry_at.timestamp() * 1000)
+    return instant_ms(request.expiry_at)
 
 
 def _media_ids_of(request: InteractionRequest) -> list[str]:

@@ -27,14 +27,14 @@ class AskReader:
 
     principal: str | None
     restricted_key: str | None
-    is_admin: bool
+    principal_is_admin: bool
 
     def reads(self, address: AskAddress) -> bool:
         """Whether this caller sees and answers the ask at ``address``."""
         if self.restricted_key is not None:
             return address.key == self.restricted_key
         if address.audience_kind is None or not reads_its_own_feed(address.audience_kind):
-            return self.is_admin
+            return self.principal_is_admin
         return self.principal is not None and self.principal == address.audience
 
 
@@ -47,9 +47,11 @@ def current_reader() -> AskReader:
     """The caller bound to the current request; no bound identity reads nothing."""
     identity = bound_identity()
     if identity is None:
-        return AskReader(principal=None, restricted_key=None, is_admin=False)
+        return AskReader(principal=None, restricted_key=None, principal_is_admin=False)
     return AskReader(
-        principal=identity.principal, restricted_key=restricted_identity(), is_admin=identity.principal_is_admin
+        principal=identity.principal,
+        restricted_key=restricted_identity(),
+        principal_is_admin=identity.principal_is_admin,
     )
 
 

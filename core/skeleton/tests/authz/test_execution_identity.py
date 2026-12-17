@@ -101,7 +101,9 @@ def test_access_control_disabled_builds_the_deployment_identity_whatever_key_is_
     identity = asyncio.run(build_execution_identity("k-fire", bound_fingerprint="fp-k-fire"))
     # No policy store to read: the one principal there is — the deployment's own account, an
     # administrator with no key behind it.
-    assert identity == CallerIdentity(user_id="deployment", principal="deployment", is_admin=True, key_fingerprint="")
+    assert identity == CallerIdentity(
+        user_id="deployment", principal="deployment", is_admin=True, principal_is_admin=True, key_fingerprint=""
+    )
     assert asyncio.run(rebuild_execution_identity("k-fire")) == identity
 
 
@@ -366,10 +368,6 @@ def test_an_owned_key_carries_its_owner_s_role_beside_its_own_narrowed_verdict(
     identity = asyncio.run(build_execution_identity("k-owned", bound_fingerprint="fp-k-owned"))
 
     assert (identity.is_admin, identity.principal_is_admin) == (False, role)
-
-
-def test_an_identity_s_admin_verdict_makes_its_principal_an_administrator() -> None:
-    assert CallerIdentity(user_id="k", principal="root", is_admin=True).principal_is_admin is True
 
 
 def test_a_fire_resets_the_secret_capability_even_when_the_body_raises(ac_env, bound_app) -> None:

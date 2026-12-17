@@ -50,7 +50,10 @@ def _rebuilt_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer the per-request rebuild from the caller id alone: an account acting as itself."""
 
     async def _rebuild(user_id: str) -> CallerIdentity:
-        return CallerIdentity(user_id=user_id, principal=user_id, is_admin=user_id == "root", key_fingerprint="")
+        admin = user_id == "root"
+        return CallerIdentity(
+            user_id=user_id, principal=user_id, is_admin=admin, principal_is_admin=admin, key_fingerprint=""
+        )
 
     monkeypatch.setattr(decision_module, "rebuild_execution_identity", _rebuild)
 

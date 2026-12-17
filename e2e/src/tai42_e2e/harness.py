@@ -195,6 +195,17 @@ def allocate_resources(
         raise
 
 
+def drop_service_db(infra: Infra, resources: StackResources) -> list[str]:
+    """Drop the allocation's service database where it has one: the failure it met, or nothing."""
+    if resources.service_pg_db is None:
+        return []
+    try:
+        infra.pg.drop_stack_db(resources.service_pg_db)
+    except Exception as exc:
+        return [f"drop service db {resources.service_pg_db}: {exc!r}"]
+    return []
+
+
 def release_resources(infra: Infra, resources: StackResources) -> None:
     """Reap an allocation that no :class:`TaiStack` owns yet — the mirror of
     ``TaiStack.teardown``'s resource release, for a failure between
@@ -212,11 +223,7 @@ def release_resources(infra: Infra, resources: StackResources) -> None:
         infra.pg.drop_stack_db(resources.pg_db)
     except Exception as exc:
         errors.append(f"drop stack db {resources.pg_db}: {exc!r}")
-    if resources.service_pg_db is not None:
-        try:
-            infra.pg.drop_stack_db(resources.service_pg_db)
-        except Exception as exc:
-            errors.append(f"drop service db {resources.service_pg_db}: {exc!r}")
+    errors.extend(drop_service_db(infra, resources))
     if resources.checkpoint_redis_idx is not None:
         if infra.checkpoint_redis is None:
             errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")

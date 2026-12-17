@@ -27,8 +27,7 @@ async def _handler(request: Request) -> Response:
 class _FakeFastMCP:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
-        # Mirror FastMCP's real route table so the savepoint/rollback path exercises
-        # the same append-then-truncate contract the production surface reaches into.
+        # Mirror FastMCP's real route table: the surface's in-place edits reach into it.
         self._additional_http_routes: list[Route] = []
 
     def custom_route(self, path: str, methods: list[str], name: str | None, include_in_schema: bool):

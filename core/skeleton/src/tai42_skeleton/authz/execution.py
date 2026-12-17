@@ -98,8 +98,7 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
     # grants — the SAME discriminator the HTTP edge stamps, so a fire and an authenticated
     # request classify a key identically. It is also the fire's secret-read capability: a
     # NON-admin key reads ``False`` even when an admin triggered the fire (the
-    # escalation guard). It rides on the identity so the isolation seam and the secret fence
-    # read one verdict rather than each re-deriving it.
+    # escalation guard). The isolation seam reads the principal's role beside it.
     return CallerIdentity(
         user_id=key,
         principal=standing.owner if standing.owner is not None else key,

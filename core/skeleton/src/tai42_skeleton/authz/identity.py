@@ -55,13 +55,13 @@ class CallerIdentity:
     ``is_admin`` is the auth backend's admin verdict for this caller
     (:func:`~tai42_skeleton.access_control.user.is_admin_policy` on the owner-attenuated
     effective policy) — the SAME discriminator the HTTP edge stamps on the request-scope
-    principal. It rides here alongside the claims so the isolation seam can read the verdict
-    for a fire without re-deriving it from policies. Computed server-side (never a client
+    principal, and a fire's secret-read capability. Computed server-side (never a client
     claim), so it cannot be forged, and it is not projected to any client-facing surface.
     ``False`` when the caller is not admin or no principal is bound.
 
-    ``principal_is_admin`` is the role of the account the identity acts as: its owner's own admin verdict for an owned
-    key, else ``is_admin``. A key whose own grants are narrower than its administrator's acts for an administrator.
+    ``principal_is_admin`` is the role of the account the identity acts as, the one the isolation seam reads: carried
+    from the principal's resolved standing, so a key whose own grants are narrower than its administrator's acts for an
+    administrator. ``False`` on an identity that carries no principal.
 
     ``key_fingerprint`` is set ONLY on an identity the execution-identity builder
     built: the per-mint key identity the bind anchored to (``""`` for an account), carried so
@@ -79,11 +79,6 @@ class CallerIdentity:
     principal_is_admin: bool = False
     key_fingerprint: str | None = None
 
-    def __post_init__(self) -> None:
-        """An admin identity's principal is an administrator."""
-        if self.is_admin:
-            object.__setattr__(self, "principal_is_admin", True)
-
 
 # The platform-internal principal — always allowed.
 INTERNAL_PRINCIPAL = CallerIdentity(is_internal=True)
@@ -91,7 +86,11 @@ INTERNAL_PRINCIPAL = CallerIdentity(is_internal=True)
 # The one principal with access control off: the deployment's own account, an administrator
 # with no key behind it.
 DEPLOYMENT_IDENTITY = CallerIdentity(
-    user_id=DEPLOYMENT_PRINCIPAL, principal=DEPLOYMENT_PRINCIPAL, is_admin=True, key_fingerprint=""
+    user_id=DEPLOYMENT_PRINCIPAL,
+    principal=DEPLOYMENT_PRINCIPAL,
+    is_admin=True,
+    principal_is_admin=True,
+    key_fingerprint="",
 )
 
 
