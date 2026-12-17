@@ -15,9 +15,9 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_contract.interactions import MediaItem
 
 from tai42_skeleton.conversations import cache
+from tai42_skeleton.interactions.record_media_claims import claimed_record_media
 from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions.input_media import claimed_record_media
 
 ROUTE_RECORD_MEDIA_KIND: Final = "route-record"
 
@@ -42,8 +42,8 @@ def message_media_ids(route: ConversationRoute, attachments: Sequence[MediaItem]
 def claimed_message_media(
     media_ids: Sequence[str], *, message_id: str, principal: str
 ) -> AbstractAsyncContextManager[None]:
-    """Claim each media for the route's record of ``message_id`` around its write; it reaches no session there."""
-    return claimed_record_media(None, ROUTE_RECORD_MEDIA_KIND, message_id, media_ids, principal=principal)
+    """Claim each media for the route's record of ``message_id`` around its write."""
+    return claimed_record_media(ROUTE_RECORD_MEDIA_KIND, message_id, media_ids, principal=principal)
 
 
 async def record_names_media(message_id: str, media_id: str) -> bool:

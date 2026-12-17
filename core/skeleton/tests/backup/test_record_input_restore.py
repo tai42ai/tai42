@@ -19,9 +19,9 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, in_platform_sch
 from tai42_skeleton.backup import schedule_input_restore, sections, webhooks_section
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.interactions.media_claims import media_refusal
+from tai42_skeleton.interactions.record_media_claims import RecordClaims
 from tai42_skeleton.operations import record_target
 from tai42_skeleton.sessions import template_reach
-from tai42_skeleton.sessions.input_media import RecordClaims
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
@@ -41,9 +41,7 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.checked.append((target_kind, target_name, owner))
         return "scripted"
 
-    async def claimed(
-        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> RecordClaims:
+    async def claimed(kind: str, record_id: str, media_ids: list[str], *, principal: str) -> RecordClaims:
         for media_id in media_ids:
             if media_id in state.lost:
                 raise media_refusal(media_id)
@@ -60,8 +58,12 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
 
+    async def images_checked(session_kind: str, media_ids: list[str]) -> None:
+        return None
+
     for module in (record_target, schedule_input_restore):
         monkeypatch.setattr(module, "checked_record_target", checked)
+    monkeypatch.setattr(record_target, "refuse_unread_attachments", images_checked)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
     monkeypatch.setattr(record_target, "settle_record_claims", settled)
@@ -316,14 +318,13 @@ def restoring_admin(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Templates]:
     monkeypatch.setattr(record_target, "agent_template_store", lambda: templates)
     set_ownership_gate(monkeypatch, enable=True)
 
-    async def claimed(
-        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> RecordClaims:
+    async def claimed(kind: str, record_id: str, media_ids: list[str], *, principal: str) -> RecordClaims:
         return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
     async def passed(*args: object, **kwargs: object) -> None:
         return None
 
+    monkeypatch.setattr(record_target, "refuse_unread_attachments", passed)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", passed)
     monkeypatch.setattr(record_target, "settle_record_claims", passed)

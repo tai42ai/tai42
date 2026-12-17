@@ -14,9 +14,9 @@ import pytest
 from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
+from tai42_skeleton.interactions.record_media_claims import RecordClaims
 from tai42_skeleton.operations import BadRequestError, record_target
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.sessions.input_media import RecordClaims
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -29,9 +29,10 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.checked.append((target_kind, target_name, owner))
         return "scripted"
 
-    async def claimed(
-        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> RecordClaims:
+    async def images_checked(session_kind: str, media_ids: list[str]) -> None:
+        return None
+
+    async def claimed(kind: str, record_id: str, media_ids: list[str], *, principal: str) -> RecordClaims:
         state.claimed.append((kind, record_id, list(media_ids)))
         return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
@@ -45,6 +46,7 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.released.append((kind, record_id, media_id))
 
     monkeypatch.setattr(record_target, "checked_record_target", checked)
+    monkeypatch.setattr(record_target, "refuse_unread_attachments", images_checked)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
     monkeypatch.setattr(record_target, "settle_record_claims", settled)

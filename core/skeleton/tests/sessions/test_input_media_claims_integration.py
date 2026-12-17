@@ -28,11 +28,10 @@ from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.conversations import media_reaper
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.interactions import media_claims
+from tai42_skeleton.interactions import media_claims, record_media_claims
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions import input_media
 from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media, release_input_media
 from tai42_skeleton.states.context import state_context
 
@@ -161,14 +160,14 @@ async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_s
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
     both_claimed = asyncio.Barrier(2)
-    claim = input_media.claim_media
+    claim = record_media_claims.claim_media
 
     async def claimed_together(media: str, **kwargs: Any) -> media_claims.MediaClaimed:
         taken = await claim(media, **kwargs)
         await asyncio.wait_for(both_claimed.wait(), WAIT_TIMEOUT_S)
         return taken
 
-    monkeypatch.setattr(input_media, "claim_media", claimed_together)
+    monkeypatch.setattr(record_media_claims, "claim_media", claimed_together)
     first, second = await asyncio.gather(_sent(session_id, media_id), _sent(session_id, media_id))
 
     owner = await _owner(media_store, media_id)
@@ -183,16 +182,16 @@ async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_own
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
-    settle = input_media.settle_media_claim
+    settle = record_media_claims.settle_media_claim
 
     async def lost(media: str, **kwargs: Any) -> None:
         raise ConnectionError("the worker is gone")
 
-    monkeypatch.setattr(input_media, "settle_media_claim", lost)
+    monkeypatch.setattr(record_media_claims, "settle_media_claim", lost)
     written = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (True, None, None)
 
-    monkeypatch.setattr(input_media, "settle_media_claim", settle)
+    monkeypatch.setattr(record_media_claims, "settle_media_claim", settle)
     retry = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (False, "input", written["input_id"])
     assert await input_names_media(retry["input_id"], media_id)

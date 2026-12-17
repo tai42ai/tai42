@@ -32,10 +32,10 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions import media_claims, record_input
+from tai42_skeleton.interactions.record_media_claims import RecordClaims
 from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.sessions.input_binding import InputBindingError
-from tai42_skeleton.sessions.input_media import RecordClaims
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -84,6 +84,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         backend=_ScheduleBackend(),
         hand_over=_HandOver(),
         checked=[],
+        images_checked=[],
         claimed=[],
         dropped=[],
         settled=[],
@@ -95,10 +96,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.checked.append((target_kind, target_name, owner))
         return "scripted"
 
-    async def claimed(
-        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> RecordClaims:
-        state.claimed.append((session_kind, kind, record_id, list(media_ids), principal))
+    async def images_checked(session_kind: str, media_ids: list[str]) -> None:
+        state.images_checked.append((session_kind, list(media_ids)))
+
+    async def claimed(kind: str, record_id: str, media_ids: list[str], *, principal: str) -> RecordClaims:
+        state.claimed.append((kind, record_id, list(media_ids), principal))
         return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
     async def dropped(kind: str, record_id: str, claims: RecordClaims) -> None:
@@ -116,6 +118,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(schedules_ops, "_scheduling_backend_present", present)
     monkeypatch.setattr(schedule_inputs, "checked_record_target", checked)
     monkeypatch.setattr(record_target, "checked_record_target", checked)
+    monkeypatch.setattr(record_target, "refuse_unread_attachments", images_checked)
     monkeypatch.setattr(record_target, "claim_record_media", claimed)
     monkeypatch.setattr(record_target, "drop_record_claims", dropped)
     monkeypatch.setattr(record_target, "settle_record_claims", settled)
@@ -146,7 +149,8 @@ async def test_a_recurring_schedule_at_an_agent_writes_its_target_and_stored_inp
 
     assert out is None
     assert world.checked == [("agent", "helper", "deployment")]
-    assert world.claimed == [("scripted", "schedule", "morning", ["m1"], "deployment")]
+    assert world.images_checked == [("scripted", ["m1"])]
+    assert world.claimed == [("schedule", "morning", ["m1"], "deployment")]
     assert world.settled == [("schedule", "morning", ["m1"])]
     (written,) = world.backend.written
     assert (written["name"], written["target_kind"], written["target_name"]) == ("morning", "agent", "helper")
@@ -183,7 +187,8 @@ async def test_a_write_the_backend_refuses_drops_the_claims_the_create_made(worl
             schedule_name="morning",
         )
 
-    assert world.claimed == [("scripted", "schedule", "morning", ["m1"], "deployment")]
+    assert world.images_checked == [("scripted", ["m1"])]
+    assert world.claimed == [("schedule", "morning", ["m1"], "deployment")]
     assert world.dropped == [("schedule", "morning", ["m1"])]
     assert (world.settled, world.released) == ([], [])
 

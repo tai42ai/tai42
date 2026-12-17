@@ -20,14 +20,15 @@ from tai42_contract.ownership import OwnershipAct
 from tai42_contract.sessions import SessionInput, SessionOriginKind
 
 from tai42_skeleton.interactions.media_claims import release_owned_media
-from tai42_skeleton.operations.conversations.target_reference import owned_session_target
-from tai42_skeleton.sessions.input_admission import refuse_empty_input
-from tai42_skeleton.sessions.input_media import (
+from tai42_skeleton.interactions.record_media_claims import (
     RecordClaims,
     claim_record_media,
     drop_record_claims,
     settle_record_claims,
 )
+from tai42_skeleton.operations.conversations.target_reference import owned_session_target
+from tai42_skeleton.sessions.input_admission import refuse_empty_input
+from tai42_skeleton.sessions.input_media import refuse_unread_attachments
 from tai42_skeleton.sessions.template_reach import template_reached_by
 from tai42_skeleton.sessions.template_store import agent_template_store
 
@@ -62,9 +63,8 @@ async def claim_record_input(
     """
     with _refused_under("input"):
         refuse_empty_input(stored_input)
-        return await claim_record_media(
-            session_kind, record_kind, record_name, stored_input.attachments, principal=owner
-        )
+        await refuse_unread_attachments(session_kind, stored_input.attachments)
+        return await claim_record_media(record_kind, record_name, stored_input.attachments, principal=owner)
 
 
 async def drop_record_input(record_kind: SessionOriginKind, record_name: str, claims: RecordClaims) -> None:

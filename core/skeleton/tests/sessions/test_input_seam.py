@@ -54,6 +54,7 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     """An input seam whose attachments ``m1`` and ``m3`` the claim takes and ``m2`` it refuses."""
     from types import SimpleNamespace
 
+    from tai42_skeleton.interactions import record_media_claims
     from tai42_skeleton.interactions.media_claims import MediaClaimed, media_refusal
     from tai42_skeleton.sessions import input_media
 
@@ -79,9 +80,9 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
     monkeypatch.setattr(input_seam, "caller", lambda: "alice")
     monkeypatch.setattr(input_media, "kind_reads_images", lambda name: True)
-    monkeypatch.setattr(input_media, "claim_media", claim)
-    monkeypatch.setattr(input_media, "drop_media_claim", drop)
-    monkeypatch.setattr(input_media, "settle_media_claim", settle)
+    monkeypatch.setattr(record_media_claims, "claim_media", claim)
+    monkeypatch.setattr(record_media_claims, "drop_media_claim", drop)
+    monkeypatch.setattr(record_media_claims, "settle_media_claim", settle)
     return calls
 
 
