@@ -726,6 +726,15 @@ def test_an_anyof_variant_holding_a_one_of_fans_out_its_leaves_named_by_their_pl
     assert plan.validation_schema is schema
 
 
+def test_an_anyof_leaf_with_a_blank_title_is_named_by_its_place() -> None:
+    blank = {"title": "   ", "type": "object", "properties": {"a": {"type": "string"}}}
+    schema = {"title": "P", "anyOf": [blank, _OBJECT_B]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.tool_schema == {"title": "P", "oneOf": [{**blank, "title": "P_any0"}, _OBJECT_B]}
+
+
 def test_an_object_schema_carrying_an_anyof_binds_as_authored() -> None:
     schema = {"title": "P", "type": "object", "properties": {"a": {"type": "string"}}, "anyOf": [{"required": ["a"]}]}
 
