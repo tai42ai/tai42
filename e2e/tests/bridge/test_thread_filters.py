@@ -117,5 +117,5 @@ async def test_thread_filters_narrow_the_listing_and_the_search(
     found = await bridge.api().get(f"/api/conversations/{route_name}/messages/search?{urlencode({'q': needle})}")
     assert needle in [item["inbound_text"] for item in found["items"]]
     assert found["truncated"] is False
-    # The search is admin-only and ``q`` is required: a bare call is a loud 400.
-    await bridge.api().get(f"/api/conversations/{route_name}/messages/search", expect=400)
+    # The search is admin-only and ``q`` is required: a bare call is a 422 naming it.
+    await bridge.api().get(f"/api/conversations/{route_name}/messages/search", expect=422)

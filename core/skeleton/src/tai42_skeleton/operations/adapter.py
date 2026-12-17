@@ -243,8 +243,8 @@ def _declared_metadata(
     )
 
 
-class _ParseError(Exception):
-    """A request-parse rejection carrying the exact status + error body the handler returns.
+class ParseRefusalError(Exception):
+    """A request-parse rejection carrying the exact status + error body its door answers.
 
     A malformed JSON body (400) or a pydantic validation failure (422). Kept distinct
     from :class:`OperationError` so the handler renders the parse body verbatim while the
@@ -252,6 +252,7 @@ class _ParseError(Exception):
     """
 
     def __init__(self, status: int, body: dict[str, Any]) -> None:
+        """Hold the ``status`` and the JSON ``body`` the door answers."""
         super().__init__()
         self.status = status
         self.body = body
@@ -271,6 +272,14 @@ def _query_values(model: type[BaseModel], params: QueryParams) -> dict[str, Any]
     return values
 
 
+def parse_query(model: type[BaseModel], params: QueryParams) -> dict[str, Any]:
+    """Each field of ``model`` as it validated the query ``params``.
+
+    A query it refuses raises :class:`ParseRefusalError`: ``422 invalid query parameters`` naming its members.
+    """
+    return _validated(model, _query_values(model, params), _QUERY_REFUSAL)
+
+
 def _takes_many(annotation: Any) -> bool:
     origin = get_origin(annotation)
     if origin in (Union, UnionType):
@@ -285,7 +294,7 @@ def _validated(model: type[BaseModel], raw: object, refusal: str) -> dict[str, A
     except ValidationError as exc:
         # Field paths + error types only — never the rejected input values, which a
         # pydantic error entry carries and could leak a secret.
-        raise _ParseError(422, {"error": refusal, "fields": validation_error_fields(exc)}) from exc
+        raise ParseRefusalError(422, {"error": refusal, "fields": validation_error_fields(exc)}) from exc
 
 
 async def _read_operation_kwargs(
@@ -303,7 +312,7 @@ async def _read_operation_kwargs(
 
     An :class:`OperationError` the extractor raises is re-raised for the handler to map to
     its status. A malformed JSON body or a pydantic ``ValidationError`` raises a
-    :class:`_ParseError` carrying the status + body the handler returns (a validation
+    :class:`ParseRefusalError` carrying the status + body the handler returns (a validation
     failure yields field paths + types only, never the rejected input values).
     """
     kwargs: dict[str, Any] = {name: request.path_params[name] for name in path_params}
@@ -321,12 +330,12 @@ async def _read_operation_kwargs(
         try:
             body = await request.json()
         except Exception as exc:
-            raise _ParseError(400, {"error": "malformed request body"}) from exc
+            raise ParseRefusalError(400, {"error": "malformed request body"}) from exc
         kwargs.update(_validated(request_model, body, "invalid request body"))
     elif request_model is not None:
-        kwargs.update(_validated(request_model, _query_values(request_model, request.query_params), _QUERY_REFUSAL))
+        kwargs.update(parse_query(request_model, request.query_params))
     if query_model is not None:
-        kwargs.update(_validated(query_model, _query_values(query_model, request.query_params), _QUERY_REFUSAL))
+        kwargs.update(parse_query(query_model, request.query_params))
     return kwargs
 
 
@@ -358,7 +367,7 @@ def _build_handler(
         except (NotConfiguredError, DatabaseNotConfiguredError) as exc:
             # The text names the env var to set: the deployment lacks the capability until it is.
             return JSONResponse({"error": str(exc)}, status_code=NotSupportedError.status)
-        except _ParseError as parse:
+        except ParseRefusalError as parse:
             return JSONResponse(parse.body, status_code=parse.status)
 
         # ``response_headers`` ride the SUCCESS response only (a caching directive the route's read carries); an

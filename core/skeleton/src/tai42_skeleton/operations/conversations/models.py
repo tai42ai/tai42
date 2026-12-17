@@ -31,8 +31,6 @@ class ThreadListQuery(ThreadWindowQuery):
 
     Both are a BOUNDED app-side post-scan (no per-route+status index), so a filtered page may
     report ``truncated``.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
     """
 
     status: str | None = Field(
@@ -72,8 +70,6 @@ class MessageSearchQuery(ThreadWindowQuery):
 
     ``q`` is REQUIRED and holds at least one non-whitespace character; the search is a BOUNDED scan
     across the route's threads, so a page may report ``truncated``.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
     """
 
     q: str = Field(min_length=1, pattern=r"\S", description="The text to search the route's records for.")

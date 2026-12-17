@@ -180,11 +180,20 @@ async def test_the_message_search_leg_answers_the_envelope(client):
     assert miss.json()["data"]["items"] == []
 
 
-async def test_the_message_search_leg_requires_q(client):
-    response = client.get("/api/conversations/chat/messages/search")
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"),
+    [
+        ({}, "q", "missing"),
+        ({"q": ""}, "q", "string_too_short"),
+        ({"q": " "}, "q", "string_pattern_mismatch"),
+        ({"q": "widget", "page_size": "0"}, "page_size", "greater_than_equal"),
+    ],
+)
+async def test_a_message_search_query_its_model_refuses_is_a_422_naming_the_member(client, query, member, refusal):
+    response = client.get("/api/conversations/chat/messages/search", params=query)
 
-    assert response.status_code == 400
-    assert "q is required" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
 
 
 async def test_the_transcript_q_filters_over_the_query(client):
@@ -200,18 +209,14 @@ async def test_the_transcript_q_filters_over_the_query(client):
     assert miss.json()["data"]["items"] == []
 
 
-async def test_a_non_integer_page_size_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?page_size=many")
+@pytest.mark.parametrize(
+    ("query", "refusal"), [("page_size=many", "int_parsing"), ("page_size=0", "greater_than_equal")]
+)
+async def test_a_thread_listing_query_its_model_refuses_is_a_422_naming_the_member(client, query, refusal):
+    response = client.get(f"/api/conversations/chat/threads?{query}")
 
-    assert response.status_code == 400
-    assert "must be an integer" in response.json()["error"]
-
-
-async def test_a_page_size_below_one_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?page_size=0")
-
-    assert response.status_code == 400
-    assert "must be >= 1" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": ["page_size"], "type": refusal}]}
 
 
 async def test_a_malformed_cursor_is_a_loud_400(client):

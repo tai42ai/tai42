@@ -79,8 +79,6 @@ from __future__ import annotations
 from tai42_skeleton.access_control.user import acting_principal
 
 from .extractors import (
-    _extract_message_search_query,
-    _extract_paging,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
@@ -122,8 +120,6 @@ __all__ = [
     "ConversationTurnAck",
     "_delete_conversation_person_op",
     "_delete_conversation_thread_op",
-    "_extract_message_search_query",
-    "_extract_paging",
     "_extract_person_locale_body",
     "_extract_route_create",
     "_extract_target_config",

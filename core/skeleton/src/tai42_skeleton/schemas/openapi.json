@@ -34567,7 +34567,7 @@
     },
     "/api/conversations/{route_name}/messages/search": {
       "get": {
-        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search spans every caller and address on the route, so it is admin-only, and each item\nis the WHOLE record (the same shape the transcript serves an admin). ``q`` is REQUIRED and\nnon-blank. There is no per-route record index, so the search is a BOUNDED nested scan of\nthe route's threads and their records; a page that spent its scan budget answers\n``truncated: true`` LOUDLY, never a silent cut.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the same\nway whether the name routes or not. An unknown route is a loud 404 to an admin; a blank\n``q``, a ``page_size`` below 1, or a ``cursor`` no page returned, is a 400. Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where ``total``\nis the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and\n``unreadable`` counts the scanned members whose row was gone or unparseable.",
+        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search spans every caller and address on the route, so it is admin-only, and each item\nis the WHOLE record (the same shape the transcript serves an admin). ``q`` is REQUIRED and\nnon-blank. There is no per-route record index, so the search is a BOUNDED nested scan of\nthe route's threads and their records; a page that spent its scan budget answers\n``truncated: true`` LOUDLY, never a silent cut.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the same\nway whether the name routes or not. An unknown route is a loud 404 to an admin; a ``cursor``\nno page returned is a 400. Over HTTP, a query the door's model refuses (a missing or blank\n``q``, a ``page_size`` that is no integer or below 1) is a 422 naming its members; as a tool\ncall, a blank ``q`` or a ``page_size`` below 1 is a 400. Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where ``total``\nis the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and\n``unreadable`` counts the scanned members whose row was gone or unparseable.",
         "operationId": "get_api_conversations_route_name_messages_search",
         "parameters": [
           {
@@ -34671,6 +34671,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -35338,7 +35348,7 @@
     },
     "/api/conversations/{route_name}/threads": {
       "get": {
-        "description": "The threads of ``route_name``, newest activity first, one page at a time after ``cursor``.\n\nA thread listing spans every caller and address on the route, so it is admin-only. Each\nitem carries ``thread_id``, ``client_address``, ``message_count``\nand ``last_delivery_status`` summarized from the thread's newest readable record, plus\n``last_activity_at`` — the route index's own score, which is what this listing SORTS by,\nso the moment shown and the position it is shown in always agree. That score is stamped\nwhen a record is created and again when its turn completes; a later delivery transition\non the same record moves the record's ``updated_at`` but not the thread's activity.\n\n``status`` (one of the delivery-status vocabulary) keeps only threads whose summary status\nmatches; ``address`` keeps only threads whose id client-address suffix contains that\nsubstring. Neither has a direct index — the per-status indexes are GLOBAL over\n``message_id``s, not per-route thread ids — so a filter is a BOUNDED app-side post-scan\nand a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent\ncut. An unknown ``status`` is a loud 400.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the\nsame way whether the name routes or not — a 404-here/403-there pair would answer which\nroute names exist to a caller with no business knowing. An unknown route is a loud 404\nto an admin; a ``page_size`` below 1 or a ``cursor`` no page of a listing returned is a 400.\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where\n``total`` counts the route's indexed threads for an unfiltered listing, or the matches the\nbounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and\n``unreadable`` counts the threads with no readable record.",
+        "description": "The threads of ``route_name``, newest activity first, one page at a time after ``cursor``.\n\nA thread listing spans every caller and address on the route, so it is admin-only. Each\nitem carries ``thread_id``, ``client_address``, ``message_count``\nand ``last_delivery_status`` summarized from the thread's newest readable record, plus\n``last_activity_at`` — the route index's own score, which is what this listing SORTS by,\nso the moment shown and the position it is shown in always agree. That score is stamped\nwhen a record is created and again when its turn completes; a later delivery transition\non the same record moves the record's ``updated_at`` but not the thread's activity.\n\n``status`` (one of the delivery-status vocabulary) keeps only threads whose summary status\nmatches; ``address`` keeps only threads whose id client-address suffix contains that\nsubstring. Neither has a direct index — the per-status indexes are GLOBAL over\n``message_id``s, not per-route thread ids — so a filter is a BOUNDED app-side post-scan\nand a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent\ncut. An unknown ``status`` is a loud 400.\n\nAuthorization is decided BEFORE the route is looked up, so a non-admin is refused the\nsame way whether the name routes or not — a 404-here/403-there pair would answer which\nroute names exist to a caller with no business knowing. An unknown route is a loud 404\nto an admin; a ``cursor`` no page of a listing returned is a 400. Over HTTP, a ``page_size``\nthat is no integer or below 1 is a 422 naming it; as a tool call, one below 1 is a 400.\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where\n``total`` counts the route's indexed threads for an unfiltered listing, or the matches the\nbounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and\n``unreadable`` counts the threads with no readable record.",
         "operationId": "get_api_conversations_route_name_threads",
         "parameters": [
           {
@@ -35450,6 +35460,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -45072,7 +45092,7 @@
     },
     "/api/runs": {
       "get": {
-        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page;\na ``page_size`` below 1 is a 400 either way.",
+        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.\nA ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the\nwrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)\nis a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400.",
         "operationId": "get_api_runs",
         "parameters": [
           {
@@ -45148,6 +45168,7 @@
             "name": "from",
             "required": false,
             "schema": {
+              "format": "date-time",
               "title": "From",
               "type": "string"
             }
@@ -45158,6 +45179,7 @@
             "name": "to",
             "required": false,
             "schema": {
+              "format": "date-time",
               "title": "To",
               "type": "string"
             }
@@ -45223,6 +45245,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -45314,6 +45346,7 @@
             "name": "from",
             "required": false,
             "schema": {
+              "format": "date-time",
               "title": "From",
               "type": "string"
             }
@@ -45324,6 +45357,7 @@
             "name": "to",
             "required": false,
             "schema": {
+              "format": "date-time",
               "title": "To",
               "type": "string"
             }
@@ -45361,16 +45395,6 @@
             "description": "Runs export: text/csv or JSON attachment download",
             "x-no-body": "Runs export: text/csv or JSON attachment download"
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Malformed request."
-          },
           "401": {
             "content": {
               "application/json": {
@@ -45390,6 +45414,16 @@
               }
             },
             "description": "Request body too large."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [

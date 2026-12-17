@@ -1,5 +1,5 @@
 """The runs-index router: the list door's scope from the bound identity, its whole and
-facts-only views, its query parsing (filters, paging, time range) and its 400s, the export
+facts-only views, its query parsing (filters, paging, time range) and its refusals, the export
 door's formats and bound, and the prune door's store-off / retention-disabled / active paths.
 
 Handlers are driven directly as coroutines with real ``Request`` objects carrying a
@@ -267,28 +267,22 @@ async def test_list_page_size_is_clamped_to_cap(store, caller, monkeypatch):
     assert store.list_calls[0]["limit"] == 50
 
 
-async def test_a_page_size_below_one_is_400(store, caller):
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size="0")))
-    assert resp.status_code == 400
-    assert response_error(resp) == "page_size must be >= 1, got page_size=0"
+_REFUSED_FILTERS = [
+    ({"version": "notanint"}, "version", "int_parsing"),
+    ({"outcome": "bogus"}, "outcome", "literal_error"),
+    ({"from": "not-a-date"}, "from", "datetime_from_date_parsing"),
+    ({"to": "not-a-date"}, "to", "datetime_from_date_parsing"),
+]
 
 
-async def test_list_bad_version_is_400(store, caller):
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(version="notanint")))
-    assert resp.status_code == 400
-    assert "version" in response_error(resp)
-
-
-async def test_list_bad_outcome_is_400(store, caller):
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(outcome="bogus")))
-    assert resp.status_code == 400
-    assert "outcome" in response_error(resp)
-
-
-async def test_list_bad_time_is_400(store, caller):
-    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(**{"from": "not-a-date"})))
-    assert resp.status_code == 400
-    assert "from" in response_error(resp)
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"), [*_REFUSED_FILTERS, ({"page_size": "0"}, "page_size", "greater_than_equal")]
+)
+async def test_a_list_query_its_model_refuses_is_a_422_naming_the_member(store, caller, query, member, refusal):
+    resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(**query)))
+    assert resp.status_code == 422
+    assert response_json(resp) == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
+    assert store.list_calls == []
 
 
 async def test_list_store_off_is_empty_page(monkeypatch):
@@ -299,11 +293,11 @@ async def test_list_store_off_is_empty_page(monkeypatch):
 
 
 @pytest.mark.parametrize("page_size", ["0", "-5"])
-async def test_with_the_store_off_a_page_size_below_one_is_still_400(monkeypatch, page_size):
+async def test_with_the_store_off_a_page_size_below_one_is_still_refused(monkeypatch, page_size):
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: False)
     resp = await router.list_runs(http_request("GET", "/api/runs", query=_q(page_size=page_size)))
-    assert resp.status_code == 400
-    assert response_error(resp) == f"page_size must be >= 1, got page_size={page_size}"
+    assert resp.status_code == 422
+    assert response_json(resp)["fields"] == [{"loc": ["page_size"], "type": "greater_than_equal"}]
 
 
 # -- trace check -------------------------------------------------------------
@@ -376,9 +370,14 @@ async def test_an_export_past_its_bound_is_413_never_a_cut_file(store, caller):
     assert response_error(resp) == "the export exceeds TAI_RUNS_EXPORT_MAX_ROWS (3); narrow the filters"
 
 
-async def test_an_export_in_an_unknown_format_is_400(store, caller):
-    resp = await router.export_runs(http_request("GET", "/api/runs", query=_q(format="xml")))
-    assert resp.status_code == 400
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"), [*_REFUSED_FILTERS, ({"format": "xml"}, "format", "literal_error")]
+)
+async def test_an_export_query_its_model_refuses_is_a_422_naming_the_member(store, caller, query, member, refusal):
+    resp = await router.export_runs(http_request("GET", "/api/runs", query=_q(**query)))
+    assert resp.status_code == 422
+    assert response_json(resp) == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
+    assert store.list_calls == []
 
 
 # -- prune door --------------------------------------------------------------

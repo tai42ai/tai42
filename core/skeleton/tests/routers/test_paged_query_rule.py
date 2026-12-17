@@ -14,15 +14,11 @@ from starlette.requests import Request
 
 from tai42_skeleton.operations import adapter
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.routers import hooks, runs, states
-from tai42_skeleton.routers.conversations import extractors
+from tai42_skeleton.routers import hooks, states
 
 from ._json_body_stand_in import json_body_stand_in
 
 _PAGED_EXTRACTORS: dict[str, tuple[Callable[[Request], Awaitable[dict[str, Any]]], dict[str, str]]] = {
-    "runs._extract_runs_query": (runs._extract_runs_query, {}),
-    "conversations._extract_paging": (extractors._extract_paging, {}),
-    "conversations._extract_message_search_query": (extractors._extract_message_search_query, {"q": "widget"}),
     "hooks._extract_hook_runs_query": (hooks._extract_hook_runs_query, {}),
     "states._extract_subjects_query": (states._extract_subjects_query, {}),
     "states._extract_pending_saves_query": (states._extract_pending_saves_query, {}),

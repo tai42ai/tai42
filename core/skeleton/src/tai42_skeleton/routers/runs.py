@@ -3,11 +3,11 @@
 Thin adapters over the operations in :mod:`tai42_skeleton.operations.runs`:
 
 * ``GET /api/runs`` — a paginated, filterable list of the runs the caller reads
-  (``action="read"``). The query string is decoded into the operation's flat params HERE
-  at the HTTP edge (a bad filter, cursor or page size raises ``BadRequestError`` → 400), then the operation
-  runs request-free.
+  (``action="read"``). The operation adapter parses the query by ``RunsListQuery`` (a query
+  it refuses is a ``422`` naming its members), then the operation runs request-free.
 * ``GET /api/runs/export?format=csv|json`` — the same list unpaged under the same scope,
-  filters and reduction, as a downloadable file (``action="read"``); more rows than
+  filters and reduction, as a downloadable file (``action="read"``); its query is parsed by
+  ``RunsExportQuery`` with the adapter's rule, and more rows than
   ``TAI_RUNS_EXPORT_MAX_ROWS`` is a ``413``, never a cut file.
 * ``POST /api/runs/prune`` — the retention prune (``action="fenced"`` — a
   deployment-wide destructive purge, admin only, exactly like the checkpoint sweep).
@@ -18,8 +18,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 from pydantic import Field
 from starlette.requests import Request
@@ -31,17 +30,15 @@ from tai42_kit.doors import register_door
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.operations import (
-    BadRequestError,
     PayloadTooLargeError,
     operation_metadata_of,
     register_operation_route,
 )
-from tai42_skeleton.operations.adapter import read_page_window, read_query_int
+from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query
 from tai42_skeleton.operations.response_models.runs import RunView
 from tai42_skeleton.operations.runs import RunsFilterQuery, export_run_views
 from tai42_skeleton.operations.runs import list_runs as _list_runs_op
 from tai42_skeleton.operations.runs import prune_runs as _prune_runs_op
-from tai42_skeleton.runs.models import RUN_OUTCOMES
 
 #: The runs family's door.
 API_RUNS_DOOR = DoorDeclaration(
@@ -55,56 +52,17 @@ API_RUNS_DOOR = DoorDeclaration(
 register_door(API_RUNS_DOOR)
 
 
-def _instant(request: Request, key: str) -> datetime | None:
-    raw = request.query_params.get(key)
-    if raw is None:
-        return None
-    try:
-        return datetime.fromisoformat(raw)
-    except ValueError as exc:
-        raise BadRequestError(f"{key!r} must be an ISO-8601 instant") from exc
-
-
-def _extract_runs_filter(request: Request) -> dict[str, Any]:
-    """Decode the runs filters of the query string; a malformed filter or time bound is the door's explicit 400."""
-    version = read_query_int(request, "version")
-    outcome = request.query_params.get("outcome")
-    if outcome is not None and outcome not in RUN_OUTCOMES:
-        raise BadRequestError(f"'outcome' must be one of {sorted(RUN_OUTCOMES)}")
-
-    return {
-        "preset": request.query_params.get("preset"),
-        "version": version,
-        "principal": request.query_params.get("principal"),
-        "session": request.query_params.get("session"),
-        "interaction": request.query_params.get("interaction"),
-        "outcome": outcome,
-        "t0": _instant(request, "from"),
-        "t1": _instant(request, "to"),
-    }
-
-
-async def _extract_runs_query(request: Request) -> dict[str, Any]:
-    """Decode the runs-list query string into the operation's flat params.
-
-    Raises the door's explicit 400 on a malformed filter, page size or time bound.
-    """
-    return {**_extract_runs_filter(request), **await read_page_window(request)}
-
-
 list_runs = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_runs_op),
     door=API_RUNS_DOOR.name,
     path="/api/runs",
     method="GET",
-    context_extractor=_extract_runs_query,
     action="read",
 )
 
 #: The download formats the runs export serves; ``csv`` is the default.
 RunsExportFormat = Literal["csv", "json"]
-_EXPORT_FORMATS: tuple[RunsExportFormat, ...] = get_args(RunsExportFormat)
 
 # Leading characters a spreadsheet treats as a formula; a cell starting with one is prefixed
 # with ``'`` so Excel/Sheets render it as text (CSV-injection guard).
@@ -143,20 +101,20 @@ def _error(message: str, status_code: int) -> JSONResponse:
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=False,
-        error_statuses=(400, 401, 413),
+        error_statuses=(401, 413, 422),
         success_status=200,
     ),
     action="read",
 )
 async def export_runs(request: Request) -> Response:
     """Every run of the list under the caller's scope and filters, unpaged, as CSV (default) or JSON."""
-    fmt = request.query_params.get("format", "csv")
-    if fmt not in _EXPORT_FORMATS:
-        return _error(f"'format' must be one of {list(_EXPORT_FORMATS)}", 400)
     try:
-        views = await export_run_views(**_extract_runs_filter(request))
-    except BadRequestError as exc:
-        return _error(exc.message, 400)
+        query = parse_query(RunsExportQuery, request.query_params)
+    except ParseRefusalError as exc:
+        return JSONResponse(exc.body, status_code=exc.status)
+    fmt = query.pop("format")
+    try:
+        views = await export_run_views(**query)
     except PayloadTooLargeError as exc:
         return _error(exc.message, 413)
     if fmt == "json":

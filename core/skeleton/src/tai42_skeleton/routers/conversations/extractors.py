@@ -8,7 +8,7 @@ from fastapi import Request
 from tai42_contract.conversations import ConversationRouteCreateBody, TargetConversationConfig
 
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.adapter import read_json_object, read_page_window, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, validate_body
 
 # The operator-send optional rich fields, each ``(field, expected type, 400 message)``.
 # ``schema``/``template``/``location``/``header`` are objects, ``media``/``options``/
@@ -53,32 +53,6 @@ async def _extract_route_create(request: Request) -> dict:
         raise BadRequestError("route_name in the body must match the route_name in the path") from None
     body = {**body, "route_name": path_route_name}
     return validate_body(ConversationRouteCreateBody, body, "conversation route").root.model_dump()
-
-
-async def _extract_message_search_query(request: Request) -> dict:
-    """The route message-search door's REQUIRED ``?q=`` on top of the shared window.
-
-    A missing one is a loud 400 here; a blank one is the operation's own 400.
-    """
-    q = request.query_params.get("q")
-    if q is None:
-        raise BadRequestError("q is required: GET /api/conversations/{route_name}/messages/search?q=...")
-    return {**await read_page_window(request), "q": q}
-
-
-async def _extract_paging(request: Request) -> dict:
-    """The thread listing's shared ``?cursor=`` / ``?page_size=`` window plus its optional filters.
-
-    Adds the optional ``?status=`` / ``?address=`` filters (a GET reads its parameters
-    from the query string). The two filters are passed through raw — the operation
-    validates ``status`` against the delivery-status vocabulary (400 on unknown) and treats
-    a blank filter as absent.
-    """
-    return {
-        **await read_page_window(request),
-        "status": request.query_params.get("status"),
-        "address": request.query_params.get("address"),
-    }
 
 
 async def _extract_person_locale_body(request: Request) -> dict:

@@ -110,7 +110,8 @@ async def list_conversation_threads(
     Authorization is decided BEFORE the route is looked up, so a non-admin is refused the
     same way whether the name routes or not — a 404-here/403-there pair would answer which
     route names exist to a caller with no business knowing. An unknown route is a loud 404
-    to an admin; a ``page_size`` below 1 or a ``cursor`` no page of a listing returned is a 400.
+    to an admin; a ``cursor`` no page of a listing returned is a 400. Over HTTP, a ``page_size``
+    that is no integer or below 1 is a 422 naming it; as a tool call, one below 1 is a 400.
     Returns ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where
     ``total`` counts the route's indexed threads for an unfiltered listing, or the matches the
     bounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and
@@ -318,8 +319,10 @@ async def search_conversation_messages(
     ``truncated: true`` LOUDLY, never a silent cut.
 
     Authorization is decided BEFORE the route is looked up, so a non-admin is refused the same
-    way whether the name routes or not. An unknown route is a loud 404 to an admin; a blank
-    ``q``, a ``page_size`` below 1, or a ``cursor`` no page returned, is a 400. Returns
+    way whether the name routes or not. An unknown route is a loud 404 to an admin; a ``cursor``
+    no page returned is a 400. Over HTTP, a query the door's model refuses (a missing or blank
+    ``q``, a ``page_size`` that is no integer or below 1) is a 422 naming its members; as a tool
+    call, a blank ``q`` or a ``page_size`` below 1 is a 400. Returns
     ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where ``total``
     is the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and
     ``unreadable`` counts the scanned members whose row was gone or unparseable.

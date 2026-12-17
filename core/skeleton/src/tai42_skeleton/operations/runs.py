@@ -41,10 +41,7 @@ DEFAULT_RUNS_PAGE_SIZE = 50
 
 
 class RunsFilterQuery(BaseModel):
-    """The runs-index filters the list and the export both take.
-
-    Spec metadata only — the router parses the query at the HTTP edge.
-    """
+    """The runs-index filters the list and the export both take."""
 
     preset: str | None = Field(default=None, description="Filter to one preset name.")
     version: int | None = Field(default=None, description="Filter to one preset version of the caller's own rows.")
@@ -60,17 +57,16 @@ class RunsFilterQuery(BaseModel):
         ),
     )
     outcome: RunOutcome | None = Field(default=None, description="Filter to one outcome.")
-    from_: str | None = Field(
+    t0: datetime | None = Field(
         default=None, alias="from", description="Inclusive lower bound on the run start as an ISO-8601 instant."
     )
-    to: str | None = Field(default=None, description="Inclusive upper bound on the run start as an ISO-8601 instant.")
+    t1: datetime | None = Field(
+        default=None, alias="to", description="Inclusive upper bound on the run start as an ISO-8601 instant."
+    )
 
 
 class RunsListQuery(RunsFilterQuery):
-    """The runs-index list door's filters + paging.
-
-    Spec metadata only — the router parses the query at the HTTP edge.
-    """
+    """The runs-index list door's filters + paging."""
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
@@ -163,7 +159,7 @@ def _run_filter(
         principal=principal,
         session=session,
         interaction=interaction,
-        # The router validated ``outcome`` against the closed vocabulary at the edge.
+        # The HTTP doors' query model validated ``outcome`` against the closed vocabulary.
         outcome=cast("RunOutcome | None", outcome),
         t0=t0,
         t1=t1,
@@ -191,8 +187,10 @@ async def list_runs(
 ) -> dict:
     """A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.
 
-    ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page;
-    a ``page_size`` below 1 is a 400 either way.
+    ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.
+    A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the
+    wrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)
+    is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400.
     """
     limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     after = read_cursor(cursor, RunIndexCursor.from_token)

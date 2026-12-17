@@ -169,9 +169,10 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
     # A real route, a thread it never held: the same uniform 404, so a probe cannot tell a
     # never-seen thread from one living under another route.
     await bridge.api().get(transcript_path(route_name, "bridge:nope"), expect=404)
-    # A malformed window is a loud 400 at the edge, never a silently clamped read.
-    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=0", expect=400)
-    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=nine", expect=400)
+    # A malformed window is refused, never a silently clamped read: a page size the query model
+    # refuses is a 422, a cursor no page returned the operation's 400.
+    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=0", expect=422)
+    await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=nine", expect=422)
     await bridge.api().get(f"/api/conversations/{route_name}/threads?cursor=not-a-cursor", expect=400)
     # A query the transcript door's model refuses is a 422 naming the member: no thread id at
     # all, a blank one, and a direction that is neither asc nor desc.

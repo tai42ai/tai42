@@ -36,8 +36,6 @@ from tai42_skeleton.operations.conversations import share_conversation_route as 
 from tai42_skeleton.operations.conversations import unshare_conversation_route as _unshare_conversation_route_op
 
 from .extractors import (
-    _extract_message_search_query,
-    _extract_paging,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
@@ -132,7 +130,6 @@ search_conversation_messages = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/messages/search",
     method="GET",
-    context_extractor=_extract_message_search_query,
     action="read",
 )
 
@@ -151,7 +148,6 @@ list_conversation_threads = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/threads",
     method="GET",
-    context_extractor=_extract_paging,
     action="read",
 )
 
