@@ -43,7 +43,8 @@ class LlmStub:
     stream is refused with a 400. Claude Code's call that names a new session, which
     runs beside the session's first turn, is answered with a fixed title and takes no
     turn of the queue. There a turn may add ``"usage": {"input_tokens",
-    "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and a
+    "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and
+    ``"thinking": str``, the text of a thinking block streamed before what it answers; a
     turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
     that HTTP status, with an error body of that type and message. :meth:`refuse_authentication` answers every
     Messages call as the service refuses a credential it does not accept, until reset.
@@ -615,14 +616,31 @@ def _messages_error(message: str, *, kind: str = "api_error") -> dict[str, Any]:
 
 def _content_blocks(turn: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
     """The content blocks of a scripted turn on the Messages wire, and its ``stop_reason``."""
+    thinking = []
+    if "thinking" in turn:
+        thinking = [{"type": "thinking", "thinking": turn["thinking"], "signature": uuid.uuid4().hex}]
     calls = _scripted_calls(turn)
     if calls is None:
-        return [{"type": "text", "text": turn["content"]}], "end_turn"
+        return [*thinking, {"type": "text", "text": turn["content"]}], "end_turn"
     blocks = [
         {"type": "tool_use", "id": f"toolu_{uuid.uuid4().hex[:24]}", "name": call.name, "input": call.arguments}
         for call in calls
     ]
-    return blocks, "tool_use"
+    return [*thinking, *blocks], "tool_use"
+
+
+def _streamed_block(block: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A content block as its stream opens it, empty, and the deltas that fill it."""
+    match block["type"]:
+        case "thinking":
+            return {**block, "thinking": "", "signature": ""}, [
+                {"type": "thinking_delta", "thinking": block["thinking"]},
+                {"type": "signature_delta", "signature": block["signature"]},
+            ]
+        case "text":
+            return {**block, "text": ""}, [{"type": "text_delta", "text": block["text"]}]
+        case _:
+            return {**block, "input": {}}, [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
 
 
 def _message_events(turn: dict[str, Any], body: dict[str, Any]):
@@ -646,13 +664,10 @@ def _message_events(turn: dict[str, Any], body: dict[str, Any]):
     }
     yield event("message_start", {"message": message})
     for index, block in enumerate(blocks):
-        if block["type"] == "text":
-            yield event("content_block_start", {"index": index, "content_block": {"type": "text", "text": ""}})
-            delta = {"type": "text_delta", "text": block["text"]}
-        else:
-            yield event("content_block_start", {"index": index, "content_block": {**block, "input": {}}})
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
-        yield event("content_block_delta", {"index": index, "delta": delta})
+        opened, deltas = _streamed_block(block)
+        yield event("content_block_start", {"index": index, "content_block": opened})
+        for delta in deltas:
+            yield event("content_block_delta", {"index": index, "delta": delta})
         yield event("content_block_stop", {"index": index})
     yield event(
         "message_delta",

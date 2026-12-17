@@ -101,6 +101,25 @@ def test_a_text_turn_streams_as_the_messages_api_s_events_with_its_usage(stub: L
     assert stub.requests[-1]["stream"] is True
 
 
+def test_a_turn_s_thinking_streams_as_a_signed_thinking_block_before_what_it_answers(stub: LlmStub) -> None:
+    stub.script(
+        [{"thinking": "weighing it", "content": "Hello"}, {"thinking": "a tool", "tool_call": {"name": "Read"}}]
+    )
+    events = _events(_call(stub, stream=True))
+    blocks = [(data["index"], data["content_block"]) for name, data in events if name == "content_block_start"]
+    assert blocks == [(0, {"type": "thinking", "thinking": "", "signature": ""}), (1, {"type": "text", "text": ""})]
+    deltas = [(data["index"], data["delta"]) for name, data in events if name == "content_block_delta"]
+    (_, signed) = deltas.pop(1)
+    assert (signed["type"], bool(signed["signature"])) == ("signature_delta", True)
+    assert deltas == [
+        (0, {"type": "thinking_delta", "thinking": "weighing it"}),
+        (1, {"type": "text_delta", "text": "Hello"}),
+    ]
+    called = _events(_call(stub, stream=True))
+    starts = [data["content_block"]["type"] for name, data in called if name == "content_block_start"]
+    assert starts == ["thinking", "tool_use"]
+
+
 def test_tool_calls_stream_as_tool_use_blocks_their_input_in_one_delta(stub: LlmStub) -> None:
     stub.script([{"tool_calls": [{"name": "Bash", "arguments": {"command": "true"}}, {"name": "Read"}]}])
     events = _events(_call(stub, stream=True))
