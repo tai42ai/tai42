@@ -4,7 +4,7 @@
 principal's own private one, else the deployment's shared one; a ``many`` connector: the one the
 ``connection`` argument names among the principal's own and the shared ones, else the only one).
 ``resolve_shared_connection`` resolves the connection a setting names, which must be shared.
-``resolve_named_connection`` resolves the connection a route names, which must be the principal's
+``resolve_named_connection`` resolves the connection a listing act names, which must be the principal's
 own or shared. Each refuses a connector no installed item ships, then applies the one state rule
 (:func:`~tai42_skeleton.connectors.runtime.refresh.serve_record`: ``connected`` used, ``expired``
 refreshed and used or refused, ``revoked`` and ``error`` refused), its refusal naming whose
@@ -231,7 +231,7 @@ async def resolve_shared_connection(setting: str, connection_id: str) -> Resolve
 
 
 async def resolve_named_connection(connection_id: str, principal: str) -> ResolvedConnection:
-    """The connection a route names, which must be ``principal``'s own or the deployment's shared one."""
+    """The connection a listing act names, which must be ``principal``'s own or the deployment's shared one."""
     loaded = await _load(connection_id)
     if loaded is None or not _usable_by(loaded[0], principal):
         raise _not_yours(connection_id)

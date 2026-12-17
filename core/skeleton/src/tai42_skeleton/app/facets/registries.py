@@ -308,7 +308,7 @@ class ConnectorsFacet(_Facet):
         return await self._app._resolve_shared_connection(setting, connection_id)
 
     async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
-        """The connection a route names, ``principal``'s own or the deployment's shared one."""
+        """The connection a listing act names, ``principal``'s own or the deployment's shared one."""
         return await self._app._resolve_named_connection(connection_id, principal)
 
 

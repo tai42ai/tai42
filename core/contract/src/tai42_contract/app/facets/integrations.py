@@ -101,5 +101,5 @@ class AppConnectors(Protocol):
         ...
 
     async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
-        """The connection a route names, which must be ``principal``'s own or the deployment's shared one."""
+        """The connection a listing act names, which must be ``principal``'s own or the deployment's shared one."""
         ...
