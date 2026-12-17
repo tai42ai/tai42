@@ -6,7 +6,7 @@ import pytest
 
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
-from ._real_backends import real_pg_given
+from ._env_gated_tiers import real_pg_given
 
 
 def set_public_base_url(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:

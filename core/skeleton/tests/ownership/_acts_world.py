@@ -39,9 +39,9 @@ from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.ownership import completer, end_steps, principal_end, tells
 from tai42_skeleton.sessions.ownership import session_registration
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.caller_identity import caller_identity
 from .._fakes.team_kinds import GADGETS, KEEPSAKES, Gadget, Keepsake, TeamKindStore
-from .._real_backends import require_real_pg
 from ._held import Held
 
 

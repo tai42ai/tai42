@@ -39,7 +39,7 @@ from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service import StatesService
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 from .conftest import REAL_POSTGRES_FIXTURES
 from .fake_service_store import counted_begins
 

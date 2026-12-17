@@ -19,7 +19,7 @@ from tai42_contract.channels import ReplyWindow
 
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
-from ..real_backends import require_real_redis  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
 
 DAY = 86_400
 NOW = datetime(2026, 10, 22, 12, 0, 0, 123_000, tzinfo=UTC)

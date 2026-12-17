@@ -32,8 +32,8 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.access_control_gate import set_execution_gate
-from .._real_backends import require_real_pg
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 

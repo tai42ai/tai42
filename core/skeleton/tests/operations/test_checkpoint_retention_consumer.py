@@ -36,7 +36,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
 
-from .._real_backends import require_real_pg, require_real_redis
+from .._env_gated_tiers import require_real_pg, require_real_redis
 
 
 def _append(left: list[str], right: list[str]) -> list[str]:

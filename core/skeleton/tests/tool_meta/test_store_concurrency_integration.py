@@ -35,7 +35,7 @@ import tai42_skeleton.tool_meta.store as tool_meta_store
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

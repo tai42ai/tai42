@@ -41,7 +41,7 @@ from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 from ..states.fake_service_store import _FakeStorage
 from ..states.outbox.conftest import SCHEMA, execute
 from .conftest import (

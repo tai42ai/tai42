@@ -13,7 +13,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.ownership import completer
 
-from .._real_backends import require_real_redis
+from .._env_gated_tiers import require_real_redis
 
 pytestmark = pytest.mark.integration
 

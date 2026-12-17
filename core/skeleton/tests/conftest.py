@@ -104,6 +104,7 @@ from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
+from ._env_gated_tiers import real_pg_given
 from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
 from ._fakes.bus import FakeBus
@@ -120,7 +121,6 @@ from ._integration_loop_release import integration_test_releases_its_loop, loop_
 from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
 from ._probe_state import declare_probe_state
-from ._real_backends import real_pg_given
 from ._route_door import TEST_ROUTES_DOOR
 from ._staged_generations import preserved_staged_generations
 from ._writer_exit_edge import stand_in_edge

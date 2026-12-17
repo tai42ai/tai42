@@ -18,7 +18,7 @@ import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

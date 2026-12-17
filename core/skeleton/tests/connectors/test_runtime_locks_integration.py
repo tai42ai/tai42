@@ -31,7 +31,7 @@ from tai42_skeleton.connectors.runtime.locks import _acquire, _lock_key, _releas
 from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store import client_store
 
-from .._real_backends import require_real_pg, require_real_redis
+from .._env_gated_tiers import require_real_pg, require_real_redis
 from .client_store_fake import FakeClientStore
 from .conftest import install, make_discovered_descriptor
 from .oauth_fakes import FakeOAuthServer, Reply

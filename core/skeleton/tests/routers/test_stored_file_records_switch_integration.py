@@ -33,6 +33,7 @@ from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, Stored
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage, install_provider_records
 from .._fakes.ownership_check import set_ownership_gate
@@ -41,7 +42,6 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_by
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
-from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

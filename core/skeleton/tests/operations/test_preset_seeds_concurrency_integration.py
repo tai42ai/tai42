@@ -48,7 +48,7 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 # Presets seeded over a real Postgres; access control is not these tests' to exercise.
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("access_control_off")]

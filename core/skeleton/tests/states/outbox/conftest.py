@@ -40,8 +40,8 @@ from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
 
+from ..._env_gated_tiers import require_real_pg
 from ..._held_door import held_door
-from ..._real_backends import require_real_pg
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
 

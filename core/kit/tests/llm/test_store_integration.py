@@ -21,7 +21,7 @@ pytest.importorskip("langgraph.store.postgres")
 from tai42_kit.db import database_settings
 from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 
 pytestmark = pytest.mark.integration
 

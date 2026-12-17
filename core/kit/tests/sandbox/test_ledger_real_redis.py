@@ -26,7 +26,7 @@ from tai42_kit.sandbox.ledger import LedgerStore
 from tai42_kit.sandbox.settings import SandboxSettings
 from tai42_kit.time_testing import poll_until
 
-from ..real_backends import require_real_redis  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
 from .environment_ledger_cases import ENVIRONMENT_LEDGER_CASES
 from .fakes import FakeSandbox, fake_config
 from .ledger_cases import LEDGER_CASES

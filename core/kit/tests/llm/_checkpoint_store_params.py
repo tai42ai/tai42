@@ -11,7 +11,7 @@ import pytest
 
 from tai42_kit.llm.checkpoint import checkpoint_providers
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 _REAL_BACKEND_STORES: frozenset[str] = frozenset({"redis", "postgres"})
@@ -41,7 +41,6 @@ def checkpoint_store_conn_string(provider: str, tmp: Path) -> str | None:
     if provider in _REAL_BACKEND_STORES:
         return real_store_conn_string(provider)
     if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
         return str(tmp / "checkpoints.db")
     # The in-process stores take no connection; the probe stores keep one store per string.
     return f"probe-{uuid.uuid4().hex}" if provider.startswith("probe") else None

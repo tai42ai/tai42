@@ -24,7 +24,7 @@ from tai42_skeleton.connectors.service.connection_service import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.db import skeleton_entry
 
-from ..._real_backends import require_real_pg
+from ..._env_gated_tiers import require_real_pg
 from ..conftest import CID, make_discovered_descriptor
 from ..oauth_fakes import FakeOAuthServer, Reply
 from .conftest import install_in_place

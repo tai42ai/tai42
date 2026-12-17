@@ -54,12 +54,12 @@ from tai42_skeleton.template import StoredObjectHeldError
 from tai42_skeleton.template.store_writes import StoreWrites
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import lowering_reads_the_configurations
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
-from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

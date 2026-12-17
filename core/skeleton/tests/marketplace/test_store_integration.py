@@ -21,7 +21,7 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

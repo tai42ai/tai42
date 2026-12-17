@@ -29,7 +29,7 @@ from tests._store_sql import execute_store_sql, fetch_store_value
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.marketplace.installer import Installer
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

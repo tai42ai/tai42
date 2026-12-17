@@ -30,8 +30,8 @@ from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage.ownership import PostgresStoredFileOwnership, StoredFileOwnership
 from tai42_skeleton.storage.stored_files import delete_stored_files
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.stored_file_ownership import install_stored_file_ownership
-from .._real_backends import require_real_pg
 
 pytestmark = pytest.mark.integration
 

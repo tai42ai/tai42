@@ -19,7 +19,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_lease import ThreadTurnLease
 
-from .._real_backends import require_real_redis
+from .._env_gated_tiers import require_real_redis
 
 pytestmark = pytest.mark.integration
 

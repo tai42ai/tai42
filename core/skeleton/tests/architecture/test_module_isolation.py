@@ -13,11 +13,11 @@ naming the variable.
 from __future__ import annotations
 
 import json
-import os
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .._env_gated_tiers import require_opted_in
 from ._isolated_import_run import run_isolated_import_driver
 from .isolated_import_driver import DEFAULT_BIND_TIMEOUT_SECONDS, DEFAULT_IMPORT_TIMEOUT_SECONDS
 
@@ -29,13 +29,12 @@ pytestmark = [pytest.mark.module_isolation, pytest.mark.usefixtures("module_isol
 @pytest.fixture
 def module_isolation_opted_in() -> None:
     """Fail the calling test, naming ``TAI42_SKELETON_MODULE_ISOLATION``, unless it opts in to minutes of CPU."""
-    if os.environ.get(_MODULE_ISOLATION_ENV) not in ("1", "true", "True"):
-        pytest.fail(
-            f"{_MODULE_ISOLATION_ENV}=1 is not set: importing every skeleton module in a fresh process takes minutes "
-            f"of CPU, so this test runs on its own (`{_MODULE_ISOLATION_ENV}=1 pytest -m module_isolation`, "
-            "CONTRIBUTING.md); deselect it with -m 'not module_isolation'",
-            pytrace=False,
-        )
+    require_opted_in(
+        _MODULE_ISOLATION_ENV,
+        "importing every skeleton module in a fresh process takes minutes of CPU, so this test runs on its own "
+        f"(`{_MODULE_ISOLATION_ENV}=1 pytest -m module_isolation`, CONTRIBUTING.md)",
+        "module_isolation",
+    )
 
 
 # The driver's own work, every module imported with nothing imported before it: 802 s at most on four

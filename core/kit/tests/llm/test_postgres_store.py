@@ -21,7 +21,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import postgres_store
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 
 
 @pytest.fixture

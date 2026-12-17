@@ -14,7 +14,7 @@ import redis.asyncio as aredis
 
 from tai42_kit.clients.impl.redis import RedisConnect
 
-from ..real_backends import require_real_redis  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
 
 
 @pytest.fixture(params=["fake", "fake-bytes", pytest.param("real", marks=pytest.mark.integration)])

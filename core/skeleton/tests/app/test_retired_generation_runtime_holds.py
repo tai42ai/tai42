@@ -38,7 +38,7 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .._real_backends import require_real_redis
+from .._env_gated_tiers import require_real_redis
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,

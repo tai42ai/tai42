@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.settings import connector_store_settings
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 from tai42_skeleton.db import skeleton_entry
 
-from .._real_backends import require_real_pg, require_real_redis
+from .._env_gated_tiers import require_real_pg, require_real_redis
 from .conftest import install, make_oauth_descriptor
 
 pytestmark = pytest.mark.integration

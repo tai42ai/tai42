@@ -27,8 +27,8 @@ from tai42_skeleton.storage.ownership import (
 )
 from tai42_skeleton.storage.provider_records import ProviderStoredFileOwnership
 
+from .._env_gated_tiers import require_real_pg
 from .._fakes.local_storage import install_local_storage
-from .._real_backends import require_real_pg
 
 # Long enough that a lock wait is told apart from scheduling noise.
 HOLD_SECONDS = 0.5

@@ -21,7 +21,7 @@ from tai42_kit.llm.checkpoint.stores.redis import REDIS_FINISHED_THREADS_KEY, Re
 from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger
 from tai42_kit.settings import reset_all_settings
 
-from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 _T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)

@@ -19,7 +19,7 @@ from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, PostgresPersonLimits
 
-from .._real_backends import require_real_pg
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
 

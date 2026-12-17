@@ -82,7 +82,7 @@ from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
 from tai42_skeleton.states.context import state_context
 
-from .._real_backends import require_real_pg, require_real_redis
+from .._env_gated_tiers import require_real_pg, require_real_redis
 from ..operations.sessions._kinds import kind_item
 from ..sandbox.in_memory_provider import InMemorySandbox, InMemorySession
 from ._scripted_kind import ScriptedKind
