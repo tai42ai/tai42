@@ -16,11 +16,11 @@ composition gap, flagged (not silently skipped):
   gets a fresh EPHEMERAL ``uuid4`` workspace that takes NO lease — so no MCP/SSE door ever contends
   the lease.
 
-* The ONE foundation stack that reaches the trusted-thread bridge door AND registers
-  ``langchain_deep_agent`` (``build_bridge_stack``) installs NO sandbox provider, so a deep-agent
-  RUN turn there raises ``SandboxUnavailableError`` before a lease is ever taken. The fake-sandbox
-  durable stack has the provider but no bridge door. No foundation stack composes a bridge door
-  WITH a sandbox provider WITH the park Redis.
+* No foundation stack that reaches the trusted-thread bridge door registers
+  ``langchain_deep_agent``: ``build_bridge_stack`` loads the fake agent kind and ``tools_agent``
+  only. The fake-sandbox durable stack registers the agent with the provider but has no bridge
+  door. No foundation stack composes a bridge door WITH the deep agent WITH a sandbox provider
+  WITH the park Redis.
 
 * Even given such a stack, two concurrent same-``thread_id`` turns serialize FIRST on the
   conversation per-thread FIFO (``run_reserved``'s cross-worker thread lease -> ``ThreadBusyError``)
@@ -43,8 +43,8 @@ pytestmark = [
     pytest.mark.skip(
         reason=(
             "the workspace-lease busy path has no reachable e2e door on the foundation stacks: the lease "
-            "is taken only for a trusted-thread (bridge) drive, the one bridge-door stack registering "
-            "langchain_deep_agent installs no sandbox provider, and the conversation FIFO / park "
+            "is taken only for a trusted-thread (bridge) drive, no bridge-door stack registers "
+            "langchain_deep_agent, and the conversation FIFO / park "
             "drive-lease serialize before the workspace lease — it is a defense-in-depth seam proven at "
             "the plugin unit level (test_leased_loser_creates_no_session_and_writes_no_creds)"
         )
