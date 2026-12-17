@@ -67,12 +67,8 @@ class EngineOrigin(BaseModel):
     kind: str | None = Field(min_length=1)
 
 
-class ToolBridge(Protocol):
-    """The in-process tool bridge over the session's reach, under the acting turn's identity."""
-
-    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
-        """Run ``tool``; ``call_id`` is the kind's id of the engine's call, unique in the session."""
-        ...
+class ToolReach(Protocol):
+    """A reach's three forms: its tools by name and one line, one tool's definition, and a search over them."""
 
     async def list(self) -> Sequence[BridgeTool]:
         """Every tool of the reach."""
@@ -84,6 +80,14 @@ class ToolBridge(Protocol):
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         """The reach's tools ranked by a text match over name and description."""
+        ...
+
+
+class ToolBridge(ToolReach, Protocol):
+    """The in-process tool bridge over the session's reach, under the acting turn's identity."""
+
+    async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
+        """Run ``tool``; ``call_id`` is the kind's id of the engine's call, unique in the session."""
         ...
 
 
@@ -239,6 +243,7 @@ __all__ = [
     "EngineOrigin",
     "SessionRuntime",
     "ToolBridge",
+    "ToolReach",
     "TurnRuntime",
     "WorkRuntime",
 ]

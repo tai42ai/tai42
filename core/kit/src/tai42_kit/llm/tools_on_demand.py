@@ -2,7 +2,9 @@
 
 Every tool of the reach stays bound to the graph as its caller's handle; each model request carries,
 in the handles' place, the loaded tools' definitions and ``tool_search``, and every other tool of the
-request as it came. The prompt block lists every tool of the reach by name and one line. The loaded
+request as it came. The reach is its ``list`` form's answer at the middleware's start: ``tool_search``
+answers and loads only those tools, whatever else the ``search`` form finds, so every name a request
+carries has a handle. The prompt block lists every tool of the reach by name and one line. The loaded
 set's names are the private state key ``loaded_tools``, kept with the thread where the loop has one;
 at a run's start a loaded name that left the reach leaves the set, and each loaded definition is read
 again through ``describe`` before the run's first request carries it.
@@ -12,7 +14,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Annotated, Any, NotRequired, Protocol
+from typing import Annotated, Any, NotRequired
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import ModelRequest, ModelResponse, PrivateStateAttr
@@ -21,7 +23,7 @@ from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool, T
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Overwrite
 from tai42_contract.agent_kinds import RuntimeRefused
-from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
+from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition, ToolReach
 
 from tai42_kit.llm.platform_tools import check_unique_tool_names
 
@@ -29,7 +31,6 @@ __all__ = [
     "TOOLS_ON_DEMAND_PROMPT",
     "TOOL_SEARCH_DESCRIPTION",
     "TOOL_SEARCH_NAME",
-    "ToolReach",
     "ToolsOnDemandMiddleware",
     "ToolsOnDemandState",
 ]
@@ -48,22 +49,6 @@ TOOLS_ON_DEMAND_PROMPT = (
     "The tools below are listed by name and one line only. Before you call one, load it: call `tool_search` "
     "with a few words, or with the tool's name, and the tools it finds are loaded for you."
 )
-
-
-class ToolReach(Protocol):
-    """The reach's three forms, from whoever owns the reach."""
-
-    async def list(self) -> Sequence[BridgeTool]:
-        """Every tool of the reach."""
-        ...
-
-    async def describe(self, name: str) -> BridgeToolDefinition:
-        """One tool's full definition."""
-        ...
-
-    async def search(self, query: str, max_results: int) -> Sequence[BridgeTool]:
-        """The reach's tools ranked by a text match over name and description, at most ``max_results``."""
-        ...
 
 
 def _add_loaded(loaded: list[str], found: list[str]) -> list[str]:
@@ -107,6 +92,13 @@ class ToolsOnDemandMiddleware(AgentMiddleware[ToolsOnDemandState, Any, Any]):
         if entries:
             check_unique_tool_names([*(entry.name for entry in entries), TOOL_SEARCH_NAME])
         return cls(reach, entries, search_max_results=search_max_results)
+
+    def check_handles(self, handles: Sequence[BaseTool]) -> None:
+        """Raise :class:`ValueError` naming every tool of the reach that none of ``handles`` binds by name."""
+        bound = {handle.name for handle in handles}
+        unbound = [entry.name for entry in self._entries if entry.name not in bound]
+        if unbound:
+            raise ValueError(f"the reach's tools {', '.join(unbound)} have no handle among the loop's tools")
 
     @property
     def prompt_block(self) -> str | None:
@@ -154,7 +146,7 @@ class ToolsOnDemandMiddleware(AgentMiddleware[ToolsOnDemandState, Any, Any]):
             if count > self._search_max_results:
                 raise ToolException(f"max_results is above TAI_TOOLS_SEARCH_MAX_RESULTS ({self._search_max_results})")
             try:
-                found = await self._reach.search(query, count)
+                found = [entry for entry in await self._reach.search(query, count) if entry.name in self._names]
                 for entry in found:
                     await self._definition(entry.name)
             except RuntimeRefused as refusal:

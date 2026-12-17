@@ -261,7 +261,7 @@ class _OneToolReach:
     async def describe(self, name: str) -> BridgeToolDefinition:
         return BridgeToolDefinition(name=name, description="The lookup tool.", schema={"type": "object"})
 
-    async def search(self, query: str, max_results: int) -> list[BridgeTool]:
+    async def search(self, query: str, max_results: int | None = None) -> list[BridgeTool]:
         return (await self.list())[:max_results]
 
 

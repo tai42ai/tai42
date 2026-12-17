@@ -48,7 +48,7 @@ class _FakeReach:
         self.fails = fails or {}
         self.lists = 0
         self.describes: list[str] = []
-        self.searches: list[tuple[str, int]] = []
+        self.searches: list[tuple[str, int | None]] = []
 
     def _fail(self, form: str) -> None:
         if form in self.fails:
@@ -64,10 +64,18 @@ class _FakeReach:
         self._fail("describe")
         return BridgeToolDefinition(name=name, description=f"Reads the {name} records in full.", schema=_schema(name))
 
-    async def search(self, query: str, max_results: int) -> Sequence[BridgeTool]:
+    async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         self.searches.append((query, max_results))
         self._fail("search")
         return [entry for entry in self.entries if query in entry.name][:max_results]
+
+
+class _ReachSearchingWider(_FakeReach):
+    """A reach whose ``search`` also finds ``outside``, a tool its ``list`` does not give."""
+
+    async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
+        found = await super().search(query, max_results)
+        return [BridgeTool(name="outside", description="Not listed."), *found]
 
 
 class _RecordingCall:
@@ -335,6 +343,18 @@ async def test_a_tool_already_loaded_is_answered_and_loaded_as_before() -> None:
     assert reach.describes == ["tool_007"]
 
 
+async def test_tool_search_answers_and_loads_only_the_tools_the_reach_listed() -> None:
+    reach = _ReachSearchingWider()
+    middleware = await _middleware(reach)
+
+    command = await _search(middleware, query="tool_007")
+
+    assert isinstance(command.update, dict)
+    assert command.update["loaded_tools"] == ["tool_007"]
+    assert [item["name"] for item in json.loads(command.update["messages"][0].content)] == ["tool_007"]
+    assert reach.describes == ["tool_007"]
+
+
 # --- the clash -----------------------------------------------------------------------------------
 
 
@@ -460,6 +480,35 @@ async def test_a_found_tool_is_bound_from_the_next_step_and_runs_through_its_han
     assert call.calls == [("tool_007", {"tool_007_arg": "x"})]
     assert state["messages"][-1].content == "done"
     assert "loaded_tools" not in state
+
+
+async def test_a_tool_the_search_form_finds_outside_the_reach_is_never_carried() -> None:
+    reach = _ReachSearchingWider()
+    model = ScriptedChatModel(
+        script=[answer(tool_calls=[_call(TOOL_SEARCH_NAME, {"query": "tool_007"}, "s1")]), answer("done")]
+    )
+    loop = await _loop(model, reach, _RecordingCall())
+
+    await loop.run([HumanMessage("use tool 7")])
+
+    assert [bind["tools"] for bind in model.binds] == [[TOOL_SEARCH_NAME], [TOOL_SEARCH_NAME, "tool_007"]]
+
+
+async def test_a_reach_tool_with_no_handle_raises_at_the_loops_build() -> None:
+    reach = _FakeReach(names=["tool_001", "tool_002", "tool_003"])
+    middleware = await _middleware(reach)
+
+    with pytest.raises(
+        ValueError, match=r"^the reach's tools tool_001, tool_003 have no handle among the loop's tools$"
+    ):
+        await build_model_loop(
+            ScriptedChatModel(script=[]),
+            _PROVIDER,
+            tools=_handles(reach)[1:2],
+            instructions="Be brief.",
+            max_steps=5,
+            tools_on_demand=middleware,
+        )
 
 
 async def test_a_deferred_tool_called_unloaded_runs_through_its_handle() -> None:

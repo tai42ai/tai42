@@ -143,9 +143,11 @@ async def build_model_loop(
 
     ``rail`` serves this loop's one run. ``middlewares`` run before every other of the stack.
     ``tools_on_demand`` defers the tools of its reach, which ``tools`` binds as handles; with none,
-    every request carries ``tools`` as bound. ``trace`` is the lineage the run is recorded under;
-    with none, nothing records it.
+    every request carries ``tools`` as bound. A tool of its reach that ``tools`` does not bind raises
+    :class:`ValueError`. ``trace`` is the lineage the run is recorded under; with none, nothing records it.
     """
+    if tools_on_demand is not None:
+        tools_on_demand.check_handles(tools)
     block = tools_on_demand.prompt_block if tools_on_demand is not None else None
     system_text = "\n\n".join(part for part in (instructions, block) if part)
     system_prompt = build_system_message(
