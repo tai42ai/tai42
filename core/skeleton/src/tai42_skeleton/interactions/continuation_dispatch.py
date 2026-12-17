@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from typing import Any, Final
 
 from tai42_contract.interactions import (
@@ -41,7 +40,7 @@ from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, ttl
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +171,7 @@ def continuation_due_timing(settings: InteractionsSettings) -> tuple[int, int]:
     ``record_answer`` so the outbox enqueue commits in the SAME transaction as the
     claim; the caller supplies its own ``settings`` (the store holds none).
     """
-    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    now_ms = ttl.now_ms()
     return settings.idle_ttl_seconds, now_ms + int(settings.redelivery_delay_seconds * 1000)
 
 

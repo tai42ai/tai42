@@ -23,7 +23,7 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     fire_continuation_after_claim,
 )
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore, ttl
 
 #: The provenance a session records on the ask it withdraws itself: what the ask waited on ended.
 SESSION_WITHDRAWN_BY = f"{PLATFORM_PROVENANCE_PREFIX}session"
@@ -81,7 +81,7 @@ async def withdraw_session_ask(interaction_id: str, cause: str, *, expiry_at: da
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
         if state is None:
-            until_ms = int(expiry_at.timestamp() * 1000)
+            until_ms = ttl.instant_ms(expiry_at)
             if await store.mark_withdrawn_before_persist(r, interaction_id, cause, until_ms=until_ms):
                 return True
             # Not marked: persisted since the read, or past its expiry.

@@ -230,7 +230,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             while True:
                 try:
                     await pipe.watch(state_key)
-                    remaining_ms = until_ms - ttl._now_ms()
+                    remaining_ms = until_ms - ttl.now_ms()
                     if remaining_ms <= 0 or await pipe.exists(state_key):
                         await pipe.reset()
                         return False
@@ -497,7 +497,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             to=claim.to,
             timeout_at=claim.timeout_at,
             end="answered" if mapping["status"] == "answered" else "withdrawn",
-            now_ms=ttl._now_ms(),
+            now_ms=ttl.now_ms(),
         )
 
     def _queue_continuation_due(

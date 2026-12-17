@@ -245,6 +245,19 @@ async def test_the_completion_settles_the_channel_with_the_question_s_deadline_a
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "done") is None
 
 
+@pytest.mark.parametrize(("how", "end"), _ENDS)
+async def test_the_settle_hands_the_channel_the_very_deadline_its_delivery_carried(wired, settles, how, end):
+    deadline = (datetime.now(UTC) + timedelta(hours=1)).replace(microsecond=490049)
+    request = async_req(wired.store, iid="exact", expiry_at=deadline)
+    await _add_delivered(wired, request)
+    await _end(wired, how, "exact")
+
+    await complete_owed_settle(wired.fake, wired.store, "exact")
+
+    ((_, settlement),) = settles
+    assert (settlement.timeout_at, settlement.end) == (request.timeout_at, end)
+
+
 async def test_a_channel_fault_leaves_the_record_for_the_reaper_and_is_logged(wired, monkeypatch, caplog):
     settles = record_settles(monkeypatch, faults=1)
     request = await _owe(wired, "fault")

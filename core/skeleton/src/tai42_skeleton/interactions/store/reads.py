@@ -395,7 +395,7 @@ class _StoreReads(_StoreKeys):
         ``reserve_open_slot``; this read serves callers that only need the current
         count.
         """
-        await r.zremrangebyscore(self.open_key, 0, ttl._now_ms())
+        await r.zremrangebyscore(self.open_key, 0, ttl.now_ms())
         return await cast("Awaitable[int]", r.zcard(self.open_key))
 
     async def question_pending(self, r: Redis, interaction_id: str) -> bool:

@@ -49,6 +49,7 @@ from tai42_skeleton.interactions.store import (
     ContinuationDue,
     InteractionStore,
     KillDue,
+    ttl,
 )
 
 logger = logging.getLogger(__name__)
@@ -246,10 +247,6 @@ async def _move_record_deadline(r: Redis, store: InteractionStore, due: Continua
     await store.mark_drive_alive(r, due, interactions_settings().idle_ttl_seconds)
 
 
-def _now_ms() -> int:
-    return int(datetime.now(UTC).timestamp() * 1000)
-
-
 async def redeliver_due_continuations_once() -> int:
     """Run one pass over every due continuation-due record; return how many resumes it redelivered.
 
@@ -300,7 +297,7 @@ async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interac
         )
         await _emit_resume_abandoned(interaction_id, None)
         return False
-    now_ms = int(now.timestamp() * 1000)
+    now_ms = ttl.instant_ms(now)
     if due.giveup_since is None and now_ms < due.deadline_ms:
         redeliver_continuation(store, due)
         return True
@@ -315,7 +312,7 @@ async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interac
         logger.error(
             "give-up of interaction %s failed; its record stands for the next attempt", interaction_id, exc_info=True
         )
-    if await store.continuation_due_present(r, interaction_id) and _now_ms() >= due.deadline_ms + horizon_ms:
+    if await store.continuation_due_present(r, interaction_id) and ttl.now_ms() >= due.deadline_ms + horizon_ms:
         await _close_resume_at_bound(r, store, due)
     return False
 
@@ -428,7 +425,7 @@ async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id:
         await _move_record_deadline(r, store, due)
         return True
     standing = await store.read_kill_due(r, interaction_id)
-    if standing is not None and _now_ms() >= standing.deadline_ms:
+    if standing is not None and ttl.now_ms() >= standing.deadline_ms:
         await _close_kill_at_bound(r, store, standing)
     return True
 

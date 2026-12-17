@@ -18,7 +18,7 @@ from tai42_contract.interactions import CallerAskLanding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateBinding, StateContext
 
-from . import scripts, serde
+from . import scripts, serde, ttl
 from .keys import _StoreKeys
 from .records import (
     CONTINUATION_DROPPED,
@@ -48,7 +48,7 @@ class _StoreReaperDues(_StoreKeys):
         is either a pending park or one whose keys lapsed unresolved, which the
         reaper surfaces and reconciles through :meth:`drop_expiry_member`.
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.pending_expiry_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -76,7 +76,7 @@ class _StoreReaperDues(_StoreKeys):
         continuation's ``run_tool`` returns (or its record TTL-expires and the
         retry-claim reconciles the orphan member off).
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.continuation_due_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -103,7 +103,7 @@ class _StoreReaperDues(_StoreKeys):
                 self.continuation_due_index_key,
                 self.continuation_due_key(interaction_id),
                 interaction_id,
-                str(int(now.timestamp() * 1000)),
+                str(ttl.instant_ms(now)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
             ),
@@ -157,7 +157,7 @@ class _StoreReaperDues(_StoreKeys):
         until the kill's teardown and terminal delivery commit
         (``clear_kill_due``), or, past its deadline, the reaper closes it.
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.kill_due_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -184,7 +184,7 @@ class _StoreReaperDues(_StoreKeys):
                 self.kill_due_index_key,
                 self.kill_due_key(interaction_id),
                 interaction_id,
-                str(int(now.timestamp() * 1000)),
+                str(ttl.instant_ms(now)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
                 "deadline",
@@ -205,7 +205,7 @@ class _StoreReaperDues(_StoreKeys):
         (``clear_settle_due``), or its record lapses at the question's deadline and the retry-claim
         reconciles the orphan member off.
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.settle_due_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -227,7 +227,7 @@ class _StoreReaperDues(_StoreKeys):
                 self.settle_due_index_key,
                 self.settle_due_key(interaction_id),
                 interaction_id,
-                str(int(now.timestamp() * 1000)),
+                str(ttl.instant_ms(now)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
             ),
@@ -249,6 +249,6 @@ class _StoreReaperDues(_StoreKeys):
         an untaken outcome the sweep drops (atomically, via :meth:`claim_outcome`, so a racing take or
         a concurrent sweep pass resolves to exactly one winner).
         """
-        cutoff = int(now.timestamp() * 1000) - horizon_seconds * 1000
+        cutoff = ttl.instant_ms(now) - horizon_seconds * 1000
         raw = await r.zrangebyscore(self.outcome_retention_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]

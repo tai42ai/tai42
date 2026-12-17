@@ -75,7 +75,7 @@ class _StoreParkDues(_StoreWritesBase):
                         await pipe.reset()
                         return False
                     pipe.multi()
-                    pipe.hset(record_key, mapping={"giveup_since": str(ttl._now_ms()), "attempts": "0"})
+                    pipe.hset(record_key, mapping={"giveup_since": str(ttl.now_ms()), "attempts": "0"})
                     pipe.zadd(self.continuation_due_index_key, {interaction_id: next_attempt_at_ms})
                     await pipe.execute()
                 except WatchError:
@@ -122,4 +122,4 @@ class _StoreParkDues(_StoreWritesBase):
     async def make_owed_record_due_now(self, r: Redis, due: ContinuationDue | KillDue) -> None:
         """Make ``due``'s record due at once in its due index; a member already cleared is never re-added."""
         index_key = self.kill_due_index_key if isinstance(due, KillDue) else self.continuation_due_index_key
-        await r.zadd(index_key, {due.interaction_id: ttl._now_ms()}, xx=True)
+        await r.zadd(index_key, {due.interaction_id: ttl.now_ms()}, xx=True)

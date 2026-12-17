@@ -31,8 +31,7 @@ from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import InteractionStore, PruneResult
-from tai42_skeleton.interactions.store.ttl import instant_ms
+from tai42_skeleton.interactions.store import InteractionStore, PruneResult, ttl
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .text_form import ask_text_form
@@ -97,7 +96,7 @@ async def report_delivery_over(store: InteractionStore, interaction_id: str, win
     from tai42_kit.clients.impl.redis import RedisClient
 
     async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
-        await store.mark_delivery_over(conn, interaction_id, instant_ms(window.timeout_at))
+        await store.mark_delivery_over(conn, interaction_id, ttl.instant_ms(window.timeout_at))
         await complete_owed_settle(conn, store, interaction_id)
 
 
@@ -109,7 +108,7 @@ async def report_left_undelivered(store: InteractionStore, interaction_id: str, 
     from tai42_kit.clients.impl.redis import RedisClient
 
     async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
-        await store.mark_delivery_over(conn, interaction_id, instant_ms(window.timeout_at))
+        await store.mark_delivery_over(conn, interaction_id, ttl.instant_ms(window.timeout_at))
         await store.clear_settle_due(conn, interaction_id)
 
 

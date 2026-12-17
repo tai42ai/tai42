@@ -17,7 +17,8 @@ def instant_ms(at: datetime) -> int:
     return int(at.timestamp() * 1000)
 
 
-def _now_ms() -> int:
+def now_ms() -> int:
+    """The current time in epoch milliseconds."""
     return instant_ms(datetime.now(UTC))
 
 
@@ -26,7 +27,7 @@ def owed_record_timing(horizon: int, ttl_horizons: int) -> tuple[int, int]:
 
     The deadline is one ``horizon`` (seconds) from now; the TTL a backstop of ``ttl_horizons`` horizons.
     """
-    return _now_ms() + horizon * 1000, ttl_horizons * horizon
+    return now_ms() + horizon * 1000, ttl_horizons * horizon
 
 
 def _created_ms(request: InteractionRequest) -> int:

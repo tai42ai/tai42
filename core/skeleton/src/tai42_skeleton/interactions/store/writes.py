@@ -170,7 +170,7 @@ class _StoreWrites(_StoreWritesBase):
                 2,
                 self.pending_deadline_key,
                 self.pending_key,
-                str(ttl._now_ms()),
+                str(ttl.now_ms()),
                 request.group_id,
             ),
         )
@@ -357,7 +357,7 @@ class _StoreWrites(_StoreWritesBase):
         # purging open-index members whose deadline has passed — a SIGKILLed waiter's
         # member would otherwise linger forever (the ZSET has no TTL). The purge targets
         # the same index (user or caller) this ask reserves from.
-        pipe.zremrangebyscore(open_key, 0, ttl._now_ms())
+        pipe.zremrangebyscore(open_key, 0, ttl.now_ms())
         pipe.xadd(
             group_key,
             {
@@ -439,7 +439,7 @@ class _StoreWrites(_StoreWritesBase):
         group_key = self.group_key(request.group_id)
         state_key = self.state_key(request.interaction_id)
         count_key = self.count_key(request.group_id)
-        now_ms = ttl._now_ms()
+        now_ms = ttl.now_ms()
         new_ttl = ttl._key_ttl(request, idle_ttl, now_ms)
         pipe.expire(state_key, new_ttl)
         # ``NX`` sets this horizon when the key has none yet (a group's first park — a
@@ -511,7 +511,7 @@ class _StoreWrites(_StoreWritesBase):
                 scripts._OPEN_RESERVE_LUA,
                 1,
                 self._open_key_for(to),
-                str(ttl._now_ms()),
+                str(ttl.now_ms()),
                 str(limit),
                 str(ttl._timeout_ms(request)),
                 request.interaction_id,

@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import logging
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from tai42_contract.interactions import PARK_COMPLETION_FAILED
@@ -55,7 +54,7 @@ from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult
+from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult, ttl
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -115,9 +114,7 @@ async def _revoke(
         return result, None
 
     horizon = interactions_settings().idle_ttl_seconds
-    first_attempt_at_ms = int(datetime.now(UTC).timestamp() * 1000) + int(
-        interactions_settings().redelivery_delay_seconds * 1000
-    )
+    first_attempt_at_ms = ttl.now_ms() + int(interactions_settings().redelivery_delay_seconds * 1000)
     result, due = await store.enqueue_kill(
         r,
         interaction_id,

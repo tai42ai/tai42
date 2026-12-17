@@ -206,5 +206,5 @@ class _StoreWritesBase(_StoreKeys):
             to=prune.to,
             timeout_at=prune.timeout_at,
             end="withdrawn",
-            now_ms=ttl._now_ms(),
+            now_ms=ttl.now_ms(),
         )

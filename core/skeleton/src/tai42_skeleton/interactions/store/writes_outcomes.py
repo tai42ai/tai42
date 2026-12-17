@@ -64,7 +64,7 @@ class _StoreOutcomeWrites(_StoreKeys):
             # The resumed interaction's ``running`` membership is complete — drop it.
             pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), interaction_id)
         if not existing:
-            now_ms = ttl._now_ms()
+            now_ms = ttl.now_ms()
             outcome_key = self.outcome_key(completion_id)
             pipe.hset(
                 outcome_key,
