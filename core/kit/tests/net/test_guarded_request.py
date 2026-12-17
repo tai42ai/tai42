@@ -24,7 +24,7 @@ from tai42_kit.net import (
     guarded_request,
 )
 from tai42_kit.net.url_guard import UrlGuardError
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from .conftest import enable_url_guard, record_async_clients
@@ -69,7 +69,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
             return
         if mode == "silent":
-            server.stopping.wait(WAIT_TIMEOUT_S)
+            park_until_blocking(server.stopping)
             return
         payload: bytes = server.payload
         self.send_response(server.status)
