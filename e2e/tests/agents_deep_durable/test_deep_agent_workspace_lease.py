@@ -17,7 +17,7 @@ composition gap, flagged (not silently skipped):
   the lease.
 
 * No foundation stack that reaches the trusted-thread bridge door registers
-  ``langchain_deep_agent``: ``build_bridge_stack`` loads the fake agent kind and ``tools_agent``
+  ``langchain_deep_agent``: ``build_bridge_stack`` loads the fake agent kind
   only. The fake-sandbox durable stack registers the agent with the provider but has no bridge
   door. No foundation stack composes a bridge door WITH the deep agent WITH a sandbox provider
   WITH the park Redis.
