@@ -1,13 +1,12 @@
 """What the e2e sets drive a route's session target with: the owner whose key the route runs as, the target — an agent
 whose route opens a session per address, or a session opened first — with its target config's state binding, a
-poll-only api route to it, the session the route's turns run in, an address's thread on a poll-only api route, the
-operator's sends on it, and a served file as a message's attachment."""
+poll-only api route to it, the session the route's turns run in, the operator's sends on an address's thread, and a
+served file as a message's attachment."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
 
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
@@ -69,11 +68,6 @@ async def route_session(api: ApiClient, route: str, target_kind: str, target: st
     return target if target_kind == "session" else await route_opened_session(api, route)
 
 
-def api_thread_id(route: str, runs_as: str, user: str) -> str:
-    """The api door's thread of ``user`` on ``route`` run as ``runs_as``."""
-    return f"bridge:{route}:{quote(runs_as, safe='')}/{user}"
-
-
 async def operator_sends(api: ApiClient, route: str, thread_id: str, *texts: str) -> None:
     """Send each of ``texts`` on the thread as the operator: a line its target neither said nor was handed."""
     for text in texts:
@@ -87,7 +81,6 @@ def served_attachment(kind: str, media_id: str) -> dict[str, str]:
 
 __all__ = [
     "SESSION_TARGET_KINDS",
-    "api_thread_id",
     "operator_sends",
     "route_owner",
     "route_session",

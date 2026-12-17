@@ -48,7 +48,6 @@ from tai42_e2e.session_driving import (
 )
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.session_route_targets import (
-    api_thread_id,
     route_owner,
     route_session,
     routed_session_target,
@@ -268,9 +267,7 @@ async def test_the_thread_s_lines_reach_the_address_s_next_turn_oldest_first_and
     runs_as, api = route_owner(ownership_stack, uniq)
     route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings=_SHOW_UNSEEN)
     user = uniq("bc-user")
-    thread_id = api_thread_id(route, runs_as, user)
-
-    await route_message(api, route, user, "a", wait_seconds=0)
+    thread_id = (await route_message(api, route, user, "a", wait_seconds=0))["thread_id"]
     session_id = await route_session(api, route, target_kind, target)
     assert await turn_reply(api, session_id, count=1) == "echo: a"
     # A message refused for its content is the route's failed turn of the address: its text and its line are owed.

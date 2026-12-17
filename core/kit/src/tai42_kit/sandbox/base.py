@@ -18,6 +18,7 @@ the contract because the contract carries no logic.
 from __future__ import annotations
 
 import contextlib
+import logging
 from abc import abstractmethod
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -54,6 +55,8 @@ from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox.session import ManagedSandboxSession
+
+logger = logging.getLogger(__name__)
 
 
 def workspace_key_of(spec: SandboxSessionSpec) -> str:
@@ -171,11 +174,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     @failing_as_sandbox_error
     async def get_session(self, session_id: str) -> KitSandboxSession:
-        """The handle of the row ``session_id``, the same on any worker."""
-        row = await self.read_session(session_id)
-        if row.state == "running":
-            await self.runtime_session(row)
-        return KitSandboxSession(sandbox=self, row=row, policy=self._require_policy())
+        """The handle of the row ``session_id``, read from the ledger alone, the same on any worker."""
+        return KitSandboxSession(sandbox=self, row=await self.read_session(session_id), policy=self._require_policy())
 
     @failing_as_sandbox_error
     async def list_sessions(self) -> list[SandboxSessionInfo]:
@@ -184,15 +184,11 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     @failing_as_sandbox_error
     async def session_info(self, session_id: str) -> SandboxSessionInfo:
-        """The observable state of the row ``session_id``, and the provider's report of its compute where one is up."""
+        """The observable state of the row ``session_id``, and the provider's report of its compute where it reads."""
         return await self._build_info(await self.read_session(session_id))
 
     async def _build_info(self, row: SessionRow) -> SandboxSessionInfo:
-        if row.state == "running" and row.provider_ref is not None:
-            with _reaching_the_compute_of(row):
-                cpu, memory = await self._describe_compute(row.provider_ref)
-        else:
-            cpu = memory = SandboxResourceReading(reason="no compute of the session stands")
+        cpu, memory = await self._read_compute_resources(row)
         return SandboxSessionInfo(
             id=row.id,
             image=row.image,
@@ -209,6 +205,22 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
             memory=memory,
             labels=dict(row.labels),
         )
+
+    async def _read_compute_resources(self, row: SessionRow) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        """The cpu and the memory of the compute ``row`` records, each ``null`` with the reason where none is read."""
+        if row.state != "running":
+            unread = SandboxResourceReading(reason="no compute of the session stands")
+            return unread, unread
+        if row.provider_ref is None:
+            unread = SandboxResourceReading(reason=f"the running row {row.id} records no compute")
+            return unread, unread
+        try:
+            return await self._describe_compute(row.provider_ref)
+        except Exception as error:
+            reason = f"the compute the row {row.id} records could not be read: {error}"
+            logger.warning("%s", reason)
+            unread = SandboxResourceReading(reason=reason)
+            return unread, unread
 
     # -- the verbs on a row --------------------------------------------------
 

@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import ECHO_START, ECHO_TOOL, BridgeHarness, wait_record_status
@@ -132,8 +133,8 @@ async def test_async_callback_permanent_failure_marks_failed(bridge: BridgeHarne
 async def test_read_door_scoping(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     route_name = await _api_route(bridge, uniq, callback_url=_UNREACHABLE_CALLBACK)
 
-    caller_one_id = uniq("l3-int-one")
-    caller_one = await bridge.mint_key(user_id=caller_one_id, scopes=["e2e-all"])
+    caller_one_id = await create_service_owner(bridge.api(), uniq, role="admin")
+    _caller_one_key, caller_one = await mint_key_for(bridge.api(), uniq, caller_one_id, scopes=["e2e-all"])
     caller_two = await bridge.mint_key(user_id=uniq("l3-int-two"), scopes=["e2e-all"])
 
     data = await bridge.api(token=caller_one).post(

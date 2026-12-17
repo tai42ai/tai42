@@ -21,6 +21,7 @@ from tai42_contract.sandbox import (
     SandboxPlatformPathError,
     SandboxPutFileBoundError,
     SandboxRefusedError,
+    SandboxResourceReading,
     SandboxSession,
     SandboxSessionNotFoundError,
     SandboxSessionNotRunningError,
@@ -425,19 +426,20 @@ async def test_a_runtime_act_on_a_session_that_is_gone_is_refused_as_not_found()
         await session.exec(["true"], timeout_seconds=5)
 
 
-async def test_a_running_row_whose_compute_cannot_be_reached_fails_the_handle_and_its_acts() -> None:
+async def test_a_running_row_whose_compute_cannot_be_reached_gives_its_handle_and_fails_its_acts() -> None:
     sandbox, session = await _session("unreachable")
     with wrapped_primitive(sandbox, "_session", raising(OSError("no such compute"))):
-        for call in (sandbox.get_session(session.id), session.exec(["true"], timeout_seconds=5)):
-            with pytest.raises(
-                SandboxError,
-                match=f"^the compute the row {session.id} records could not be reached: no such compute$",
-            ) as failed:
-                await call
-            assert type(failed.value) is SandboxError
+        handle = await sandbox.get_session(session.id)
+        assert handle.id == session.id
+        with pytest.raises(
+            SandboxError,
+            match=f"^the compute the row {session.id} records could not be reached: no such compute$",
+        ) as failed:
+            await handle.exec(["true"], timeout_seconds=5)
+        assert type(failed.value) is SandboxError
 
 
-async def test_a_running_row_that_records_no_compute_fails_the_handle() -> None:
+async def test_a_running_row_that_records_no_compute_is_read_with_the_reason_and_fails_its_acts() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     claim = Claim.new(60)
     row = a_creating_row("no-ref")
@@ -445,8 +447,12 @@ async def test_a_running_row_that_records_no_compute_fails_the_handle() -> None:
     await sandbox.session_ledger.write_running(
         replace(row, state="running"), claim, updated_at=sandbox.session_ledger.stamp()
     )
+    handle = await sandbox.get_session(row.id)
+    unread = SandboxResourceReading(reason=f"the running row {row.id} records no compute")
+    info = await handle.info()
+    assert (info.state, info.cpu, info.memory) == ("running", unread, unread)
     with pytest.raises(SandboxError, match=f"^the running row {row.id} records no compute$"):
-        await sandbox.get_session(row.id)
+        await handle.exec(["true"], timeout_seconds=5)
 
 
 async def test_the_session_carries_the_policy_it_runs_under() -> None:

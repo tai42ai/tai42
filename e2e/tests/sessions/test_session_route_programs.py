@@ -42,7 +42,6 @@ from tai42_e2e.session_driving import (
     uploaded_media,
 )
 from tai42_e2e.session_route_targets import (
-    api_thread_id,
     operator_sends,
     route_owner,
     route_session,
@@ -120,10 +119,10 @@ async def test_a_start_program_builds_the_whole_input_the_kind_is_handed_and_the
     user = uniq("program-user")
     notes = await _notes(api)
 
-    await route_message(api, route, user, "a", wait_seconds=0)
+    thread_id = (await route_message(api, route, user, "a", wait_seconds=0))["thread_id"]
     session_id = await route_session(api, route, target_kind, target)
     first = await turn_reply(api, session_id, count=1)
-    await operator_sends(api, route, api_thread_id(route, runs_as, user), "kept", "left out")
+    await operator_sends(api, route, thread_id, "kept", "left out")
     await route_message(api, route, user, "b", wait_seconds=0, params={"file": notes})
     second = await turn_reply(api, session_id, count=2)
     await route_message(api, route, user, "c", wait_seconds=0)

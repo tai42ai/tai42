@@ -12,7 +12,6 @@ and a route naming a session of its owner.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import quote
 
 import pytest
 
@@ -84,13 +83,12 @@ async def test_an_agent_route_s_session_turns_inject_update_and_are_handed_an_op
     user = uniq("sb-user")
 
     # Turn 1: no record yet, so the injection prefixes "none"; the update stores the session's answer.
-    await route_message(api, route, user, "a", wait_seconds=0)
+    thread_id = (await route_message(api, route, user, "a", wait_seconds=0))["thread_id"]
     path = await thread_record_path(api, state_name)
     first = "echo: none|a"
     await _last_is(api, path, first, "turn 1")
 
     # An operator's line on the thread is the one line the session neither produced nor received.
-    thread_id = f"bridge:{route}:{quote(runs_as, safe='')}/{user}"
     await bridge.api().post(
         f"/api/conversations/{route}/thread/messages", json={"thread_id": thread_id, "text": "from the operator"}
     )

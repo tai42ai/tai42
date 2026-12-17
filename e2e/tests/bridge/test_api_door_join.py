@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
@@ -89,8 +90,9 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=ECHO_START,
     )
-    principal = uniq("l19-caller")
-    caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
+    principal = await create_service_owner(bridge.api(), uniq, role="admin")
+    _caller_key, caller_token = await mint_key_for(bridge.api(), uniq, principal, scopes=["e2e-all"])
+    caller = bridge.api(token=caller_token)
     end_user = uniq("l19-user")
     old_key = f"{_BRIDGE_PREFIX}{route_api}:{quote(principal, safe='')}/{end_user}"
 

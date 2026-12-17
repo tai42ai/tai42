@@ -147,9 +147,9 @@ def test_an_authorized_caller_is_admitted_and_invokes_the_turn_as_itself(client,
     response = _send(client, _SENDER_KEY)
     assert response.status_code == 202
     assert response.json()["data"]["message_id"] == "m-1"
-    # The turn carries the authorized CALLER — the principal the caller-scoped read door
-    # later matches on — not the route's runs_as key.
-    assert turns.calls == [("chat", "u-7", "sender")]
+    # The turn carries the principal the caller's key acts as — its minting owner, the one
+    # every reader sees — not the key's own id and not the route's runs_as key.
+    assert turns.calls == [("chat", "u-7", "owner1")]
 
 
 @pytest.fixture
@@ -261,9 +261,9 @@ def test_a_caller_without_the_event_doors_scope_is_denied(event_client, event_tu
 def test_an_authorized_caller_reaches_the_event_engine_as_itself(event_client, event_turns):
     response = _send_event(event_client, _SENDER_KEY)
     assert response.status_code == 202
-    # The event engine carries the authorized CALLER — the accountable principal recorded as
-    # the event's authorizer — never the route's runs_as key.
-    assert event_turns.calls == [("chat", "evt-1", "sender")]
+    # The event engine carries the principal the caller's key acts as — its minting owner,
+    # recorded as the event's authorizer — never the key's own id or the route's runs_as key.
+    assert event_turns.calls == [("chat", "evt-1", "owner1")]
 
 
 @pytest.fixture

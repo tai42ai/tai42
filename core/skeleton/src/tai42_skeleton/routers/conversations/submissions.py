@@ -46,7 +46,7 @@ register_door(API_CONVERSATIONS_MESSAGES_DOOR)
 # This submodule's OWN package object (the one it was imported as part of), captured at
 # import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import conversations``,
 # whose parent-attribute read is stale mid-reload. The seam symbols
-# (``get_current_user_id``) are read through it at call time, so a test's
+# (``acting_principal``) are read through it at call time, so a test's
 # patch on this package alias is the single point the submission doors read.
 _pkg = sys.modules["tai42_skeleton.routers.conversations"]
 
@@ -87,16 +87,13 @@ def _client_connected(request: Request) -> Callable[[], Awaitable[bool]]:
 
 
 def _door_caller_principal() -> str | None:
-    """The accountable principal for an api/event-door turn — the id the turn keys its thread and bucket on.
+    """The acting principal of an api/event-door turn — the id the turn keys its thread and bucket on.
 
-    The caller id the request's entry bound before the door ran: the authenticated caller's
-    with access control on, the ``deployment`` principal with it off. ``None`` (or a blank id)
-    only when no entry bound one, which the turn seam refuses.
+    The principal the request's bound execution identity acts as: a minted key's owner, an account
+    itself, the ``deployment`` principal with access control off. ``None`` only when no identity is
+    bound, which the turn seam refuses.
     """
-    principal = _pkg.get_current_user_id()
-    if principal is not None and principal.strip():
-        return principal
-    return None
+    return _pkg.acting_principal()
 
 
 def _turn_submission_error(exc: Exception, status_map: dict[type[Exception], int]) -> JSONResponse | None:

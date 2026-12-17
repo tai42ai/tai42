@@ -23,7 +23,7 @@ from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.session_driving import SESSION_DEADLINE, api_route, route_message, uploaded_media
-from tai42_e2e.session_route_targets import api_thread_id, operator_sends, route_owner, served_attachment
+from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -76,8 +76,8 @@ async def test_with_no_program_the_call_takes_the_default_input_and_the_address_
     user = uniq("mc-user")
     first, second, third = uniq("mc-a"), uniq("mc-b"), uniq("mc-c")
 
-    await route_message(api, route, user, first, wait_seconds=20)
-    await operator_sends(api, route, api_thread_id(route, runs_as, user), "o1")
+    thread_id = (await route_message(api, route, user, first, wait_seconds=20))["thread_id"]
+    await operator_sends(api, route, thread_id, "o1")
     await route_message(api, route, user, second, wait_seconds=20)
     await route_message(api, route, user, third, wait_seconds=20)
 
@@ -85,7 +85,7 @@ async def test_with_no_program_the_call_takes_the_default_input_and_the_address_
     assert handed[0]["input"] == {"text": first, "attachments": [], "unseen": []}
     assert handed[1]["input"]["unseen"] == [{"role": "assistant", "content": "o1", "attachments": []}]
     assert _lines(handed[2]) == []
-    assert {call["thread"] for call in handed} == {api_thread_id(route, runs_as, user)}
+    assert {call["thread"] for call in handed} == {thread_id}
 
 
 def _scripted_start(key: str, ending: str, hold: str) -> str:
@@ -144,8 +144,8 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
         overlap=overlap,
     )
     user = uniq("mc-user")
-    await route_message(api, route, user, "zero", wait_seconds=20)
-    await operator_sends(api, route, api_thread_id(route, runs_as, user), *_MISSED)
+    thread_id = (await route_message(api, route, user, "zero", wait_seconds=20))["thread_id"]
+    await operator_sends(api, route, thread_id, *_MISSED)
 
     sent = await route_message(api, route, user, "first", wait_seconds=0)
     handed_first = await _handed(ownership_stack, key, "first")

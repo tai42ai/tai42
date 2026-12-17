@@ -30,7 +30,9 @@ from urllib.parse import quote
 
 import pytest
 
+from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
+from tai42_e2e.principals import create_principal
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
 
@@ -212,14 +214,16 @@ async def test_api_door_caller_reads_their_own_transcript(bridge: BridgeHarness,
 
     An api-door thread id ends in ``{principal percent-encoded with safe=''}/{end-user id}``,
     so the turn that WRITES the address and the read that fetches it must spell the encoding
-    the same way; a drift would land as the door's 404. This caller's principal carries the
-    ``:`` an OIDC subject does, so the thread is only readable if the two spellings agree on
-    percent-encoding."""
+    the same way; a drift would land as the door's 404. This caller's key acts as a principal
+    whose id carries the ``:`` an OIDC subject does, so the thread is only readable if the two
+    spellings agree on percent-encoding."""
     route_name = await _api_route(bridge, uniq)
     principal = f"oidc:google:{uniq('l13-owner')}"
     encoded = quote(principal, safe="")
     assert encoded != principal, "this leg only bites while the principal needs percent-encoding"
-    caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
+    await create_principal(bridge.api(), uniq, kind="service", role="admin", user_id=principal)
+    _caller_key, caller_token = await mint_key_for(bridge.api(), uniq, principal, scopes=["e2e-all"])
+    caller = bridge.api(token=caller_token)
     end_user = uniq("l13-enduser")
 
     exchanges = [(text, text) for text in (uniq("l13-api-in1"), uniq("l13-api-in2"))]

@@ -33,7 +33,6 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import quote
 
 import pytest
 import redis
@@ -552,14 +551,13 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
         await post_twilio_text(bridge, first, our_identity=identity, client=address, port=port)
         await wait_send_to(bridge.fake_twilio, to=address, needle=first)
 
-        principal = uniq("l25-caller")
-        caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
+        caller = bridge.api(token=await bridge.mint_key(user_id=uniq("l25-caller"), scopes=["e2e-all"]))
         end_user = uniq("l25-user")
-        api_address = f"{quote(principal, safe='')}/{end_user}"
-        await caller.post(
+        api_sent = await caller.post(
             f"/api/conversations/{routes[1]}/messages",
             json={"external_user_id": end_user, "text": uniq("l25-api"), "wait_seconds": 20},
         )
+        api_address = api_sent["thread_id"].removeprefix(f"bridge:{routes[1]}:")
         r2_thread = f"bridge:{routes[2]}:{api_address}"
         sent = await bridge.api().post(
             f"/api/conversations/{routes[2]}/thread/messages",

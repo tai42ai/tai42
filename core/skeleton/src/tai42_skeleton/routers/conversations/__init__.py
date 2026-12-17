@@ -70,13 +70,13 @@ with the read-one route door.
 Also here: the two authed turn-submission doors (message + event). Importing this package
 registers every route.
 Thin adapters over ``tai42_skeleton.operations.conversations`` — no routing logic here.
-``get_current_user_id`` is homed at this package alias so a test's patch here is the single
+``acting_principal`` is homed at this package alias so a test's patch here is the single
 seam the submission doors read through at call time.
 """
 
 from __future__ import annotations
 
-from tai42_contract.access_control import get_current_user_id
+from tai42_skeleton.access_control.user import acting_principal
 
 from .extractors import (
     _extract_message_search_query,
@@ -136,6 +136,7 @@ __all__ = [
     "_extract_transcript_query",
     "_list_conversation_threads_op",
     "_set_conversation_config_op",
+    "acting_principal",
     "create_conversation_route",
     "delete_conversation_config",
     "delete_conversation_person",
@@ -147,7 +148,6 @@ __all__ = [
     "get_conversation_route",
     "get_conversation_thread",
     "get_conversation_thread_mode",
-    "get_current_user_id",
     "list_conversation_configs",
     "list_conversation_routes",
     "list_conversation_threads",

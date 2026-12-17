@@ -15,7 +15,7 @@ from tai42_contract.sandbox import (
     SandboxWorkspaceHeldBySessionError,
 )
 
-from tai42_kit.sandbox import ListedEnvironment, ManagedSandbox, ProviderRef
+from tai42_kit.sandbox import ListedEnvironment, ManagedSandbox, ManagedSandboxSession, ProviderRef
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionLedger, SessionRow
@@ -160,7 +160,7 @@ async def test_a_session_s_info_reports_its_own_compute_s_caps() -> None:
         assert (info.cpu.value, info.memory.value) == (2, 512)
 
 
-async def test_a_compute_a_provider_cannot_read_fails_each_read_naming_the_row() -> None:
+async def test_a_compute_a_provider_cannot_read_is_read_from_the_row_with_the_reason() -> None:
     class _Unreadable(DeclaringSandbox):
         async def _describe_compute(
             self, provider_ref: ProviderRef
@@ -170,9 +170,57 @@ async def test_a_compute_a_provider_cannot_read_fails_each_read_naming_the_row()
     sandbox = _Unreadable()
     row = await _running(_ledger(sandbox), "ws-1")
 
-    for read in (sandbox.session_info(row.id), sandbox.list_sessions(), sandbox.get_session(row.id)):
-        with pytest.raises(SandboxError, match=f"^the compute the row {row.id} records could not be reached: "):
-            await read
+    unread = SandboxResourceReading(reason=f"the compute the row {row.id} records could not be read: 'container'")
+    for info in (
+        await sandbox.session_info(row.id),
+        *await sandbox.list_sessions(),
+        await (await sandbox.get_session(row.id)).info(),
+    ):
+        assert (info.id, info.state, info.cpu, info.memory) == (row.id, "running", unread, unread)
+
+
+class _EndingSandbox(DeclaringSandbox):
+    """A provider whose compute, once ended, cannot be reached; its end waits before the row's removal."""
+
+    def __init__(self) -> None:
+        super().__init__([listed("own")])
+        self.compute_gone = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
+        if self.compute_gone.is_set():
+            raise SandboxError(f"the compute {provider_ref['id']} is gone")
+        return await super()._session(provider_ref, row)
+
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        if self.compute_gone.is_set():
+            raise SandboxError(f"the compute {provider_ref['id']} is gone")
+        return await super()._describe_compute(provider_ref)
+
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        ended = await super()._destroy_compute(provider_ref)
+        self.compute_gone.set()
+        await self.release.wait()
+        return ended
+
+
+async def test_a_read_while_an_end_removes_the_compute_is_the_row_s() -> None:
+    sandbox = _EndingSandbox()
+    row = await _running(_ledger(sandbox), "ws-1")
+    ending = asyncio.create_task(sandbox.destroy_session(row.id))
+    await sandbox.compute_gone.wait()
+
+    gone = SandboxResourceReading(
+        reason=f"the compute the row {row.id} records could not be read: the compute own is gone"
+    )
+    for info in (await (await sandbox.get_session(row.id)).info(), await sandbox.session_info(row.id)):
+        assert (info.id, info.state, info.cpu, info.memory) == (row.id, "running", gone, gone)
+
+    sandbox.release.set()
+    await ending
+    assert await _row_of(sandbox, row) is None
 
 
 async def test_a_session_with_no_compute_standing_reports_why_it_has_no_caps() -> None:

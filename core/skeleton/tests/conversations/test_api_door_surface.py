@@ -84,7 +84,7 @@ class _Engine:
 def _client(monkeypatch, engine: _Engine) -> TestClient:
     router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
-    monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
+    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/messages", router.send_conversation_message, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 
@@ -376,7 +376,7 @@ class _EventEngine:
 def _event_client(monkeypatch, engine: _EventEngine) -> TestClient:
     router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_event", engine)
-    monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
+    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/events", router.send_conversation_event, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 

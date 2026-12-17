@@ -33,7 +33,7 @@ from tai42_e2e.session_driving import (
     turn_row,
     uploaded_media,
 )
-from tai42_e2e.session_route_targets import api_thread_id, operator_sends, route_owner, served_attachment
+from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import conversing, rewound, said
@@ -199,13 +199,13 @@ async def test_the_lines_a_session_missed_reach_the_model_as_its_message_s_first
     notes = await uploaded_media(api, "notes.txt", "text/plain", b"plain notes\n")
     shot = await uploaded_media(api, "shot.png", "image/png", _PNG)
 
-    await route_message(api, route, user, "hello", wait_seconds=0)
+    sent = await route_message(api, route, user, "hello", wait_seconds=0)
     await turn_ended(api, session_id, 1)
     # The message's turn fails before the engine is sent it: the message and its files are owed to the next turn.
     files = [served_attachment("document", notes), served_attachment("image", shot)]
     await route_message(api, route, user, "see these", wait_seconds=0, attachments=files)
     await turn_ended(api, session_id, 2)
-    await operator_sends(api, route, api_thread_id(route, runs_as, user), "seen by hand")
+    await operator_sends(api, route, sent["thread_id"], "seen by hand")
     await route_message(api, route, user, "and now?", wait_seconds=0)
     await turn_ended(api, session_id, 3)
 

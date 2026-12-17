@@ -356,11 +356,12 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
             headers={"X-API-Key": "run-key"},
         )
 
-    # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal.
+    # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal,
+    # the account the key acts as.
     assert _http("chat").status_code == 202
     async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi")
-    assert ("chat", "u-7", "runner") in recorder.calls
+    assert recorder.calls == [("chat", "u-7", "owner1"), ("chat", "u-7", "owner1")]
     admitted = len(recorder.calls)
 
     # The FORBIDDEN route: the HTTP door answers 403 and the tool raises — neither reaches the engine.
@@ -369,6 +370,56 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("locked", "u-7", "hi")
     assert len(recorder.calls) == admitted
+
+
+async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_opened(
+    ac, bound_app, door_routes_registered, monkeypatch
+):
+    # One minted key acts as its owner on both surfaces: the HTTP message door opens the api
+    # thread its caller principal keys, and the event tool under the same key addresses it.
+    redis = ACFakeRedis(
+        hashes={
+            f"{redis_identity_settings().key_prefix}{hash_api_key('run-key')}": {
+                "user_id": "runner",
+                "description": "d",
+                "owner_user_id": "owner1",
+            }
+        }
+    )
+    install_access_control_redis(monkeypatch, redis)
+    ac.add_route("/api/conversations/chat/messages", "conv-x")
+    ac.add_route("/api/conversations/chat/events", "conv-x")
+    _seed_key(ac, "runner", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    ac.add_policy("owner1", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
+
+    messages = _Recorder()
+    monkeypatch.setattr(conversations_package, "submit_api_message", messages)
+    event_principals: list[str | None] = []
+
+    async def _record_event(route_name, submission, caller_principal, *, client_connected):
+        from tai42_skeleton.conversations.turn import ApiSubmitResult
+
+        event_principals.append(caller_principal)
+        return ApiSubmitResult(message_id="e-1", thread_id="t-1", answer=None)
+
+    monkeypatch.setattr(conversations_package, "submit_event", _record_event)
+
+    door_handler = _message_door_handler()
+    routes = [Route("/api/conversations/{route_name}/messages", door_handler, methods=["POST"])]
+    client = TestClient(Starlette(routes=routes, middleware=AuthAdapter(AccessControlSettings()).get_middleware()))
+    response = client.post(
+        "/api/conversations/chat/messages",
+        json={"external_user_id": "u-7", "text": "hi"},
+        headers={"X-API-Key": "run-key"},
+    )
+    assert response.status_code == 202
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
+        await doors.send_conversation_event(
+            "chat", ConversationEvent(event_id="evt-1", kind="provider.update"), address="u-7"
+        )
+
+    assert messages.calls == [("chat", "u-7", "owner1")]
+    assert event_principals == ["owner1"]
 
 
 def _message_door_handler():
