@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -46,7 +45,6 @@ async def connector() -> AsyncIterator[str]:
     token = f"conn-it-{uuid.uuid4().hex[:12]}"
     yield token
     await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id LIKE %s", (f"{token}%",))
-    await release_loop_bound_resources()
 
 
 def _registered(client_id: str, *, redirect_uri: str = CALLBACK, expires: datetime | None = None) -> RegisteredClient:

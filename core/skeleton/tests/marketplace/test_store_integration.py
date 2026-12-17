@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator
 import pytest
 from psycopg.errors import CheckViolation
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -37,7 +36,6 @@ async def store() -> AsyncIterator[tuple[MarketplaceInstallStore, str]]:
     await execute_store_sql("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
     yield MarketplaceInstallStore(), token
     await execute_store_sql("DELETE FROM marketplace_installs WHERE ref LIKE %s", (f"%{token}%",))
-    await release_loop_bound_resources()
 
 
 async def test_record_and_get_round_trip_jsonb(store: tuple[MarketplaceInstallStore, str]) -> None:

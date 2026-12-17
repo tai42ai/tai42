@@ -25,7 +25,6 @@ import pytest
 from tai42_contract.connectors import CONNECTION_KIND
 from tai42_contract.ownership import OwnedKind, OwnedRecord
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.ownership import whole_store_registration
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
@@ -280,7 +279,6 @@ async def acts_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ActsWorld
     await execute_store_sql("DELETE FROM sessions WHERE owner = ANY(%s)", (everyone,))
     await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = ANY(%s)", (everyone,))
     await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = ANY(%s)", (everyone,))
-    await release_loop_bound_resources()
 
 
 def gadget(owner: str, *, shared: bool = False, runs_as: str | None = None) -> Gadget:

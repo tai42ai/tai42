@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator
 
 import pytest
 from redis.asyncio import Redis
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.ownership import completer
@@ -32,7 +31,6 @@ async def redis_url(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     yield url
     await client.delete("tai42:ownership:complete")
     await client.aclose()
-    await release_loop_bound_resources()
     reset_all_settings()
 
 

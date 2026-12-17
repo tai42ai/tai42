@@ -23,7 +23,6 @@ import pytest
 from psycopg import sql
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
@@ -110,7 +109,6 @@ async def plugin() -> AsyncIterator[_Plugin]:
         shutil.rmtree(root, ignore_errors=True)
         await _drop_table(table)
         await execute_store_sql("DELETE FROM tai_schema_history WHERE component = %s", (dist_name,))
-        await release_loop_bound_resources()
 
 
 async def test_run_plugin_migrations_applies_chain_and_is_idempotent(plugin: _Plugin) -> None:

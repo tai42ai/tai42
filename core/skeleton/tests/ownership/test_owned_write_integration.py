@@ -17,7 +17,6 @@ from contextlib import AbstractAsyncContextManager
 import pytest
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnerEndedError, OwnershipLevel
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 from tests._store_sql import execute_store_sql
@@ -58,7 +57,6 @@ async def principal(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     await _add_principal(user_id)
     yield user_id
     await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
-    await release_loop_bound_resources()
 
 
 async def _add_principal(user_id: str) -> None:
