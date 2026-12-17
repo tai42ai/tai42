@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, get_args
+from typing import Any, Literal
 
 from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
@@ -30,11 +30,6 @@ RunOutcome = Literal["running", "success", "error", "parked", "aborted"]
 # The run kinds a row records: an outermost tool dispatch's declared kind (``tool`` or
 # ``model-call``) or a session turn (``turn``); the ``run_index_kind_check`` constraint enforces it.
 RunKind = Literal["tool", "model-call", "turn"]
-
-# The terminal outcomes a filter may select — ``running`` included, so a caller can
-# enumerate in-flight / crash-interrupted runs (a ``running`` row with a NULL
-# ``ended_at``).
-RUN_OUTCOMES: frozenset[str] = frozenset(get_args(RunOutcome))
 
 
 @dataclass(frozen=True)
@@ -105,9 +100,10 @@ class RunIndexFilter:
 
     An unset field is not filtered on. ``preset`` / ``version`` / ``principal`` / ``session`` /
     ``interaction`` are equality matches (``interaction`` selects every row of one park's
-    lifecycle); ``outcome`` is one of :data:`RUN_OUTCOMES`; ``t0`` / ``t1`` are an inclusive
-    ``started_at`` range. ``principal``, ``session`` and ``interaction`` match only the rows whose
-    ``principal`` the reader is: a row read as its facts only shows none of them.
+    lifecycle); ``outcome`` is one of :data:`RunOutcome`, ``running`` selecting the in-flight and
+    crash-interrupted runs; ``t0`` / ``t1`` are an inclusive ``started_at`` range. ``principal``,
+    ``session`` and ``interaction`` match only the rows whose ``principal`` the reader is: a row read
+    as its facts only shows none of them.
     """
 
     preset: str | None = None

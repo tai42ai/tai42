@@ -19,11 +19,10 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
 
 import tai42_skeleton.operations.runs as ops
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.routers import runs as router
@@ -288,14 +287,21 @@ async def test_a_list_query_its_model_refuses_is_a_422_naming_the_member(store, 
 
 
 @pytest.mark.parametrize("store_on", [True, False])
-async def test_the_tool_door_refuses_an_unknown_outcome_as_a_bad_request(store, caller, monkeypatch, store_on):
+async def test_the_tool_door_refuses_an_unknown_outcome_by_its_input_schema(store, caller, monkeypatch, store_on):
     monkeypatch.setattr(ops, "component_store_configured", lambda _c: store_on)
     tool = Tool.from_function(_make_tool(operation_metadata_of(ops.list_runs)), name="list_runs")
+    assert tool.parameters["properties"]["outcome"]["anyOf"][0]["enum"] == [
+        "running",
+        "success",
+        "error",
+        "parked",
+        "aborted",
+    ]
     filters = dict.fromkeys(("preset", "version", "principal", "session", "interaction", "t0", "t1"))
-    with pytest.raises(ToolError) as refused:
+    with pytest.raises(
+        FastMCPValidationError, match="outcome\n  Input should be 'running', 'success', 'error', 'parked' or 'aborted'"
+    ):
         await tool.run({**filters, "outcome": "bogus", "cursor": None, "page_size": 2})
-    assert str(refused.value) == "outcome must be one of aborted, error, parked, running, success, got outcome='bogus'"
-    assert isinstance(refused.value.__cause__, BadRequestError)
     assert store.list_calls == []
 
 

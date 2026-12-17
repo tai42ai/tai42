@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 from pydantic import BaseModel, Field
 from tai42_kit.db import component_store_configured
@@ -33,7 +33,6 @@ from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.response_models.runs import RunsPage, RunsPruneResult
 from tai42_skeleton.ownership import acts_as_every_owner
 from tai42_skeleton.runs.models import (
-    RUN_OUTCOMES,
     RunIndexCursor,
     RunIndexFilter,
     RunOutcome,
@@ -156,20 +155,18 @@ def _run_filter(
     principal: str | None,
     session: str | None,
     interaction: str | None,
-    outcome: str | None,
+    outcome: RunOutcome | None,
     t0: datetime | None,
     t1: datetime | None,
 ) -> RunIndexFilter:
-    """The store filter the list and the export read; an ``outcome`` outside :data:`RUN_OUTCOMES` is a 400."""
-    if outcome is not None and outcome not in RUN_OUTCOMES:
-        raise BadRequestError(f"outcome must be one of {', '.join(sorted(RUN_OUTCOMES))}, got outcome={outcome!r}")
+    """The store filter the list and the export read."""
     return RunIndexFilter(
         preset=preset,
         version=version,
         principal=principal,
         session=session,
         interaction=interaction,
-        outcome=cast("RunOutcome | None", outcome),
+        outcome=outcome,
         t0=t0,
         t1=t1,
     )
@@ -188,7 +185,7 @@ async def list_runs(
     principal: str | None,
     session: str | None,
     interaction: str | None,
-    outcome: str | None,
+    outcome: RunOutcome | None,
     t0: datetime | None,
     t1: datetime | None,
     cursor: str | None,
@@ -199,8 +196,8 @@ async def list_runs(
     ``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.
     A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the
     wrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)
-    is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 or an unknown
-    ``outcome`` is a 400, the store ON or OFF.
+    is a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400, and an
+    unknown ``outcome`` is refused by the tool's input schema before the store is read.
     """
     limit = page_limit(page_size, max_page_size=run_index_settings().max_page_size)
     after = read_cursor(cursor, RunIndexCursor.from_token)
@@ -221,14 +218,14 @@ async def export_run_views(
     principal: str | None,
     session: str | None,
     interaction: str | None,
-    outcome: str | None,
+    outcome: RunOutcome | None,
     t0: datetime | None,
     t1: datetime | None,
 ) -> list[dict[str, Any]]:
     """Every row of the list under the caller's scope and filters, unpaged, in the list's views and order.
 
     Raises :class:`PayloadTooLargeError` when more rows match than ``TAI_RUNS_EXPORT_MAX_ROWS``: an
-    export is never cut. Raises :class:`BadRequestError` on an unknown ``outcome``. Empty with the store OFF.
+    export is never cut. Empty with the store OFF.
     """
     run_filter = _run_filter(preset, version, principal, session, interaction, outcome, t0, t1)
     if not component_store_configured(SKELETON_COMPONENT):

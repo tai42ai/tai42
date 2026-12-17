@@ -45092,7 +45092,7 @@
     },
     "/api/runs": {
       "get": {
-        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.\nA ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the\nwrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)\nis a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400.",
+        "description": "A newest-first, filterable page of the runs index under the caller's scope, after ``cursor``.\n\n``next_cursor`` is ``None`` on the last page. With the store OFF the honest answer is the empty page.\nA ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a filter of the\nwrong type, an unknown ``outcome``, a time bound that is no ISO-8601 instant, a ``page_size`` below 1)\nis a 422 naming its members, the store ON or OFF; as a tool call, a ``page_size`` below 1 is a 400, and an\nunknown ``outcome`` is refused by the tool's input schema before the store is read.",
         "operationId": "get_api_runs",
         "parameters": [
           {
