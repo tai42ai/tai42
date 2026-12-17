@@ -419,8 +419,7 @@ def marketplace_skills_stack(
         "marketplace_url": marketplace_service.base_url,
         "package_index_url": package_index.url,
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from boot_stack(
         infra,

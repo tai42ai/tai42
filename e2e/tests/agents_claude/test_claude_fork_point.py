@@ -270,7 +270,7 @@ async def test_a_fork_after_an_engine_turn_s_open_was_refused_and_a_notification
     llm_stub.script([{"tool_calls": calls}, reply("one"), {"content": "refused"}, {"content": "noted"}])
     number = await sent_turn(api, source, "one")
     await turn_ended(api, source, number)
-    await disconnect_all(api, CLAUDE_CODE)
+    await disconnect_all(api, CLAUDE_CODE, (await api.get(f"/api/sessions/{source}"))["owner"])
     first.touch()
     refused = await coded_error(api, source, "credential_unresolved")
     assert refused["turn"] == 0

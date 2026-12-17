@@ -40,7 +40,7 @@ async def test_a_rewind_ends_the_running_claude_code_and_leaves_the_engine_as_th
     home = engine_home(stack, session_id)
     running = claude_code_pids(stack, session_id)
     assert len(running) == (1 if keep_running else 0)
-    await disconnect_all(api, CLAUDE_CODE)
+    await disconnect_all(api, CLAUDE_CODE, (await api.get(f"/api/sessions/{session_id}"))["owner"])
 
     assert await rewound(api, session_id, 2) is True
     await state(api, session_id, "idle")
