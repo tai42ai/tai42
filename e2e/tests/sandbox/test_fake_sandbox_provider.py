@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
+import signal
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -31,8 +32,6 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
-    ComputeHolder,
-    ComputeMarkers,
     Endpoint,
     ListedCompute,
     ListedEnvironment,
@@ -43,7 +42,6 @@ from tai42_kit.sandbox import (
     apply_reach,
     permissive_policy,
     run_sandbox_conformance,
-    write_compute_record,
 )
 from tai42_kit.sandbox.conformance_harness import (
     EnvironmentTemplate,
@@ -72,7 +70,7 @@ from tai42_e2e_fixtures.sandbox_switches import (
     release_held,
 )
 
-from .conftest import fake_spec, fixture_module
+from .conftest import compute_holder, fake_spec, fixture_module
 
 if TYPE_CHECKING:
     from tai42_e2e_fixtures.sandbox_provider import FakeSandboxSession
@@ -107,11 +105,6 @@ async def _fake_runtime(session: Any) -> FakeSandboxSession:
     if not isinstance(runtime, fixture_module().FakeSandboxSession):
         raise AssertionError(f"the runtime behind {session.id} is no fake session")
     return cast("FakeSandboxSession", runtime)
-
-
-def _start_time(pid: int) -> int:
-    """The start time of process ``pid``, in clock ticks since boot: the 22nd field of its ``stat``."""
-    return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
 
 
 # The deployment's private network the conformance case states; the probe's private listener lies inside it.
@@ -270,18 +263,20 @@ async def test_every_session_s_compute_is_listed_and_the_destroy_of_one_ends_its
 
 
 async def test_a_compute_whose_holder_is_gone_lists_nothing_and_its_directory_is_removed(fake_sandbox: Any) -> None:
-    holder = subprocess.Popen(["true"])
-    identity = ComputeHolder(pid=holder.pid, start_time=_start_time(holder.pid))
-    holder.wait(timeout=10)
-    leftover = os.path.join(fake_sandbox.root, ".compute", "crashed.0123")
-    os.makedirs(leftover)
-    markers = ComputeMarkers.of_session(
-        workspace_key="crashed", row_id="sbx-crashed", spec=fake_spec("crashed", "persistent")
-    )
-    await write_compute_record(Path(leftover), markers=markers, holder=identity)
+    session = await fake_sandbox.create_session(fake_spec("crashed", "persistent"))
+    try:
+        ref = (await fake_sandbox.read_session(session.id)).provider_ref
+        holder = compute_holder(ref)
+        os.kill(holder.pid, signal.SIGKILL)
 
-    assert await fake_sandbox._list_objects() == []
-    assert not os.path.exists(leftover)
+        async def ended() -> bool:
+            return not holder.stands()
+
+        await wait_for_async(ended, deadline=10, message=f"the holder {holder.pid} never ended")
+        assert await fake_sandbox._list_objects() == []
+        assert not os.path.exists(ref["dir"])
+    finally:
+        await session.destroy()
 
 
 async def test_an_ephemeral_re_create_on_one_key_lands_on_a_fresh_workspace_inside_a_fresh_compute(
@@ -611,6 +606,35 @@ async def test_an_egress_session_under_an_allow_list_records_the_list_s_reach_al
         assert verdict(rules, "8.8.8.8", 443, "tcp") == "DROP"
     finally:
         await session.destroy()
+
+
+async def test_an_apply_during_a_create_s_holder_start_rewrites_the_create_s_list_and_keeps_its_holder(
+    fake_sandbox: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = fixture_module()
+    holding, released = asyncio.Event(), asyncio.Event()
+    start_holder = module.start_holder
+
+    async def _held_start(*args: Any, **kwargs: Any) -> Any:
+        holding.set()
+        await released.wait()
+        return await start_holder(*args, **kwargs)
+
+    monkeypatch.setattr(module, "start_holder", _held_start)
+    creating = asyncio.create_task(fake_sandbox.create_session(fake_spec("raced")))
+    await holding.wait()
+    with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
+        applying = asyncio.create_task(apply_reach(fake_sandbox, dict, tick=False))
+        released.set()
+        session = await creating
+        try:
+            assert await applying == []
+            (record,) = compute_records(fake_sandbox.root, "raced")
+            ref = (await fake_sandbox.read_session(session.id)).provider_ref
+            assert record.holder == compute_holder(ref)
+            assert verdict(rules_of_field(record.fields[RULES_FIELD]), "8.8.8.8", 443, "tcp") == "DROP"
+        finally:
+            await session.destroy()
 
 
 async def test_an_apply_rewrites_every_running_session_s_list_and_keeps_its_way_hosts(fake_sandbox: Any) -> None:

@@ -650,7 +650,7 @@ async def test_a_removal_whose_directory_cannot_go_and_whose_record_cannot_be_wr
     assert await read_standing_computes([directory], end_holder=ends) == []
 
 
-async def test_a_made_compute_directory_holds_its_record_this_process_its_holder(tmp_path: Path) -> None:
+async def test_a_made_compute_directory_holds_its_record_not_yet_held(tmp_path: Path) -> None:
     markers = _markers("ws-made", "ephemeral")
 
     made = await make_compute_directory(tmp_path / "computes", markers, end_holder=_Ends())
@@ -661,8 +661,8 @@ async def test_a_made_compute_directory_holds_its_record_this_process_its_holder
     assert made.scratch.parent == made.directory
     assert list_compute_directories(tmp_path / "computes") == [made.directory]
     [compute] = await read_standing_computes([made.directory], end_holder=_Ends())
-    assert compute.state is ComputeState.HELD
-    assert compute.record.holder == ComputeHolder.of_process(os.getpid())
+    assert compute.state is ComputeState.NOT_YET_HELD
+    assert compute.record.holder is None
     assert compute.record.markers == markers
 
 
@@ -749,9 +749,12 @@ def test_a_minted_name_that_stands_mints_again_each_name_carrying_its_key(
 
 
 async def test_the_computes_left_on_a_key_are_removed_after_the_renewal_another_key_s_kept(
-    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, ends: _Ends, caplog: pytest.LogCaptureFixture, sleeper: subprocess.Popen[bytes]
 ) -> None:
     left = await make_compute_directory(tmp_path, _markers("ws", "persistent"), end_holder=ends)
+    await write_compute_record(
+        left.directory, markers=left.record.markers, holder=ComputeHolder.of_process(sleeper.pid)
+    )
     other = await make_compute_directory(tmp_path, _markers("ws-2", "persistent"), end_holder=ends)
     standing_at_the_renewal: list[bool] = []
 

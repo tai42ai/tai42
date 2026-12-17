@@ -1,40 +1,50 @@
-"""The end of a fake compute ends every process of it, the one that left its exec's process group included.
+"""A fake compute's life: held by its holder through the death of the worker that created it, and ended, by
+its destroy or its holder's death, with every process of it, the one that left its exec's process group included.
 
-Driven through the provider's own primitives, which need no ledger.
+Driven through the provider's own primitives, which need no ledger; a creating worker is a process of its own
+(``compute_creator.py``).
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import dataclasses
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
+import sys
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import ExecResult, SandboxError
 from tai42_kit.sandbox import (
     ComputeHolder,
-    ComputeMarkers,
     ListedCompute,
     ProviderRef,
+    StartedHolder,
     permissive_policy,
-    write_compute_record,
 )
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.exec_channels import base_env_file, base_env_path, wrap_exec
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
+from tai42_e2e import wait_for_async
 from tai42_e2e.engine_code import codec, commands, protocol
 from tai42_e2e.engine_home_files import engine_home_in, engine_lives
 from tai42_e2e_fixtures import sandbox_compute_processes
+from tai42_e2e_fixtures.sandbox_computes import compute_records
 
-from .conftest import FAKE_HOME, FAKE_IMAGE, fake_spec, fixture_module
+from .compute_creator import BEFORE_KEEP, CREATED, KEEPING, LEAVE_A_DAEMON
+from .conftest import FAKE_HOME, FAKE_IMAGE, compute_holder, fake_spec, fixture_module
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
@@ -53,8 +63,11 @@ _START_INPUT = codec.write_down_frame(
     )
 )
 
-# Prints the pid of a process it leaves running in a session, and so a process group, of its own.
-_LEAVE_A_DAEMON = ["sh", "-c", "setsid sleep 600 </dev/null >/dev/null 2>&1 & echo $!"]
+#: The program of a creating worker.
+_CREATOR: Final = Path(__file__).with_name("compute_creator.py")
+
+#: How long a creating worker, a process's end or a line it writes is waited for.
+_WAIT_SECONDS: Final = 30.0
 
 
 @pytest.fixture
@@ -90,9 +103,9 @@ def watched() -> Iterator[list[ComputeHolder]]:
             os.kill(process.pid, signal.SIGKILL)
 
 
-async def _compute(sandbox: Any, key: str) -> _Compute:
+def _row(key: str) -> SessionRow:
     spec = fake_spec(key, "persistent", ttl_seconds=60)
-    row = SessionRow(
+    return SessionRow(
         id=f"session-{key}",
         workspace_key=key,
         state="creating",
@@ -113,6 +126,11 @@ async def _compute(sandbox: Any, key: str) -> _Compute:
         workspace_path=None,
         provider_ref=None,
     )
+
+
+async def _compute(sandbox: Any, key: str) -> _Compute:
+    row = _row(key)
+    spec = fake_spec(key, "persistent", ttl_seconds=60)
     await sandbox._ensure_disks(key, spec)
     ref = await sandbox._create_compute(row, spec, (), None, no_claim_to_lose)
     return _Compute(ref=ref, runtime=await sandbox._session(ref, row))
@@ -128,7 +146,7 @@ async def _exec(runtime: Any, argv: list[str], *, cwd: str, stdin: bytes | None 
 
 async def _daemon(compute: _Compute, watched: list[ComputeHolder]) -> ComputeHolder:
     """Leave a daemon in the compute, through an exec that has ended."""
-    result = await _exec(compute.runtime, _LEAVE_A_DAEMON, cwd=compute.runtime.workspace_path)
+    result = await _exec(compute.runtime, LEAVE_A_DAEMON, cwd=compute.runtime.workspace_path)
     watched.append(ComputeHolder.of_process(int(result.stdout)))
     assert watched[-1].stands()
     return watched[-1]
@@ -154,28 +172,101 @@ async def test_a_listed_computes_destroy_by_another_worker_ends_its_daemon(
     assert not daemon.stands()
 
 
-async def test_the_fall_of_a_dead_workers_compute_ends_its_daemon(sandbox: Any, watched: list[ComputeHolder]) -> None:
+async def test_a_destroy_ends_the_holder_and_every_process_of_the_compute(
+    sandbox: Any, watched: list[ComputeHolder]
+) -> None:
+    compute = await _compute(sandbox, "held")
+    holder = compute_holder(compute.ref)
+    daemon = await _daemon(compute, watched)
+    assert f"{sandbox_compute_processes.COMPUTE_VARIABLE}={compute.runtime.id}" in _environment_of(holder.pid)
+    assert await sandbox._destroy_compute(compute.ref) is True
+    assert (holder.stands(), daemon.stands()) == (False, False)
+    assert not Path(compute.runtime.id).exists()
+
+
+@pytest.mark.parametrize("step", ["record", "keep"])
+async def test_a_create_that_fails_at_its_holder_s_record_or_keep_ends_the_holder_and_removes_its_compute(
+    sandbox: Any, root: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    failed = SandboxError(f"the {step} failed")
+    kept = StartedHolder.keep
+
+    async def _unwritten(*_args: object, **_kwargs: object) -> None:
+        raise failed
+
+    def _kept_then_failed(started: StartedHolder) -> None:
+        kept(started)
+        raise failed
+
+    if step == "record":
+        monkeypatch.setattr(fixture_module(), "write_compute_record", _unwritten)
+    else:
+        monkeypatch.setattr(StartedHolder, "keep", _kept_then_failed)
+    with pytest.raises(SandboxError) as raised:
+        await _compute(sandbox, "unheld")
+    assert raised.value is failed
+    assert sandbox.compute_dirs("unheld") == []
+    # No process of the compute was left to end: its holder ended with the create.
+    assert await sandbox_compute_processes.end_processes_under(root) == []
+
+
+async def test_the_fall_of_a_compute_whose_holder_died_ends_its_daemon(
+    sandbox: Any, watched: list[ComputeHolder]
+) -> None:
     compute = await _compute(sandbox, "fallen")
     daemon = await _daemon(compute, watched)
-    worker = subprocess.Popen(["sleep", "600"])
-    holder = ComputeHolder.of_process(worker.pid)
-    worker.kill()
-    worker.wait(timeout=10)
-    await write_compute_record(
-        Path(compute.runtime.id),
-        markers=ComputeMarkers.of_session(
-            workspace_key="fallen", row_id="session-fallen", spec=fake_spec("fallen", "persistent")
-        ),
-        holder=holder,
-    )
+    holder = compute_holder(compute.ref)
+    os.kill(holder.pid, signal.SIGKILL)
+    await _ended(holder)
     assert await _listed(sandbox) == []
+    assert not Path(compute.runtime.id).exists()
     assert not daemon.stands()
 
 
-async def test_the_end_of_a_root_s_processes_ends_and_names_every_daemon_its_computes_left(
+async def test_a_compute_stands_after_its_creating_worker_is_killed_and_another_worker_reaches_it(
+    sandbox: Any, root: Path, watched: list[ComputeHolder]
+) -> None:
+    row = _row("outlived")
+    await sandbox._ensure_disks(row.workspace_key, fake_spec("outlived", "persistent"))
+    with _creator(root, row, CREATED) as creator:
+        made = json.loads(await _line_of(creator))
+        ref, daemon = made["ref"], ComputeHolder.of_process(made["daemon"])
+        watched.append(daemon)
+        creator.kill()
+        creator.wait(timeout=_WAIT_SECONDS)
+    holder = compute_holder(ref)
+    peer = sandbox.peer()
+    assert [listed.provider_ref for listed in await _listed(peer)] == [ref]
+    assert (holder.stands(), daemon.stands()) == (True, True)
+    runtime = await peer._session(ref, row)
+    reached = await _exec(runtime, ["sh", "-c", "pwd; echo reached"], cwd=runtime.workspace_path)
+    assert (reached.exit_code, reached.stdout) == (0, f"{runtime.workspace_path}\nreached\n"), reached
+    assert await peer._destroy_compute(ref) is True
+    assert (holder.stands(), daemon.stands()) == (False, False)
+
+
+async def test_a_creator_stopped_before_it_kept_the_holder_leaves_no_holder_and_no_compute(
+    sandbox: Any, root: Path
+) -> None:
+    row = _row("unkept")
+    await sandbox._ensure_disks(row.workspace_key, fake_spec("unkept", "persistent"))
+    with _creator(root, row, BEFORE_KEEP) as creator:
+        assert await _line_of(creator) == KEEPING
+        (record,) = compute_records(str(root), "unkept")
+        assert record.holder is not None
+        assert record.holder.stands()
+        creator.kill()
+        creator.wait(timeout=_WAIT_SECONDS)
+    await _ended(record.holder)
+    assert await _listed(sandbox) == []
+    assert sandbox.compute_dirs("unkept") == []
+
+
+async def test_the_end_of_a_root_s_processes_ends_and_names_every_holder_and_daemon_its_computes_left(
     sandbox: Any, root: Path, tmp_path: Path, watched: list[ComputeHolder]
 ) -> None:
     computes = [await _compute(sandbox, key) for key in ("one", "two")]
+    holders = [compute_holder(compute.ref) for compute in computes]
     daemons = [await _daemon(compute, watched) for compute in computes]
     compute_elsewhere = str(tmp_path.parent / "elsewhere" / "compute")
     with subprocess.Popen(
@@ -183,10 +274,12 @@ async def test_the_end_of_a_root_s_processes_ends_and_names_every_daemon_its_com
     ) as elsewhere:
         try:
             ended = await sandbox_compute_processes.end_processes_under(root)
-            assert [daemon.stands() for daemon in daemons] == [False, False]
+            assert [process.stands() for process in [*holders, *daemons]] == [False] * 4
             # Each process it ended is named, with its compute.
             assert sorted((process.holder.pid, str(process.compute)) for process in ended) == sorted(
-                (daemon.pid, compute.runtime.id) for daemon, compute in zip(daemons, computes, strict=True)
+                (process.pid, compute.runtime.id)
+                for holder, daemon, compute in zip(holders, daemons, computes, strict=True)
+                for process in (holder, daemon)
             )
             # A compute under another root keeps its processes.
             assert elsewhere.poll() is None
@@ -204,7 +297,11 @@ async def test_a_process_that_outlives_its_kill_fails_the_end(
         patched.setattr(sandbox_compute_processes.os, "kill", lambda pid, sent: None)
         with pytest.raises(SandboxError) as raised:
             await sandbox._destroy_compute(compute.ref)
-    assert str(raised.value) == f"the compute's processes {daemon.pid} still run 0.1 seconds after their kill"
+    named = re.fullmatch(
+        r"the compute's processes ([\d, ]+) still run 0\.1 seconds after their kill", str(raised.value)
+    )
+    assert named is not None, raised.value
+    assert sorted(int(pid) for pid in named[1].split(", ")) == sorted([compute_holder(compute.ref).pid, daemon.pid])
 
 
 async def test_the_engine_s_daemon_goes_with_its_compute(sandbox: Any) -> None:
@@ -225,3 +322,41 @@ async def test_the_engine_s_daemon_goes_with_its_compute(sandbox: Any) -> None:
     assert engine_lives(engine_home)
     await sandbox._destroy_compute(compute.ref)
     assert not engine_lives(engine_home)
+
+
+@contextlib.contextmanager
+def _creator(root: Path, row: SessionRow, stop: str) -> Iterator[subprocess.Popen[str]]:
+    """A creating worker of ``row``'s compute under ``root``, stopping at ``stop``; killed with the block."""
+    with subprocess.Popen(
+        [sys.executable, str(_CREATOR), str(root), stop],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as creator:
+        try:
+            assert creator.stdin is not None
+            creator.stdin.write(json.dumps(dataclasses.asdict(row)) + "\n")
+            creator.stdin.write(fake_spec(row.workspace_key, "persistent", ttl_seconds=60).model_dump_json() + "\n")
+            creator.stdin.flush()
+            yield creator
+        finally:
+            creator.kill()
+
+
+async def _line_of(creator: subprocess.Popen[str]) -> str:
+    """The next line the creating worker writes."""
+    assert creator.stdout is not None
+    line = await asyncio.wait_for(asyncio.to_thread(creator.stdout.readline), _WAIT_SECONDS)
+    assert line, f"the creating worker ended with {creator.wait(timeout=_WAIT_SECONDS)} before it wrote its line"
+    return line.rstrip("\n")
+
+
+async def _ended(process: ComputeHolder) -> None:
+    async def ended() -> bool:
+        return not process.stands()
+
+    await wait_for_async(ended, deadline=_WAIT_SECONDS, message=f"process {process.pid} never ended")
+
+
+def _environment_of(pid: int) -> list[str]:
+    return Path(f"/proc/{pid}/environ").read_bytes().decode().split("\0")

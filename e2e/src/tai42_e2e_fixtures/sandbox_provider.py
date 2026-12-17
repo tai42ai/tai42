@@ -14,12 +14,14 @@ stack share as they share the ledger:
   by the key's first create and kept until their removal;
 * every session's compute, persistent or ephemeral, is a compute directory
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
-  compute record with the creating worker's process as the holder and the spec's ``engine_hosts`` and
-  ``way_hosts`` as its provider fields, and the session's facts, its home and its environment's
-  image among their
-  fields, from which any worker builds the runtime session, and its ``private`` directory, where the
-  kit writes the session's base-env file; an ephemeral session's workspace is a fresh directory made
-  inside it and its home ``home`` inside it, both dying with the compute;
+  compute record with the spec's ``engine_hosts`` and ``way_hosts`` as its provider fields, and the
+  session's facts, its home and its environment's image among their fields, from which any worker
+  builds the runtime session, and its ``private`` directory, where the kit writes the session's
+  base-env file; an ephemeral session's workspace is a fresh directory made inside it and its home
+  ``home`` inside it, both dying with the compute;
+* a compute is held by a holder process of its own (``sandbox_compute_holder``), started as the
+  kit starts a holder and kept once the record names it, so the compute and every process in it stand
+  through the death of the worker that created it or ran an exec in it, until its end;
 * a prepared environment is a directory of its own;
   a new home is made empty.
 
@@ -42,14 +44,18 @@ SECURITY INVARIANTS: a subprocess is spawned with a CLEAN env,
 the compute's own (a fixed ``PATH`` base and the compute's name, never the host ``os.environ``); the
 session's env reaches an exec through the kit's channels alone; an exec's kill goes through the kit's
 :class:`HostProcess`, which signals a group only while its own anchor holds it, and a compute's end
-reaches the processes whose environment names that compute (``sandbox_compute_processes``).
+reaches the processes whose environment names that compute (``sandbox_compute_processes``), its holder
+among them. A create's record writes and the apply of a reach hold the provider's one lock, the kit's
+lock on the directory its computes lie in, so the apply never writes back a record the create changed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from tai42_contract.app import tai42_app
@@ -66,12 +72,14 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import (
     ClaimRenewal,
+    ComputeHolder,
     ComputeMarkers,
     ExecDeadline,
     HostExecHandle,
     HostProcess,
     ListedCompute,
     ListedEnvironment,
+    MadeCompute,
     ManagedSandbox,
     ManagedSandboxSession,
     ProviderObject,
@@ -84,6 +92,7 @@ from tai42_kit.sandbox import (
     StandingCompute,
     compute_directory_of,
     destroy_recorded_compute,
+    hold_directory_lock,
     list_compute_directories,
     list_compute_directories_of_key,
     list_compute_objects,
@@ -94,6 +103,7 @@ from tai42_kit.sandbox import (
     remove_compute_directory,
     remove_computes_left_on_key,
     run_host_process,
+    start_holder,
     write_compute_record,
     write_session_facts,
 )
@@ -111,6 +121,7 @@ from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.session import PathEntry
 
+from tai42_e2e_fixtures.sandbox_compute_holder import HOLDER_ARGV, KEEP, READY
 from tai42_e2e_fixtures.sandbox_compute_processes import (
     COMPUTE_VARIABLE,
     end_compute_processes,
@@ -150,6 +161,9 @@ _EPHEMERAL_HOME = "home"
 # The compute's private directory, inside its compute directory.
 _PRIVATE_DIR = "private"
 
+# What the compute's holder is called in an error.
+_HOLDER_NAME = "the fake compute's holder"
+
 # Why the provider reports no cpu and no memory reading.
 _UNCAPPED_REASON = "a host process is uncapped"
 
@@ -161,6 +175,11 @@ _CAPABILITIES = ProviderCapabilities(
     create_env=True,
     environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
 )
+
+
+def _spawned_pid(pid: int) -> int:
+    """The holder's pid: the holder is the process spawned."""
+    return pid
 
 
 def _root_from_env() -> str:
@@ -412,71 +431,112 @@ class FakeSandbox(ManagedSandbox):
         await remove_computes_left_on_key(
             compute_parent(self._root), key, renew=renew, end_holder=self._end_held_compute
         )
-        made = await make_compute_directory(
-            compute_parent(self._root),
-            ComputeMarkers.of_session(workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)),
-            end_holder=self._end_held_compute,
-            fields={
-                "engine_hosts": list(spec.engine_hosts),
-                "way_hosts": list(spec.way_hosts),
-                RULES_FIELD: rules_field(
-                    session_rules(
-                        spec.network, way_host_addresses, reach_in_force(), self.sandbox_settings().internal_cidrs
-                    )
+        async with self._computes_lock():
+            made = await make_compute_directory(
+                compute_parent(self._root),
+                ComputeMarkers.of_session(
+                    workspace_key=key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
                 ),
-            },
+                end_holder=self._end_held_compute,
+                fields={
+                    "engine_hosts": list(spec.engine_hosts),
+                    "way_hosts": list(spec.way_hosts),
+                    RULES_FIELD: rules_field(
+                        session_rules(
+                            spec.network, way_host_addresses, reach_in_force(), self.sandbox_settings().internal_cidrs
+                        )
+                    ),
+                },
+            )
+            try:
+                if made.scratch is None:
+                    workspace, home = self.workspace_disk(key), self.home_disk(key)
+                else:
+                    workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
+                    make_dir(home)
+                make_dir(str(made.directory / _PRIVATE_DIR))
+                facts = SessionFacts(
+                    workspace_path=os.path.realpath(workspace),
+                    fields={"home_path": os.path.realpath(home), "image": image},
+                )
+                write_session_facts(made.directory, facts)
+                if spec.prepared_environment is not None:
+                    count_create(self.prepared_dir(spec.prepared_environment.cache_key))
+                return (await self._hold(made)).provider_ref
+            except BaseException as failed:
+                try:
+                    await remove_compute_directory(made.directory, end_holder=self._end_held_compute)
+                except SandboxError as left:
+                    failed.add_note(str(left))
+                raise
+
+    async def _hold(self, made: MadeCompute) -> MadeCompute:
+        """Start the compute's holder, record it in the compute's record and keep it; one not recorded is killed."""
+        started = await start_holder(
+            HOLDER_ARGV,
+            env={"PATH": _BASE_PATH, COMPUTE_VARIABLE: str(made.directory)},
+            holder_pid=_spawned_pid,
+            name=_HOLDER_NAME,
+            ready_line=READY,
+            keep_line=KEEP,
         )
         try:
-            if made.scratch is None:
-                workspace, home = self.workspace_disk(key), self.home_disk(key)
-            else:
-                workspace, home = str(made.scratch), str(made.directory / _EPHEMERAL_HOME)
-                make_dir(home)
-            make_dir(str(made.directory / _PRIVATE_DIR))
-            facts = SessionFacts(
-                workspace_path=os.path.realpath(workspace),
-                fields={"home_path": os.path.realpath(home), "image": image},
+            record = await write_compute_record(
+                made.directory,
+                markers=made.record.markers,
+                holder=ComputeHolder.of_process(started.pid),
+                fields=made.record.fields,
             )
-            write_session_facts(made.directory, facts)
-            if spec.prepared_environment is not None:
-                count_create(self.prepared_dir(spec.prepared_environment.cache_key))
-        except Exception as failed:
+        except BaseException as failed:
             try:
-                await remove_compute_directory(made.directory, end_holder=self._end_held_compute)
+                await started.kill()
             except SandboxError as left:
                 failed.add_note(str(left))
             raise
-        return made.provider_ref
+        started.keep()
+        return dataclasses.replace(made, record=record)
 
     async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         """Rewrite every standing session compute's rule list under ``reach``, its own way hosts' addresses kept.
 
-        Every record is read before any is written; a compute gone before its write takes nothing and is not
-        returned, its session no longer running.
+        Every record is read before any is written, under the provider's one lock, which a create holds
+        from its read of the reach to its last record write; a compute gone before its write takes nothing
+        and is not returned, its session no longer running.
         """
-        standing = await read_standing_computes(
-            list_compute_directories(compute_parent(self._root)), end_holder=self._end_held_compute
-        )
-        computes = [
-            (compute, compute.record.markers)
-            for compute in standing
-            if isinstance(compute.record.markers, ComputeMarkers)
-        ]
-        internal_cidrs = self.sandbox_settings().internal_cidrs
-        for compute, markers in computes:
-            rules = session_rules(markers.network, markers.way_hosts, reach, internal_cidrs)
-            try:
-                await write_compute_record(
-                    compute.directory,
-                    markers=markers,
-                    holder=compute.record.holder,
-                    fields={**compute.record.fields, RULES_FIELD: rules_field(rules)},
-                )
-            except SandboxError:
-                # The compute was removed after the read: its session runs no more.
-                if compute.directory.exists():
-                    raise
+        async with self._computes_lock():
+            standing = await read_standing_computes(
+                list_compute_directories(compute_parent(self._root)), end_holder=self._end_held_compute
+            )
+            computes = [
+                (compute, compute.record.markers)
+                for compute in standing
+                if isinstance(compute.record.markers, ComputeMarkers)
+            ]
+            internal_cidrs = self.sandbox_settings().internal_cidrs
+            for compute, markers in computes:
+                rules = session_rules(markers.network, markers.way_hosts, reach, internal_cidrs)
+                try:
+                    await write_compute_record(
+                        compute.directory,
+                        markers=markers,
+                        holder=compute.record.holder,
+                        fields={**compute.record.fields, RULES_FIELD: rules_field(rules)},
+                    )
+                except SandboxError:
+                    # The compute was removed after the read: its session runs no more.
+                    if compute.directory.exists():
+                        raise
         return []
+
+    @asynccontextmanager
+    async def _computes_lock(self) -> AsyncIterator[None]:
+        """Hold the provider's one lock, over every worker of the root: the kit's lock on the computes' directory."""
+        parent = compute_parent(self._root)
+        make_dir(str(parent))
+        async with hold_directory_lock(parent) as parent_fd:
+            if parent_fd is None:
+                raise SandboxError(f"the directory of the computes {parent} is gone: its lock cannot be taken")
+            yield
 
     async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> FakeSandboxSession:
         directory = compute_directory_of(provider_ref)
@@ -534,7 +594,7 @@ class FakeSandbox(ManagedSandbox):
         for directory in held:
             if directory not in standing:
                 await self._end_processes(directory)
-        # No worker's end reached a compute that fell with the worker that made it.
+        # No worker's end reached a compute that fell with its holder.
         await end_fallen_processes(compute_parent(self._root).resolve())
         return [*computes, *(ListedEnvironment(cache_key=key) for key in prepared_cache_keys(self._root))]
 

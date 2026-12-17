@@ -276,8 +276,8 @@ def lose_the_holder_for_good(stack: TaiStack, api: ApiClient) -> ApiClient:
     """Kill the worker holding the session and leave it down; ``api``'s person through the other replica, whose walk
     takes the session over.
 
-    The fake sandbox records the worker that made a compute as its holder, and a worker that boots removes each
-    compute whose holder no longer runs, its engine with it: the engine goes on only while the lost worker stays down.
+    The fake sandbox's compute is held by a holder process of its own, so the compute and its engine stand through
+    the worker's death.
     """
     stack.kill(holding_process(stack))
     return api.at(stack.base_url(stack.port_b))

@@ -212,8 +212,8 @@ class TaiStack:
 
     def _reap_sandbox_processes(self) -> list[str]:
         """End every process the fake sandbox's computes of this stack left running, and name each as a leak: a
-        process an exec started outside its group outlives the worker that ran the exec, and no compute's end
-        reaches it once the workers are gone."""
+        compute and every process of it, its holder among them, outlive the workers that made them, and no
+        compute's end reaches them once the workers are gone."""
         root = self.config.env.get(ROOT_SETTING)
         if root is None:
             return []

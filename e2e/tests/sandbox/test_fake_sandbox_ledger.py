@@ -59,7 +59,7 @@ def _peer(sandbox: Any) -> Any:
 
 
 async def _leftover_compute(sandbox: Any, key: str, row_id: str, durability: Any = "persistent") -> Path:
-    """A compute on ``key`` carrying ``row_id``, held by this process, that no create of the case made."""
+    """A compute on ``key`` carrying ``row_id``, not yet held, that no create of the case made."""
     made = await make_compute_directory(
         Path(sandbox.root, ".compute"),
         ComputeMarkers.of_session(workspace_key=key, row_id=row_id, spec=fake_spec(key, durability)),
