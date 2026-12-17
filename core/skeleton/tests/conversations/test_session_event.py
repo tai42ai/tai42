@@ -208,10 +208,10 @@ async def test_an_event_in_a_manual_period_and_one_whose_input_was_dropped_reach
     assert handed.memory_appended.lines == {"e1": ["user"], "e2": ["user"]}
 
 
-def test_a_tool_target_s_turn_lines_carry_an_event_it_did_not_run_as_its_json():
+async def test_a_tool_target_s_turn_lines_carry_an_event_it_did_not_run_as_its_json():
     record = _event_record("e1", THREAD_BASE_EPOCH, delivered=False, target=("session", SESSION))
 
-    unseen = unseen_module.ThreadUnseen(records=[record], truncated=False, target=("tool", "echo"))
+    unseen = await unseen_module.thread_unseen([record], truncated=False, target=("tool", "echo"))
 
     assert unseen.lines_block() == [{"role": "user", "content": _EVENT_TEXT, "attachments": []}]
 

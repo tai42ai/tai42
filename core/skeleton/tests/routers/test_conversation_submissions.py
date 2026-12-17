@@ -13,7 +13,7 @@ from tai42_skeleton.conversations.turn import (
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 from tai42_skeleton.routers.conversations.submissions import (
     _EVENT_SUBMISSION_STATUS,
     _TURN_SUBMISSION_STATUS,
@@ -26,6 +26,7 @@ from .._http_responses import response_json
 
 def test_turn_status_table_maps_each_failure_to_its_status():
     assert {
+        BadRequestError: 400,
         ConversationRouteResolutionError: 404,
         AddressRateLimitedError: 429,
         ThreadQueueOverflowError: 503,
