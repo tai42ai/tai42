@@ -21,6 +21,7 @@ from tai42_cli.commands._common import (
     emit_records,
     emit_result,
     fetch_download,
+    read_text_file,
 )
 from tai42_cli.render import strip_control
 
@@ -82,7 +83,7 @@ def import_backup(
     """
     ctx_obj = app_context(ctx)
     try:
-        document = json.loads(file.read_text(encoding="utf-8"))
+        document = json.loads(read_text_file(file, param_hint="FILE"))
     except json.JSONDecodeError as exc:
         raise typer.BadParameter(f"backup file must be valid JSON: {exc}", param_hint="FILE") from exc
     with ctx_obj.client() as client:

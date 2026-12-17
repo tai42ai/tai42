@@ -22,6 +22,7 @@ from tai42_cli.commands._common import (
     parse_assignment_arg,
     parse_env_lines,
     read_stdin_text,
+    read_text_file,
     seg,
 )
 from tai42_cli.commands._reload_roll_help import RELOAD_ROLL_HELP
@@ -117,12 +118,12 @@ def set_env(
         source="command-line arguments",
     )
     if env_file is not None:
-        env_file_pairs = parse_env_lines(env_file.read_text(encoding="utf-8"), source=str(env_file))
+        env_file_pairs = parse_env_lines(read_text_file(env_file, param_hint="--env-file"), source=str(env_file))
         if not env_file_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(overrides, env_file_pairs, source="--env-file")
     if stdin:
-        stdin_pairs = parse_env_lines(read_stdin_text(), source="--stdin")
+        stdin_pairs = parse_env_lines(read_stdin_text(param_hint="--stdin"), source="--stdin")
         if not stdin_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
         merge_assignments(overrides, stdin_pairs, source="--stdin")
@@ -291,12 +292,12 @@ def set_profile(
         source="command-line arguments",
     )
     if env_file is not None:
-        env_file_pairs = parse_env_lines(env_file.read_text(encoding="utf-8"), source=str(env_file))
+        env_file_pairs = parse_env_lines(read_text_file(env_file, param_hint="--env-file"), source=str(env_file))
         if not env_file_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(env, env_file_pairs, source="--env-file")
     if stdin:
-        stdin_pairs = parse_env_lines(read_stdin_text(), source="--stdin")
+        stdin_pairs = parse_env_lines(read_stdin_text(param_hint="--stdin"), source="--stdin")
         if not stdin_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
         merge_assignments(env, stdin_pairs, source="--stdin")

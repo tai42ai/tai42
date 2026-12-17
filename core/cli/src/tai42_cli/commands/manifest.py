@@ -21,6 +21,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
+    read_text_file,
     seg,
 )
 
@@ -37,7 +38,7 @@ def _load_add_entries(file: Path) -> list[Any]:
     An object is a single entry unless it has an ``"entries"`` key, whose value must then be a list.
     """
     try:
-        parsed = json.loads(file.read_text(encoding="utf-8"))
+        parsed = json.loads(read_text_file(file, param_hint="--file"))
     except json.JSONDecodeError as exc:
         raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
     if isinstance(parsed, dict):
@@ -99,7 +100,7 @@ def replace_manifest(
     Example: ``tai manifest replace --file config/manifest.yml``
     """
     ctx_obj = app_context(ctx)
-    manifest_text = file.read_text(encoding="utf-8")
+    manifest_text = read_text_file(file, param_hint="--file")
     with ctx_obj.client() as client:
         data = client.post("/api/manifest/replace", json={"manifest_text": manifest_text})
     emit_result(ctx_obj, data)

@@ -11,7 +11,7 @@ from typing import Annotated, Any
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_result, seg
+from tai42_cli.commands._common import app_context, covers, emit_result, read_text_file, seg
 from tai42_cli.render import print_json, print_records
 
 app = typer.Typer(
@@ -29,7 +29,7 @@ def _load_add_entries(file: Path) -> list[Any]:
     ``"entries"`` key, whose value must then be a list.
     """
     try:
-        parsed = json.loads(file.read_text(encoding="utf-8"))
+        parsed = json.loads(read_text_file(file, param_hint="--file"))
     except json.JSONDecodeError as exc:
         raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
     if isinstance(parsed, dict):
@@ -93,7 +93,7 @@ def set_mcp_config(
     """
     ctx_obj = app_context(ctx)
     try:
-        parsed = json.loads(file.read_text(encoding="utf-8"))
+        parsed = json.loads(read_text_file(file, param_hint="--file"))
     except json.JSONDecodeError as exc:
         raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
     if isinstance(parsed, dict) and "mcp" in parsed:

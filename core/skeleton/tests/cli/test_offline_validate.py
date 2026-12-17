@@ -21,6 +21,7 @@ from tai42_cli import app as app_module
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .._ascii_locale import run_python_under_ascii_locale
 from ..db import _chain_plugin as probe
 from ..db import _hook_editable
 
@@ -177,18 +178,7 @@ def test_the_read_error_of_a_manifest_in_a_directory_it_cannot_search_is_named(t
 def test_config_lint_reads_a_utf8_manifest_whatever_the_locale(tmp_path) -> None:
     path = tmp_path / "manifest.yml"
     path.write_bytes(b"# caf\xc3\xa9\n" + _VALID_MANIFEST.encode("utf-8"))
-    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONIOENCODING", "LANG", "LC_CTYPE"}}
-    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
-    result = subprocess.run(
-        [sys.executable, "-c", "from tai42_cli.app import app; app()", "config", "lint", str(path)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        timeout=WAIT_TIMEOUT_S,
-        check=False,
-    )
+    result = run_python_under_ascii_locale("-c", "from tai42_cli.app import app; app()", "config", "lint", str(path))
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "is valid" in result.stderr

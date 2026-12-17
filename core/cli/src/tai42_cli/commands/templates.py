@@ -18,6 +18,7 @@ from tai42_cli.commands._common import (
     echo_stderr,
     emit_result,
     load_json_object_arg,
+    read_text_file,
 )
 from tai42_cli.render import strip_control
 
@@ -87,7 +88,7 @@ def upload_template(
     Example: ``tai templates upload prompts/greeting.md --file greeting.md``
     """
     ctx_obj = app_context(ctx)
-    content = file.read_text(encoding="utf-8")
+    content = read_text_file(file, param_hint="--file")
     with ctx_obj.client() as client:
         data = client.post("/api/upload-template", json={"path": path, "content": content})
     emit_result(ctx_obj, data)

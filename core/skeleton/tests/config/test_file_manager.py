@@ -39,6 +39,7 @@ from tai42_kit.time_testing import (
     park_until_blocking,
     poll_until_blocking,
 )
+from tests._ascii_locale import run_python_under_ascii_locale
 from tests.config._file_manager_children import (
     LockTraffic,
     env_writer,
@@ -544,17 +545,7 @@ print(ascii(calls[sys.argv[2]]()))
 
 def _config_store_call_under_ascii_locale(config_dir: Path, call: str) -> str:
     """Run one config-store call in a child whose locale encoding is ASCII; return its stdout."""
-    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONIOENCODING", "LANG", "LC_CTYPE"}}
-    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
-    child = subprocess.run(
-        [sys.executable, "-c", _CONFIG_STORE_CALL_UNDER_ASCII_LOCALE, str(config_dir), call],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=env,
-        timeout=WAIT_TIMEOUT_S,
-        check=False,
-    )
+    child = run_python_under_ascii_locale("-c", _CONFIG_STORE_CALL_UNDER_ASCII_LOCALE, str(config_dir), call)
     assert child.returncode == 0, child.stderr
     return child.stdout
 
