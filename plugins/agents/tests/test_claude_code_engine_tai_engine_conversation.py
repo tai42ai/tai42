@@ -231,13 +231,18 @@ async def test_a_rewind_after_claude_code_began_a_turn_of_its_own_not_yet_read_i
         holder.send(credentials("c-1"))
         await run_turn(life, holder, 3)
         drive = life.engine._drive
+        unread = drive._unread
+        assert unread is not None
+        busy = drive._one_at_a_time
         # The drive is busy, as while a frame's write waits: what Claude Code sends meanwhile stays unread.
-        await drive._one_at_a_time.acquire()
+        await busy.acquire()
         life.claude.play(frames.state_changed("running"), frames.echo("own-1", "a prompt of its own"))
+        # Both are received: the reader waits for the drive with the first, and the second is queued behind it.
+        await until(lambda: bool(busy._waiters) and unread.qsize() == 1)
         holder.send(RewindFrame(id="r-1", turn=2))
-        # Time for the rewind to come to its check while the drive is still busy.
-        await asyncio.sleep(0.05)
-        drive._one_at_a_time.release()
+        # The rewind's wait for what was received to be read is queued behind them while the drive is still busy.
+        await until(lambda: unread.qsize() == 2)
+        busy.release()
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
         await holder.next(EngineTurnFrame)
         assert life.disconnects() == 0

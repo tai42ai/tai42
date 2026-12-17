@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -84,6 +85,22 @@ def _placed(config: StackConfig, prefix: str, monkeypatch: pytest.MonkeyPatch) -
             monkeypatch.setenv(key, value)
 
 
+def _imported_as_a_boot_does(package: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, ModuleType]:
+    """Import the kind's ``package`` afresh into an empty registry under a bound app, as a boot does.
+
+    The process's imports and registrations of earlier tests stay out of it; returns its ``settings`` and
+    ``template`` modules.
+    """
+    for name in [name for name in sys.modules if name == package or name.startswith(f"{package}.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(kind_registry, "_GENERATION", StagedGeneration(dict))
+    with tai42_app.bound(TaiMCP(name="e2e-claude-code-stack")):
+        importlib.import_module(package)
+        modules = {name: importlib.import_module(f"{package}.{name}") for name in ("settings", "template")}
+        assert installed_kind("claude_code") is not None
+    return modules
+
+
 #: The scripted model server's root a stack is allocated with.
 _MODEL_SERVER = "http://127.0.0.1:8123"
 
@@ -116,15 +133,7 @@ def test_the_stack_installs_the_kind_with_its_connector_and_an_image_its_setting
     (connector,) = [entry for entry in manifest.connectors if entry.item == "claude_code"]
     assert connector.connector.id == "claude_code"
     (row,) = [entry for entry in manifest.agents if entry.module == "tai42_agents.claude_code"]
-    # As a boot does, the row's package is imported afresh into an empty registry: the process's imports and
-    # registrations of earlier tests stay out of it.
-    for name in [name for name in sys.modules if name == row.module or name.startswith(f"{row.module}.")]:
-        monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(kind_registry, "_GENERATION", StagedGeneration(dict))
-    with tai42_app.bound(TaiMCP(name="e2e-claude-code-stack")):
-        importlib.import_module(row.module)
-        settings_module = importlib.import_module(f"{row.module}.settings")
-        assert installed_kind("claude_code") is not None
+    settings_module = _imported_as_a_boot_does(row.module, monkeypatch)["settings"]
     kind_env = {key: value for key, value in config.env.items() if key.startswith(_PREFIX)}
     assert set(kind_env) <= {f"{_PREFIX}BASE_IMAGE", f"{_PREFIX}SETTINGS"}
     for key, value in kind_env.items():
@@ -211,10 +220,11 @@ def test_the_gateway_s_stack_sends_the_model_calls_to_the_gateway_on_its_bearer_
     assert config.manifest["sandbox_module"] == build_sessions_stack(res, _VARIANTS).manifest["sandbox_module"]
     assert _credential(config) == ("auth_token", {"anthropic_auth_token": "made-up-gateway"})
     _placed(config, _PREFIX, monkeypatch)
-    settings = importlib.import_module("tai42_agents.claude_code.settings").ClaudeCodeSettings()
+    modules = _imported_as_a_boot_does("tai42_agents.claude_code", monkeypatch)
+    settings = modules["settings"].ClaudeCodeSettings()
     assert settings.settings == {"env": {"ANTHROPIC_BASE_URL": "https://openrouter.ai/api"}}
     assert settings.model_service_host == "openrouter.ai"
-    template = importlib.import_module("tai42_agents.claude_code.template")
+    template = modules["template"]
     assert template.ClaudeCodeKindSettings.model_validate({"model": CLAUDE_GATEWAY_MODEL}).model == CLAUDE_GATEWAY_MODEL
 
 
