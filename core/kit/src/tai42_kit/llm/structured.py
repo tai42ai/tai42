@@ -175,15 +175,8 @@ def _read_response_format(
 def _tool_schema(tool_source: dict[str, Any] | type[BaseModel], name: str) -> dict[str, Any] | type[BaseModel]:
     """What the tool tier binds for ``tool_source`` named ``name``.
 
-    A pydantic class binds itself. A dict arrives with its ``$ref``s resolved (the shape the graph
-    door sends anyway), so a root ``$ref`` into ``$defs`` (what a self-referencing pydantic model's
-    JSON schema carries) is judged by the schema it names, its top level in this order: a union
-    node as authored (one tool per leaf); an object schema as authored (one tool); a dict with
-    ``anyOf`` presented as a flat ``oneOf`` of its variants' leaves, a leaf without a title (as the
-    title rule reads one) named ``<name>_any<i>`` (presentation only: validation stays against the
-    authored ``anyOf``). Each tool binds an object schema carrying no ``oneOf``, so any other top
-    level or leaf is refused with :class:`InvalidResponseFormatError`, a leaf named by its 0-based
-    place among the leaves.
+    A dict arrives with its ``$ref``s resolved, so a root ``$ref`` is judged by the schema it names.
+    The ``anyOf`` fan-out is presentation only: validation stays against the authored ``anyOf``.
     """
     if not isinstance(tool_source, dict):
         return tool_source
