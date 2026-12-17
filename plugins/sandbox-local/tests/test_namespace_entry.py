@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import ComputeHolder
+from tai42_kit.sandbox.capability_drop import command_without_capabilities
 from tai42_kit.sandbox.host_compute_record import current_boot_id
 
 from tai42_sandbox_local.computes import RecordedHolder
@@ -107,14 +108,9 @@ def test_a_file_that_cannot_be_opened_while_the_holder_stands_is_its_own_error(
     assert open_descriptors() == before
 
 
-@pytest.mark.parametrize(("uid", "bounding"), [(1000, []), (0, ["--bounding-set=-all"])])
-def test_the_command_enters_every_namespace_by_its_descriptor_and_drops_every_capability(
-    monkeypatch: pytest.MonkeyPatch, uid: int, bounding: list[str]
-) -> None:
-    monkeypatch.setattr(os, "geteuid", lambda: uid)
-    command = entry_of(own_holder()).command(
-        NamespaceFiles((7, 8, 9, 10)), cwd="/workspace/sub dir", argv=["sh", "-c", "echo $0", "x"]
-    )
+def test_the_command_enters_every_namespace_by_its_descriptor_and_runs_argv_without_capabilities() -> None:
+    argv = ["sh", "-c", "echo $0", "x"]
+    command = entry_of(own_holder()).command(NamespaceFiles((7, 8, 9, 10)), cwd="/workspace/sub dir", argv=argv)
     assert command == [
         "/bin/ns",
         "--preserve-credentials",
@@ -124,14 +120,5 @@ def test_the_command_enters_every_namespace_by_its_descriptor_and_drops_every_ca
         "--pid=/proc/self/fd/10",
         "--wdns=/workspace/sub dir",
         "--",
-        "/bin/sp",
-        *bounding,
-        "--inh-caps=-all",
-        "--ambient-caps=-all",
-        "--no-new-privs",
-        "--",
-        "sh",
-        "-c",
-        "echo $0",
-        "x",
+        *command_without_capabilities("/bin/sp", argv),
     ]

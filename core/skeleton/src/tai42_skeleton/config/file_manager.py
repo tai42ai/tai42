@@ -126,6 +126,21 @@ def _dotenv_serialize_value(value: str) -> str:
     return f'"{escaped}"'
 
 
+def _read_text_if_present(path: str) -> str | None:
+    """The text of the file at ``path``, or ``None`` where there is none; a file there that cannot be read raises."""
+    try:
+        with open(path) as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def _parse_env_text(text: str) -> dict[str, str]:
+    """The ``{key: value}`` map of ``.env`` text; a valueless key (``KEY=`` with nothing after) is dropped."""
+    parsed = dotenv_values(stream=io.StringIO(text), interpolate=False)
+    return {k: v for k, v in parsed.items() if v is not None}
+
+
 class FileConfigManager(ConfigManager):
     """Config backend that reads/writes local ``.env`` and manifest files.
 
@@ -237,21 +252,23 @@ class FileConfigManager(ConfigManager):
     def read_env(self) -> dict[str, str]:
         """Parse the ``.env`` file into a ``{key: value}`` dict.
 
-        Delegates to :func:`dotenv.dotenv_values`, which handles ``export``,
+        The file's text is parsed by :func:`dotenv.dotenv_values`, which handles ``export``,
         inline comments, quoting, and escapes. Interpolation is disabled, so
         values are returned literally — a ``$`` or ``${VAR}`` in a value is not
         POSIX-expanded, making the double-quoted serializer a true inverse.
         """
+        text = self._read_env_text_if_present()
+        if text is None:
+            raise FileNotFoundError(f"Env file not found: {self.env_path}")
+        return _parse_env_text(text)
+
+    def _read_env_text_if_present(self) -> str | None:
         path = self.env_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Env file not found: {path}")
         try:
-            parsed = dotenv_values(path, interpolate=False)
+            return _read_text_if_present(path)
         except OSError:
             logger.error("Failed to read env file: %s", path, exc_info=True)
             raise
-        # Drop valueless keys (``KEY=`` with nothing after) — None values.
-        return {k: v for k, v in parsed.items() if v is not None}
 
     def write_env(self, config: dict[str, str]) -> None:
         """Merge *config* into the ``.env`` file.
@@ -265,8 +282,7 @@ class FileConfigManager(ConfigManager):
 
         Before the file is written, the serialized content is re-parsed with the
         same parser as :meth:`read_env` (``dotenv_values`` with
-        ``interpolate=False``, here reading from a ``StringIO`` stream rather than
-        the file path) and every written value is compared to its parsed result; a
+        ``interpolate=False`` over a ``StringIO`` stream) and every written value is compared to its parsed result; a
         value the parser cannot round-trip (which would silently drop that key and
         every key after it on the next reload) raises :class:`ValueError` naming the
         offending key, and no write happens.
@@ -279,9 +295,8 @@ class FileConfigManager(ConfigManager):
         # under the env sidecar lock so a concurrent worker's write cannot merge
         # against a stale base and drop this write's keys.
         with self._file_lock(path):
-            existing: dict[str, str] = {}
-            if os.path.exists(path):
-                existing = self.read_env()
+            text = self._read_env_text_if_present()
+            existing = {} if text is None else _parse_env_text(text)
             merged = {**existing, **config}
             written = {k: v for k, v in merged.items() if v is not None and v != ""}
             lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
@@ -359,18 +374,26 @@ class FileConfigManager(ConfigManager):
     # env values; the write-merge preserves them as tags so the operator-authored
     # placeholder survives a round-trip (instead of baking the secret to disk).
 
-    def _load_yaml_expanded(self, path: str) -> dict:
+    @staticmethod
+    def _parse_yaml_expanded(text: str) -> dict:
         """``!ENV`` tags expanded to their resolved values — runtime view."""
-        with open(path) as fh:
-            return parse_config(data=fh.read()) or {}
+        return parse_config(data=text) or {}
 
     def _load_yaml_preserved(self, path: str) -> CommentedMap:
         """Load ``path`` with ``!ENV`` tags preserved as ``"!ENV <expr>"`` marker strings (round-trip view).
 
-        Comments, key ordering, and formatting are kept for a later dump.
+        Comments, key ordering, and formatting are kept for a later dump. Where there is no file at ``path``
+        the document is empty.
         """
-        with open(path) as fh:
-            return load_manifest(fh.read())
+        text = _read_text_if_present(path)
+        return CommentedMap() if text is None else load_manifest(text)
+
+    def _read_manifest_text(self) -> str:
+        path = self.manifest_path
+        text = _read_text_if_present(path)
+        if text is None:
+            raise FileNotFoundError(f"Manifest not found: {path}")
+        return text
 
     def read_manifest(self) -> dict:
         """Read ``manifest.yml`` with ``!ENV`` tags EXPANDED (runtime view).
@@ -384,10 +407,7 @@ class FileConfigManager(ConfigManager):
         validation (:class:`~tai42_skeleton.config.service.ConfigService`) and by the
         offline CLI ``validate`` — closing the silent WRITE path, never the boot read.
         """
-        path = self.manifest_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Manifest not found: {path}")
-        return self._load_yaml_expanded(path)
+        return self._parse_yaml_expanded(self._read_manifest_text())
 
     def read_manifest_preserved(self) -> dict:
         """Read ``manifest.yml`` with ``!ENV`` tags PRESERVED as ``"!ENV <expr>"`` marker strings (round-trip view).
@@ -397,26 +417,20 @@ class FileConfigManager(ConfigManager):
         document is shared with every later read of the same content and is read-only: an edit goes
         through :meth:`mutate_manifest`, or onto a copy the caller makes.
         """
-        path = self.manifest_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Manifest not found: {path}")
-        with open(path) as fh:
-            return self._preserved_parse.load(fh.read())
+        return self._preserved_parse.load(self._read_manifest_text())
 
     def read_defaults_manifest(self) -> dict:
         """Read template defaults with ``!ENV`` tags EXPANDED (runtime view).
 
-        A missing defaults file is optional and yields ``{}``; a malformed one
-        raises so the broken template surfaces instead of silently dropping the
+        A missing defaults file is optional and yields ``{}``; an unreadable or malformed
+        one raises so the broken template surfaces instead of silently dropping the
         defaults from the write-merge backfill. Like :meth:`read_manifest` this is a
         boot/runtime read, so it TOLERATES a not-yet-resolved marker (the deferred-env
         pattern); a dangling marker is refused only at the write/replace validation and
         the offline CLI ``validate``, never here.
         """
-        path = self._defaults_manifest_path
-        if not os.path.exists(path):
-            return {}
-        return self._load_yaml_expanded(path)
+        text = _read_text_if_present(self._defaults_manifest_path)
+        return {} if text is None else self._parse_yaml_expanded(text)
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Atomically read-modify-write the manifest under the transaction lock.
@@ -436,15 +450,10 @@ class FileConfigManager(ConfigManager):
         document against the resolved view is the caller's concern.
         """
         with self._manifest_transaction():
-            document: CommentedMap = CommentedMap()
-            if os.path.exists(self.manifest_path):
-                document = self._load_yaml_preserved(self.manifest_path)
+            document = self._load_yaml_preserved(self.manifest_path)
             # A mutator exception propagates here, before any write — nothing lands.
             mutator(document)
-            defaults: dict = {}
-            if os.path.exists(self._defaults_manifest_path):
-                defaults = self._load_yaml_preserved(self._defaults_manifest_path)
-            content = merge_and_dump_manifest(defaults, document, {})
+            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), document, {})
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)
@@ -466,11 +475,8 @@ class FileConfigManager(ConfigManager):
         caller's dict is left untouched.
         """
         with self._manifest_transaction():
-            defaults: dict = {}
-            if os.path.exists(self._defaults_manifest_path):
-                defaults = self._load_yaml_preserved(self._defaults_manifest_path)
             persisted = cast("CommentedMap", copy.deepcopy(document))
-            content = merge_and_dump_manifest(defaults, persisted, {})
+            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), persisted, {})
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)

@@ -1,7 +1,7 @@
 """A test's process with no capability over the host's files, its ids the suite's.
 
-A file's mode bits so judge it as they judge its owner, and a refusal by mode is the same for every user, root
-included.
+With no capability, a process gets only what a file's mode bits grant its ids, so a refusal by mode holds for every
+user, root included.
 """
 
 from __future__ import annotations

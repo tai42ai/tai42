@@ -14,6 +14,8 @@ import multiprocessing
 import multiprocessing.connection
 import os
 import select
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -26,6 +28,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.process_testing import flock_pids, posix_lock_pids
 from tai42_kit.time_testing import (
@@ -462,6 +465,63 @@ def test_read_manifest_preserved_missing_raises(tmp_path) -> None:
         mgr.read_manifest_preserved()
 
 
+_CONFIG_FILE_CALL_IN_CHILD = """
+import sys
+
+from tai42_skeleton.config.file_manager import FileConfigManager
+
+manager = FileConfigManager(config_dir_path=sys.argv[1])
+calls = {
+    "read_manifest": manager.read_manifest,
+    "read_manifest_preserved": manager.read_manifest_preserved,
+    "read_defaults_manifest": manager.read_defaults_manifest,
+    "mutate_manifest": lambda: manager.mutate_manifest(lambda document: None),
+    "replace_manifest": lambda: manager.replace_manifest({}),
+    "read_env": manager.read_env,
+    "write_env": lambda: manager.write_env({"KEY": "value"}),
+}
+calls[sys.argv[2]]()
+"""
+
+
+@pytest.mark.parametrize(
+    ("refused", "call"),
+    [
+        ("manifest.yml", "read_manifest"),
+        ("manifest.yml", "read_manifest_preserved"),
+        ("templates/manifest.yml", "read_defaults_manifest"),
+        ("templates/manifest.yml", "mutate_manifest"),
+        ("templates/manifest.yml", "replace_manifest"),
+        (".env", "read_env"),
+        (".env.lock", "write_env"),
+    ],
+)
+def test_a_config_file_in_a_directory_the_process_cannot_search_raises_permission_denied(
+    tmp_path: Path, refused: str, call: str
+) -> None:
+    config_dir = tmp_path / "config"
+    (config_dir / "templates").mkdir(parents=True)
+    (config_dir / "manifest.yml").write_text("{}\n", encoding="utf-8")
+    (config_dir / "templates" / "manifest.yml").write_text("{}\n", encoding="utf-8")
+    (config_dir / ".env").write_text('KEY="stored"\n', encoding="utf-8")
+    refused_path = config_dir / refused
+    locked = refused_path.parent
+    locked.chmod(0o600)
+    try:
+        child = subprocess.run(
+            argv_without_capabilities([sys.executable, "-c", _CONFIG_FILE_CALL_IN_CHILD, str(config_dir), call]),
+            capture_output=True,
+            text=True,
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o700)
+
+    assert child.returncode == 1, child.stderr
+    assert child.stderr.splitlines()[-1] == f"PermissionError: [Errno 13] Permission denied: '{refused_path}'"
+
+
 def _count_manifest_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the text of every manifest parse the preserved read makes."""
     import tai42_kit.utils.data.yaml_util as yaml_util
@@ -582,18 +642,11 @@ def test_read_defaults_manifest_bad_yaml_raises(tmp_path) -> None:
 # --- read/write error propagation, probe & atomic write ---------------------
 
 
-def test_read_env_os_error_propagates(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A read failure from the parser is logged and re-raised, never swallowed
-    into an empty config."""
-    (tmp_path / ".env").write_text("A=1\n", encoding="utf-8")  # exists() True
-    import tai42_skeleton.config.file_manager as fm
-
-    def boom(path, interpolate=True):
-        raise OSError("disk error")
-
-    monkeypatch.setattr(fm, "dotenv_values", boom)
+def test_read_env_os_error_propagates(tmp_path) -> None:
+    """A ``.env`` that is there and cannot be read raises, never read as an empty config."""
+    (tmp_path / ".env").mkdir()
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(OSError, match="disk error"):
+    with pytest.raises(IsADirectoryError):
         mgr.read_env()
 
 
