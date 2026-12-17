@@ -173,8 +173,8 @@ def build_agent_async_park_stack(res: StackResources, variants: Variants) -> Sta
     Redis, so the paused graph crosses the worker boundary; the park index rides the plain
     feature Redis (``TAI_AGENTS_REDIS_URL``). Loading ``tools_agent`` alone registers the hidden
     ``agent_resume`` continuation the park fires (any park-capable agent module does through the
-    shared park machinery), and its simpler loop drives the run. Auth off, so the probe tool
-    binds the synthetic identity ``ask`` needs. The ``chain`` branch of the undeclared parking
+    shared park machinery), and its simpler loop drives the run. Auth off: the door binds the
+    deployment identity ``ask`` runs under. The ``chain`` branch of the undeclared parking
     probe (``e2e_undeclared_park_chain``) lets a spec drive the undeclared-park refusal from a
     branch the model calls, beside the run-tool door and the MCP edge."""
     if res.checkpoint_redis_url is None:

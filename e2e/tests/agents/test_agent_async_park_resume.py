@@ -21,8 +21,8 @@ binds that same identity, so only the expiry leg, whose reaper binds none, prove
 
 The ``tools_agent`` is the real consumer here: its OWN park machinery binds the
 ``agent_resume`` continuation around the drive. The probe tools stand in only for the
-authed caller identity ``ask`` needs (the auth-off stack carries none) and for the
-resumed model turns; the park index, the interrupt barrier, and the resume drive are the
+parking tool and the resumed model turns (``ask`` runs under the identity the door
+bound); the park index, the interrupt barrier, and the resume drive are the
 platform/agents-plugin components under test.
 
 Gated on ``TAI_E2E_CHECKPOINT_REDIS_URL`` via the ``agent_async_park_stack`` fixture, which
