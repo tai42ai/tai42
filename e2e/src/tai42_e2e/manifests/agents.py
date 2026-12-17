@@ -104,8 +104,8 @@ def build_agents_redis_stack(res: StackResources, variants: Variants) -> StackCo
 def build_agent_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The bridge profile on a DURABLE agent state, its web route doors parking caller asks in-process.
 
-    The one difference from ``build_bridge_stack`` the stack carries: the langgraph checkpoint and store
-    on the production ``redis`` provider on the module-capable checkpoint Redis.
+    Its differences from ``build_bridge_stack``: the langgraph checkpoint and store on the production
+    ``redis`` provider on the module-capable checkpoint Redis, and no model access (its doors bind tools).
 
     Only the ``web`` channel is carried: its public chat page + SSE stream ARE the medium a route's
     notice is read back on. Access control stays ON, as on the bridge profile, so the turn runs AS the

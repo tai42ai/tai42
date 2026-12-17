@@ -823,8 +823,8 @@ def agent_route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile on DURABLE agent state, yielding ``(stack, root_token)``: its web route
-    doors park caller asks in-process.
+    """The bridge profile on DURABLE agent state with no model access, yielding ``(stack, root_token)``:
+    its web route doors park caller asks in-process.
 
     Seeded before boot exactly like ``bridge_stack`` (access control is ON here too), and gated
     on the module-capable checkpoint Redis like ``agent_async_park_stack``."""
