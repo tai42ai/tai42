@@ -234,6 +234,25 @@ def test_a_key_judged_under_property_names_is_never_called_the_reply():
     assert "the reply is too long" not in refused
 
 
+@pytest.mark.parametrize(
+    ("value", "schema", "reason"),
+    [
+        ({"k": 1, "z": "k"}, {"propertyNames": {"maxLength": 0}}, "'k' is expected to be empty"),
+        ({"k": 1, "z": "k"}, {"propertyNames": False}, "False schema does not allow 'k'"),
+        ({"k": "k"}, {"propertyNames": False}, "False schema does not allow 'k'"),
+        ({"k": "k"}, {"propertyNames": {"anyOf": [False]}}, "False schema does not allow 'k'"),
+        (
+            {"a": {"k": "k"}},
+            {"properties": {"a": {"propertyNames": {"maxLength": 0}}}},
+            "at a: 'k' is expected to be empty",
+        ),
+    ],
+)
+def test_a_key_that_is_also_a_value_keeps_the_check_s_words_and_place(value, schema, reason):
+    # Python shares one object for a one-character string: the key ``k`` is the value ``"k"`` too.
+    assert schema_mismatch_reason(value, schema) == reason
+
+
 def test_an_echo_is_replaced_only_as_a_whole_token():
     # ``const`` 30 refusing the value 3: the words open with ``30``, which is no echo of ``3``.
     refused = str(_refusal("3", {"const": 30}))

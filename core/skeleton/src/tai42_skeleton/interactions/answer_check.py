@@ -12,6 +12,7 @@ by that same check, on every door a person answers on.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 from collections.abc import Callable, Iterator
@@ -19,7 +20,8 @@ from typing import Any
 
 import jsonschema
 from jsonschema.exceptions import best_match
-from jsonschema.validators import validator_for
+from jsonschema.protocols import Validator
+from jsonschema.validators import extend, validator_for
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
 from tai42_kit.interactions.form_vocabulary import hidden_fields
 
@@ -66,6 +68,34 @@ def _schema_error_message(exc: Exception) -> str:
     return f"{_SCHEMA_MISMATCH_HEAD}: {message}"
 
 
+class _KeyFault(jsonschema.ValidationError):
+    """A fault the check found in a key of the answer (``propertyNames``), never in a part of it."""
+
+
+@functools.cache
+def _naming_key_faults(validator: type[Validator]) -> type[Validator]:
+    """``validator`` whose ``propertyNames`` faults are :class:`_KeyFault`, the check's words kept."""
+    judge_keys = validator.VALIDATORS.get("propertyNames")
+    if judge_keys is None:
+        return validator
+
+    def property_names(checker: Validator, names: Any, instance: Any, schema: Any) -> Iterator[_KeyFault]:
+        for fault in judge_keys(checker, names, instance, schema):
+            yield _KeyFault.create_from(fault)
+
+    return extend(validator, {"propertyNames": property_names})
+
+
+def _judges_a_key(exc: jsonschema.ValidationError) -> bool:
+    """Whether ``exc`` is a fault in a key of the answer: a :class:`_KeyFault` or a fault within one."""
+    fault: object = exc
+    while isinstance(fault, jsonschema.ValidationError):
+        if isinstance(fault, _KeyFault):
+            return True
+        fault = fault.parent
+    return False
+
+
 def _schema_fault(answer: Any, schema: dict) -> Exception | None:
     """One run of the check of ``answer`` against ``schema``: the fault it finds, or ``None`` where it conforms."""
     try:
@@ -74,7 +104,8 @@ def _schema_fault(answer: Any, schema: dict) -> Exception | None:
         # ``SCHEMA_REFS``, which fetches no schema.
         validator = validator_for(schema, default=jsonschema.Draft202012Validator)
         validator.check_schema(schema)
-        return best_match(answer_validator(schema, validator, format_checker=FORM_FORMAT_CHECKER).iter_errors(answer))
+        checker = answer_validator(schema, _naming_key_faults(validator), format_checker=FORM_FORMAT_CHECKER)
+        return best_match(checker.iter_errors(answer))
     except (jsonschema.SchemaError, RecursionError) as exc:
         # A malformed schema, and a recursive schema or deeply-nested answer blowing up the
         # validator, are faults of the untrusted input; any other exception is a server bug.
@@ -109,12 +140,14 @@ def _parts_of(value: Any, path: tuple[str | int, ...] = ()) -> Iterator[tuple[tu
 
 
 def _judged_part_paths(exc: jsonschema.ValidationError, answer: Any) -> list[tuple[str | int, ...]]:
-    """The paths in ``answer`` of the part ``exc`` judged; none where it judged no part of it (a key).
+    """The paths in ``answer`` of the part ``exc`` judged; none where it judged a key.
 
     The fault's own path where the part there is the judged instance; else every part that is it,
     since a ``false`` schema's fault carries no path — more than one where the parts share one
-    object (a small number, ``true``, ``null``).
+    object (a small number, a short string, ``true``, ``null``).
     """
+    if _judges_a_key(exc):
+        return []
     part = answer
     for step in exc.absolute_path:
         part = part[step]
