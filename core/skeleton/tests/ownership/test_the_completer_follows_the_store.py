@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from tai42_kit.db import component_store_configured
 from tai42_kit.settings import reset_all_settings
+from tests._deployment_env import env_cleared_of, recapture_deployment_env
 from tests._process_app import run_in_app_context
 from tests.app._interval_loop import LoopPasses, fast_ticks, run_reload
 
@@ -42,12 +44,22 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> LoopPasses:
 
 
 @pytest.fixture
+def unstored_at_boot(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No skeleton store configured as the process boots, whatever the host's env holds."""
+    with env_cleared_of(monkeypatch, (_PASSWORD,)):
+        recapture_deployment_env()
+        reset_all_settings()
+        yield
+
+
+@pytest.fixture
 def stored_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
     """The skeleton store configured as the process boots."""
     monkeypatch.setenv(_PASSWORD, "pw")
     reset_all_settings()
 
 
+@pytest.mark.usefixtures("unstored_at_boot")
 def test_a_store_a_reload_configures_gets_the_completer(monkeypatch: pytest.MonkeyPatch, passes: LoopPasses) -> None:
     async def body() -> None:
         assert not component_store_configured(SKELETON_COMPONENT)
@@ -58,6 +70,7 @@ def test_a_store_a_reload_configures_gets_the_completer(monkeypatch: pytest.Monk
     run_in_app_context(_MANIFEST, body)
 
 
+@pytest.mark.usefixtures("unstored_at_boot")
 def test_a_reload_that_leaves_no_store_ends_the_passes(monkeypatch: pytest.MonkeyPatch, passes: LoopPasses) -> None:
     async def body() -> None:
         await run_reload(monkeypatch, _MANIFEST, **_STORE)

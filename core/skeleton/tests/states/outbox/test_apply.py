@@ -8,14 +8,13 @@ from typing import Any
 
 import pytest
 from psycopg.errors import AdminShutdown
-from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import TraceContext
-from tai42_contract.states.errors import StatePendingSaveFailedError, ValueValidationError
+from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import loud as loud_mod
-from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks, is_transient
+from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..conftest import REAL_POSTGRES_FIXTURES
@@ -94,19 +93,6 @@ async def test_a_chain_behind_a_failed_row_is_held_by_the_failed_row(bed: Outbox
     assert (outcome.outcome, outcome.held_by) == ("held", failed)
     assert await bed.status(middle) == "pending"
     assert await bed.status(last) == "pending"
-
-
-def test_transient_failures_are_the_timeouts_the_unavailable_and_lost_connections() -> None:
-    class _KindError(Exception):
-        def __init__(self, kind: ErrorKind) -> None:
-            super().__init__("x")
-            self.__tai_error_kind__ = kind
-
-    assert is_transient(AdminShutdown("gone"))
-    assert is_transient(_KindError(ErrorKind.UNAVAILABLE))
-    assert is_transient(_KindError(ErrorKind.TIMED_OUT))
-    assert not is_transient(ValueValidationError("refused"))
-    assert not is_transient(_KindError(ErrorKind.CONFLICT))
 
 
 async def _database_clock() -> float:

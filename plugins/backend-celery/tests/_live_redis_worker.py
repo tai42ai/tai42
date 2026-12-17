@@ -2,9 +2,9 @@
 
 The relay forwards in its own process (``_tcp_relay.py``), driven as a context manager.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run the live modules; unset, they are
-skipped, and once set, an unreachable broker fails them. The ``run_worker`` fixture is
-registered for every module by ``conftest.py``.
+The live modules are ``integration`` tests on the Redis broker ``TAI_TEST_CELERY_BROKER`` names:
+selected with it unset, they fail naming it, and an unreachable broker fails them. The
+``live_broker`` and ``run_worker`` fixtures are registered for every module by ``conftest.py``.
 """
 
 from __future__ import annotations
@@ -33,17 +33,30 @@ _BROKER = os.environ.get(_BROKER_ENV, "")
 _RELAY_PROGRAM = Path(__file__).with_name("_tcp_relay.py")
 
 
-def _live_marks() -> list[pytest.MarkDecorator]:
-    """The marks of a module that drives a live worker: skipped when no broker is configured.
+@pytest.fixture
+def live_broker() -> str:
+    """The live Redis broker URL; fails the calling test, naming ``TAI_TEST_CELERY_BROKER``, when it is unset."""
+    if not _BROKER:
+        pytest.fail(
+            f"{_BROKER_ENV} is not set: this integration test runs a real worker on the live Redis broker it names "
+            "(no fake); deselect it with -m 'not integration'",
+            pytrace=False,
+        )
+    return _BROKER
 
-    A configured broker is pinged here, so one that does not answer fails the module loudly.
+
+def _live_marks() -> list[pytest.MarkDecorator]:
+    """The marks of a module that drives a live worker: ``integration``, failing when no broker is given.
+
+    A given broker is pinged here, so one that does not answer fails the module loudly.
     A live worker boot legitimately emits framework warnings; they are not errors for these
     integration tests.
     """
     if _BROKER:
         redis.Redis.from_url(_BROKER).ping()
     return [
-        pytest.mark.skipif(not _BROKER, reason=f"{_BROKER_ENV} is unset"),
+        pytest.mark.integration,
+        pytest.mark.usefixtures("live_broker"),
         pytest.mark.filterwarnings("ignore"),
     ]
 

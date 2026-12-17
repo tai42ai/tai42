@@ -11,8 +11,7 @@ Each case patches a fresh subprocess first, as the pool's process prelude does, 
 gevent-pool worker (``_build_worker``) there against a real Redis, runs one job, and prints what
 happened; the test process itself is never patched.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations

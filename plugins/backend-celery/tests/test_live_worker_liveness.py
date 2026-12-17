@@ -9,7 +9,7 @@ past its budget. A job that arrives while a config reload re-imports waits for i
 fresh meanwhile. A beat the worker embeds (``-B``) reports into its own file, which the worker
 reads, also while it waits for the RedBeat lock another beat holds.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations

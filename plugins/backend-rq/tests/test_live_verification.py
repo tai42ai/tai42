@@ -10,7 +10,7 @@ asserts the next job's real ``os.fork()`` child reads the mutated registry. The
 teardown cancels the launch, which is the real warm-drain path: the base requests
 the drain and awaits the work loop's own exit.
 
-Skipped when no Redis is reachable (see ``needs_live_redis`` in the conftest).
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations

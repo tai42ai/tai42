@@ -1,7 +1,9 @@
-"""The kit's SQL against a real Postgres checkpoint store, on the saver's own ``setup()`` schema.
+"""The kit's Postgres checkpoint store: its SQL against a real Postgres, on the saver's own ``setup()`` schema,
+and its row readers and first-build statements on stand-ins.
 
-The stale-thread query reads the Postgres saver's ``checkpoints`` table; a schema change in the
-saver turns this suite red. Needs a live Postgres: ``TAI42_KIT_REAL_PG=1`` and the ``TAI_DATABASE_DEFAULT_PG_*`` env.
+The stale-thread query reads the Postgres saver's ``checkpoints`` table; a schema change in the saver turns
+the ``integration`` tests red. They need a live Postgres: ``TAI42_KIT_REAL_PG=1`` and the
+``TAI_DATABASE_DEFAULT_PG_*`` env.
 """
 
 from __future__ import annotations
@@ -20,8 +22,6 @@ from langgraph.checkpoint.base import empty_checkpoint
 from tai42_kit.llm.checkpoint import postgres_store
 
 from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
-
-pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
@@ -63,6 +63,7 @@ async def _put(saver: Any, thread_id: str, ts: datetime) -> None:
     await saver.aput(config, checkpoint, {"source": "input", "step": 0, "parents": {}}, {})
 
 
+@pytest.mark.integration
 async def test_stale_threads_are_those_whose_newest_checkpoint_is_older_than_the_cutoff(saver_and_pool):
     saver, pool = saver_and_pool
     now = datetime.now(UTC)
@@ -84,6 +85,7 @@ async def _declare(pool: Any, thread_id: str, waiting_minutes: int) -> None:
     await PostgresFinishedThreadLedger(pool).start([thread_id], ThreadRetention(waiting_minutes, 1))
 
 
+@pytest.mark.integration
 async def test_a_declared_waiting_is_each_thread_own_stale_horizon(saver_and_pool):
     saver, pool = saver_and_pool
     now = datetime.now(UTC)
@@ -102,6 +104,7 @@ async def test_a_declared_waiting_is_each_thread_own_stale_horizon(saver_and_poo
     )
 
 
+@pytest.mark.integration
 async def test_holds_checkpoints(saver_and_pool):
     saver, pool = saver_and_pool
     assert await postgres_store.holds_checkpoints(pool) is False
@@ -109,6 +112,7 @@ async def test_holds_checkpoints(saver_and_pool):
     assert await postgres_store.holds_checkpoints(pool) is True
 
 
+@pytest.mark.integration
 async def test_format_generation_is_written_once_and_read_back(saver_and_pool):
     _saver, pool = saver_and_pool
     async with pool.connection() as conn:
@@ -131,6 +135,7 @@ def test_a_column_by_index_reads_dict_and_tuple_rows():
     assert postgres_store._cell(("b", 7), 1) == 7
 
 
+@pytest.mark.integration
 async def test_concurrent_first_builds_of_the_kit_tables_converge(saver_and_pool):
     import asyncio
 

@@ -1,7 +1,7 @@
 """Large values stored once, the same contract on every registered checkpoint store, read through the seam only.
 
-Every store registered at collection runs: the in-process, sqlite and probe stores always, real Redis
-and Postgres when they are configured. Each assertion goes through the seam a registration provides
+Every store registered at collection runs: the in-process, sqlite and probe stores in the unit pass, real Redis
+and Postgres in the ``integration`` pass. Each assertion goes through the seam a registration provides
 (the saver the kit builds, the store's value store), never through a store's own keys or tables.
 """
 

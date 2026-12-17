@@ -8,7 +8,7 @@ filtering, manifest refresh and the Celery turnover, end to end), and asserts
 through a pool child (``probe_registry`` returns the child pid + the registry it
 was forked with).
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations

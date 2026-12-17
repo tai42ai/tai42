@@ -3,7 +3,7 @@
 Each job of an :class:`~tai42_backend_celery.core.tasks.AsyncTask` runs its coroutine on an event
 loop; on ``-P threads`` several jobs of the one task run at once, each on its own pool thread.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations

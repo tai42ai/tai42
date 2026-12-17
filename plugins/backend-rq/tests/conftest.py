@@ -22,7 +22,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from redis import Redis
 from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job, JobStatus
@@ -525,21 +524,25 @@ async def cancel_mid_wait(wait: Awaitable[Any], reads: list[str]) -> None:
     assert len(reads) == reads_at_cancel
 
 
-# -- The real Redis of the live tests ---------------------------------------------------
+# -- The live Redis of the ``integration`` tests ---------------------------------------------------
 
-#: The real Redis the live tests run against; set ``TAI_TEST_RQ_REDIS`` to run them.
-LIVE_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
+LIVE_REDIS_ENV = "TAI_TEST_RQ_REDIS"
 
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
+#: The live Redis the ``integration`` tests run against, as ``TAI_TEST_RQ_REDIS`` names it; empty when it is unset.
+LIVE_REDIS_URL = os.environ.get(LIVE_REDIS_ENV, "")
 
 
-#: Skips a live test when no Redis answers at :data:`LIVE_REDIS_URL`.
-needs_live_redis = pytest.mark.skipif(
-    not _redis_reachable(LIVE_REDIS_URL), reason=f"no Redis reachable at {LIVE_REDIS_URL}"
-)
+@pytest.fixture
+def live_redis() -> str:
+    """The live Redis URL; fails the calling test, naming ``TAI_TEST_RQ_REDIS``, when it is unset."""
+    if not LIVE_REDIS_URL:
+        pytest.fail(
+            f"{LIVE_REDIS_ENV} is not set: this integration test runs against the live Redis it names (a real rq "
+            "worker, no fake); deselect it with -m 'not integration'",
+            pytrace=False,
+        )
+    return LIVE_REDIS_URL
+
+
+#: The marks of a module whose tests run against the live Redis: ``integration``, failing when none is given.
+needs_live_redis = [pytest.mark.integration, pytest.mark.usefixtures("live_redis")]

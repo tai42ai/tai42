@@ -7,8 +7,7 @@ the worker's alone. The case builds the gevent-pool runtime that way in a fresh 
 real Redis, with a host-loop task and a pubsub subscription standing in for the host's own, delays
 one job, runs the work loop with rq's scheduler on a worker thread, and prints what happened.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations

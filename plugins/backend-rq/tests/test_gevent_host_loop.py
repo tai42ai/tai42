@@ -7,8 +7,7 @@ coroutine cannot run on a loop of its own there: it runs on the host's, handed t
 runtime's build. Each case builds the runtime that way in a fresh subprocess against a real Redis,
 runs its jobs on a worker thread while the host's loop runs, and prints what happened.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations

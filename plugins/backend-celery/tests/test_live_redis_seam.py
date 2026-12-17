@@ -10,9 +10,7 @@ connection error. Through a relay that closes a new connection before its handsh
 answered, a result backend command and a broker channel's opening PING still succeed
 under the seam's retry.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it; once set, an unreachable
-broker fails the module instead of skipping it. Unset, it probes
-``redis://localhost:6399/0`` and skips when nothing answers there.
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations

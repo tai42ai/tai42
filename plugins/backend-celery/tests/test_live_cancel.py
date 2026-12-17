@@ -7,7 +7,7 @@ worker reads no control message while it runs a task, so only the other workers 
 none of them with the task, and the reply says the stop is not confirmed while the task runs on
 to its result. A cancel of a task that has failed sends no revoke, so the task keeps its failure.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations

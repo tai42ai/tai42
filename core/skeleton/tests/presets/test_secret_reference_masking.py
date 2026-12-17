@@ -2,7 +2,8 @@
 recorder door.
 
 The ``monitor`` builtin wraps a standalone tool call in a ``SpanKind.TOOL`` span and
-records ``mask_secrets(args/kwargs)`` on entry and ``mask_secrets(result)`` on exit.
+hands the writer its args/kwargs on entry and its result on exit; the writer's encoding
+masks every wrapped secret in them.
 A preset over a base tool bakes a ``!ENV ${VAR}`` reference into a nested
 ``fixed_kwargs`` leaf; running its monitor branch forwards the resolved value to the
 base tool, whose return rides back through the span — masked to the placeholder,

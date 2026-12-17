@@ -5,7 +5,7 @@ interrupt, resumes and finishes, then marks its thread finished through the kit.
 past the finished horizon the platform sweep deletes it and leaves an unmarked thread alone; a
 filter the consumer registers under ``probe`` spares a marked thread it claims (reported in
 ``spared``), and a thread the consumer marks active again is not swept. Runs on the in-process
-and sqlite stores, and on real Redis / Postgres when they are configured.
+and sqlite stores in the unit pass, and on real Redis / Postgres in the ``integration`` pass.
 
 The consumer also declares a shorter retention for some of its threads: their writes go through
 the saver the registry hands for that retention, their finished mark is due the declared finished

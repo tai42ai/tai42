@@ -101,6 +101,7 @@ timeout_method = "thread"
 filterwarnings = ["error"]
 markers = [
     "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
+    "integration: runs a real rq worker against the live Redis TAI_TEST_RQ_REDIS names; deselected with -m 'not integration', and fails, naming the variable, when selected without it",
 ]
 
 [tool.coverage.run]

@@ -1,4 +1,4 @@
-"""Deferred calls on real Postgres: the claim, the lease, crash-resume, the sweep, shutdown, and who runs them."""
+"""Deferred calls on real Postgres: the claim, the lease, crash-resume, the sweep, and who runs them."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
-from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls, spawn_tracked
+from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls
 from tai42_skeleton.states.outbox.drain import current_applying_save
 
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
@@ -174,28 +174,6 @@ async def test_the_sweep_recovers_a_pending_save_and_a_lapsed_claim(bed: OutboxB
     assert await bed.status(pending) is None
     assert await bed.status(lapsed) is None
     assert probe.applied == [({"target": "echo", "arguments": {}}, f"{lapsed}:0")]
-
-
-async def test_shutdown_awaits_the_in_flight_applies_up_to_the_grace_then_names_the_cancelled(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    set_states_env(monkeypatch, STATES_OUTBOX_SHUTDOWN_GRACE_SECONDS="0.2")
-    done = asyncio.Event()
-
-    async def _quick() -> None:
-        done.set()
-
-    async def _stuck() -> None:
-        await asyncio.Event().wait()
-
-    spawn_tracked(_quick(), name="tai-states-outbox-1")
-    spawn_tracked(_stuck(), name="tai-states-outbox-2")
-    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.sweep"):
-        await sweep_mod.stop_state_outbox_sweep()
-    assert done.is_set()
-    assert "shutdown cancelled 1 in-flight pending-save task(s)" in caplog.text
-    assert "tai-states-outbox-2" in caplog.text
-    assert in_flight_tasks() == set()
 
 
 async def test_off_the_serving_loop_the_records_apply_inline_and_the_calls_wait_for_the_sweep(

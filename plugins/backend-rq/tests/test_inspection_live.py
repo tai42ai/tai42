@@ -2,8 +2,8 @@
 stop): both forms of ``backend_cancel_task`` on a queued job and on a running one, and the running
 job ``backend_active_tasks`` lists.
 
-The worker serves a queue of its own per test, so no other job reaches it. Skipped
-when no Redis is reachable (see ``needs_live_redis`` in the conftest).
+The worker serves a queue of its own per test, so no other job reaches it. These are
+``integration`` tests: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, they fail.
 """
 
 from __future__ import annotations

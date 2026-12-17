@@ -6,8 +6,7 @@ would neither report progress nor refresh rq's heartbeats while a job holds the 
 patches a fresh subprocess first, as the pool's process prelude does, builds a real gevent-pool
 worker (``_build_worker``) there against a real Redis, runs one job, and reads what happened.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations

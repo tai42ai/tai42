@@ -399,8 +399,8 @@ jobs:
       # lets the skeleton row's real-Postgres pass reach them. Empty on every CI runner
       # image restart, so each job gets a fresh, uncontended database. The connector
       # token store keeps a Redis cache beside its Postgres rows, so its integration
-      # tests need the Redis service too, and the Celery backend's live
-      # prefork-turnover test uses it as its broker.
+      # tests need the Redis service too, and the Celery and RQ backends' integration
+      # tests run their real workers on it.
       postgres:
         image: postgres:16-alpine
         env:
@@ -451,13 +451,13 @@ jobs:
         # services-backed e2e job. Every other member runs the full suite with cov.
         # The skeleton, kit, and accounts-postgres members are handled by the two-pass
         # steps below (each needs its real-Postgres integration suite for its floor).
-        # The Celery backend's live prefork-turnover test runs a real worker against
-        # the job's Redis service; with the broker named here, an unreachable broker
-        # fails that test instead of skipping it.
+        # The Celery and RQ backends' ``integration`` tests run real workers against
+        # the job's Redis service, named here; selected without it, they fail.
         if: ${{ matrix.dir != 'core/skeleton' && matrix.dir != 'core/kit' && matrix.dir != 'plugins/accounts-postgres' }}
         working-directory: ${{ matrix.dir }}
         env:
           TAI_TEST_CELERY_BROKER: redis://localhost:6379/0
+          TAI_TEST_RQ_REDIS: redis://localhost:6379/15
         run: >-
           uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && format('--collect-only -q {0}', env.E2E_IGNORED_SETS) || '--cov --cov-report=term-missing' }}
       - name: Served-document schema freshness

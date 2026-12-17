@@ -123,8 +123,8 @@ import tai42_backend_celery  # noqa: E402,F401
 # count the releases and see which loop each ran on (``loop_releases``).
 pytest.MonkeyPatch().setattr(_private_loop, "release_loop_bound_resources", loop_release_recorder.release)
 
-# The live modules' in-process worker fixture, shared by every module that drives one.
-from ._live_redis_worker import run_worker  # noqa: E402,F401
+# The live modules' broker and in-process worker fixtures, shared by every module that drives one.
+from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
 
 
 @pytest.fixture

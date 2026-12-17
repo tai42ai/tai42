@@ -2,8 +2,8 @@
 
 A store whose waiting horizon is not its key TTL lists every thread whose newest checkpoint (in any
 namespace) is older than its waiting retention — the declared one, else the default — before ``now``;
-a store whose waiting horizon is its key TTL holds no thread past it and lists none. The in-process
-and sqlite stores always run; real Redis and Postgres run when they are configured.
+a store whose waiting horizon is its key TTL holds no thread past it and lists none. The stores that
+need no backend run in the unit pass; real Redis and Postgres run in the ``integration`` pass.
 """
 
 from __future__ import annotations
@@ -45,12 +45,12 @@ def _conn_string(provider: str, tmp: Path) -> str | None:
     return None
 
 
-_LOCAL: frozenset[str] = frozenset({"memory", "sqlite"})
+_REAL: frozenset[str] = frozenset({"redis", "postgres"})
 
 
 @pytest.fixture(
     params=[
-        provider if provider in _LOCAL else pytest.param(provider, marks=pytest.mark.integration)
+        pytest.param(provider, marks=pytest.mark.integration) if provider in _REAL else provider
         for provider in checkpoint_providers()
     ]
 )
