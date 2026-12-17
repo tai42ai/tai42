@@ -144,7 +144,7 @@ class ToolsOnDemandMiddleware(AgentMiddleware[ToolsOnDemandState, Any, Any]):
                 raise ToolException("query is empty")
             count = self._search_max_results if max_results is None else max_results
             if count > self._search_max_results:
-                raise ToolException(f"max_results is above TAI_TOOLS_SEARCH_MAX_RESULTS ({self._search_max_results})")
+                raise ToolException(f"max_results is above the bound ({count})")
             try:
                 found = [entry for entry in await self._reach.search(query, count) if entry.name in self._names]
                 for entry in found:

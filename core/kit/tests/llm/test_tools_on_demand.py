@@ -314,7 +314,7 @@ async def test_tool_search_refuses_max_results_above_the_bound() -> None:
     with pytest.raises(ToolException) as raised:
         await _search(middleware, query="tool", max_results=_BOUND + 1)
 
-    assert str(raised.value) == "max_results is above TAI_TOOLS_SEARCH_MAX_RESULTS (10)"
+    assert str(raised.value) == "max_results is above the bound (11)"
     assert reach.searches == []
 
 
@@ -554,7 +554,7 @@ async def test_a_refused_search_is_the_tools_error_and_the_loop_goes_on() -> Non
 
     results = [message for message in model.sent[2] if isinstance(message, ToolMessage)]
     assert [(result.content, result.status) for result in results] == [
-        ("max_results is above TAI_TOOLS_SEARCH_MAX_RESULTS (10)", "error"),
+        ("max_results is above the bound (11)", "error"),
         ("query is empty", "error"),
     ]
 
