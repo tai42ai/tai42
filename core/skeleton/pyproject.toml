@@ -89,6 +89,9 @@ dependencies = [
     "xmltodict>=0.14",
     # Callback-answer validation in the interactions router (imported directly).
     "jsonschema>=4",
+    # The answer check's validator classes carry their fields to the class a subschema's
+    # ``$schema`` names (``attrs.fields`` on jsonschema's attrs-built validators).
+    "attrs>=22.2",
     # Validates the emitted document in ``tai openapi --check`` — a shipped command,
     # so its validator is a runtime dep, not dev-only (the schema ships with the
     # library, so the check stays offline).

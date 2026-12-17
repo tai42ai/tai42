@@ -18,6 +18,7 @@ import math
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import attrs
 import jsonschema
 from jsonschema.exceptions import best_match
 from jsonschema.protocols import Validator
@@ -74,16 +75,29 @@ class _KeyFault(jsonschema.ValidationError):
 
 @functools.cache
 def _naming_key_faults(validator: type[Validator]) -> type[Validator]:
-    """``validator`` whose ``propertyNames`` faults are :class:`_KeyFault`, the check's words kept."""
+    """``validator`` whose ``propertyNames`` faults are :class:`_KeyFault` in any subschema, the check's words kept."""
+    keywords: dict[str, Callable[..., Iterator[_KeyFault]]] = {}
     judge_keys = validator.VALIDATORS.get("propertyNames")
-    if judge_keys is None:
-        return validator
+    if judge_keys is not None:
 
-    def property_names(checker: Validator, names: Any, instance: Any, schema: Any) -> Iterator[_KeyFault]:
-        for fault in judge_keys(checker, names, instance, schema):
-            yield _KeyFault.create_from(fault)
+        def property_names(checker: Validator, names: Any, instance: Any, schema: Any) -> Iterator[_KeyFault]:
+            for fault in judge_keys(checker, names, instance, schema):
+                yield _KeyFault.create_from(fault)
 
-    return extend(validator, {"propertyNames": property_names})
+        keywords["propertyNames"] = property_names
+    naming = extend(validator, keywords)
+
+    def evolve(self: Validator, **changes: Any) -> Validator:
+        # A subschema naming ``$schema`` is judged by the class that dialect names, as jsonschema's
+        # own ``evolve`` picks it, and that class names key faults too.
+        schema = changes.setdefault("schema", self.schema)
+        for field in attrs.fields(type(self)):
+            if field.init:
+                changes.setdefault(field.alias, getattr(self, field.name))
+        return _naming_key_faults(validator_for(schema, default=validator))(**changes)
+
+    naming.evolve = evolve
+    return naming
 
 
 def _judges_a_key(exc: jsonschema.ValidationError) -> bool:

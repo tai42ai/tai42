@@ -6325,6 +6325,7 @@ version = "54.0.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
+    { name = "attrs" },
     { name = "babel" },
     { name = "cachetools" },
     { name = "click" },
@@ -6413,6 +6414,7 @@ toolbox = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.14" },
+    { name = "attrs", specifier = ">=22.2" },
     { name = "babel", specifier = ">=2.18" },
     { name = "beautifulsoup4", marker = "extra == 'files'", specifier = ">=4.12" },
     { name = "cachetools", specifier = ">=7.2.8" },

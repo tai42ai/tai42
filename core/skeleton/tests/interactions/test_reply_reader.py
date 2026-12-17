@@ -253,6 +253,28 @@ def test_a_key_that_is_also_a_value_keeps_the_check_s_words_and_place(value, sch
     assert schema_mismatch_reason(value, schema) == reason
 
 
+_DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {
+            "$schema": _DRAFT_2020_12,
+            "propertyNames": {"enum": ["a"]},
+            "additionalProperties": {"$ref": "#"},
+        },
+        {
+            "properties": {"a": {"$ref": "#/$defs/keyed"}},
+            "$defs": {"keyed": {"$schema": _DRAFT_2020_12, "propertyNames": {"enum": ["a"]}}},
+        },
+    ],
+    ids=["root-reached-by-ref", "defs-entry"],
+)
+def test_a_key_under_a_subschema_naming_its_dialect_keeps_the_check_s_words_and_place(schema):
+    assert schema_mismatch_reason({"a": {"k": "k"}}, schema) == "at a: 'k' is not one of ['a']"
+
+
 def test_an_echo_is_replaced_only_as_a_whole_token():
     # ``const`` 30 refusing the value 3: the words open with ``30``, which is no echo of ``3``.
     refused = str(_refusal("3", {"const": 30}))
