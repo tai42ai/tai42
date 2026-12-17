@@ -72,9 +72,10 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     since = _run_window_start()
     async with monitoring_stack.mcp() as mcp:
         # Each call is an outermost dispatch: its runs-index row names the trace its run
-        # span roots, under which the monitor-wrapped branch's SpanKind.TOOL span nests.
+        # span roots, under which the retry-armed probe's ``tool-attempt`` TOOL span nests.
+        # The probe fails no call, so each call is one attempt.
         for _ in range(3):
-            await mcp.call_tool("e2e_echo_monitor", {"payload": payload})
+            await mcp.call_tool("e2e_fail_until_retried", {"key": payload, "failures": 0})
 
     api = monitoring_stack.api()
 
@@ -90,7 +91,7 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     assert detail["traceId"] == row["traceId"]
     assert "spans" in detail
     # Every served span carries the neutral kind the reader mapped from the backend's
-    # observation type; the monitor-wrapped tool call is a TOOL span.
+    # observation type; the probe's attempt is a TOOL span.
     kinds = [span["kind"] for span in detail["spans"]]
     assert set(kinds) <= {"LLM", "TOOL", "CHAIN", "EVENT"}, kinds
     assert "TOOL" in kinds, kinds
@@ -154,14 +155,10 @@ async def test_direct_run_tool_of_a_preset_opens_a_trace_root_and_populates_the_
 ) -> None:
     # A DIRECT ``/api/run-tool`` of a registered preset has no ambient trace, so the
     # chokepoint opens a ROOT span and deposits the ambient carrier: the runs-index row is
-    # born with the root's trace id and the tool's own monitor span nests UNDER that root —
-    # ONE trace, graph/tool spans under the chokepoint root, deep-linked from ``/api/runs``.
+    # born with the root's trace id, deep-linked from ``/api/runs`` to that one trace.
     api = monitoring_stack.api()
     name = uniq("dlpreset")
-    # ``e2e_echo_monitor`` opens a TOOL span of its own; under the chokepoint root it nests
-    # (one trace) rather than minting its own — the generic-carrier nesting the consumer/agent
-    # cases rely on, exercised here without an LLM.
-    await _create_preset(api, name, "e2e_echo_monitor", {"payload": uniq("p")})
+    await _create_preset(api, name, "e2e_echo", {"payload": uniq("p")})
 
     await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
 
@@ -173,9 +170,8 @@ async def test_direct_run_tool_of_a_preset_opens_a_trace_root_and_populates_the_
     trace_id = row["traceId"]
     assert trace_id
 
-    # DEEP LINK resolves to ONE trace whose body carries the nested spans (Langfuse
-    # ingestion is async, hence the generous deadline). A single trace id — never two —
-    # proves the tool's span nested under the chokepoint root instead of orphaning.
+    # DEEP LINK resolves to the trace the row names, its body carrying the run's spans
+    # (Langfuse ingestion is async, hence the generous deadline).
     async def trace_resolves() -> bool:
         try:
             detail = await api.get(f"/api/observability/runs/{trace_id}/trace")

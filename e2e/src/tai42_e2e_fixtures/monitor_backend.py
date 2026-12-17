@@ -1,13 +1,13 @@
 """A fixture monitoring backend that records span opens, run attribution, and span cost.
 
-The ``monitor`` builtin tool extension traces a standalone tool call as one live
-``SpanKind.TOOL`` span through ``get_monitoring().writer.start_span``. The shared run
-chokepoint (``ToolBinding.run_tool``) wraps a run in ``attribute_run`` (over
-``trace_attributes``) so the run's spans open INSIDE the ambient ``RunAttribution`` scope,
-and a tool may open a span of its own through the active writer and report model cost on it
-via ``Span.update(usage=...)``. With the default no-op backend all three go nowhere
-observable, so this fixture backend makes them visible OFFLINE by RPUSHing a record onto a
-harness probe channel a spec reads back through ``stack.records``:
+Every outermost dispatch opens its ``run`` span through the active writer and holds it
+current, so a span opened under it belongs to the run's trace (the ``monitor`` builtin tool
+extension suppresses itself there). The shared run chokepoint (``ToolBinding.run_tool``)
+wraps a run in ``attribute_run`` (over ``trace_attributes``) so the run's spans open INSIDE
+the ambient ``RunAttribution`` scope, and a tool may open a span of its own through the
+active writer and report model cost on it via ``Span.update(usage=...)``. With the default
+no-op backend all three go nowhere observable, so this fixture backend makes them visible
+OFFLINE by RPUSHing a record onto a harness probe channel a spec reads back through ``stack.records``:
 
 * ``e2e:rec:monitor_spans`` — one record per opened span (its input encoded by the kit
   encoder, so a ``SecretValue`` reads ``[secret]`` exactly as a real writer records it),
@@ -22,9 +22,8 @@ The writer declares itself recording, so the kit's monitoring callbacks are boun
 fixture-backed stacks exactly as on real ones. ``current_trace_id`` reports an active trace
 while an activated span is open OR when the stack opts in via ``E2E_MONITOR_ACTIVE_TRACE`` —
 the attribution wrap and the cost emission are both guarded by it, so a stack that drives
-them names the knob, while the standalone ``monitor`` extension (which SUPPRESSES itself when
-a trace is already active) is left untouched on stacks that do not. It stays a thin honest
-recorder — never a second full monitoring implementation. A manifest activates it via
+them names the knob. It stays a thin honest recorder — never a second full monitoring
+implementation. A manifest activates it via
 ``monitoring_module``.
 """
 

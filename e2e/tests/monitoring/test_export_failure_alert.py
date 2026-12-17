@@ -45,7 +45,7 @@ async def test_a_dead_collector_is_counted_and_alerted(
         },
     )
 
-    answer = await api.post("/api/run-tool", json={"tool_name": "e2e_echo_monitor", "arguments": {"payload": "p"}})
+    answer = await api.post("/api/run-tool", json={"tool_name": "e2e_echo", "arguments": {"payload": "p"}})
     assert answer["kind"] == "result", answer
 
     async def export_failures_counted() -> float | None:

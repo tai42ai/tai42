@@ -50,7 +50,6 @@ def _probe_tools_entry(
     with_backend_branches: bool,
     with_schedule_branch: bool = False,
     with_async_branch: bool = False,
-    with_monitor_branch: bool = False,
     with_undeclared_park_chain: bool = False,
     with_async_worker_branches: bool = False,
 ) -> dict:
@@ -99,10 +98,6 @@ def _probe_tools_entry(
         # Branch run_tool into run_tool_async_task: queue any tool by name as a backend job
         # and return its task id at once (the job's caller holds no connection open on it).
         extensions["run_tool"] = [*extensions.get("run_tool", []), ["async_task"]]
-    if with_monitor_branch:
-        # Trace a standalone e2e_echo call as one TOOL span, giving the observability read
-        # surface a run to serve back (build_monitoring_stack's langfuse records it).
-        extensions["e2e_echo"] = [*extensions["e2e_echo"], ["monitor"]]
     if with_undeclared_park_chain:
         # Branch the undeclared parking probe into e2e_undeclared_park_chain: a pausing
         # ``chain`` whose body dispatches the undeclared tool, so a spec drives the refusal

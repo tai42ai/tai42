@@ -1,16 +1,17 @@
 """The ``monitor`` builtin tool extension (WRAPPER) through the stack.
 
-Observable effect: a standalone call of the branch tool is traced as one live
-``SpanKind.TOOL`` span. The fixture monitoring backend records every span it opens
-onto the probe channel (``e2e:rec:monitor_spans``), so calling ``e2e_echo_monitor``
-must leave a span record naming the wrapped tool and carrying its call input."""
+Observable effect: every outermost dispatch holds its ``run`` span current, so the branch
+tool's call belongs to that trace and the extension suppresses itself. The fixture monitoring
+backend records every span it opens onto the probe channel (``e2e:rec:monitor_spans``), so
+calling ``e2e_echo_monitor`` leaves one span record carrying its call input: the ``run`` span,
+none of the extension's."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
+from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.probe_records import decoded_records
@@ -38,7 +39,7 @@ async def _emitted_spans(stack: TaiStack, needle: str, *, message: str) -> list[
     return _spans_carrying(stack, needle)
 
 
-async def test_monitor_emits_a_tool_span_for_a_standalone_call(
+async def test_monitor_suppresses_itself_under_the_run_span_of_the_call(
     extensions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     payload = f"monitored-{uniq('body')}"
@@ -47,49 +48,8 @@ async def test_monitor_emits_a_tool_span_for_a_standalone_call(
         result = await mcp.call_tool("e2e_echo_monitor", {"payload": payload})
     assert payload in str(result.data)
 
-    matching = await _emitted_spans(
-        extensions_stack, payload, message="monitor extension never emitted a span for the call"
-    )
-    assert len(matching) == 1, f"monitor emitted the wrong number of spans: {matching}"
+    matching = await _emitted_spans(extensions_stack, payload, message="the call never recorded a span")
+    assert len(matching) == 1, f"the call recorded other than one span: {matching}"
     span = matching[0]
-    assert span["name"] == "e2e_echo", f"monitor span did not name the wrapped tool: {span}"
-    assert span["kind"] == "TOOL", f"monitor span was not a TOOL span: {span}"
-
-
-@pytest.mark.needs("mutable")
-async def test_monitor_span_input_holds_only_the_arguments_the_caller_supplied(
-    extensions_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    name = uniq("monitored_preset")
-    created = await extensions_stack.api().request_raw(
-        "POST",
-        "/api/presets",
-        json={
-            "name": name,
-            "base_tool": "e2e_echo",
-            "description": "echo of text and an optional suffix",
-            "input_schema": {
-                "type": "object",
-                "properties": {"text": {"type": "string"}, "suffix": {"type": "string"}},
-                "required": ["text"],
-                "additionalProperties": False,
-            },
-            "input_map": '{payload: (.text + ":" + (.suffix // "none"))}',
-            "extensions": [["monitor"]],
-        },
-    )
-    assert created.status_code == 200, created.text
-
-    marker = uniq("monitored")
-    async with extensions_stack.mcp() as mcp:
-        result = await mcp.call_tool(f"{name}_monitor", {"text": marker})
-    assert result.data == f"{marker}:none"
-
-    matching = await _emitted_spans(
-        extensions_stack, marker, message="monitor extension never emitted a span for the preset call"
-    )
-    assert len(matching) == 1, f"monitor emitted the wrong number of spans: {matching}"
-    span = matching[0]
-    assert span["name"] == name, f"monitor span did not name the preset: {span}"
-    assert span["kind"] == "TOOL", f"monitor span was not a TOOL span: {span}"
-    assert json.loads(span["input"]) == {"args": [], "kwargs": {"text": marker}}, span
+    assert span["name"] == RUN_ATTRIBUTION_TRACE_NAME, f"the call's span was not its run span: {span}"
+    assert span["kind"] == "CHAIN", f"the run span was not a CHAIN span: {span}"

@@ -43,9 +43,10 @@ def build_extensions_stack(res: StackResources, variants: Variants) -> StackConf
 
     Single worker on purpose: the ``cache`` wrapper's value store is process-local, so a
     two-worker fleet could serve a repeat call from another worker's empty store and mask
-    the cache. The fixture monitoring backend records each span the ``monitor`` extension
-    opens onto the probe channel; the interactions router + public base URL drive the
-    ``ask_external`` flow. The probe tools carry one branch per extension under test."""
+    the cache. The fixture monitoring backend records each opened span onto the probe
+    channel, so a ``monitor`` branch call shows its ``run`` span and none of the extension's;
+    the interactions router + public base URL drive the ``ask_external`` flow. The probe
+    tools carry one branch per extension under test."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -64,7 +65,7 @@ def build_extensions_stack(res: StackResources, variants: Variants) -> StackConf
                     # by name (the in-process run_tool door), not only over MCP.
                     "e2e_typed_echo": [["cache"]],
                     # chain: transform e2e_echo's output with jq into e2e_record's args;
-                    # monitor: trace a standalone call as one TOOL span; output_schema:
+                    # monitor: suppressed under the call's run span; output_schema:
                     # echo's string result violates the bound schema (validate-and-raise half).
                     "e2e_echo": [["chain"], ["monitor"], [_OUTPUT_SCHEMA_CONFIG], ["batch"]],
                     # output_schema: worker_info's dict result satisfies the bound

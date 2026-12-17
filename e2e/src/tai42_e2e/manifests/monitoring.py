@@ -62,19 +62,15 @@ def build_monitoring_stack(res: StackResources, variants: Variants) -> StackConf
             # trace root's id end to end.
             "tai42_skeleton.routers.runs",
         ],
-        # The probe entry attaches a proxy branch and (this profile) an e2e_echo monitor
-        # branch, so proxy + prometheus + the monitor builtin must all load or extension
-        # validation aborts boot.
+        # The probe entry attaches prometheus and proxy branches, so both must load or
+        # extension validation aborts boot.
         "extensions_modules": [
             "tai42_toolbox.extensions.prometheus",
             "tai42_toolbox.extensions.proxy",
-            "tai42_skeleton.extensions.builtin.monitor",
         ],
         "monitoring_module": "tai42_monitoring_langfuse",
         "storage_module": variants.storage.module,
-        # e2e_echo_monitor traces each standalone call as a TOOL span, giving the langfuse
-        # observability test a real run to read back.
-        "tools": [_probe_tools_entry(with_backend_branches=False, with_monitor_branch=True), *_builtin_entries()],
+        "tools": [_probe_tools_entry(with_backend_branches=False), *_builtin_entries()],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
