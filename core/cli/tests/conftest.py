@@ -17,10 +17,12 @@ def _restore_environ() -> Iterator[None]:
     saved = os.environ.copy()
     # Every CLI test runs against a deterministic wide, plain terminal so output
     # asserts never depend on the runner's tty: Typer/rich folds error and help
-    # panels mid-phrase at whatever narrow width it detects off a real tty (an
-    # empty COLUMNS collapses to a handful of columns in CI), breaking substring
-    # asserts. Pinned here for every invoke, including those bypassing the harness.
+    # panels mid-phrase at the width it detects, breaking substring asserts.
+    # Typer forces a terminal where GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is
+    # set, and rich sizes a forced dumb terminal at 80 columns unless both
+    # COLUMNS and LINES are given, so both are pinned.
     os.environ["COLUMNS"] = "200"
+    os.environ["LINES"] = "50"
     os.environ["NO_COLOR"] = "1"
     os.environ["TERM"] = "dumb"
     try:

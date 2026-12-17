@@ -1143,6 +1143,19 @@ async def test_operations_501_without_a_backend(monkeypatch):
         await ops.delete_conversation_thread("chat", "bridge:chat:+15550001111")
 
 
+async def test_the_route_kind_holds_no_record_without_a_backend(monkeypatch):
+    # A principal's end walks every registered kind; a deployment with no routing table holds
+    # no route, so the walk reads none instead of failing for a backend the end does not need.
+    from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
+
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    registration = ops.route_registration()
+    assert await registration.list_by_owner("alice") == []
+    assert await registration.records_named(["chat"]) == []
+    with pytest.raises(RecordOutOfReachError):
+        await registration.write_enabled("chat", False)
+
+
 async def test_delete_route_cascade_cancels_every_thread_park(wired, record_redis, interactions_parks):
     store, fake = interactions_parks
     await ops.create_conversation_route(

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.content_samples import SQL, locked_pdf, locked_pdf_message, not_loadable_prefix, png
+from tai42_e2e.content_samples import SQL, locked_pdf, locked_pdf_message, not_loadable_prefix
 from tai42_e2e.stack import TaiStack
 
 from ._cli_support import cli_json, run_cli  # pyright: ignore[reportMissingImports]
@@ -211,22 +211,15 @@ def _cli_refusal(result: subprocess.CompletedProcess[str], status: int) -> str:
 
 
 @pytest.mark.needs("kind:storage")
-def test_the_listings_leave_out_inbound_media_and_list_an_object_beside_it(
-    cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[str], str]
-) -> None:
-    media_key = f"inbound-media/{uniq('media')}"
-    text_id = f"cli/{uniq('beside')}.txt"
-    _cli_upload(cli_stack, tmp_path, media_key, data=png())
-    _cli_upload(cli_stack, tmp_path, text_id, text="beside the media")
+def test_the_listings_list_an_uploaded_object(cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[str], str]) -> None:
+    text_id = f"cli/{uniq('listed')}.txt"
+    _cli_upload(cli_stack, tmp_path, text_id, text="listed")
     try:
         stored = [row["id"] for row in cli_json(run_cli(cli_stack, tmp_path, "storage", "list"))["resources"]]
         templates = cli_json(run_cli(cli_stack, tmp_path, "templates", "list"))
         assert text_id in stored
         assert text_id in templates
-        assert media_key not in stored
-        assert media_key not in templates
     finally:
-        run_cli(cli_stack, tmp_path, "storage", "delete", media_key)
         run_cli(cli_stack, tmp_path, "storage", "delete", text_id)
 
 

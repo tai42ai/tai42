@@ -23,6 +23,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.seeding import ROOT_OWNER_ID
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -141,7 +142,7 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
 
     role_name = uniq("reviewer")
     await create_role(admin, name=role_name, base_tier="editor", grants={"hooks": "write"})
-    reviewer_id, session_token = await create_user_with_role(stack, admin, uniq, role=role_name)
+    _reviewer_id, session_token = await create_user_with_role(stack, admin, uniq, role=role_name)
     reviewer = stack.api(port=stack.port_b).with_token(session_token)
 
     # Every /api/auth/roles route is admin-only — no per-tag level opens the fence, and
@@ -170,7 +171,7 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
     # non-admin was just denied.)
     assert (await admin.request_raw("GET", "/api/auth/roles")).status_code == 200
     assert (await admin.request_raw("GET", "/api/config/mode")).status_code == 200
-    # Admin binds any existing key as the hook's runs_as; mint one to bind.
-    _exec_raw, exec_key = await mint_owned_key(admin, uniq, owner_user_id=reviewer_id)
+    # A hook runs as a key its owner holds; the admin's hook binds a key minted for the admin.
+    _exec_raw, exec_key = await mint_owned_key(admin, uniq, owner_user_id=ROOT_OWNER_ID)
     admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=exec_key))
     assert admin_hook.status_code == 200, admin_hook.text

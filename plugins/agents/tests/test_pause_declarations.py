@@ -13,7 +13,6 @@ from tai42_agents import tools_agent as _tools_agent  # noqa: F401
 from tai42_agents import vqa_agent as _vqa_agent  # noqa: F401
 from tai42_agents._internal.park.chain import CHAINED_PARK_DELIVERY_TOOL_NAME, register_chained_park_tool
 from tai42_agents._internal.park.resume_tool import AGENT_RESUME_TOOL_NAME, register_agent_resume_tool
-from tai42_agents.claude_code import agent as _claude_agent  # noqa: F401
 from tai42_agents.langchain_deep_agent import agent as _deep_agent  # noqa: F401
 from tai42_agents.refine_agent import agent as _refine_agent  # noqa: F401
 from tai42_agents.retrieval_tools_agent import agent as _retrieval_agent  # noqa: F401
@@ -27,7 +26,6 @@ from .conftest import APP
     [
         "tools_agent",
         "langchain_deep_agent",
-        "claude_code",
         "refine_agent",
         "voting_agent",
         "vqa_agent",

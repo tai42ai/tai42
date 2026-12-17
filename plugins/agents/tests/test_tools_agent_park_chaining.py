@@ -15,7 +15,6 @@ import pytest
 from fakeredis import aioredis
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     CHAINED_PARK_TOKEN_KEY,
@@ -29,6 +28,7 @@ from tai42_contract.interactions import (
     reset_chained_resume,
     set_chained_resume,
 )
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome

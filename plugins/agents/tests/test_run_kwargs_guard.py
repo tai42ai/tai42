@@ -18,7 +18,6 @@ from tai42_contract.template import TemplatedText
 
 from tai42_agents import vqa_agent as vqa_mod
 from tai42_agents._internal.run_kwargs import CONTRACT_RUN_KEYS, guard_run_kwargs
-from tai42_agents.claude_code.agent import ClaudeCodeAgent
 from tai42_agents.langchain_deep_agent.agent import DeepAgent
 from tai42_agents.refine_agent import agent as refine_mod
 from tai42_agents.refine_agent.agent import RefineAgent
@@ -31,7 +30,6 @@ from tai42_agents.vqa_agent import VqaAgent
 _KINDS: list[type[Agent]] = [
     ToolsAgent,
     DeepAgent,
-    ClaudeCodeAgent,
     VqaAgent,
     VotingAgent,
     RefineAgent,

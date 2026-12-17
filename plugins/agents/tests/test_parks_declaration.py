@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_agents.claude_code.agent import ClaudeCodeAgent
 from tai42_agents.langchain_deep_agent.agent import DeepAgent
 from tai42_agents.refine_agent.agent import RefineAgent
 from tai42_agents.retrieval_tools_agent.agent import RetrievalToolsAgent
@@ -18,7 +17,6 @@ from tai42_agents.vqa_agent import VqaAgent
     [
         (ToolsAgent, True),
         (DeepAgent, True),
-        (ClaudeCodeAgent, True),
         (VqaAgent, False),
         (VotingAgent, False),
         (RefineAgent, False),

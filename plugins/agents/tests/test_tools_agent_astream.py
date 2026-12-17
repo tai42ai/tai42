@@ -19,7 +19,7 @@ from tai42_contract.agent import (
     ToolCallStep,
     ToolResultStep,
 )
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from ._tools_agent_support import (

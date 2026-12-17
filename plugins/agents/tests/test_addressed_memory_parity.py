@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 from tai42_contract.agent import AddressedMemory, Agent
 
-from tai42_agents.claude_code.agent import ClaudeCodeAgent
 from tai42_agents.langchain_deep_agent.agent import DeepAgent
 from tai42_agents.refine_agent.agent import RefineAgent
 from tai42_agents.retrieval_tools_agent.agent import RetrievalToolsAgent
@@ -62,7 +61,6 @@ def test_both_ids_of_a_config_are_reported(kind: type[Agent], field: str) -> Non
         (VotingAgent, {"checkpoint_provider"}),
         (RefineAgent, {"checkpoint_provider"}),
         (VqaAgent, set()),
-        (ClaudeCodeAgent, set()),
     ],
     ids=lambda v: getattr(v, "tool_name", ""),
 )
@@ -71,6 +69,6 @@ def test_each_kind_reports_the_continuity_keys_it_reads(kind: type[Agent], keys:
     assert kind.addressed_memory(every).keys == keys
 
 
-@pytest.mark.parametrize("kind", [VqaAgent, ClaudeCodeAgent], ids=lambda k: k.tool_name)
-def test_a_kind_without_memory_reports_none(kind: type[Agent]) -> None:
-    assert kind.addressed_memory({"langgraph_config": {"configurable": {"thread_id": _RESERVED}}}) == AddressedMemory()
+def test_a_kind_without_memory_reports_none() -> None:
+    config = {"langgraph_config": {"configurable": {"thread_id": _RESERVED}}}
+    assert VqaAgent.addressed_memory(config) == AddressedMemory()

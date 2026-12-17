@@ -4,7 +4,7 @@ A neutral holder driver here does on the agent side exactly what a holding consu
 binds a chained resume routing (a delivery tool and a fresh chained key) and its own resume
 continuation, then starts the kind's run face with ``tool_names=["ask"]``, where ``ask`` is a
 synthetic parking tool that parks a ``to="caller"`` ask. For each parking kind (``tools_agent``,
-``langchain_deep_agent``, ``claude_code``) it proves:
+``langchain_deep_agent``) it proves:
 
 1. the run returns a :class:`SuspendedInteraction` whose ``caller_interaction_ids`` name the ask —
    the material a holder classifies as caller asks and a ``send_up`` holder hands to its caller;
@@ -27,8 +27,6 @@ import pytest
 from fakeredis import aioredis
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from pydantic import SecretStr
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CHAINED_PARK_TOKEN_KEY,
@@ -45,19 +43,13 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.interactions.park_adoption import chained_park_claims, new_chained_park_key, resolve_park_adoption
 
 import tai42_agents._internal.park.lease as lease_mod
-import tai42_agents.claude_code.agent as claude_agent_module
-import tai42_agents.claude_code.workspace as claude_workspace_module
 from tai42_agents._internal.park import agent_resume
 from tai42_agents._internal.park import capability as park_capability
-from tai42_agents.claude_code.agent import ClaudeCodeAgent
-from tai42_agents.claude_code.settings import ClaudeCodeSettings
 from tai42_agents.langchain_deep_agent import agent as deep_agent_module
 from tai42_agents.langchain_deep_agent import run_thread as deep_run_thread
 from tai42_agents.langchain_deep_agent.agent import DeepAgent
 from tai42_agents.tools_agent import ToolsAgent
 
-from ._claude_app import build_local_app
-from ._claude_stubs import RESUME_ONCE, TOOL_CALL_PARK, payload_for
 from ._client_tool import client_tool
 from ._tools_agent_park_support import (
     ScriptedChatModel,
@@ -75,7 +67,6 @@ _DELIVERY_TOOL = "held_chain_deliver"
 _HOLDER_CONTINUATION = "held_resume"
 #: The interaction id the synthetic caller ask parks.
 _ASK_ID = "i-held-ask"
-_DIGEST = "registry.example/claude@sha256:" + "c" * 64
 
 
 class _DeliveryProbe:
@@ -163,7 +154,7 @@ def park_redis(monkeypatch: pytest.MonkeyPatch) -> aioredis.FakeRedis:
     return redis
 
 
-@pytest.mark.parametrize("kind", [ToolsAgent, DeepAgent, ClaudeCodeAgent], ids=lambda k: k.__name__)
+@pytest.mark.parametrize("kind", [ToolsAgent, DeepAgent], ids=lambda k: k.__name__)
 def test_each_parking_kind_declares_it_parks(kind: type[Any]) -> None:
     # (4) the declaration a holder's validation reads off the registered agent.
     assert kind.parks is True
@@ -227,35 +218,3 @@ def test_a_held_deep_agent_parks_and_sends_its_caller_ask_up(monkeypatch: pytest
         _assert_held_park(receipt, chain_key, adopted, probe)
 
     asyncio.run(go())
-
-
-@pytest.mark.usefixtures("park_redis")
-def test_a_held_claude_code_run_parks_and_sends_its_caller_ask_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    probe = _DeliveryProbe()
-    settings = ClaudeCodeSettings(session_image=_DIGEST, api_key=SecretStr("modelkey"))
-    monkeypatch.setattr(claude_agent_module, "claude_code_settings", lambda: settings)
-    # The runner calls its first proxied tool — here the caller ask — and stops on the park.
-    monkeypatch.setattr(claude_workspace_module, "runner_payload_files", payload_for(TOOL_CALL_PARK))
-    agent = ClaudeCodeAgent()
-    app = build_local_app(
-        tool_runners={"ask": _proxied_caller_ask, _DELIVERY_TOOL: probe}, agents={"claude_code": agent}
-    )
-
-    async def go() -> None:
-        with tai42_app.bound(app):
-            receipt, chain_key, adopted = await _held_run(
-                lambda: agent.run(
-                    user_message=TemplatedText(content="go"), thread_id="t-held-claude", tool_names=["ask"]
-                )
-            )
-            # The resumed session runs to its terminal (the resume stub answers and completes).
-            monkeypatch.setattr(claude_workspace_module, "runner_payload_files", payload_for(RESUME_ONCE))
-            assert await agent_resume(_ASK_ID, "the caller's answer") == {"holder": "settled"}
-        assert probe.fired[0]["result"] == "done-once"
-        _assert_held_park(receipt, chain_key, adopted, probe)
-
-    token = set_request_user_id("user-1")
-    try:
-        asyncio.run(go())
-    finally:
-        reset_request_user_id(token)

@@ -12,8 +12,8 @@ from pydantic import ValidationError
 from tai42_contract.agent import (
     Agent,
 )
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.app import tai42_app
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 
 from tai42_agents.tools_agent import ToolsAgent, ToolsAgentInput

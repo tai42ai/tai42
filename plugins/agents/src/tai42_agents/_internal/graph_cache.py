@@ -23,8 +23,8 @@ from weakref import WeakKeyDictionary
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, SecretStr
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.app import tai42_app
+from tai42_contract.presets import PresetSpec
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import ClientTool
 from tai42_kit.clients.base import current_client_epoch

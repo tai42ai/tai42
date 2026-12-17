@@ -5,7 +5,7 @@ bound in ``conftest.py`` (the kit's real OpenTelemetry writer over an in-memory 
 recorded through the kit's monitoring callback handler) and a scripted real chat model.
 
 * Driven with no live span and no ambient deposit, a run writes exactly one span with no parent,
-  named ``run`` (claude_code: its one usage span), and every other span of the trace sits under it;
+  named ``run``, and every other span of the trace sits under it;
   the model calls are among them.
 * That ``run`` span records the run's input (the turn it was given) and its output (a block run's
   result, a raw chunk stream's last chunk, an event stream's terminal events).
@@ -48,7 +48,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langgraph.checkpoint.memory import InMemorySaver
 from opentelemetry.sdk.trace import ReadableSpan
-from pydantic import PrivateAttr, SecretStr
+from pydantic import PrivateAttr
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import (
     RUN_ATTRIBUTION_TRACE_NAME,
@@ -66,12 +66,8 @@ from tai42_kit.monitoring.otel import attributes as attr
 from tai42_kit.monitoring.testing import span_to_observation
 
 import tai42_agents
-import tai42_agents.claude_code.agent as claude_code_mod
-import tai42_agents.claude_code.workspace as claude_workspace_mod
 from tai42_agents._internal import base_tool_agent as bta
 from tai42_agents._internal.stream_events import astream_tools_agent_events
-from tai42_agents.claude_code.agent import ClaudeCodeAgent
-from tai42_agents.claude_code.settings import ClaudeCodeSettings
 from tai42_agents.langchain_deep_agent.agent import DeepAgent
 from tai42_agents.refine_agent import agent as refine_mod
 from tai42_agents.refine_agent.agent import RefineAgent
@@ -83,8 +79,6 @@ from tai42_agents.voting_agent.agent import VotingAgent
 from tai42_agents.voting_agent.model import VoterSpec
 from tai42_agents.vqa_agent import VqaAgent
 
-from ._claude_app import build_local_app
-from ._claude_stubs import MESSAGE, payload_for
 from ._client_tool import client_tool
 from ._deep_agent_fakes import _FakeCompiledGraph, _install_fake_resolve
 from ._graph_support import compiled_graph, invoke_tools_agent
@@ -184,7 +178,6 @@ async def _fake_embed(_text: str) -> list[float]:
 _STRUCTURED_SCHEMA = {"title": "Answer", "type": "object", "properties": {"answer": {"type": "string"}}}
 _DEPOSIT = TraceContext(trace_id="d" * 32, parent_span_id="e" * 16)
 _ATTRIBUTION = RunAttribution(tags=["alpha", "beta"], user_id="alice", session_id="thread-1")
-_CLAUDE_DIGEST = "registry.example/claude@sha256:" + "c" * 64
 
 
 # --- the drives ------------------------------------------------------------------------
@@ -728,56 +721,6 @@ def test_a_stream_closed_after_its_first_item_closes_every_agent_stream_inside_t
         _assert_the_run_span_ended_clean()
 
     assert _run_leg(leg) == []
-
-
-# --- claude_code: its one usage span ---------------------------------------------------
-
-
-def _claude_code(monkeypatch: pytest.MonkeyPatch, *, wrap: Callable[[], Any] | None = None) -> list[ReadableSpan]:
-    settings = ClaudeCodeSettings(session_image=_CLAUDE_DIGEST, api_key=SecretStr("modelkey"), model="claude-x")
-    monkeypatch.setattr(claude_code_mod, "claude_code_settings", lambda: settings)
-    monkeypatch.setattr(claude_workspace_mod, "runner_payload_files", payload_for(MESSAGE))
-    writer = _writer()
-
-    async def main() -> None:
-        with tai42_app.bound(build_local_app(writer=writer)):
-            if wrap is None:
-                _ = [event async for event in ClaudeCodeAgent().astream(user_message=TemplatedText(content="hi"))]
-                return
-            with wrap():
-                _ = [event async for event in ClaudeCodeAgent().astream(user_message=TemplatedText(content="hi"))]
-
-    asyncio.run(main())
-    return writer.spans()
-
-
-def test_a_claude_code_run_with_no_lineage_roots_its_usage_span(monkeypatch: pytest.MonkeyPatch) -> None:
-    (usage,) = _claude_code(monkeypatch)
-    assert usage.name == "claude_code.generation"
-    assert usage.parent is None
-
-
-def test_a_claude_code_run_under_an_ambient_deposit_nests_its_usage_span_under_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    (usage,) = _claude_code(monkeypatch, wrap=lambda: ambient_trace_context(_DEPOSIT))
-    assert _trace_id(usage) == _DEPOSIT.trace_id
-    assert _parent_id(usage) == _DEPOSIT.parent_span_id
-
-
-def test_a_claude_code_run_under_a_live_span_opens_its_usage_span_as_its_child(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spans = _claude_code(monkeypatch, wrap=_live_span)
-    (outer,) = _named(spans, "outer")
-    (usage,) = _named(spans, "claude_code.generation")
-    assert _parent_id(usage) == _span_id(outer)
-    assert len(spans) == 2
-
-
-def test_a_claude_code_usage_span_carries_the_run_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
-    (usage,) = _claude_code(monkeypatch, wrap=lambda: attribute_run(_writer(), _ATTRIBUTION))
-    _assert_attributed(usage)
 
 
 # --- the reference tools agent: each value recorded once, every chain record resolvable ------------------

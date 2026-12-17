@@ -19,7 +19,6 @@ from typing import Any, cast
 import pytest
 from fastmcp.tools import Tool
 from langchain_core.tools import ToolException
-from tai42_contract.agent import PresetSpec
 from tai42_contract.interactions import (
     ChainedResume,
     DeliveryAddress,
@@ -33,6 +32,7 @@ from tai42_contract.interactions import (
     set_park_completion,
     set_resume_continuation_tool,
 )
+from tai42_contract.presets import PresetSpec
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 from tai42_contract.tools import AppTools, ClientToolError, UndeclaredPauseError
 from tai42_kit.interactions.park_adoption import chained_park_claims, is_chained_park_key

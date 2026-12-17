@@ -4,7 +4,7 @@ Every tool an agent of this plugin hands a graph is built here, from one of two 
 
 * a :class:`~tai42_contract.tools.ClientTool` handle (a registered tool resolved through
   ``get_client_tools``, or a live handle a caller passed) — :func:`to_structured_tool`;
-* a :class:`~tai42_contract.agent.PresetSpec` (a base tool bound to fixed kwargs) —
+* a :class:`~tai42_contract.presets.PresetSpec` (a base tool bound to fixed kwargs) —
   :func:`preset_structured_tool`, which keeps the ``run_tool`` path (retry policy, dispatch row,
   encoding refusal).
 
@@ -28,8 +28,8 @@ from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.tools import StructuredTool, ToolException
-from tai42_contract.agent import PresetSpec
 from tai42_contract.interactions import NestedParkOwnershipError, RunTerminalFailed, SuspendedInteraction
+from tai42_contract.presets import PresetSpec
 from tai42_contract.secrets import mask_secrets
 from tai42_contract.tools import AppTools, ClientTool, ClientToolError, UndeclaredPauseError
 from tai42_kit.interactions.outcome_text import failed_outcome_text

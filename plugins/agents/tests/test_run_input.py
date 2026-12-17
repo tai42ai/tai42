@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 
 from tai42_agents.langchain_deep_agent.agent import DeepAgent

@@ -86,7 +86,8 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
     exec_key = uniq("rr-exec")
-    agent = await bridge.session_target(exec_key)
+    # The turn answers its input back verbatim, so the answer is the long text the inbound carries.
+    agent = await bridge.session_target(exec_key, kind_settings={"reply_prefix": ""})
     route_name = uniq("rr-route").replace("_", "-")
     await bridge.create_channel_route(
         route_name=route_name, agent=agent, runs_as=exec_key, channel="twilio", our_identity=identity

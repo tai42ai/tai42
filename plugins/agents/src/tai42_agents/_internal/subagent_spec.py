@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
-from tai42_contract.agent import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ClientTool
 

@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 from langchain_core.tools import ToolException
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.app import tai42_app
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 
 from tai42_agents import tools_agent as tools_agent_module

@@ -177,10 +177,16 @@ async def _rewrite_route(route: ConversationRoute) -> None:
 
 
 def route_registration() -> OwnedKindRegistration:
-    """The conversation route kind's ownership registration, over the conversations manager."""
+    """The conversation route kind's ownership registration, over the conversations manager.
+
+    A deployment with no durable routing table holds no route.
+    """
 
     async def read_all() -> list[tuple[str, ConversationRoute]]:
-        routes, _unreadable = await _pkg.get_conversations_manager().list_routes()
+        manager = _pkg.get_conversations_manager()
+        if not manager.durable:
+            return []
+        routes, _unreadable = await manager.list_routes()
         return list(routes.items())
 
     return whole_store_registration(

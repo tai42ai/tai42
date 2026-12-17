@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, SecretStr
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.secrets import SecretValue
 from tai42_kit.settings import reset_all_settings
 

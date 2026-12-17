@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
-from tai42_contract.agent import PresetSpec
 from tai42_contract.agent.events import StreamEvent
+from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientTool
 
 from tai42_agents._internal import base_tool_agent as bta

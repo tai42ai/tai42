@@ -1,8 +1,8 @@
 """An undeclared park is a registration fault the agent run ends on, never a tool error the model retries.
 
 The refusal reaches the agents raw: the platform's dispatch seam raises ``UndeclaredPauseError`` for a tool
-that returns a park signal without declaring ``tai42/pauses``. The preset adapter, a client-tool handle and the
-``claude_code`` proxied call each let it end the run, with no error ``ToolMessage`` fed back to the model.
+that returns a park signal without declaring ``tai42/pauses``. The preset adapter and a client-tool handle each let
+it end the run, with no error ``ToolMessage`` fed back to the model.
 """
 
 from __future__ import annotations
@@ -14,13 +14,11 @@ import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import UndeclaredPauseError
 
 from tai42_agents._internal.lc_tools import preset_structured_tool, to_structured_tool
-from tai42_agents.claude_code.protocol import ToolCallFrame
-from tai42_agents.claude_code.tool_call import run_proxied_tool_call
 
 from ._client_tool import FakeClientTool, client_tool
 from ._graph_support import invoke_tools_agent
@@ -160,40 +158,3 @@ def test_a_tools_agent_run_calling_a_handle_over_a_nested_refusal_ends_failed(
     messages = _checkpointed_messages(saver, "t-undeclared-nested")
     assert [m for m in messages if isinstance(m, ToolMessage)] == []
     assert fired == ["undeclared"]
-
-
-class _RecordingHandle:
-    """A stand-in runner handle recording every frame written back to it."""
-
-    def __init__(self) -> None:
-        self.written: list[bytes] = []
-
-    async def write_stdin(self, data: bytes) -> None:
-        self.written.append(data)
-
-
-def test_a_proxied_call_of_an_undeclared_park_raises_and_writes_no_result(app_tools: Any) -> None:
-    calls: list[str] = []
-    app_tools.tool_runners["undeclared"] = _refusing_runner(calls, "undeclared")
-    handle = _RecordingHandle()
-    frame = ToolCallFrame(call_id="c1", tool_name="undeclared", arguments={})
-    with pytest.raises(UndeclaredPauseError):
-        asyncio.run(run_proxied_tool_call(frame, handle=handle, allowlist={"undeclared"}, thread_id="t"))
-    assert handle.written == []
-    assert calls == ["undeclared"]
-
-
-def test_a_proxied_call_of_a_declared_park_parks_as_today(app_tools: Any) -> None:
-    from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
-
-    app_tools.tool_runners["declared"] = lambda **_kw: SuspendedInteraction(
-        interaction_id="i-proxied", resume_owner="agent_resume"
-    )
-    handle = _RecordingHandle()
-    frame = ToolCallFrame(call_id="c1", tool_name="declared", arguments={})
-    token = set_resume_continuation_tool("agent_resume")
-    try:
-        parked = asyncio.run(run_proxied_tool_call(frame, handle=handle, allowlist={"declared"}, thread_id="t"))
-    finally:
-        reset_resume_continuation_tool(token)
-    assert isinstance(parked, SuspendedInteraction)

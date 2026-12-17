@@ -26,7 +26,7 @@ from langchain_core.tools import StructuredTool, ToolException
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.constants import START
 from pydantic import BaseModel, PrivateAttr, ValidationError
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 
 from tai42_agents._internal import base_tool_agent as bta
 from tai42_agents._internal import recovery as rec

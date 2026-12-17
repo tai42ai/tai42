@@ -40,7 +40,6 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tai42_contract.agent import AddressedMemory, Agent
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.agent.events import (
     RecursionLimitFinal,
     StreamEvent,
@@ -50,6 +49,7 @@ from tai42_contract.agent.events import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TraceContext
+from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ClientTool, get_run_delivery_id
 from tai42_kit.llm.runtime import build_user_output, extract_structured_output
