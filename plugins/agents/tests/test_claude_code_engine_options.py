@@ -48,7 +48,7 @@ COMPOSED: dict[str, Any] = {
     "model": "a-model",
     "fallback_model": "another-model",
     "effort": "high",
-    "thinking": {"type": "enabled", "budget_tokens": 2048},
+    "thinking": {"type": "enabled", "budget_tokens": 2048, "display": "summarized"},
     "max_turns": 7,
     "max_budget_usd": 1.5,
     "permission_mode": "acceptEdits",

@@ -347,7 +347,7 @@ default, or Claude Code's own.
 | `model` | The model Claude Code runs on, as the provider names it. Unset, `TAI_AGENTS_CLAUDE_MODEL`. |
 | `fallback_model` | The model Claude Code switches to when the model is overloaded. |
 | `effort` | `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of each reply. |
-| `thinking` | `{type: adaptive}`, `{type: enabled, budget_tokens}` or `{type: disabled}`. |
+| `thinking` | `{type: adaptive}`, `{type: enabled, budget_tokens}` or `{type: disabled}`. The first two take a `display`: `summarized` streams the thinking's text as Claude Code thinks, `omitted` (the newer models' default) returns none of it. |
 | `max_turns` | The most model turns one reply may take, at most `TAI_AGENTS_CLAUDE_MAX_TURNS`. A larger value is refused. |
 | `max_budget_usd` | The most one reply may cost, at most `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD`. A larger value is refused. |
 | `permission_mode` | `default`, `acceptEdits` or `plan`; `default` when left out. `bypassPermissions`, `dontAsk` and `auto` are refused: under them a question or a plan approval would not reach a person. |
