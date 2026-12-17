@@ -232,6 +232,10 @@ class BusSettings(TaiBaseSettings):
         """The lease key of the fleet lock ``name``."""
         return f"{self.key_root}:bus:lock:{name}"
 
+    def shared_value_key(self, name: str) -> str:
+        """The key of the value ``name`` every worker of the fleet reads and writes."""
+        return f"{self.key_root}:bus:shared:{name}"
+
     @property
     def lock_released_channel(self) -> str:
         """The channel a fleet lock's release is announced on, carrying the lock's name."""

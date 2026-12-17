@@ -56,7 +56,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -64,6 +64,7 @@ from typing import Any
 import pytest
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, bind_library_provider
 
 import tai42_skeleton.access_control.store as access_control_store
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
@@ -340,6 +341,30 @@ def _respawn_class_env_unbound() -> Iterator[None]:
     """
     yield
     unbind_respawn_class_env()
+
+
+class _NoLibraryProvider:
+    """A jq library provider of no library, held by the kit while a fixture reads the provider it replaces."""
+
+    async def current(self) -> JqLibrary:
+        return NO_LIBRARY
+
+    def note_reads(self, files: Iterable[str]) -> None:
+        """Nothing is recorded."""
+
+
+@pytest.fixture(autouse=True)
+def _jq_library_provider_restored() -> Iterator[None]:
+    """Give the kit back, after each test, the jq library provider it held before.
+
+    Starting an app binds that app's stored library as the kit's provider, and nothing unbinds it: without this,
+    a later test's jq programs would load the library through an app whose lifespan has ended and whose bus is
+    gone, so its proof has no fleet to run on.
+    """
+    before = bind_library_provider(_NoLibraryProvider())
+    bind_library_provider(before)
+    yield
+    bind_library_provider(before)
 
 
 @pytest.fixture(autouse=True)

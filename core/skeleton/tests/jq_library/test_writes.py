@@ -59,7 +59,7 @@ async def _overlapped(place: LibraryPlace, *writes: Awaitable[object]) -> list[o
 
 
 async def _stored_library_verifies() -> None:
-    await library_candidate(tai42_app.storage.resource_manager, {})
+    await library_candidate(tai42_app.storage.resource_manager, {}, instance.app.bus)
 
 
 def _one_refused(results: list[object]) -> ValidationRejectedError:

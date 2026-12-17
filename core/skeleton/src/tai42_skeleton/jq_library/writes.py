@@ -10,7 +10,8 @@ judges on the library a write is about to make.
 
 Lock order: the library lock (fleet, ``bus.exclusive("jq-library")``) is outer and the states attachments lock is
 inner; the set door and the backup library section take only the outer one; no code path takes the attachments
-lock and then the library lock.
+lock and then the library lock. The library's proof lock (fleet, ``bus.exclusive("jq-library:proof")``) is taken
+inside the library lock while the candidate is proved, and is released before the attachments lock is taken.
 """
 
 from __future__ import annotations
@@ -27,12 +28,8 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, pinned
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import EvictTemplate
-from tai42_skeleton.jq_library.holder import (
-    JQ_FILE_SUFFIX,
-    LIBRARY_DIR_ID,
-    library_candidate,
-    template_file_id,
-)
+from tai42_skeleton.jq_library.holder import library_candidate
+from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, template_file_id
 from tai42_skeleton.template.errors import NoStorageProviderError
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.resource_manager import ResourceManager
@@ -110,6 +107,10 @@ async def checked_library_write(
     the block writes never interleaves with a library write's referees. With no storage provider there is no stored
     library: a change that stores a text raises
     :class:`~tai42_skeleton.template.errors.NoStorageProviderError`, and any other yields a write of nothing.
+
+    The candidate is proved under the library's proof lock, taken inside the library lock and released before the
+    referees run; a proof that ran out of budget raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError` and nothing is stored.
     """
     from tai42_skeleton.app import instance
 
@@ -125,7 +126,7 @@ async def checked_library_write(
         if not applied:
             yield LibraryWrite(manager, {})
             return
-        candidate = await library_candidate(manager, applied)
+        candidate = await library_candidate(manager, applied, instance.app.bus)
         with pinned(candidate):
             broken = await instance.app.jq_library_referee_reports(named)
             if broken:
@@ -143,11 +144,14 @@ async def library_after(changes: Callable[[frozenset[str]], JqLibraryChanges]) -
     and :class:`~tai42_skeleton.template.errors.NoStorageProviderError` when a change stores a text with no storage
     provider registered; with none and no such change it is the empty library.
     """
+    from tai42_skeleton.app import instance
+
     manager = tai42_app.storage.resource_manager
     if not manager.has_provider:
         _refuse_texts_without_store(changes(frozenset()))
         return NO_LIBRARY
-    return await library_candidate(manager, changes(frozenset(await manager.list_resources(LIBRARY_DIR_ID))))
+    stored = frozenset(await manager.list_resources(LIBRARY_DIR_ID))
+    return await library_candidate(manager, changes(stored), instance.app.bus)
 
 
 def _refuse_texts_without_store(changes: JqLibraryChanges) -> None:

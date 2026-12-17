@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import heapq
+import importlib.metadata
 import re
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Final, Protocol
 
 from tai42_kit.compute import compute_pool
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.free_calls import free_calls
 from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, prelude_definitions, reach
@@ -39,6 +40,7 @@ __all__ = [
     "build_library",
     "compose_prelude",
     "current_library",
+    "library_proof_id",
     "pinned",
     "verify_library",
 ]
@@ -295,8 +297,9 @@ async def verify_library(library: JqLibrary) -> None:
     The defs are compiled in chunks of at most ``_CHUNK_DEFS`` defs, each a run of defs called once and every def
     they reach; the chunks compile side by side in compute workers, under ``JQ_TIMEOUT_SECONDS`` each, and leave
     nothing in a worker's cache. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the file and
-    def jq refuses (the first in library order), a def reaching more than ``_CHUNK_DEFS`` defs, or the defs of a
-    chunk whose compile ran past ``JQ_TIMEOUT_SECONDS``.
+    def jq refuses (the first in library order), or a def reaching more than ``_CHUNK_DEFS`` defs; a chunk whose
+    compile ran past ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError`:
+    the library is unproven, not refused.
     """
     if not library.defs:
         return
@@ -313,13 +316,22 @@ async def verify_library(library: JqLibrary) -> None:
     )
     for chunk, outcome in zip(chunks, outcomes, strict=True):
         if isinstance(outcome, TimeoutError):
-            raise JqLibraryError(
-                f"jq library compile of {chunk.span()} exceeded {timeout}s (JQ_TIMEOUT_SECONDS); its worker was killed"
+            raise JqLibraryProofTimeoutError(
+                f"jq library compile of {chunk.span()} ran past {timeout}s (JQ_TIMEOUT_SECONDS); its worker was killed"
             ) from outcome
         if isinstance(outcome, JqCompileError):
             raise JqLibraryError(f"jq library does not compile: {outcome}") from outcome
         if isinstance(outcome, BaseException):
             raise outcome
+
+
+def library_proof_id(library: JqLibrary) -> str:
+    """The identity of a passing :func:`verify_library` of ``library``: the installed jq engine and the text.
+
+    A proof under one jq build says nothing about another, so two libraries share an id only when both their text and
+    the engine that proves them are the same.
+    """
+    return f"{importlib.metadata.version('jq')}:{library.digest}"
 
 
 # The most defs one verification compile holds. jq's compile time grows faster than a program's count of defs (and

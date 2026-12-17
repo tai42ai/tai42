@@ -16,7 +16,10 @@ import pytest
 pytest.importorskip("jq")
 
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.utils.data import jq_library as kit_jq_library
+from tai42_kit.utils.data.jq_errors import JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import current_library
 
 import tai42_skeleton.operations.state_templates as template_ops
@@ -81,6 +84,26 @@ async def test_an_uploaded_set_that_does_not_verify_writes_nothing(installed: Li
         await put_jq_library_files({"base.jq": "def base: 5;", "broken.jq": "def broken: nothere;"})
     assert excinfo.value.status == 422
     assert "jq-library/files/broken.jq" in str(excinfo.value)
+    assert installed.store.items == before
+    assert installed.published() == []
+
+
+class _TimedOutPool:
+    """A compute pool whose every job runs past its budget."""
+
+    async def run(self, fn: object, /, *args: object, timeout: float | None = None) -> object:
+        raise TimeoutError("the job ran past its budget")
+
+
+async def test_an_uploaded_set_whose_proof_ran_out_of_budget_is_unavailable_and_writes_nothing(
+    installed: LibraryPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _held_defs()
+    before = dict(installed.store.items)
+    monkeypatch.setattr(kit_jq_library, "compute_pool", _TimedOutPool)
+    with pytest.raises(JqLibraryProofTimeoutError) as excinfo:
+        await put_jq_library_files({"base.jq": "def base: 5;", "sub/math.jq": "def double: base * 2;"})
+    assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE
     assert installed.store.items == before
     assert installed.published() == []
 

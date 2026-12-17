@@ -1,11 +1,13 @@
-"""The errors of an author's jq program, raised on both sides of the jq seam.
+"""The errors of an author's jq program, raised on both sides of the jq seam, and of the jq library's proof.
 
-Each is the author's input failing, never the platform's transport: they are stamped
+Each program error is the author's input failing, never the platform's transport: they are stamped
 ``BAD_INPUT`` and carry no transport marker. A failure of the compute pool that runs the
-program is the pool's own error and never one of these.
+program is the pool's own error and never one of these. The compile that proves a chunk of the jq library ran
+past ``JQ_TIMEOUT_SECONDS`` and its worker was killed raises :class:`JqLibraryProofTimeoutError`, ``UNAVAILABLE``:
+the library is not refused, it is unproven, and the next proof may pass.
 """
 
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import ErrorKind, UnavailableError
 
 
 class JqProgramError(ValueError):
@@ -29,6 +31,13 @@ class JqLibraryError(JqCompileError):
     """
 
 
+class JqLibraryProofTimeoutError(UnavailableError):
+    """The compile that proves a chunk of the jq library ran past ``JQ_TIMEOUT_SECONDS`` and its worker was killed.
+
+    The library is not refused: it is unproven, and the next proof may pass.
+    """
+
+
 class JqEvaluationError(JqProgramError):
     """The compiled program raised while it ran; the message is jq's runtime message verbatim."""
 
@@ -49,6 +58,7 @@ __all__ = [
     "JqCompileError",
     "JqEvaluationError",
     "JqLibraryError",
+    "JqLibraryProofTimeoutError",
     "JqNoOutputError",
     "JqProgramError",
 ]

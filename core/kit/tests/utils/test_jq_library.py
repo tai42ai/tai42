@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import random
 import time
 from collections.abc import Iterable, Iterator
@@ -10,8 +11,10 @@ import pytest
 
 pytest.importorskip("jq")
 
+from tai42_contract.errors import ErrorKind, error_kind
+
 from tai42_kit.utils.data import jq_library
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import (
     NO_LIBRARY,
     JqLibrary,
@@ -19,6 +22,7 @@ from tai42_kit.utils.data.jq_library import (
     build_library,
     compose_prelude,
     current_library,
+    library_proof_id,
     pinned,
     verify_library,
 )
@@ -240,6 +244,45 @@ def _large_library_files(broken: int | None = None) -> dict[str, str]:
 async def test_a_large_library_verifies_inside_the_default_budget() -> None:
     assert jq_settings().timeout_seconds == 10
     await verify_library(build_library(_large_library_files()))
+
+
+class _TimedOutPool:
+    """A compute pool whose every job ran past its budget, recording each timeout it was given."""
+
+    def __init__(self) -> None:
+        self.timeouts: list[float | None] = []
+
+    async def run(self, fn: object, /, *args: object, timeout: float | None = None) -> object:
+        self.timeouts.append(timeout)
+        raise TimeoutError("the job ran past its budget")
+
+
+async def test_a_proof_whose_compile_runs_past_the_budget_is_unproven_not_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pool = _TimedOutPool()
+    monkeypatch.setattr(jq_library, "compute_pool", lambda: pool)
+    budget = jq_settings().timeout_seconds
+
+    with pytest.raises(JqLibraryProofTimeoutError) as excinfo:
+        await verify_library(build_library({"lib/a.jq": "def first: 1;", "lib/b.jq": "def second: 2;"}))
+
+    assert not isinstance(excinfo.value, JqLibraryError)
+    assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE
+    assert str(excinfo.value) == (
+        "jq library compile of the 2 defs reached from file 'lib/a.jq', def first/0 to file 'lib/b.jq', def second/0 "
+        f"ran past {budget}s (JQ_TIMEOUT_SECONDS); its worker was killed"
+    )
+    assert pool.timeouts == [budget]
+
+
+def test_a_proof_id_is_the_engine_and_the_text() -> None:
+    files = {"lib/a.jq": "def first: 1;"}
+    same = library_proof_id(build_library(files))
+
+    assert library_proof_id(build_library(dict(files))) == same
+    assert library_proof_id(build_library({"lib/a.jq": "def first: 2;"})) != same
+    assert same.startswith(f"{importlib.metadata.version('jq')}:")
 
 
 async def test_a_broken_def_deep_in_a_large_library_is_named() -> None:

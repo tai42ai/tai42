@@ -11,16 +11,20 @@ import pytest
 pytest.importorskip("jq")
 
 from tai42_contract.template import TemplateEviction
-from tai42_kit.utils.data.jq_errors import JqLibraryError
+from tai42_kit.compute import compute_pool
+from tai42_kit.utils.data import jq_library as kit_jq_library
+from tai42_kit.utils.data.jq_errors import JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import (
     NO_LIBRARY,
     JqLibraryProvider,
     bind_library_provider,
     compose_prelude,
+    library_proof_id,
     pinned,
 )
 from tai42_kit.utils.data.jq_util import run_jq_first
 
+from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.jq_library import StoredJqLibrary, library_candidate
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
@@ -38,13 +42,17 @@ _FILES = {
 
 
 class _Stored:
-    """A resource manager over an in-memory store whose evictions reach the holder, as the app wires them."""
+    """A resource manager over an in-memory store whose evictions reach the holder, as the app wires them.
+
+    The holder proves on a busless bus, the whole fleet in this process.
+    """
 
     def __init__(self, items: dict[str, str]) -> None:
         registry = StorageRegistry()
         self.store = _InMemoryStorage(items)
         registry.register_storage(lambda: self.store)  # type: ignore[arg-type]
-        self.holder = StoredJqLibrary(lambda: self.manager)
+        self.bus = WorkerBus.local()
+        self.holder = self.another_holder()
         self.manager = ResourceManager(
             registry.provider,
             on_evicted=self.holder.evicted,
@@ -52,8 +60,36 @@ class _Stored:
             write_refused_by=_no_write_refusals,
         )
 
+    def another_holder(self) -> StoredJqLibrary:
+        """A holder over this store and bus, as another process of the fleet holds one."""
+        return StoredJqLibrary(lambda: self.manager, lambda: self.bus)
+
     def loads_of(self, path: str) -> int:
         return self.store.loads.count(path)
+
+
+class _CountingPool:
+    """The compute pool the kit's library proof runs its compiles on, counting them.
+
+    The first ``timeouts`` compiles run past their budget; every other one runs in the real pool.
+    """
+
+    def __init__(self, real: object, timeouts: int) -> None:
+        self._real = real
+        self.timeouts = timeouts
+        self.compiles = 0
+
+    async def run(self, fn: object, /, *args: object, timeout: float | None = None) -> object:
+        self.compiles += 1
+        if self.compiles <= self.timeouts:
+            raise TimeoutError("the job ran past its budget")
+        return await self._real.run(fn, *args, timeout=timeout)  # type: ignore[attr-defined]
+
+
+def _count_compiles(monkeypatch: pytest.MonkeyPatch, *, timeouts: int = 0) -> _CountingPool:
+    pool = _CountingPool(compute_pool(), timeouts)
+    monkeypatch.setattr(kit_jq_library, "compute_pool", lambda: pool)
+    return pool
 
 
 @pytest.fixture
@@ -214,7 +250,7 @@ async def test_with_no_storage_provider_there_is_no_library() -> None:
     manager = ResourceManager(
         None, on_evicted=lambda _eviction: None, held_templates=_no_holders, write_refused_by=_no_write_refusals
     )
-    assert await StoredJqLibrary(lambda: manager).current() is NO_LIBRARY
+    assert await StoredJqLibrary(lambda: manager, WorkerBus.local).current() is NO_LIBRARY
 
 
 async def test_with_nothing_stored_there_is_no_library() -> None:
@@ -233,6 +269,7 @@ async def test_a_candidate_applies_new_and_dropped_files_over_the_stored_ones(st
     candidate = await library_candidate(
         stored.manager,
         {"jq-library/files/math.jq": None, "jq-library/files/triple.jq": "def triple: base * 3;"},
+        stored.bus,
     )
     assert candidate.files == (
         "jq-library/files/base.jq",
@@ -247,7 +284,7 @@ async def test_a_candidate_applies_new_and_dropped_files_over_the_stored_ones(st
 
 async def test_a_candidate_renders_a_new_text_as_a_template(stored: _Stored) -> None:
     candidate = await library_candidate(
-        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{% include "parts/mark.txt" %}";'}
+        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{% include "parts/mark.txt" %}";'}, stored.bus
     )
     with pinned(candidate):
         assert await run_jq_first("mark", None) == "loud "
@@ -255,4 +292,68 @@ async def test_a_candidate_renders_a_new_text_as_a_template(stored: _Stored) -> 
 
 async def test_a_candidate_that_breaks_the_library_is_refused_naming_the_file(stored: _Stored) -> None:
     with pytest.raises(JqLibraryError, match=r"jq library file 'jq-library/state-templates/words\.jq'"):
-        await library_candidate(stored.manager, {"jq-library/files/base.jq": None})
+        await library_candidate(stored.manager, {"jq-library/files/base.jq": None}, stored.bus)
+
+
+# --------------------------------------------------------------------------- #
+# the proof, once per library text across the fleet                           #
+# --------------------------------------------------------------------------- #
+async def test_a_load_whose_proof_ran_out_of_budget_is_not_held(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _count_compiles(monkeypatch, timeouts=1)
+    with pytest.raises(JqLibraryProofTimeoutError, match=r"ran past .*s \(JQ_TIMEOUT_SECONDS\); its worker was killed"):
+        await stored.holder.current()
+    library = await stored.holder.current()
+    assert pool.compiles == 2
+    with pinned(library):
+        assert await run_jq_first("double", None) == 10
+
+
+async def test_a_library_the_fleet_already_proved_is_not_compiled_again(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _count_compiles(monkeypatch)
+    first = await stored.holder.current()
+    second = await stored.another_holder().current()
+    assert pool.compiles == 1
+    assert second.digest == first.digest
+
+
+async def test_holders_loading_at_once_prove_a_library_once(stored: _Stored, monkeypatch: pytest.MonkeyPatch) -> None:
+    pool = _count_compiles(monkeypatch)
+    libraries = await asyncio.gather(*(stored.another_holder().current() for _ in range(5)))
+    assert pool.compiles == 1
+    assert len({library.digest for library in libraries}) == 1
+
+
+async def test_the_proof_of_a_written_candidate_is_remembered_for_the_reload(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await stored.holder.current()
+    pool = _count_compiles(monkeypatch)
+    text = "def base: 7;"
+    candidate = await library_candidate(stored.manager, {"jq-library/files/base.jq": text}, stored.bus)
+    assert pool.compiles == 1
+    await stored.manager.upload_template("jq-library/files/base.jq", text)
+    reloaded = await stored.holder.current()
+    assert pool.compiles == 1
+    assert reloaded.digest == candidate.digest
+    assert await run_jq_first("double", None) == 14
+
+
+async def test_a_library_unlike_the_remembered_proof_is_proved_and_remembered(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await stored.bus.share_value("jq-library:proof", "another proof")
+    pool = _count_compiles(monkeypatch)
+    library = await stored.holder.current()
+    assert pool.compiles == 1
+    assert await stored.bus.shared_value("jq-library:proof") == library_proof_id(library)
+
+
+async def test_a_refused_library_is_not_remembered(stored: _Stored) -> None:
+    stored.store.items["jq-library/files/broken.jq"] = "def broken: missing_function;"
+    with pytest.raises(JqLibraryError, match=r"jq-library/files/broken\.jq"):
+        await stored.holder.current()
+    assert await stored.bus.shared_value("jq-library:proof") is None

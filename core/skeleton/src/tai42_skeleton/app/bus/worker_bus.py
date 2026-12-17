@@ -22,6 +22,7 @@ from tai42_skeleton.app.bus.models import (
     _utcnow_iso,
 )
 from tai42_skeleton.app.bus.publish import WorkerBusPublishMixin
+from tai42_skeleton.app.bus.shared_value import WorkerBusSharedValueMixin
 from tai42_skeleton.app.bus.subscribe import WorkerBusSubscribeMixin
 from tai42_skeleton.app.bus_settings import BusSettings
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
@@ -33,7 +34,13 @@ logger = logging.getLogger(__name__)
 _HANDED_TO_THE_MEMBER = "a change it runs hands its roll, the writer's restart included, to that member"
 
 
-class WorkerBus(WorkerBusPublishMixin, WorkerBusSubscribeMixin, WorkerBusEnvReadersMixin, WorkerBusExclusiveMixin):
+class WorkerBus(
+    WorkerBusPublishMixin,
+    WorkerBusSubscribeMixin,
+    WorkerBusEnvReadersMixin,
+    WorkerBusExclusiveMixin,
+    WorkerBusSharedValueMixin,
+):
     """The one app-owned internal fan-out primitive over Redis pub/sub.
 
     Bound to this process's kind + pid at construction; its slot ``name`` and
@@ -109,6 +116,9 @@ class WorkerBus(WorkerBusPublishMixin, WorkerBusSubscribeMixin, WorkerBusEnvRead
         # This life's heartbeat: started on each connect, kept through a deliberate end of
         # the subscription, stopped on a transport or lost-slot exit and by :meth:`leave_census`.
         self._heartbeat: _Heartbeat | None = None
+        # The shared values of the busless variant, the whole fleet's (:meth:`shared_value`); a bus with Redis
+        # holds them there.
+        self._shared_values: dict[str, str] = {}
         if local:
             # The busless variant self-mints a full member identity at construction —
             # no claim, no INCR, no presence, no heartbeat (there is no connection).
