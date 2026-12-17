@@ -1,4 +1,4 @@
-"""An ``integration`` test's release of the kit resources its event loop opened."""
+"""The release of the kit resources a test's event loop opened, which every ``integration`` test takes."""
 
 from __future__ import annotations
 
