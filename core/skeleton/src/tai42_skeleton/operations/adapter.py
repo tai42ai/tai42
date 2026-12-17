@@ -433,8 +433,7 @@ def register_operation_route(
     parsed) for THIS route; ``None`` inherits the operation's own. A GET fetch door and
     a POST render door registered over one operation whose ``request_model`` is the POST
     body override the GET's to publish only its narrower query. The operation's
-    ``query_model`` is parsed from the query on any method; a read route parsing both
-    models is a registration-time error, its one query being one model's.
+    ``query_model`` is parsed from the query on any method.
 
     ``response_headers`` are static headers stamped on the SUCCESS response only (a
     caching directive the route's read carries, e.g. ``cache-control: no-cache``) —
@@ -465,16 +464,6 @@ def register_operation_route(
     op.path_params = path_params
 
     route_request_model = request_model if request_model is not None else op.request_model
-    if (
-        context_extractor is None
-        and method_upper not in _BODY_METHODS
-        and route_request_model is not None
-        and op.query_model is not None
-    ):
-        raise ValueError(
-            f"operation {op.name!r} is registered on {method_upper} {path} with both a request_model and a "
-            "query_model: a read's query is parsed by one model, so it declares one of them."
-        )
     handler = _build_handler(
         op, method_upper, path_params, context_extractor, response_headers, success_status, route_request_model
     )

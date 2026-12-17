@@ -85,10 +85,8 @@ class ThreadDeleteQuery(BaseModel):
     """The thread-delete door's ``?thread_id=&force=`` query.
 
     ``thread_id`` is REQUIRED and holds at least one non-whitespace character — a client generated
-    without it calls the door with no thread to forget, and a blank one names no thread; both are
-    answered 400. ``force`` closes a route-opened session while a turn runs or waits or work is open.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
+    without it calls the door with no thread to forget, and a blank one names no thread. ``force``
+    closes a route-opened session while a turn runs or waits or work is open.
     """
 
     thread_id: str = Field(

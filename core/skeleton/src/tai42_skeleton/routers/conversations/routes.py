@@ -41,7 +41,6 @@ from .extractors import (
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
-    _extract_thread_delete_query,
     _extract_thread_message,
     _extract_thread_mode_body,
     _extract_thread_mode_query,
@@ -177,7 +176,6 @@ delete_conversation_thread = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread",
     method="DELETE",
-    context_extractor=_extract_thread_delete_query,
     action="write",
 )
 

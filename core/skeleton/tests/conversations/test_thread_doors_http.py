@@ -315,13 +315,20 @@ async def test_delete_thread_door_round_trips_a_slash_bearing_id_through_the_que
     assert saver.deleted == [_THREAD]
 
 
-async def test_delete_thread_door_with_no_thread_id_is_a_loud_400(delete_client):
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [("", "missing"), ("?thread_id=", "string_too_short"), ("?thread_id=%20", "string_pattern_mismatch")],
+)
+async def test_delete_thread_door_with_no_thread_id_is_a_422_naming_it(delete_client, query, refusal):
     client, saver = delete_client
 
-    response = client.delete("/api/conversations/chat/thread")
+    response = client.delete(f"/api/conversations/chat/thread{query}")
 
-    assert response.status_code == 400
-    assert "thread_id is required" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": ["thread_id"], "type": refusal}],
+    }
     assert saver.deleted == []
 
 
@@ -506,9 +513,9 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     assert checkpoint_saver.deleted == []
 
 
-def test_a_force_that_reads_as_no_boolean_is_a_400(delete_client):
+def test_a_force_that_reads_as_no_boolean_is_a_422_naming_it(delete_client):
     client, checkpoint_saver = delete_client
     resp = client.delete("/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111&force=maybe")
-    assert resp.status_code == 400
-    assert resp.json()["error"] == "force must be true or false, got 'maybe'"
+    assert resp.status_code == 422
+    assert resp.json() == {"error": "invalid query parameters", "fields": [{"loc": ["force"], "type": "bool_parsing"}]}
     assert checkpoint_saver.deleted == []

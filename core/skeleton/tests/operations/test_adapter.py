@@ -703,7 +703,7 @@ def test_a_write_door_reads_its_body_and_its_query_model():
     assert response_json(resp) == {"data": {"name": "ann", "force": True}}
 
 
-def test_a_read_door_parsing_both_a_request_model_and_a_query_model_is_a_registration_error():
+def test_a_read_door_reads_its_request_model_and_its_query_model_from_the_query():
     reg = OperationRegistry()
 
     class Query(BaseModel):
@@ -719,14 +719,15 @@ def test_a_read_door_parsing_both_a_request_model_and_a_query_model_is_a_registr
     )
     async def read(name: str, force: bool = False) -> dict:
         """Read by name."""
-        return {}
+        return {"name": name, "force": force}
 
-    with pytest.raises(ValueError, match="query_model"):
-        register_operation_route(
-            SpecApp(),
-            operation_metadata_of(read),
-            path="/api/read",
-            method="GET",
-            action="read",
-            door=TEST_ROUTES_DOOR.name,
-        )
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(read),
+        path="/api/read",
+        method="GET",
+        action="read",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    resp = _run(handler(http_request("GET", "/api/read", query="name=ann&force=true")))
+    assert response_json(resp) == {"data": {"name": "ann", "force": True}}
