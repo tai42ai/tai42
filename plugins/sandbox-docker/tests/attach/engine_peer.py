@@ -152,14 +152,21 @@ class EnginePeer:
             raise self.error
 
     def _serve(self) -> None:
+        sock: socket.socket | None = None
         try:
-            raw, _ = self._listener.accept()
-            raw.settimeout(_PEER_TIMEOUT_SECONDS)
-            sock = self.tls.wrap_socket(raw, server_side=True) if self.tls is not None else raw
+            sock, _ = self._listener.accept()
+            sock.settimeout(_PEER_TIMEOUT_SECONDS)
+            if self.tls is not None:
+                sock = self.tls.wrap_socket(sock, server_side=True)
             self.request = read_request(sock)
             self.script(PeerConnection(sock))
         except BaseException as exc:
             self.error = exc  # join() raises it in the test
+        finally:
+            # The stored error's traceback holds the connection: closed here, the client sees its
+            # end whether or not the test joins the peer.
+            if sock is not None:
+                sock.close()
 
 
 def read_request(sock: socket.socket) -> bytes:
