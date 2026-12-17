@@ -2,16 +2,16 @@
   "core/contract": "36.0.0",
   "core/kit": "31.0.0",
   "core/cli": "29.0.0",
-  "core/skeleton": "55.0.0",
+  "core/skeleton": "56.0.0",
   "plugins/accounts-postgres": "11.0.0",
-  "plugins/agents": "18.0.6",
+  "plugins/agents": "18.0.7",
   "plugins/backend-arq": "11.0.22",
   "plugins/backend-celery": "11.0.22",
   "plugins/backend-rq": "12.0.12",
   "plugins/channel-slack": "16.0.8",
   "plugins/channel-telegram": "15.0.6",
   "plugins/channel-twilio": "13.0.8",
-  "plugins/channel-web": "20.0.0",
+  "plugins/channel-web": "21.0.0",
   "plugins/channel-whatsapp": "23.0.6",
   "plugins/connector-atlassian": "4.0.16",
   "plugins/connector-github": "2.3.24",
@@ -31,5 +31,5 @@
   "plugins/tools-whatsapp": "3.0.24",
   "plugins/webhook-verifier-github": "2.0.16",
   "plugins/webhook-verifier-stripe": "2.0.16",
-  "e2e": "38.0.0"
+  "e2e": "38.0.1"
 }
