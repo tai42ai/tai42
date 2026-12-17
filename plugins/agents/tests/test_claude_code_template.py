@@ -47,6 +47,8 @@ def test_a_template_that_says_nothing():
         ("fallback_model", "another-model"),
         *(("effort", effort) for effort in ("low", "medium", "high", "xhigh", "max")),
         ("thinking", {"type": "adaptive"}),
+        *(("thinking", {"type": "adaptive", "display": display}) for display in ("summarized", "omitted")),
+        ("thinking", {"type": "enabled", "budget_tokens": 1, "display": "summarized"}),
         ("thinking", {"type": "enabled", "budget_tokens": 1}),
         ("thinking", {"type": "disabled"}),
         ("max_turns", 1),
@@ -117,6 +119,18 @@ def test_a_value_a_field_takes(field: str, value: Any):
                 "kind_settings.thinking.budget_tokens must be a positive integer",
             )
             for budget in (0, -1, 1.5, "5", True, None)
+        ),
+        *(
+            (
+                {"thinking": {**thinking, "display": display}},
+                "kind_settings.thinking.display must be summarized or omitted",
+            )
+            for thinking in ({"type": "adaptive"}, {"type": "enabled", "budget_tokens": 1})
+            for display in ("full", "", True)
+        ),
+        (
+            {"thinking": {"type": "disabled", "display": "omitted"}},
+            "kind_settings.thinking: unknown field display",
         ),
         *(
             ({"max_turns": turns}, "kind_settings.max_turns must be a positive integer")
@@ -342,7 +356,9 @@ def test_each_fields_label_and_description():
         "effort": ("Effort", "How much reasoning effort Claude Code spends on each reply."),
         "thinking": (
             "Thinking",
-            "Whether Claude Code thinks before it answers: adaptive, enabled with a token budget, or disabled.",
+            "Whether Claude Code thinks before it answers: adaptive, enabled with a token budget, or disabled; and "
+            "whether its thinking text is streamed as it thinks (summarized) or not returned at all (omitted, the "
+            "newer models' default).",
         ),
         "max_turns": (
             "Max model turns per reply",

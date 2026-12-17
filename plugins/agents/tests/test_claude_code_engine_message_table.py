@@ -88,14 +88,23 @@ async def test_an_echo_is_a_user_row_of_no_tool_and_no_agent(frame: frames.Frame
 
 
 @asynchronous
-async def test_a_text_delta_is_a_message_delta_and_no_other_stream_event_is_anything() -> None:
+async def test_a_text_delta_is_a_message_delta_a_thinking_delta_a_reasoning_delta_and_no_other_is_anything() -> None:
     played = [
         frames.stream_event({"type": "message_start", "message": {}}),
         frames.stream_event({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta"}}),
+        frames.thinking_delta("hm"),
+        frames.stream_event({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta"}}),
         frames.text_delta("he"),
         frames.stream_event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
     ]
-    assert await _events(*played) == [("message.delta", {"text": "he"})]
+    assert await _events(*played) == [("reasoning.delta", {"text": "hm"}), ("message.delta", {"text": "he"})]
+
+
+@pytest.mark.parametrize("carried", [{"estimated_tokens": 12}, {"thinking": ""}])
+@asynchronous
+async def test_a_thinking_delta_with_no_text_makes_no_event(carried: dict[str, Any]) -> None:
+    event = {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", **carried}}
+    assert await _events(frames.stream_event(event)) == []
 
 
 @asynchronous

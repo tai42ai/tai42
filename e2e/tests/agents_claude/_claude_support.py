@@ -265,6 +265,9 @@ async def turn_started(
     return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never started turn {turn}")
 
 
+#: The bound, in seconds, of a case on a deployment restarted before it and again after it.
+RESTARTED_STACK_CASE_TIMEOUT: Final = 300
+
 #: The bound of a case that loses its holder: the take-over's own deadline, beside the case's other waits.
 TAKE_OVER_CASE_TIMEOUT: Final = TAKE_OVER_DEADLINE + 2 * SESSION_DEADLINE + 60
 

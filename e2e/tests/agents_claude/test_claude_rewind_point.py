@@ -264,6 +264,7 @@ async def test_a_rewind_to_before_a_turn_the_half_cut_state_left_its_line_is_ref
     await close(api, session_id)
 
 
+@pytest.mark.timeout(240)
 async def test_a_rewind_to_before_the_compact_turn_goes_on_from_the_summary_and_the_messages_it_kept(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:

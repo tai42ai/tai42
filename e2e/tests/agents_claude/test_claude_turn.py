@@ -5,6 +5,7 @@ each with its text."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -20,11 +21,13 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.session_driving import (
+    SESSION_DEADLINE,
     api_route,
     close,
     event_names,
     events,
     file_put,
+    frames,
     route_message,
     state,
     turn_row,
@@ -37,6 +40,7 @@ from ._claude_conversation import conversing, rewound, said
 from ._claude_home import ledger, lines_below, recorded_rewind
 from ._claude_support import (
     DONE,
+    RESTARTED_STACK_CASE_TIMEOUT,
     asked_blocks,
     asked_texts,
     claude_session,
@@ -93,6 +97,38 @@ async def test_a_text_turn_logs_its_final_and_ends_with_the_model_s_figures_in_o
     row = await turn_row(api, session_id, number, ended=True)
     assert (row["inputTokens"], row["outputTokens"], row["costUsd"]) == (3, 5, usage["cost_usd"]), row
     await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_turn_s_thinking_is_on_the_live_stream_alone_and_then_the_text_turn_s_events(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    llm_stub.script([{"thinking": "They greet me.", "content": "Hello"}])
+    llm_stub.hold()
+    api = await signed_in(claude_agent_stack, uniq)
+    shown = {"thinking": {"type": "adaptive", "display": "summarized"}}
+    session_id = await claude_session(api, uniq, kind_settings=shown)
+    number = await sent_turn(api, session_id, "say hello")
+    await model_held(llm_stub)
+    joined = asyncio.Event()
+    reading = asyncio.ensure_future(
+        api.sse_until_event(f"/api/sessions/{session_id}/events", "turn.ended", reading=joined)
+    )
+    await asyncio.wait_for(joined.wait(), timeout=SESSION_DEADLINE)
+    llm_stub.release()
+    attached = frames(await asyncio.wait_for(reading, timeout=SESSION_DEADLINE))
+
+    (asked,) = llm_stub.message_turns
+    assert asked["thinking"] == {"type": "adaptive", "display": "summarized"}
+    streamed = [
+        (frame["event"], frame["seq"], frame["data"]["text"])
+        for frame in attached
+        if frame["event"] in {"reasoning.delta", "message.delta"}
+    ]
+    assert streamed == [("reasoning.delta", None, "They greet me."), ("message.delta", None, "Hello")]
+    final, (name, _) = await kind_events(api, session_id, number)
+    assert (final, name) == (("message.final", {"text": "Hello", "structured": None}), "usage")
+    assert "reasoning.delta" not in await event_names(api, session_id)
     await close(api, session_id)
 
 
@@ -376,6 +412,7 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_s_text(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
