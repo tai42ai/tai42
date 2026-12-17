@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -17,8 +17,9 @@ from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
-from tai42_skeleton.template.errors import StoredObjectHeldError
+from tai42_skeleton.operations import ConflictError
 
+from .._fakes.caller_reach import bound_caller
 from ._installer_fakes import Harness, layer_inputs
 from ._skill_files_world import NOTES_FILES, SkillWorld, skill_spec, skill_world, version_folder
 from ._specs import make_resolved, make_spec
@@ -236,11 +237,11 @@ async def test_an_uninstall_a_holder_refuses_removes_nothing(monkeypatch: pytest
         head = world.hold(monkeypatch, held)
         stored_before = dict(world.provider.objects)
 
-        with pytest.raises(StoredObjectHeldError) as refused:
+        with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as refused:
             await world.h.installer().uninstall("tai42/toolbox")
 
-    assert refused.value.head == head
-    assert [holder.name for holder in refused.value.holders] == ["h"]
+    assert refused.value.message == f"{head} — held by:\n- hook 'h' names {held!r}\nremove those references first"
+    assert [holder["name"] for holder in cast("list[dict[str, Any]]", refused.value.extra["holders"])] == ["h"]
     assert world.provider.objects == stored_before
     assert len(world.records.records) == 2 * len(NOTES_FILES)
     assert world.h.svc.writes == []

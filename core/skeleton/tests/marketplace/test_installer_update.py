@@ -25,11 +25,12 @@ from tai42_skeleton.marketplace.errors import (
 from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
-from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
-from tai42_skeleton.template.errors import StoredObjectHeldError
 
+from .._fakes.caller_reach import bound_caller
+from .._fakes.owned_records import FixtureRecord, registered_records
 from ._installer_fakes import (
     GH_ARTIFACT,
     GH_ARTIFACT_OLD,
@@ -702,15 +703,38 @@ async def test_an_update_a_holder_refuses_the_dropped_item_s_delete_changes_noth
         new = skill_spec(version="2.0.0", provides=[tool_item(module="skillpack.tools.x")])
         world.h.registry.resolved = make_resolved(new)
 
-        with pytest.raises(StoredObjectHeldError) as refused:
+        with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as refused:
             await world.h.installer().update("tai42/toolbox")
 
-    assert refused.value.head == head
-    assert [holder.name for holder in refused.value.holders] == ["h"]
+    assert refused.value.message == f"{head} — held by:\n- hook 'h' names {held!r}\nremove those references first"
+    assert [holder["name"] for holder in cast("list[dict[str, Any]]", refused.value.extra["holders"])] == ["h"]
     assert world.stored(version_folder("1.0.0")) == _laid(NOTES_FILES)
     assert world.h.svc.writes == []
     assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
     assert_no_pip(world.h)
+
+
+async def test_upgrade_all_reports_a_held_dropped_item_as_the_update_s_refusal_in_the_caller_s_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _skill_installed_at(world, "1.0.0", provides=[skill_item(), tool_item(module="skillpack.tools.x")])
+        world.hold(monkeypatch, f"{version_folder('1.0.0')}/scripts/helper.py")
+        registered_records(monkeypatch, {"hooks": {"h": FixtureRecord(owner="someone-else")}})
+        new = skill_spec(version="2.0.0", provides=[tool_item(module="skillpack.tools.x")])
+        world.h.registry.resolved = make_resolved(new)
+        world.h.registry.versions_map = {"tai42/toolbox": [_published_row("2.0.0"), _published_row("1.0.0")]}
+
+        with bound_caller(monkeypatch, admin=True):
+            with pytest.raises(ConflictError) as refused:
+                await world.h.installer().update("tai42/toolbox")
+            report = (await world.h.installer().upgrade_all()).results
+
+    assert [(row["ref"], row["outcome"]) for row in report] == [("tai42/toolbox", "failed")]
+    assert report[0]["detail"] == refused.value.message
+    assert "- hook: 1 you may not read" in refused.value.message
+    assert "hook 'h'" not in refused.value.message
+    assert world.h.store.rows["tai42/toolbox"].version == "1.0.0"
 
 
 def _no_storage_provider(monkeypatch: pytest.MonkeyPatch) -> None:

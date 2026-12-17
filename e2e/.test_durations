@@ -88,7 +88,6 @@
   "tests/agents_deep_durable/test_deep_agent_sandbox_required.py::test_run_without_a_sandbox_provider_raises_loudly": 6.523580905050039,
   "tests/agents_deep_durable/test_deep_agent_session_creds.py::test_connection_ref_on_an_identity_less_door_fails_closed": 6.669076848775148,
   "tests/agents_deep_durable/test_deep_agent_session_creds.py::test_static_cred_reaches_the_deep_agent_sandbox_shell": 7.1154595129191875,
-  "tests/agents_deep_durable/test_deep_agent_workspace_lease.py::test_workspace_lease_busy_path_is_unit_covered": 0.0002482272684574127,
   "tests/backend/test_broker_isolation.py::test_concurrent_stacks_get_isolated_vhosts_that_die_with_them": 0.0004718862473964691,
   "tests/backend/test_fleet_doors.py::test_backend_absent_is_honest": 4.128574397414923,
   "tests/backend/test_fleet_doors.py::test_backend_identity": 5.956476893275976,

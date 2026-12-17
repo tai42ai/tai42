@@ -70,7 +70,6 @@ from tai42_skeleton.operations.response_models.marketplace import (
     UpgradeAllResult,
 )
 from tai42_skeleton.operations.response_models.shared import StringList
-from tai42_skeleton.operations.template_door import template_door
 
 # The machine-readable code every marketplace mutation OFF refusal carries when the
 # install-attribution store is unconfigured; the message is rendered from the live
@@ -609,8 +608,7 @@ async def marketplace_uninstall(ref: str) -> Any:
     if not component_store_configured(SKELETON_COMPONENT):
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     try:
-        async with template_door():
-            receipt = await Installer().uninstall(ref)
+        receipt = await Installer().uninstall(ref)
     except MarketplaceError as exc:
         raise to_operation_error(exc) from exc
     return render_receipt(receipt)
@@ -660,15 +658,14 @@ async def marketplace_update(
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
     with translate_orphan_env_write():
         try:
-            async with template_door():
-                receipt = await Installer().update(
-                    ref,
-                    version,
-                    env=env,
-                    secret_keys=secret_keys,
-                    route_mounts=route_mounts,
-                    accept_public_routes=accept_public_routes,
-                )
+            receipt = await Installer().update(
+                ref,
+                version,
+                env=env,
+                secret_keys=secret_keys,
+                route_mounts=route_mounts,
+                accept_public_routes=accept_public_routes,
+            )
         except MarketplaceError as exc:
             raise to_operation_error(exc) from exc
     return render_receipt(receipt)
@@ -701,7 +698,8 @@ async def marketplace_upgrade_all() -> Any:
     ``roll_deferred_to`` names, which carries it out after the reply.
 
     Per-ref failures (including a ref with NO compatible version) are report
-    entries, never a batch abort. The operation-level failures are the fleet
+    entries, never a batch abort; a held file of a skill item the new version drops is that ref's
+    ``failed`` row, its ``detail`` the store's refusal in the caller's view. The operation-level failures are the fleet
     marketplace lock being held elsewhere (the retriable 503) and the batch's
     landed config changes whose fleet recycle roll did not complete (a 500 saying
     so). See :meth:`Installer.upgrade_all` for the outcome vocabulary.

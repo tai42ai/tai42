@@ -55,8 +55,8 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.store import InstallRecord
-from tai42_skeleton.operations import NotSupportedError
-from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError
+from tai42_skeleton.operations import NotSupportedError, OperationFailedError
+from tai42_skeleton.operations.holders import holders_refusal
 
 from .._fakes.projected_tools import projected_operation_tools
 from .._fakes.template_holders import (
@@ -893,11 +893,11 @@ _SKILL_FILE_DOORS = pytest.mark.parametrize(
 
 @_SKILL_FILE_DOORS
 @pytest.mark.usefixtures("admin_caller")
-async def test_a_held_skill_file_refuses_with_the_stores_409_naming_its_holders(
+async def test_a_held_skill_file_s_refusal_is_the_stores_409_naming_its_holders(
     monkeypatch: pytest.MonkeyPatch, handler: Any, body: dict[str, Any]
 ) -> None:
     async def _held(ref, version):
-        raise StoredObjectHeldError(_HELD_HEAD, [HOOK_HOLDER, PRESET_HOLDER])
+        raise await holders_refusal(_HELD_HEAD, [HOOK_HOLDER, PRESET_HOLDER], "remove those references first")
 
     held_records_shared_with_everyone(monkeypatch)
     _use_installer(monkeypatch, install=_held)
@@ -911,7 +911,7 @@ async def test_an_unreadable_holder_of_a_skill_file_is_the_500_with_its_text(
     monkeypatch: pytest.MonkeyPatch, handler: Any, body: dict[str, Any]
 ) -> None:
     async def _unreadable(ref, version):
-        raise HolderUnreadableError(_HELD_HEAD, "ValueError")
+        raise OperationFailedError(f"{_HELD_HEAD}: a holder could not be read (ValueError)")
 
     _use_installer(monkeypatch, install=_unreadable)
     resp = await handler(json_body_stand_in(body))

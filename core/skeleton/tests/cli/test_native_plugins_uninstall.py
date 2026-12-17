@@ -8,6 +8,8 @@ pip, the config pipeline and a recording fleet lock), wired with the pipeline
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,8 +25,10 @@ from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import PipFailedError
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
+from tai42_skeleton.storage import ownership as ownership_module
 
 from ..marketplace._installer_fakes import Harness, layer_inputs
+from ..marketplace._skill_files_world import SkillWorld, skill_spec, skill_world, version_folder
 
 _REF = "tai42/toolbox"
 _TOOL = {"kind": "tool", "name": "gen-uuid", "module": "pkg.tools.uuid", "description": "d"}
@@ -172,6 +176,52 @@ def test_an_offline_uninstall_whose_config_provider_is_absent_exits_non_zero_nam
 
     assert result.exit_code == 1
     assert "needs the 'tai42_config_vault' provider" in result.output
+
+
+def _serve_skill_world(monkeypatch: pytest.MonkeyPatch, world: SkillWorld) -> None:
+    """Serve ``world``'s harness, holding ``notes`` installed at 1.0.0, to the command; the boot read is skipped."""
+    world.stage_installed("1.0.0")
+    world.h.store.preload(skill_spec(), version="1.0.0")
+
+    @asynccontextmanager
+    async def _booted() -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(plugins_uninstall, "deployment", _booted)
+    monkeypatch.setattr(ConfigService, "host_side", lambda: world.h.svc)
+    monkeypatch.setattr(plugins_uninstall, "Installer", lambda **kw: world.h.installer(converge=kw["converge"]))
+
+
+def test_an_offline_uninstall_of_a_held_skill_file_exits_non_zero_with_the_store_s_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _serve_skill_world(monkeypatch, world)
+        head = world.hold(monkeypatch, f"{version_folder('1.0.0')}/SKILL.md")
+
+        result = _invoke()
+
+    assert result.exit_code == 1, result.output
+    assert result.output == (
+        f"Error: {head} — held by:\n- hook: 1 not readable with your role\n"
+        "ask someone with access to 'hooks' to remove those references first\n"
+    )
+    assert world.stored(version_folder("1.0.0"))
+    assert _REF in world.h.store.rows
+
+
+def test_an_offline_uninstall_where_no_stored_files_are_kept_exits_non_zero_with_the_store_s_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _serve_skill_world(monkeypatch, world)
+        monkeypatch.setattr(ownership_module, "_choice", ownership_module._Choice(None))
+
+        result = _invoke()
+
+    assert result.exit_code == 1, result.output
+    assert "Error: the stored file store is not configured: set TAI_DATABASE_" in result.output
+    assert _REF in world.h.store.rows
 
 
 def test_the_offline_uninstall_handler_is_registered_at_cli_load() -> None:
