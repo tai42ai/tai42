@@ -1,7 +1,8 @@
 """The media a route's start program adds to a session's input, on a REAL Postgres and Redis.
 
 A start program claims nothing: a media it adds is one a record holds, handed to the turn by its id and still that
-record's, a record's written claim whose settle never ran settled at the admission. The pending upload of the
+record's — again on a later turn of another thread, past the upload's pending life and its first session's removal —
+a record's written claim whose settle never ran settled at the admission. The pending upload of the
 principal the turn runs as fails the turn ``start_program_failed`` before ``turn.started``, the upload left with no
 claim and its horizon unmoved; another's or an expired upload fails it with the write's refusal. A holder lost during
 the shaping leaves the next holder to shape the input again. One lost between its admission and the turn's start
@@ -21,6 +22,7 @@ import pytest
 from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 
@@ -32,20 +34,22 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
+from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
     SessionWorld,
     holder_lost,
+    removed_by_the_retention,
     taken_by_the_next_holder,
     until_commands_done,
 )
 
 pytestmark = pytest.mark.integration
 
-_REPLY_TO = {"route": "line", "address": "alice", "message_id": "m-1"}
 _NOTE = "note"
 _PRINCIPAL = DEPLOYMENT_IDENTITY.principal or "deployment"
 # A binding holding no update: the route shaped the input, so the input record keeps what it shaped.
@@ -116,9 +120,10 @@ def _program_adds(world: SessionWorld, media_id: str) -> None:
     world.route_turns.binding = _SHAPING
 
 
-async def _delivered(session_id: str) -> dict[str, Any]:
+async def _delivered(session_id: str, *, address: str = "alice") -> dict[str, Any]:
+    reply_to = {"route": "line", "address": address, "message_id": "m-1"}
     with state_context(SESSIONS_DOOR):
-        return await deliver_input(session_id, SessionInput(text="hi"), reply_to=_REPLY_TO)
+        return await deliver_input(session_id, SessionInput(text="hi"), reply_to=reply_to)
 
 
 async def _sent(session_id: str, media_id: str) -> dict[str, Any]:
@@ -132,10 +137,10 @@ async def _meta(store: InboundMediaMetaStore, media_id: str) -> InboundMediaMeta
     return meta
 
 
-async def _turn_on(world: SessionWorld, replies: SentReplies) -> str:
+async def _turn_on(world: SessionWorld, replies: SentReplies, *, address: str = "alice") -> str:
     session_id = await world.opened()
     replies.session_id = session_id
-    await _delivered(session_id)
+    await _delivered(session_id, address=address)
     await world.until_event(session_id, "turn.ended")
     await until_commands_done(world, session_id, "input")
     return session_id
@@ -190,17 +195,31 @@ async def test_another_s_or_an_expired_upload_the_program_adds_fails_the_turn_wi
     assert (await _meta(media_store, media_id)).claims == ()
 
 
-async def test_a_media_a_neutral_record_holds_is_handed_to_each_session_s_turn_and_stays_that_record_s(
-    world: SessionWorld, replies: SentReplies, media_store: InboundMediaMetaStore, notes: _Notes
+async def test_a_media_a_neutral_record_holds_is_handed_again_on_another_thread_past_its_pending_life_and_first_session(
+    world: SessionWorld,
+    replies: SentReplies,
+    media_store: InboundMediaMetaStore,
+    notes: _Notes,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("MEDIA_INGEST_PENDING_TTL_SECONDS", "1")
+    reset_all_settings()
     media_id = await _noted_file(media_store, notes, settled=True)
+    pending_life_ends = time.time() + media_ingest_settings().pending_ttl_seconds
     _program_adds(world, media_id)
 
     first = await _turn_on(world, replies)
-    second = await _turn_on(world, replies)
+    first_input = await input_of_turn(first, 1)
+    await asyncio.sleep(max(0.0, pending_life_ends - time.time()))
+    await removed_by_the_retention(world, first)
+    second = await _turn_on(world, replies, address="bob")
+    second_input = await input_of_turn(second, 1)
 
     assert [handed.attachments[0].path for handed in world.kind.inputs] == [".inbox/1/notes.txt"] * 2
-    assert first != second
+    for written in (first_input, second_input):
+        assert written is not None
+        assert written.shaped is not None
+        assert written.shaped.attachments == [media_id]
     meta = await _meta(media_store, media_id)
     assert (meta.pending, meta.bound_record_kind, meta.bound_record_id) == (False, _NOTE, "n-1")
     assert await media_store.score(media_id) is None

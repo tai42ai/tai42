@@ -79,8 +79,9 @@ async def held_media_ids(media_ids: Collection[str]) -> frozenset[str]:
     """The ids among ``media_ids`` the platform holds, inbound or outbound, without loading their bytes.
 
     A pending inbound item is held only once settled to a written record that claims it: none else owns it. A
-    malformed id and an unconfigured store hold none. One read per store, the outbound one asked only for the ids the
-    inbound one does not store.
+    malformed id and an unconfigured store hold none. The inbound store answers every id's pending state in one read,
+    each pending one then read on its own and settled to a written record that claims it; the outbound store is asked
+    once, only for the ids the inbound one does not store.
     """
     candidates = sorted(media_id for media_id in media_ids if MEDIA_ID_RE.fullmatch(media_id) is not None)
     if not candidates:

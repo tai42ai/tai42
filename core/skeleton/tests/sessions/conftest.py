@@ -673,6 +673,19 @@ async def walked(session_id: str) -> None:
     await walk_session(record, datetime.now(UTC))
 
 
+async def removed_by_the_retention(world: SessionWorld, session_id: str) -> None:
+    """Have the walk expire ``session_id`` past its lifetime, then remove it past its retention."""
+    await world.released(session_id)
+    await moment_past(session_id, "expires_at")
+    await walked(session_id)
+    await world.until_event(session_id, "session.expired")
+    await world.released(session_id)
+    await moment_past(session_id, "removal_at")
+    await moment_past(session_id, "idle")
+    await walked(session_id)
+    await world.until_removed(session_id)
+
+
 async def input_pending(session_id: str) -> bool:
     """Whether an ``input`` command of ``session_id`` is still pending."""
     return any(command.kind == "input" for command in await pending_commands(session_id))
@@ -1230,6 +1243,7 @@ __all__ = [
     "pending_fails",
     "raised_after_failure",
     "release_outcomes",
+    "removed_by_the_retention",
     "resolved_connection",
     "running_turn",
     "taken_by_another_worker",

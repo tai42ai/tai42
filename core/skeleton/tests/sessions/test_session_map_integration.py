@@ -42,7 +42,7 @@ from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 
-from .conftest import SessionWorld, moment_past, walked
+from .conftest import SessionWorld, removed_by_the_retention
 
 pytestmark = pytest.mark.integration
 
@@ -253,14 +253,6 @@ async def test_the_open_sessions_limit_refuses_a_key_s_first_fire(
 async def test_the_retention_removes_the_entry_with_its_session(world: SessionWorld) -> None:
     session_id = await record_key_session_opened(world.agent, _claim("erin"))
     await world.until_event(session_id, "session.opened")
-    await world.released(session_id)
-    await moment_past(session_id, "expires_at")
-    await walked(session_id)
-    await world.until_event(session_id, "session.expired")
-    await world.released(session_id)
-    await moment_past(session_id, "removal_at")
-    await moment_past(session_id, "idle")
-    await walked(session_id)
-    await world.until_removed(session_id)
+    await removed_by_the_retention(world, session_id)
 
     assert await map_entry("route", "line", "erin") is None
