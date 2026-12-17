@@ -10,6 +10,7 @@ from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
+    _TOOLS_AGENT_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
 )
@@ -74,7 +75,7 @@ def build_agents_redis_stack(res: StackResources, variants: Variants) -> StackCo
             *_builtin_entries(),
         ],
         "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
+            _TOOLS_AGENT_ENTRY,
             {
                 "title": "tai-agents-retrieval",
                 "module": "tai42_agents.retrieval_tools_agent",
@@ -136,7 +137,7 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
             *_builtin_entries(),
         ],
         "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
+            _TOOLS_AGENT_ENTRY,
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
@@ -204,7 +205,7 @@ def build_agent_async_park_stack(res: StackResources, variants: Variants) -> Sta
             *_builtin_entries(),
         ],
         "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
+            _TOOLS_AGENT_ENTRY,
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],

@@ -551,8 +551,8 @@ def bridge_stack(
     REPLICAS + backend + metrics, access control ON, the redis conversations backend, the
     memory checkpoint provider, the twilio + whatsapp + web channel plugins (twilio/whatsapp
     outbound pointed at their in-process stubs; web has no vendor — its public chat routes ARE
-    the medium), and the fake agent kind, whose session's turn answers its input's text back.
-    Seeded BEFORE boot with a root ``*`` key and a route table that
+    the medium), the fake agent kind, whose session's turn answers its input's text back, and the
+    ``tools_agent`` agent on the LLM stub. Seeded BEFORE boot with a root ``*`` key and a route table that
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
     yield from _bridge_profile(
