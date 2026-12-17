@@ -101,8 +101,8 @@ class SandboxSettings(RedisConnectionSettingsBase):
         default=120,
         gt=0,
         description=(
-            "The bound of one file transfer or directory listing, and of each command the manager runs itself "
-            "in a session's compute: a create's disk-marker writes and reads and its base-env file write."
+            "The bound of one file transfer or directory listing, of each of the sandbox's own commands at a "
+            "create, and of the silence of a provider's environment stream at a create."
         ),
     )
     egress_allow: list[str] = Field(
