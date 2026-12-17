@@ -94,11 +94,6 @@ def _caller_ask() -> SuspendedInteraction:
     )
 
 
-def _proxied_caller_ask(**_arguments: Any) -> SuspendedInteraction:
-    """The caller ask as a proxied tool a session calls with its own arguments."""
-    return _caller_ask()
-
-
 @contextlib.contextmanager
 def _holder_bindings() -> Iterator[str]:
     """Bind what a holding consumer's visit binds around the held run: its continuation and a chained routing."""
