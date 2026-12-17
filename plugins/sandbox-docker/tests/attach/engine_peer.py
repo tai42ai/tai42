@@ -1,4 +1,4 @@
-"""A fake Docker engine on a real socket: one hijacked exec stream, served from a thread.
+"""A fake Docker engine on a real socket: one connection, a hijacked exec stream or REST answers, served from a thread.
 
 The peer is a blocking socket, a :class:`ssl.SSLSocket` over TLS, so it models what a
 daemon does after the client ends its stdin: OpenSSL's blocking socket reads the client's
@@ -82,11 +82,15 @@ class PeerConnection:
         with socket.socket(fileno=os.dup(self.sock.fileno())) as raw:
             raw.sendall(data)
 
+    def wait_for_client_end(self) -> None:
+        """Wait, reading nothing, until the client ends its side of the connection."""
+        while self.sock.recv(1 << 16):
+            pass
+
     def wait_for_client_close(self) -> None:
         """Wait, reading nothing, until the client ends the connection."""
         with contextlib.suppress(OSError):
-            while self.sock.recv(1 << 16):
-                pass
+            self.wait_for_client_end()
         self.sock.close()
 
     def end_output(self) -> None:
@@ -106,7 +110,7 @@ class PeerConnection:
 
 @dataclass
 class EnginePeer:
-    """One fake engine connection: it reads the hijack request, then runs ``script`` on the connection."""
+    """One fake engine connection: it reads the client's first request, then runs ``script`` on the connection."""
 
     script: Callable[[PeerConnection], None]
     tls: ssl.SSLContext | None = None
@@ -144,14 +148,14 @@ class EnginePeer:
             raw, _ = self._listener.accept()
             raw.settimeout(_PEER_TIMEOUT_SECONDS)
             sock = self.tls.wrap_socket(raw, server_side=True) if self.tls is not None else raw
-            self.request = _read_request(sock)
+            self.request = read_request(sock)
             self.script(PeerConnection(sock))
         except BaseException as exc:
             self.error = exc  # join() raises it in the test
 
 
-def _read_request(sock: socket.socket) -> bytes:
-    """Read the client's hijack request, its head and its body."""
+def read_request(sock: socket.socket) -> bytes:
+    """Read one request of the client, its head and its body (none where the head names no length)."""
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = sock.recv(4096)
@@ -159,7 +163,8 @@ def _read_request(sock: socket.socket) -> bytes:
         data += chunk
     head, _, body = data.partition(b"\r\n\r\n")
     length = next(
-        int(line.split(b":")[1]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length")
+        (int(line.split(b":")[1]) for line in head.split(b"\r\n") if line.lower().startswith(b"content-length")),
+        0,
     )
     while len(body) < length:
         body += sock.recv(4096)

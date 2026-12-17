@@ -6,13 +6,13 @@ The two loops build their socket transports differently, so each test runs on bo
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 
 import pytest
-import uvloop
 from pytest_asyncio.plugin import LoopFactory
+
+from .._event_loops import LOOP_FACTORIES  # noqa: TID252 shared with the engine-response tests
 
 
 def pytest_asyncio_loop_factories(config: pytest.Config, item: pytest.Item) -> Mapping[str, LoopFactory]:
-    return {"asyncio": asyncio.new_event_loop, "uvloop": uvloop.new_event_loop}
+    return LOOP_FACTORIES
