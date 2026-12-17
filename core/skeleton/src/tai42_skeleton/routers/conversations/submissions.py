@@ -16,6 +16,7 @@ from tai42_contract.conversations import (
     ThreadQueueOverflowError,
 )
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import OperationError
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
@@ -52,6 +53,7 @@ _pkg = sys.modules["tai42_skeleton.routers.conversations"]
 # The shared exception-type -> HTTP-status table for turn-submission failures; the
 # event door extends it with its event-only terminals.
 _TURN_SUBMISSION_STATUS: dict[type[Exception], int] = {
+    BadRequestError: 400,
     ConversationRouteResolutionError: 404,
     AddressRateLimitedError: 429,
     ThreadQueueOverflowError: 503,
@@ -95,14 +97,15 @@ def _door_caller_principal() -> str | None:
 
 
 def _turn_submission_error(exc: Exception, status_map: dict[type[Exception], int]) -> JSONResponse | None:
-    """Map a caught turn-submission failure to its plain-envelope error response by the status table.
+    """Map a caught turn-submission failure to its error envelope by the status table, with an operation error's extra.
 
     Returns ``None`` when the failure is not a mapped turn-submission error (the caller re-raises it —
     nothing is swallowed).
     """
     for exc_type, status in status_map.items():
         if isinstance(exc, exc_type):
-            return _error(str(exc), status)
+            extra = exc.extra if isinstance(exc, OperationError) else {}
+            return JSONResponse({"error": str(exc), **extra}, status_code=status)
     return None
 
 

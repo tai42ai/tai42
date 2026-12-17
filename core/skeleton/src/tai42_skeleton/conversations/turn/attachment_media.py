@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_contract.interactions import served_media_id
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 
 if TYPE_CHECKING:
     from tai42_contract.interactions import MediaItem
@@ -18,7 +18,7 @@ def served_attachment_ids(attachments: list[MediaItem] | None) -> list[str]:
     """The media ids of ``attachments``; one the platform does not serve raises :class:`UnservedAttachmentError`."""
     media_ids: list[str] = []
     for item in attachments or []:
-        media_id = served_media_id(item.url)
+        media_id = deployment_media_id(item.url)
         if media_id is None:
             raise UnservedAttachmentError(f"attachment {item.url!r} is no medium the platform serves")
         media_ids.append(media_id)

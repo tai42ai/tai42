@@ -1,11 +1,11 @@
 """An input's media taken by the media claim rule around its record's write; an image refused for a kind reading none.
 
-An input's record — an input of a session, or the input a schedule or a hook stores — claims each attachment before
-its write, drops the claims it made where the write is refused or fails (a claim its record's earlier written
-definition left unsettled stands) and settles its record's claims once it is written: a pending upload
-of the caller is then owned by the record, its life the record's, and a media a record owns stays that record's, the
-writing record holding its id. A media a step of an input's shaping (a start program, a binding's injection) adds is
-admitted only where a record holds it, and claimed by nothing.
+A record that takes media — an input of a session, the input a schedule or a hook stores, or a conversation route's
+record of a message — claims each attachment before its write, drops the claims it made where the write is refused or
+fails (a claim its record's earlier written definition left unsettled stands) and settles its record's claims once it
+is written: a pending upload of the caller is then owned by the record, its life the record's, and a media a record
+owns stays that record's, the writing record holding its id. A media a step of an input's shaping (a start program,
+a binding's injection) adds is admitted only where a record holds it, and claimed by nothing.
 """
 
 from __future__ import annotations
@@ -69,15 +69,15 @@ class RecordClaims:
 
 
 async def claim_record_media(
-    session_kind: str, kind: str, record_id: str, media_ids: Sequence[str], *, principal: str
+    session_kind: str | None, kind: str, record_id: str, media_ids: Sequence[str], *, principal: str
 ) -> RecordClaims:
     """Claim each of ``media_ids`` for the record before its write; the claims it made and those it settles.
 
     A media a record owns is held by its id and claimed by none; a claim the record already holds stands. An image for
-    a session of ``session_kind`` where its kind reads none refuses the write before any claim; an id no claim takes
-    refuses it, the claims made dropped.
+    a session of ``session_kind`` where its kind reads none refuses the write before any claim (``None``: the record
+    reaches no session at its write); an id no claim takes refuses it, the claims made dropped.
     """
-    if media_ids and not kind_reads_images(session_kind):
+    if session_kind is not None and media_ids and not kind_reads_images(session_kind):
         store = get_conversations_manager().media_meta
         refuse_unread_images(
             session_kind, [meta for media_id in media_ids if (meta := await store.get(media_id)) is not None]
@@ -117,7 +117,7 @@ async def settle_record_claims(kind: str, record_id: str, claims: RecordClaims) 
 
 @asynccontextmanager
 async def claimed_record_media(
-    session_kind: str, kind: str, record_id: str, media_ids: Sequence[str], *, principal: str
+    session_kind: str | None, kind: str, record_id: str, media_ids: Sequence[str], *, principal: str
 ) -> AsyncIterator[None]:
     """Claim each of ``media_ids`` around the record's write: those made dropped where it raises, settled once done."""
     claims = await claim_record_media(session_kind, kind, record_id, media_ids, principal=principal)

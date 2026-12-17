@@ -16,8 +16,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from tai42_contract.interactions import served_media_id
-
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryRole, TargetAction, TurnTarget
@@ -30,6 +28,7 @@ from tai42_skeleton.conversations.turn.context import (
     _record_inbound_fields,
 )
 from tai42_skeleton.interactions.served_media import held_media_ids
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -139,7 +138,7 @@ def _line_media(record: ConversationRecord) -> tuple[str, ...]:
     """The media ids of a participant's message; an attachment the platform does not serve is left out, logged."""
     media_ids: list[str] = []
     for item in record.inbound_attachments or []:
-        media_id = served_media_id(item.url)
+        media_id = deployment_media_id(item.url)
         if media_id is None:
             logger.warning(
                 "conversations: an attachment of record %s is no medium the platform serves; its line is handed "

@@ -209,6 +209,14 @@ def test_a_typed_engine_error_maps_to_its_status(monkeypatch, error, status):
     assert response.json()["error"] == str(error)
 
 
+def test_a_refused_write_answers_400_with_its_field(monkeypatch):
+    error = BadRequestError("attachment 0 is no media of this platform: …", extra={"field": "attachments"})
+    client = _client(monkeypatch, _Engine(raises=error))
+    response = _post(client)
+    assert response.status_code == 400
+    assert response.json() == {"error": error.message, "field": "attachments"}
+
+
 # -- the answer shapes ---------------------------------------------------------
 
 

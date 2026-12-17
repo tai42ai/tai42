@@ -9,9 +9,10 @@ from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tai42_contract.agent_kinds import MemoryRole
-from tai42_contract.interactions import served_media_id
 from tai42_contract.sessions import MediaRef
 from tai42_kit.interactions.start_program import StartProgramError
+
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 
 
 class ShapedLine(BaseModel):
@@ -37,7 +38,7 @@ class ShapedInput(BaseModel):
 def _media_id(ref: object) -> object:
     """A built attachment as a media id: a served reference read as the id it serves, anything else as it is."""
     if isinstance(ref, str):
-        return served_media_id(ref) or ref
+        return deployment_media_id(ref) or ref
     return ref
 
 
