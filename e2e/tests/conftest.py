@@ -11,7 +11,6 @@ Redis logical DB, so tests in one module never see another's state."""
 from __future__ import annotations
 
 import asyncio
-import base64
 import functools
 import os
 import secrets
@@ -686,17 +685,17 @@ def stripe_stack(
     tools + the ask_external extension. The payment secrets/coordinates ride in as
     resources — the webhook-signing secret the test holds and signs with, the one
     bridge-callback secret both the door and the bridge read, the FakeStripe origin the
-    tools' ``STRIPE_API_BASE`` points at, and the connector store's KEK (standard base64 of
-    exactly 32 bytes). Seeded BEFORE boot with a root ``*`` key and a route table; the
-    webhook ingress, the callback route and the readiness probes are public by their own
-    ``authed=False`` declaration and need no row, exactly as ``bridge_stack``. After boot the
-    root makes the ``stripe`` connection and shares it with the deployment, so every
-    principal a case acts as — the root, a hook's ``runs_as`` key — is handed its key."""
+    tools' ``STRIPE_API_BASE`` points at, and the stack's connector keys. Seeded BEFORE
+    boot with a root ``*`` key and a route table; the webhook ingress, the callback
+    route and the readiness probes are public by their own ``authed=False`` declaration
+    and need no row, exactly as ``bridge_stack``. After boot the root makes the
+    ``stripe`` connection and shares it with the deployment, so every principal a case
+    acts as — the root, a hook's ``runs_as`` key — is handed its key."""
     resource_kwargs = {
         "stripe_webhook_secret": secrets.token_hex(16),
         "bridge_callback_secret": secrets.token_hex(16),
         "stripe_stub_base": fake_stripe.api_base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     with boot_seeded_stack(
         infra,
