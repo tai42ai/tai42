@@ -600,6 +600,15 @@ def test_get_reads_query_params():
     assert response_json(resp) == {"data": {"limit": 5}}
 
 
+def test_get_refuses_a_repeated_query_param_its_request_model_takes_once():
+    resp = _run(_list_things_handler()(http_request("GET", "/api/things", query="limit=1&limit=2")))
+    assert resp.status_code == 422
+    assert response_json(resp) == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": ["limit"], "type": "int_type"}],
+    }
+
+
 def test_get_refuses_an_invalid_query_param_with_its_member():
     resp = _run(_list_things_handler()(http_request("GET", "/api/things", query="limit=many")))
     assert resp.status_code == 422
@@ -607,3 +616,117 @@ def test_get_refuses_an_invalid_query_param_with_its_member():
         "error": "invalid query parameters",
         "fields": [{"loc": ["limit"], "type": "int_parsing"}],
     }
+
+
+def _tagged_things_handler(method: str = "GET"):
+    reg = OperationRegistry()
+
+    class Query(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        tag: list[str] | None = None
+        limit: int = 10
+
+    @operation(
+        summary="List by tag",
+        tags=["tools"],
+        query_model=Query,
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def tagged_things(tag: list[str] | None = None, limit: int = 10) -> dict:
+        """List things by tag."""
+        return {"tag": tag, "limit": limit}
+
+    action = "read" if method == "GET" else "write"
+    return register_operation_route(
+        SpecApp(),
+        operation_metadata_of(tagged_things),
+        path="/api/things",
+        method=method,
+        action=action,
+        door=TEST_ROUTES_DOOR.name,
+    )
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_a_query_model_is_parsed_with_every_repetition_of_a_list_field(method):
+    resp = _run(_tagged_things_handler(method)(http_request(method, "/api/things", query="tag=a&tag=b&limit=5")))
+    assert response_json(resp) == {"data": {"tag": ["a", "b"], "limit": 5}}
+
+
+def test_a_query_model_field_given_once_is_a_one_item_list():
+    resp = _run(_tagged_things_handler()(http_request("GET", "/api/things", query="tag=a")))
+    assert response_json(resp) == {"data": {"tag": ["a"], "limit": 10}}
+
+
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [("limit=1&limit=2", ["limit", "int_type"]), ("colour=red", ["colour", "extra_forbidden"])],
+)
+def test_a_query_the_query_model_refuses_is_a_422_naming_the_member(query, refusal):
+    resp = _run(_tagged_things_handler()(http_request("GET", "/api/things", query=query)))
+    assert resp.status_code == 422
+    assert response_json(resp) == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": [refusal[0]], "type": refusal[1]}],
+    }
+
+
+def test_a_write_door_reads_its_body_and_its_query_model():
+    reg = OperationRegistry()
+
+    class Query(BaseModel):
+        force: bool = False
+
+    @operation(
+        summary="Greet",
+        tags=["sample"],
+        request_model=GreetRequest,
+        query_model=Query,
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def greet(name: str, force: bool = False) -> dict:
+        """Greet by name."""
+        return {"name": name, "force": force}
+
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(greet),
+        path="/api/greet",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    resp = _run(handler(json_request("POST", "/api/greet", body={"name": "ann"}, query="force=true")))
+    assert response_json(resp) == {"data": {"name": "ann", "force": True}}
+
+
+def test_a_read_door_parsing_both_a_request_model_and_a_query_model_is_a_registration_error():
+    reg = OperationRegistry()
+
+    class Query(BaseModel):
+        force: bool = False
+
+    @operation(
+        summary="Read",
+        tags=["sample"],
+        request_model=GreetRequest,
+        query_model=Query,
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def read(name: str, force: bool = False) -> dict:
+        """Read by name."""
+        return {}
+
+    with pytest.raises(ValueError, match="query_model"):
+        register_operation_route(
+            SpecApp(),
+            operation_metadata_of(read),
+            path="/api/read",
+            method="GET",
+            action="read",
+            door=TEST_ROUTES_DOOR.name,
+        )

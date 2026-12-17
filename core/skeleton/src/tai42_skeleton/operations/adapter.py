@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Collection
-from typing import TYPE_CHECKING, Any, Final, TypeGuard
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Set as AbstractSet
+from types import UnionType
+from typing import TYPE_CHECKING, Any, Final, TypeGuard, Union, get_args, get_origin
 
 from fastmcp.utilities.types import Audio, File, Image
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import Message
@@ -41,6 +44,7 @@ _ENVELOPE: Final = TypeAdapter(Any)
 # Methods whose adapter reads a JSON request body; a GET reads its typed
 # parameters from the query string instead (never a GET body).
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_QUERY_REFUSAL: Final = "invalid query parameters"
 
 # A request-edge extractor: derives an operation's flat kwargs from the raw
 # request (header credentials, or a body the operation validates itself). It may
@@ -245,17 +249,49 @@ class _ParseError(Exception):
         self.body = body
 
 
+def _query_values(model: type[BaseModel], params: QueryParams) -> dict[str, Any]:
+    """The query as ``model`` validates it: a list field's every repetition, any other key's one value.
+
+    A key given more than once that the model takes as no list keeps every value, so the model
+    refuses the repetition instead of one value being dropped.
+    """
+    many = {field.alias or name for name, field in model.model_fields.items() if _takes_many(field.annotation)}
+    values: dict[str, Any] = {}
+    for key in params:
+        given = params.getlist(key)
+        values[key] = given if key in many or len(given) > 1 else given[0]
+    return values
+
+
+def _takes_many(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    if origin in (Union, UnionType):
+        return any(_takes_many(arg) for arg in get_args(annotation))
+    return isinstance(origin, type) and issubclass(origin, (Sequence, AbstractSet))
+
+
+def _validated(model: type[BaseModel], raw: object, refusal: str) -> dict[str, Any]:
+    """Each field's value as ``model`` validated ``raw``, a nested model keeping what was set."""
+    try:
+        return dict(model.model_validate(raw))
+    except ValidationError as exc:
+        # Field paths + error types only — never the rejected input values, which a
+        # pydantic error entry carries and could leak a secret.
+        raise _ParseError(422, {"error": refusal, "fields": validation_error_fields(exc)}) from exc
+
+
 async def _read_operation_kwargs(
     request: Request,
     path_params: tuple[str, ...],
     context_extractor: ContextExtractor | None,
     request_model: type[BaseModel] | None,
+    query_model: type[BaseModel] | None,
     reads_body: bool,
 ) -> dict[str, Any]:
     """Build the operation's flat kwargs from the HTTP edge.
 
-    The path params, plus EITHER the context-extractor's result OR each request-model field's
-    value as the model validated it, a nested model keeping what the body set, OR nothing.
+    The path params, plus EITHER the context-extractor's result OR the request model's fields
+    (the body, or a read's query) and the query model's fields, OR nothing.
 
     An :class:`OperationError` the extractor raises is re-raised for the handler to map to
     its status. A malformed JSON body or a pydantic ``ValidationError`` raises a
@@ -267,24 +303,22 @@ async def _read_operation_kwargs(
         # A request-shaped input (header credentials, a body the operation validates
         # itself with its own error classes) is derived here at the HTTP edge and passed
         # to the operation as flat kwargs — the operation stays request-free. The
-        # extractor REPLACES the default request-model parse; ``request_model`` is then
-        # metadata only (the emitted spec's requestBody). A typed error the extractor
-        # raises is re-raised for the handler to map to its status.
+        # extractor REPLACES the default model parse; both models are then metadata only
+        # (the emitted spec). A typed error the extractor raises is re-raised for the
+        # handler to map to its status.
         extra = await context_extractor(request)
         kwargs.update(extra)
-    elif request_model is not None:
+        return kwargs
+    if request_model is not None and reads_body:
         try:
-            raw = await request.json() if reads_body else dict(request.query_params)
+            body = await request.json()
         except Exception as exc:
             raise _ParseError(400, {"error": "malformed request body"}) from exc
-        try:
-            model = request_model.model_validate(raw)
-        except ValidationError as exc:
-            # Field paths + error types only — never the rejected input values, which a
-            # pydantic error entry carries and could leak a secret.
-            message = "invalid request body" if reads_body else "invalid query parameters"
-            raise _ParseError(422, {"error": message, "fields": validation_error_fields(exc)}) from exc
-        kwargs.update(dict(model))
+        kwargs.update(_validated(request_model, body, "invalid request body"))
+    elif request_model is not None:
+        kwargs.update(_validated(request_model, _query_values(request_model, request.query_params), _QUERY_REFUSAL))
+    if query_model is not None:
+        kwargs.update(_validated(query_model, _query_values(query_model, request.query_params), _QUERY_REFUSAL))
     return kwargs
 
 
@@ -304,7 +338,9 @@ def _build_handler(
         # operation's leaving 503 is the route surface's the same way: ``custom_route`` wraps
         # this handler from the declared metadata.
         try:
-            kwargs = await _read_operation_kwargs(request, path_params, context_extractor, request_model, reads_body)
+            kwargs = await _read_operation_kwargs(
+                request, path_params, context_extractor, request_model, op.query_model, reads_body
+            )
             result = await op.func(**kwargs)
         except OperationError as exc:
             # A typed error from the extractor or the operation — ``exc.extra`` carries
@@ -390,13 +426,15 @@ def register_operation_route(
     ``context_extractor`` derives the operation's non-path kwargs from the raw
     request when they are not a plain request-model parse (header credentials, or a
     body the operation validates itself with its own error classes); when given it
-    REPLACES the default request-model parse and ``request_model`` becomes spec
-    metadata only.
+    REPLACES the default model parse and ``request_model`` and the operation's
+    ``query_model`` become spec metadata only.
 
     ``request_model`` is the model published (and, absent a ``context_extractor``,
     parsed) for THIS route; ``None`` inherits the operation's own. A GET fetch door and
     a POST render door registered over one operation whose ``request_model`` is the POST
-    body override the GET's to publish only its narrower query.
+    body override the GET's to publish only its narrower query. The operation's
+    ``query_model`` is parsed from the query on any method; a read route parsing both
+    models is a registration-time error, its one query being one model's.
 
     ``response_headers`` are static headers stamped on the SUCCESS response only (a
     caching directive the route's read carries, e.g. ``cache-control: no-cache``) —
@@ -427,6 +465,16 @@ def register_operation_route(
     op.path_params = path_params
 
     route_request_model = request_model if request_model is not None else op.request_model
+    if (
+        context_extractor is None
+        and method_upper not in _BODY_METHODS
+        and route_request_model is not None
+        and op.query_model is not None
+    ):
+        raise ValueError(
+            f"operation {op.name!r} is registered on {method_upper} {path} with both a request_model and a "
+            "query_model: a read's query is parsed by one model, so it declares one of them."
+        )
     handler = _build_handler(
         op, method_upper, path_params, context_extractor, response_headers, success_status, route_request_model
     )

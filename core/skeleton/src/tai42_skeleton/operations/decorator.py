@@ -76,9 +76,10 @@ def operation(
     a read method (which carries no body). It is also what the route adapter parses the
     request with, UNLESS the route supplies a ``context_extractor`` — a door that parses
     its own query/body at the HTTP edge, for which the model is spec metadata only.
-    ``query_model`` is always spec metadata only: nothing parses it, it publishes a
-    model's fields as ``in: query`` parameters for ANY method, which is how a WRITE door
-    documents the query it reads at the edge. Either model's field names — under their
+    ``query_model`` types the query the operation reads on ANY method: the emitted spec
+    publishes its fields as ``in: query`` parameters, and the route adapter parses the
+    query with it, a list field taking every repetition of its key, UNLESS the route
+    supplies a ``context_extractor``. Either model's field names — under their
     aliases where they differ — are the WIRE keys a generated client sends, not the
     operation's Python parameter names.
 

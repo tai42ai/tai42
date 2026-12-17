@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from starlette.applications import Starlette
@@ -17,6 +18,7 @@ from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.ownership.team_thing_transfer import TransferredThing
+from tai42_skeleton.ownership.team_things import TeamThingCursor, TeamThingPage
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
@@ -72,3 +74,37 @@ def test_each_act_route_reaches_a_record_whose_name_holds_a_slash(
     assert transferred == [("gadgets", _NESTED)]
     assert gadgets.writes == [(_NESTED, True)]
     assert gadgets.locked == [_NESTED, _NESTED]
+
+
+def _view_client() -> TestClient:
+    path = operation_metadata_of(ops.list_team_things).route_template or ""
+    return TestClient(Starlette(routes=[Route(path, router.list_team_things, methods=["GET"])]))
+
+
+def test_the_view_route_hands_every_owner_the_kind_and_the_cursor_to_the_operation(
+    gadgets: TeamKindStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict[str, Any]] = []
+
+    async def list_team_things(caller: str, **kwargs: Any) -> TeamThingPage:
+        asked.append(kwargs)
+        return TeamThingPage(items=[], next=None)
+
+    monkeypatch.setattr(ops._team_things, "list_team_things", list_team_things)
+
+    answer = _view_client().get(
+        "/api/ownership/team-things?owner=usr-a&owner=usr-b&kind=gadgets&after_kind=gadgets&after_name=a"
+    )
+
+    assert answer.status_code == 200, answer.text
+    assert asked == [
+        {"owners": ["usr-a", "usr-b"], "kind": "gadgets", "after": TeamThingCursor(kind="gadgets", name="a")}
+    ]
+
+
+@pytest.mark.parametrize("query", ["owners=usr-a", "kind=gadgets&kind=presets"])
+def test_a_view_query_the_query_model_refuses_is_a_422(gadgets: TeamKindStore, query: str) -> None:
+    answer = _view_client().get(f"/api/ownership/team-things?{query}")
+
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"] == "invalid query parameters"
