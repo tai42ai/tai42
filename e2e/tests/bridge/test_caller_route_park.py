@@ -18,7 +18,6 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.tool_runs import await_status, submit
 from tai42_e2e.webchat import WebChatClient
 
@@ -33,10 +32,6 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
         "store:redis",
-    ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted llm_stub is the 'llm' mock leg (bridge LLM env); the real leg runs under TAI_E2E_REAL",
     ),
 ]
 

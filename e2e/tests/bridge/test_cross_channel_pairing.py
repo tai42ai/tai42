@@ -41,8 +41,7 @@ from ._bridge_support import (
 )
 
 # The whole leg is the mock leg for both channel seams: it drives FakeTwilio and FakeWhatsApp
-# signed inbound and reads their in-process sends. No LLM turn runs (a tool target dispatches
-# directly, and the pairing turns never reach a target), so the 'llm' seam is not exercised.
+# signed inbound and reads their in-process sends.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",

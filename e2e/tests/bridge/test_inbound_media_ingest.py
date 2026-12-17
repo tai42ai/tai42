@@ -14,7 +14,7 @@ backend + storage-local as the blob provider + a real turn): signed webhook → 
 fetch → ``ingest_media`` → ``conversations.accept`` with the typed attachment → route → tool dispatch
 → the tool records what it received; then the served route hands back the stored bytes.
 
-The scripted-LLM is not involved (a tool target dispatches deterministically); the four channels mock
+A tool target dispatches deterministically; the four channels mock
 over their in-process stubs, so any real selection breaks the stubs and the module steps aside.
 """
 
@@ -61,7 +61,7 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp", "llm")),
+        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
         reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
     ),
 ]

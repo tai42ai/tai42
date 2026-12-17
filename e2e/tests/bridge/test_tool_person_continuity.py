@@ -48,8 +48,7 @@ from ._bridge_support import (
     wait_send_to,
 )
 
-# FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg; no LLM turn runs (a tool
-# target dispatches directly, the pairing turns reach no target), so the 'llm' seam is unused.
+# FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",

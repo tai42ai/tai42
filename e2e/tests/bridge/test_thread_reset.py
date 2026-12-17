@@ -32,9 +32,8 @@ from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, thread_delete_path, transcript_path
 
-# The twilio signed inbound is the 'twilio' mock leg; a tool target dispatches directly, so no
-# scripted-LLM turn runs (the 'llm' seam is unused). The checkpoint provider must be configured
-# all the same: the reset deletes the thread's agent checkpoint unconditionally.
+# The twilio signed inbound is the 'twilio' mock leg. The checkpoint provider must be configured:
+# the reset deletes the thread's agent checkpoint unconditionally.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",

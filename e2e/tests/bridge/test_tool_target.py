@@ -3,8 +3,7 @@
 A ``target_kind=tool`` route dispatches a registered tool per inbound message instead of
 running an agent: the message maps to the tool kwargs (``start_expr``), the tool result
 maps to the reply (``reply_expr`` or a null/string pass-through), and a reply that maps to
-null/blank sends nothing at all. No scripted LLM is involved — the tool runs directly under
-the route's runs_as key.
+null/blank sends nothing at all. The tool runs directly under the route's runs_as key.
 
 Silence differs by door. On the CHANNEL door a null-mapped reply is terminal ``silent`` and
 nothing is ever sent. On the API door it is a durable ``silent`` marker delivered through the

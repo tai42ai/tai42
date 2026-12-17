@@ -484,16 +484,14 @@ def channel_stack(
 def _bridge_profile(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
     builder: Callable[[StackResources, Variants], StackConfig],
     name: str,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one bridge profile ``builder`` renders, its agents on the LLM stub and its twilio + whatsapp
-    outbound on their stubs, seeded with the bridge's keys and route table; yields ``(stack, root_token)``."""
+    """Boot one bridge profile ``builder`` renders, its twilio + whatsapp outbound on their stubs, seeded with
+    the bridge's keys and route table; yields ``(stack, root_token)``."""
     resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
         "whatsapp_api_base_url": fake_whatsapp.api_base_url,
     }
@@ -510,16 +508,14 @@ def _bridge_profile(
 def _media_bridge_profile(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     vendors: tuple[FakeTelegram, FakeSlack, FakeTwilio, FakeWhatsApp],
     builder: Callable[[StackResources, Variants], StackConfig],
     name: str,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one media-bridge profile ``builder`` renders, its agents on the LLM stub and its four vendor
-    channels' outbound on their stubs, seeded as :func:`_bridge_profile`; yields ``(stack, root_token)``."""
+    """Boot one media-bridge profile ``builder`` renders, its four vendor channels' outbound on their stubs,
+    seeded as :func:`_bridge_profile`; yields ``(stack, root_token)``."""
     fake_telegram, fake_slack, fake_twilio, fake_whatsapp = vendors
     resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
         "telegram_api_base_url": fake_telegram.api_base_url,
         "slack_api_base_url": fake_slack.api_base_url,
         "twilio_api_base_url": fake_twilio.api_base_url,
@@ -539,7 +535,6 @@ def _media_bridge_profile(
 def bridge_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
@@ -552,23 +547,20 @@ def bridge_stack(
     Seeded BEFORE boot with a root ``*`` key and a route table that
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
-    yield from _bridge_profile(
-        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge"
-    )
+    yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge")
 
 
 @pytest.fixture(scope="module")
 def working_signal_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile carrying the working-signal counting stub channels, default refresh
     ceiling — the stop-at-first-send, opt-out, and api-door legs."""
     yield from _bridge_profile(
-        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_working_signal_stack, "working-signal"
+        infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_working_signal_stack, "working-signal"
     )
 
 
@@ -576,7 +568,6 @@ def working_signal_stack(
 def working_signal_capped_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
@@ -584,7 +575,6 @@ def working_signal_capped_stack(
     yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_working_signal_capped_stack,
@@ -596,7 +586,6 @@ def working_signal_capped_stack(
 def media_bridge_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_telegram: FakeTelegram,
     fake_slack: FakeSlack,
     fake_twilio: FakeTwilio,
@@ -612,16 +601,13 @@ def media_bridge_stack(
     ``/api/channels/*`` public rule covers the telegram + slack inbound doors), exactly as
     ``bridge_stack``."""
     vendors = (fake_telegram, fake_slack, fake_twilio, fake_whatsapp)
-    yield from _media_bridge_profile(
-        infra, tmp_path_factory, llm_stub, vendors, build_media_bridge_stack, "media-bridge"
-    )
+    yield from _media_bridge_profile(infra, tmp_path_factory, vendors, build_media_bridge_stack, "media-bridge")
 
 
 @pytest.fixture(scope="module")
 def media_bridge_no_store_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_telegram: FakeTelegram,
     fake_slack: FakeSlack,
     fake_twilio: FakeTwilio,
@@ -634,7 +620,7 @@ def media_bridge_no_store_stack(
     ``could_not_receive`` notice + event — the store-unavailable rejection leg."""
     vendors = (fake_telegram, fake_slack, fake_twilio, fake_whatsapp)
     yield from _media_bridge_profile(
-        infra, tmp_path_factory, llm_stub, vendors, build_media_bridge_no_store_stack, "media-bridge-nostore"
+        infra, tmp_path_factory, vendors, build_media_bridge_no_store_stack, "media-bridge-nostore"
     )
 
 
@@ -642,22 +628,18 @@ def media_bridge_no_store_stack(
 def web_media_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile tuned for the WEB inbound-media suite: the per-kind byte caps pinned
     small; the pending TTL and reaper cadence at the operator defaults."""
-    yield from _bridge_profile(
-        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_web_media_stack, "web-media"
-    )
+    yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_web_media_stack, "web-media")
 
 
 @pytest.fixture(scope="module")
 def web_media_expiry_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
@@ -667,7 +649,6 @@ def web_media_expiry_stack(
     yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_web_media_expiry_stack,
@@ -679,7 +660,6 @@ def web_media_expiry_stack(
 def web_media_no_store_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
@@ -689,7 +669,6 @@ def web_media_no_store_stack(
     yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_web_media_no_store_stack,
@@ -769,9 +748,8 @@ def seams_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Itera
 
 
 @pytest.fixture(scope="module")
-def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(infra, tmp_path_factory.mktemp("agents"), build_agents_stack, resource_kwargs=resource_kwargs)
+def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    yield from _boot(infra, tmp_path_factory.mktemp("agents"), build_agents_stack)
 
 
 @pytest.fixture(scope="module")

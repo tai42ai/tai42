@@ -4,8 +4,7 @@ The bridge routes an inbound message — from an authed API caller or a register
 adapter — to its target's turn, whose answer is durably stored and delivered back. Every leg
 drives one seam of that path end to end over the live ``bridge_stack`` (access control ON,
 the redis conversations backend, the twilio + whatsapp + web channel plugins — twilio and
-whatsapp on their in-process stubs, web on its own public routes —, the fake agent kind and
-the scripted LLM stub).
+whatsapp on their in-process stubs, web on its own public routes —, and the fake agent kind).
 
 Named ``_bridge_support`` (not ``_support``) so its module basename never collides with the
 channels suite's ``_support`` under pytest's prepend import mode.
@@ -22,7 +21,6 @@ from urllib.parse import urlencode
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
@@ -148,14 +146,13 @@ def extract_pair_code(text: str) -> str:
 
 @dataclass
 class BridgeHarness:
-    """One booted bridge stack bound to its channel stubs, the scripted LLM, and the seeded
-    root token — the handle every leg drives."""
+    """One booted bridge stack bound to its channel stubs and the seeded root token — the handle
+    every leg drives."""
 
     stack: TaiStack
     root_token: str
     fake_twilio: FakeTwilio
     fake_whatsapp: FakeWhatsApp
-    llm_stub: LlmStub
     # Present only on the media-bridge profile (all four channels); ``None`` on the plain bridge
     # profile, which loads twilio + whatsapp + web alone.
     fake_telegram: FakeTelegram | None = None

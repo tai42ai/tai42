@@ -67,10 +67,3 @@ def entry_texts(entry: dict, field: str) -> list[str]:
 def joined(*texts: str) -> str:
     """The whole-turn text the platform joins a batch into: the parts in order, blank-line joined."""
     return "\n\n".join(text for text in texts if text.strip())
-
-
-def request_content_mentions(llm_request: dict, needle: str) -> bool:
-    """Whether any message content in a recorded model request contains ``needle`` as a real string, so a joined text
-    with its literal blank-line joins is matched, not its escaped JSON form."""
-    contents = [m.get("content") for m in llm_request.get("messages", []) if isinstance(m.get("content"), str)]
-    return any(needle in content for content in contents)

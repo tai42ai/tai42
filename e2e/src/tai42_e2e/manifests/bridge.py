@@ -18,7 +18,7 @@ from tai42_e2e.manifests.channels import (
     _telegram_channel_env,
     _web_channel_env,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env, _switch
 from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -298,7 +298,6 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
     env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
     env.update(_bridge_channel_env(res))
     # Small delivery ceiling + backoff so an undeliverable answer reaches terminal ``failed`` fast.
     env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"

@@ -58,12 +58,11 @@ from ._bridge_support import (
     whatsapp_flow_action_request,
 )
 
-# The scripted-LLM + FakeWhatsApp legs step aside when either seam is selected real,
-# exactly as the l7 module does; the web + capability legs have no whatsapp/llm seam
-# and run everywhere.
+# The FakeWhatsApp legs step aside when the whatsapp seam is selected real; the web + capability
+# legs have no whatsapp seam and run everywhere.
 _whatsapp_mock_leg = pytest.mark.skipif(
-    HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("llm"),
-    reason="FakeWhatsApp + scripted-LLM is the 'whatsapp'/'llm' mock leg; real legs under TAI_E2E_REAL",
+    HarnessSettings().is_real("whatsapp"),
+    reason="FakeWhatsApp is the 'whatsapp' mock leg; real legs under TAI_E2E_REAL",
 )
 
 # The payload map a form-recording tool route uses: keyed by the submission's own

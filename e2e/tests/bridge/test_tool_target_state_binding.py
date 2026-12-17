@@ -21,7 +21,6 @@ from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
 
-# A tool target dispatches directly — no scripted-LLM turn runs, so the 'llm' seam is unused.
 pytestmark = pytest.mark.needs(
     "kind:channels:web",
     "kind:identity",

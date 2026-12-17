@@ -14,7 +14,7 @@ until it lands ``failed``, proving the marker travelled it (and the poll read se
 
 The tool target is driven (not an agent) because the cancel is proven cleanly on it — the held
 ``e2e_overlap_probe`` runs inline on the event loop, so the cancel watcher cancels it and the turn
-resolves ``superseded``. No scripted LLM is involved.
+resolves ``superseded``.
 """
 
 from __future__ import annotations

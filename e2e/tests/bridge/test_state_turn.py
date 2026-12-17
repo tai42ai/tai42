@@ -32,8 +32,7 @@ from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
 
-# The web channel has no vendor (always real); the twilio leg is the 'twilio' mock leg. No
-# scripted-LLM turn runs — a tool target dispatches directly — so the 'llm' seam is unused.
+# The web channel has no vendor (always real); the twilio leg is the 'twilio' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:identity",

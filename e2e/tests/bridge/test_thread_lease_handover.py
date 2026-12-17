@@ -21,7 +21,7 @@ from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_entries, wait_send_to
 from ._overlap_support import probe_start_expr
 
-# FakeTwilio's signed inbound is the 'twilio' mock leg; the tool target runs directly (no LLM).
+# FakeTwilio's signed inbound is the 'twilio' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",

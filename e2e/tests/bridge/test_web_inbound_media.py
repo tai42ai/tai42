@@ -14,8 +14,7 @@ TTL, after which its bytes stay 404 and a bind refuses.
 
 Driven end to end over the live web-media stack (the web channel's public routes + the redis
 conversations backend a bridged turn accepts into + storage-local as the blob provider + a real
-tool-target turn recording the payload it saw). The turn target is a tool dispatched by expression,
-so no LLM is involved.
+tool-target turn recording the payload it saw). The turn target is a tool dispatched by expression.
 """
 
 from __future__ import annotations
@@ -37,7 +36,7 @@ from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import MEDIA_REF_RE, BridgeHarness, open_visitor
 
-# The web-media stack boots twilio + whatsapp on their in-process stubs and scripts no LLM; a real
+# The web-media stack boots twilio + whatsapp on their in-process stubs; a real
 # selection breaks the stubs, so the module steps aside when TAI_E2E_REAL names any of them.
 pytestmark = [
     pytest.mark.needs(
@@ -49,7 +48,7 @@ pytestmark = [
         "store:redis",
     ),
     pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp", "llm")),
+        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp")),
         reason="the web-media stubs are the mock leg; real legs run under TAI_E2E_REAL",
     ),
 ]

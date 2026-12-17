@@ -42,8 +42,7 @@ default CI run. The seams that step aside:
   (`test_webhook_ingest.py`); the pypi override stays set, so the pypi-sourced
   browse siblings still run.
 
-Because `build_bridge_stack` also wires the LLM env, `TAI_E2E_REAL=llm` steps the
-bridge modules aside too, not only the channel seams. All guards are inert while
+All guards are inert while
 `TAI_E2E_REAL` is empty — the default mock suite collects and runs byte-for-byte
 unchanged.
 

@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 
 def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """MULTIWORKER(1) + metrics over the scripted LLM/embedding stub + local stack resources with the
-    in-process ``memory`` checkpoint/store provider."""
+    """MULTIWORKER(1) + metrics + local stack resources with the in-process ``memory`` checkpoint/store
+    provider."""
     manifest = {
         "default_routers": "none",
         "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.agents"],
@@ -36,7 +36,6 @@ def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
     }
     env = _base_env(res, variants)
     env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
     return StackConfig(
         name="agents",
         topology=Topology.MULTIWORKER,
