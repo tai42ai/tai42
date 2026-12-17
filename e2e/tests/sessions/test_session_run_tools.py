@@ -24,6 +24,7 @@ from tai42_e2e.session_driving import (
     close,
     event,
     events_named,
+    left_the_inbox,
     lose_the_holder,
     opened,
     person_key,
@@ -248,33 +249,36 @@ async def test_an_ask_withdrawn_worker_lost_under_the_run_s_answer_is_refused_an
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_takeover_stack.api()
-    question = uniq("which-region")
-    session_id = await _session(
-        api,
-        uniq,
-        tools=["ask"],
-        # The engine still runs the turn when the next holder attaches, so the turn reads its lost call's result.
-        kind_settings={"call_tool": "ask", "call_arguments": {"question": question}, "attach_state": "mid_turn"},
-    )
+    own_question, call_question = uniq("deploy-now"), uniq("which-region")
+    # The engine keeps the turn's ask and its call across the loss, so the next holder's turn presents the call again
+    # and reads its lost result, then waits on the turn's own ask.
+    script = {
+        "ask": {"question": own_question, "answer_format": "confirm"},
+        "ask_beside": {"tool": "ask", "arguments": {"question": call_question}},
+    }
+    session_id = await _session(api, uniq, tools=["ask"], kind_settings=script)
     accepted = await _sent(api, session_id, "go")
-    ask = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
-    assert ask["question"] == question
-    ask_id = ask["interaction_id"]
-    call_id = (await event(api, session_id, "ask"))["data"]["call_id"]
+    await event(api, session_id, "ask", count=2)
+    asks = {frame["data"]["question"]: frame["data"] for frame in await events_named(api, session_id, "ask")}
+    own_id, ask_id = asks[own_question]["ask_id"], asks[call_question]["ask_id"]
+    call_id = asks[call_question]["call_id"]
 
     lose_the_holder(sessions_takeover_stack)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}
+    await left_the_inbox(api, ask_id)
     assert await run_refused(api, "interaction_answer", interaction_id=ask_id, answer="eu") == (
         409,
         f"ask {ask_id} was withdrawn (worker lost)",
     )
-    await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
+    waiting = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    assert waiting["ask"]["interaction_id"] == own_id
+    await run_now(api, "interaction_answer", interaction_id=own_id, answer=True)
     ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
     assert ended["stopped"] is False
-    call = json.loads(ended["message"].removeprefix("echo: "))
-    assert call == {"ok": False, "result": None, "error": f"call {call_id} was lost with its worker"}
+    reply = json.loads(ended["message"].removeprefix("echo: "))
+    assert reply["call"] == {"ok": False, "result": None, "error": f"call {call_id} was lost with its worker"}
     await close(api, session_id)
 
 

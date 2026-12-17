@@ -126,6 +126,11 @@ def test_the_link_frame_carries_the_ask_s_text_and_the_card_where_the_answer_lin
     assert (link.interaction_id, link.recipient) == ("i-1", "r-1")
 
 
+def test_the_link_frame_goes_from_the_sending_identity_the_ask_s_frame_carries() -> None:
+    frame = _form_frame().model_copy(update={"sender_identity": "line-2"})
+    assert link_frame(frame, _CARD).sender_identity == "line-2"
+
+
 # -- the frame the channel takes -------------------------------------------
 
 

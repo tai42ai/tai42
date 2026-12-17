@@ -40,6 +40,7 @@ def link_frame(frame: ChannelDelivery, card_url: str) -> ChannelDelivery:
     return ChannelDelivery(
         interaction_id=frame.interaction_id,
         recipient=frame.recipient,
+        sender_identity=frame.sender_identity,
         question=frame.question,
         answer_format=AnswerFormat.EXTERNAL.value,
         media=frame.media,
