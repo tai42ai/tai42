@@ -36,7 +36,6 @@ from tai42_kit.utils.data.json_schema_util import (
     find_ref_cycle,
     has_array_constraint,
     has_complex_enum_member,
-    has_external_ref,
     has_numeric_constraint,
     has_open_additional_properties,
     has_ref_with_allof,
@@ -391,7 +390,6 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
 #: The per-node constructs Anthropic's documented structured-output contract does not
 #: support, paired with the vendor-neutral reason that names each (a JSON path is appended).
 _ANTHROPIC_UNSUPPORTED_NODE_CONSTRUCTS = (
-    (has_external_ref, "an external $ref"),
     (has_ref_with_allof, "allOf combined with $ref"),
     (has_numeric_constraint, "a numeric constraint"),
     (has_string_length_or_pattern, "a string constraint"),
@@ -410,9 +408,9 @@ def _anthropic_representability_reason(schema: dict[str, Any]) -> str | None:
 
     Returns a vendor-neutral description with a JSON path of the FIRST failing construct or
     counted limit. Checks, in order: a recursive schema (a ``$ref`` cycle); then, per node in
-    document order, an external ``$ref``, ``allOf`` combined with ``$ref``, a numeric
-    constraint, a string length/``pattern`` constraint, an array constraint beyond a
-    ``minItems`` of 0 or 1, a complex type as an ``enum`` member, and an object opening its
+    document order, ``allOf`` combined with ``$ref``, a numeric constraint, a string
+    length/``pattern`` constraint, an array constraint beyond a ``minItems`` of 0 or 1, a
+    complex type as an ``enum`` member, and an object opening its
     ``additionalProperties``; then the counted limits — more than 16 parameters using
     ``anyOf`` or type arrays, and more than 24 optional parameters. Everything the contract
     allows is carried: plain enums (including null members), type arrays, ``anyOf``, local

@@ -12,7 +12,9 @@ authored schema (:func:`~tai42_kit.llm.runtime.validate_structured_output`) and 
 validated; a structured answer that does not parse or does not validate, and a final answer
 with none, is fed back to the model and re-asked, up to ``LLM_LOOP_STRUCTURED_OUTPUT_RETRIES``
 re-prompts over the whole run. An answer that calls tools continues the loop unjudged. A failed
-attempt and its feedback stay inside the model step and never reach the loop's messages.
+attempt and its feedback stay inside the model step and never reach the loop's messages nor its
+stream: the rail's model calls stream no tokens, and a step's kept answer reaches the stream whole
+once the step ends.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain.agents.structured_output import ProviderStrategy, StructuredOutputError, ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.constants import TAG_NOSTREAM
 
 from tai42_kit.llm.models import native_structured_output_kwargs
 from tai42_kit.llm.runtime import validate_structured_output
@@ -98,6 +101,14 @@ def _last_answer(messages: list[BaseMessage]) -> AIMessage | None:
     return next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
 
 
+def _tokens_held(model: BaseChatModel) -> BaseChatModel:
+    """``model`` tagged so its runs stream no tokens into the graph's ``messages`` stream.
+
+    What the rail has not judged is then never a delta.
+    """
+    return model.model_copy(update={"tags": [*(model.tags or []), TAG_NOSTREAM]})
+
+
 def _feedback(answer: AIMessage | None, failure: Exception) -> list[AnyMessage]:
     """The messages that put ``failure`` to the model after its ``answer``.
 
@@ -160,7 +171,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         Raises :class:`StructuredOutputRetriesSpentError` from the last failure once a failure
         comes with no re-prompt left.
         """
-        current = request
+        current = request.override(model=_tokens_held(request.model))
         while True:
             try:
                 response = await handler(current)

@@ -43,10 +43,31 @@ def test_an_authored_title_beside_a_root_ref_wins() -> None:
     assert response_format_title(schema) == "Either"
 
 
-@pytest.mark.parametrize("ref", ["#/$defs/Missing", "https://example.test/schema"])
-def test_a_root_ref_that_resolves_to_nothing_is_refused_as_untitled(ref: str) -> None:
-    with pytest.raises(UntitledResponseFormatError, match=_TOP):
-        response_format_title({"$ref": ref, "$defs": {}})
+_NOT_A_FRAGMENT = "ref paths are expected to be URI fragments, meaning they should start with #."
+
+
+@pytest.mark.parametrize(
+    ("schema", "error", "message"),
+    [
+        ({"$ref": "#/$defs/Missing", "$defs": {}}, KeyError, "Reference '#/$defs/Missing' not found."),
+        (
+            _object("T", x={"$ref": "#/$defs/Missing"}) | {"$defs": {}},
+            KeyError,
+            "Reference '#/$defs/Missing' not found.",
+        ),
+        ({"$ref": "https://example.test/schema"}, ValueError, _NOT_A_FRAGMENT),
+        (_object("T", x={"$ref": "https://example.test/schema"}), ValueError, _NOT_A_FRAGMENT),
+    ],
+    ids=["missing at the root", "missing under properties", "external at the root", "external under properties"],
+)
+def test_a_ref_the_resolver_cannot_follow_raises_its_error(
+    schema: dict[str, Any], error: type[Exception], message: str
+) -> None:
+    with pytest.raises(error) as raised:
+        response_format_title(schema)
+
+    assert type(raised.value) is error
+    assert raised.value.args == (message,)
 
 
 def test_a_root_ref_that_comes_back_round_is_refused_as_untitled() -> None:

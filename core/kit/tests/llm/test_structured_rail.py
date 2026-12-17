@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatResult
 from langchain_core.tools import tool
+from langgraph.constants import TAG_NOSTREAM
 from pydantic import BaseModel
 
 from tai42_kit.llm.structured import StructuredOutputPlan
@@ -99,6 +103,37 @@ def test_a_non_conforming_answer_is_re_asked_in_place_and_left_out_of_the_messag
     assert "'seven' is not of type 'integer'" in str(second[-1].content)
     assert bad not in state["messages"]
     assert [type(m) for m in state["messages"]] == [HumanMessage, AIMessage, ToolMessage]
+
+
+class _ModelTagsSeen(AgentMiddleware):
+    """Keeps the tags of the model each request it passes on carries."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[list[str] | None] = []
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelResponse:
+        self.tags.append(request.model.tags)
+        return await handler(request)
+
+
+def test_every_attempt_the_rail_judges_runs_on_a_model_that_streams_no_tokens() -> None:
+    model = _model(
+        _TOOL_TIER,
+        answer(tool_calls=[_call("Answer", {"value": "seven"}, "c1")]),
+        answer(tool_calls=[_call("Answer", {"value": 7}, "c2")]),
+    )
+    model.tags = ["caller"]
+    rail = _rail(model, _SCHEMA)
+    seen = _ModelTagsSeen()
+    agent = create_agent(model, middleware=[rail, seen], response_format=rail.strategy)
+
+    asyncio.run(agent.ainvoke({"messages": [{"role": "user", "content": "q"}]}))
+
+    assert seen.tags == [["caller", TAG_NOSTREAM], ["caller", TAG_NOSTREAM]]
+    assert model.tags == ["caller"]
 
 
 def test_a_pydantic_answer_that_does_not_parse_is_re_asked_and_the_next_validated() -> None:

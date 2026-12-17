@@ -128,16 +128,6 @@ def test_anthropic_native_carries_the_authored_schema_verbatim() -> None:
 # representable (every object closes itself with additionalProperties:false, except where an open
 # object IS the construct under test), so the named reason (with a JSON path) is exactly this construct.
 _ANTHROPIC_UNSUPPORTED_CONSTRUCTS: dict[str, tuple[dict[str, Any], str]] = {
-    "external ref": (
-        {
-            "title": "Ext",
-            "type": "object",
-            "properties": {"x": {"$ref": "https://example.test/s"}},
-            "required": ["x"],
-            "additionalProperties": False,
-        },
-        "an external $ref at $.properties.x",
-    ),
     "allOf with ref": (
         {
             "title": "AllRef",
@@ -206,8 +196,8 @@ _ANTHROPIC_UNSUPPORTED_CONSTRUCTS: dict[str, tuple[dict[str, Any], str]] = {
 }
 
 # The subset the tool tier can bind from a raw dict (the TypedDict converter carries these); an
-# external $ref, an allOf+$ref and a complex enum member have no dict TypedDict form, so their
-# tool-tier binding is exercised only through the loud-refusal path, which never builds one.
+# allOf+$ref and a complex enum member have no dict TypedDict form, so their tool-tier binding is
+# exercised only through the loud-refusal path, which never builds one.
 _ANTHROPIC_TOOL_BINDABLE = (
     "numeric constraint",
     "string constraint",
@@ -229,6 +219,31 @@ def test_anthropic_unsupported_construct_names_its_reason_when_refused(schema: d
         plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", schema)
     assert reason in str(excinfo.value)
     assert excinfo.value.provider == "anthropic"
+
+
+@pytest.mark.parametrize(
+    ("provider", "profile"),
+    [
+        ("openai", {}),
+        ("anthropic", {"structured_output": True}),
+        ("anthropic", {"structured_output": True, "tool_choice": False}),
+    ],
+    ids=["tool-capable", "native with tool choice", "native, tool choice refused"],
+)
+def test_an_external_ref_raises_the_resolvers_error_on_every_tier(provider: str, profile: dict[str, Any]) -> None:
+    schema = {
+        "title": "Ext",
+        "type": "object",
+        "properties": {"x": {"$ref": "https://example.test/s"}},
+        "required": ["x"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(
+        ValueError, match=r"^ref paths are expected to be URI fragments, meaning they should start with #\.$"
+    ) as raised:
+        plan_structured_output(_llm(profile), provider, schema)
+
+    assert type(raised.value) is ValueError
 
 
 @pytest.mark.parametrize("key", _ANTHROPIC_TOOL_BINDABLE)

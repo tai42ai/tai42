@@ -89,64 +89,31 @@ def _is_title(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _local_target(root: dict[str, Any], ref: str) -> Any:
-    """What the local ``ref`` (``#/…``) points at in ``root``, or ``None`` where it points at nothing."""
-    target: Any = root
-    for segment in ref.removeprefix("#").split("/")[1:]:
-        key = segment.replace("~1", "/").replace("~0", "~")
-        if isinstance(target, dict):
-            target = target.get(key)
-        elif isinstance(target, list) and key.isdigit() and int(key) < len(target):
-            target = target[int(key)]
-        else:
-            return None
-    return target
-
-
-def _resolved(root: dict[str, Any], node: Any, walking: frozenset[str] = frozenset()) -> tuple[Any, frozenset[str]]:
-    """``node`` with its own local ``$ref`` chain followed, its sibling keys kept over the target's.
-
-    Also returns ``walking``, the refs the walk to ``node`` followed, with the chain's own added.
-    Only the node itself is resolved, never what it holds; a ref that is not local, points at
-    nothing that is an object, or is one ``walking`` holds leaves the node as it stands.
-    """
-    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#"):
-        target = _local_target(root, ref)
-        if ref in walking or not isinstance(target, dict):
-            break
-        walking |= {ref}
-        node = {**target, **{key: value for key, value in node.items() if key != "$ref"}}
-    return node, walking
-
-
-def _one_of_leaves(root: dict[str, Any], node: dict[str, Any], walking: frozenset[str]) -> list[Any]:
-    """The leaf variants of ``node``'s ``oneOf``, each resolved and a nested ``oneOf`` walked into, in order.
-
-    ``walking`` holds the refs followed to reach ``node``; a variant that refers back to one of them
-    is a leaf as it stands.
-    """
+def _one_of_leaves(node: dict[str, Any]) -> list[Any]:
+    """The leaf variants of ``node``'s ``oneOf``, a variant with a ``oneOf`` of its own walked into, in order."""
     leaves: list[Any] = []
     for variant in node.get("oneOf", []):
-        resolved, through = _resolved(root, variant, walking)
-        if isinstance(resolved, dict) and "oneOf" in resolved:
-            leaves.extend(_one_of_leaves(root, resolved, through))
+        if isinstance(variant, dict) and "oneOf" in variant:
+            leaves.extend(_one_of_leaves(variant))
         else:
-            leaves.append(resolved)
+            leaves.append(variant)
     return leaves
 
 
 def response_format_title(response_format: dict[str, Any]) -> str:
     """The structured-output name of a JSON-Schema ``response_format``: its top-level ``title``.
 
-    The title is read with a root ``$ref`` resolved. Each ``oneOf`` leaf variant names the tool
-    the tool tier binds for it, so each needs its own title too. A missing or blank one raises
-    :class:`UntitledResponseFormatError`, a variant named by its 0-based place among the leaves.
+    The title is read with every ``$ref`` resolved by the library's resolver, the shape the tool
+    tier binds; a ``$ref`` the resolver cannot follow raises the resolver's error. Each ``oneOf``
+    leaf variant names the tool the tool tier binds for it, so each needs its own title too. A
+    missing or blank one raises :class:`UntitledResponseFormatError`, a variant named by its 0-based
+    place among the leaves.
     """
-    root, walking = _resolved(response_format, response_format)
-    title = root.get("title")
+    resolved = dereference_refs(response_format)
+    title = resolved.get("title")
     if not _is_title(title):
         raise UntitledResponseFormatError("response_format needs a top-level title")
-    for index, variant in enumerate(_one_of_leaves(response_format, root, walking)):
+    for index, variant in enumerate(_one_of_leaves(resolved)):
         if not (isinstance(variant, dict) and _is_title(variant.get("title"))):
             raise UntitledResponseFormatError(f"response_format oneOf variant {index} needs a non-empty title")
     return title

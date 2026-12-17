@@ -26,7 +26,7 @@ from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
 
-from ._scripted_chat import ScriptedChatModel, answer
+from ._scripted_chat import ScriptedChatModel, StreamingScriptedChatModel, answer
 from .conftest import finished_observations
 
 _PROVIDER = "anthropic"
@@ -413,6 +413,76 @@ async def test_the_stream_leaves_the_rails_call_out() -> None:
 
     assert [event.name for event in events] == ["message.final"]
     assert events[0].data["structured"] == {"value": 7}
+
+
+async def test_a_run_with_no_rail_streams_its_answer_word_by_word() -> None:
+    loop = await _loop(StreamingScriptedChatModel(script=[answer("It is x.")], profile=_TOOL_TIER))
+
+    events = [event async for event in loop.stream([HumanMessage("what is x?")])]
+
+    assert [(event.name, event.data) for event in events] == [
+        ("message.delta", {"text": "It"}),
+        ("message.delta", {"text": " is"}),
+        ("message.delta", {"text": " x."}),
+        ("message.final", {"text": "It is x."}),
+    ]
+
+
+async def test_a_structured_run_streams_no_text_of_an_answer_the_rail_rejects() -> None:
+    model = StreamingScriptedChatModel(
+        script=[
+            answer("rejected text"),
+            answer("rejected call", tool_calls=[_call("Answer", {"value": "seven"}, "s0")]),
+            answer(tool_calls=[_call("Answer", {"value": 7}, "s1")]),
+        ],
+        profile=_TOOL_TIER,
+    )
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+
+    events = [event async for event in loop.stream([HumanMessage("seven?")])]
+
+    assert [(event.name, event.data) for event in events] == [
+        ("message.final", {"text": "", "structured": {"value": 7}})
+    ]
+    assert len(model.sent) == 3
+
+
+async def test_a_structured_run_streams_a_steps_text_whole_once_the_rail_has_judged_it() -> None:
+    call = _RecordingCall(lookup="found x")
+    model = StreamingScriptedChatModel(
+        script=[
+            answer("let me check", tool_calls=[_call("lookup", {"q": "x"}, "c1")]),
+            answer("rejected call", tool_calls=[_call("Answer", {"value": "seven"}, "s0")]),
+            answer(tool_calls=[_call("Answer", {"value": 7}, "s1")]),
+        ],
+        profile=_TOOL_TIER,
+    )
+    loop = await _loop(model, call, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+
+    events = [event async for event in loop.stream([HumanMessage("seven?")])]
+
+    assert [(event.name, event.data) for event in events] == [
+        ("message.delta", {"text": "let me check"}),
+        ("tool.call", {"call_id": "c1", "name": "lookup", "arguments": {"q": "x"}}),
+        ("tool.result", {"call_id": "c1", "name": "lookup", "ok": True, "result": "found x"}),
+        ("message.final", {"text": "", "structured": {"value": 7}}),
+    ]
+
+
+async def test_a_structured_runs_figures_count_every_attempt_the_rail_judged() -> None:
+    model = StreamingScriptedChatModel(
+        script=[
+            answer("rejected text", usage=(10, 2)),
+            answer(tool_calls=[_call("Answer", {"value": 7}, "s1")], usage=(20, 3)),
+        ],
+        profile=_TOOL_TIER,
+    )
+    loop = await _loop(model, rail=structured_output_rail(model, _PROVIDER, _SCHEMA))
+
+    [event async for event in loop.stream([HumanMessage("seven?")])]
+
+    total = loop.usage_total()
+    assert (total["input_tokens"], total["output_tokens"], total["total_tokens"]) == (30, 5, 35)
 
 
 async def test_a_run_whose_history_is_trimmed_streams_its_own_tool_calls_once(monkeypatch: pytest.MonkeyPatch) -> None:
