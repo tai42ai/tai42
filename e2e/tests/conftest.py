@@ -822,7 +822,6 @@ def agent_async_park_stack(
 def agent_route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile on DURABLE agent state, yielding ``(stack, root_token)``: its web route
     doors park caller asks in-process.
@@ -834,13 +833,11 @@ def agent_route_park_stack(
             "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
             "`docker compose --profile agents-redis up -d`"
         )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
     with boot_seeded_stack(
         infra,
         tmp_path_factory.mktemp("agent-route-park"),
         build_agent_route_park_stack,
         functools.partial(seed_bridge_authz, infra),
-        resource_kwargs=resource_kwargs,
         allocate_checkpoint_db=True,
     ) as booted:
         yield booted

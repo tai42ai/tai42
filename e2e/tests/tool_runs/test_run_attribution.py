@@ -24,14 +24,12 @@ import pytest
 
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.span_probe_names import OWN_SPAN
 
 pytestmark = [
     pytest.mark.backendless,
     pytest.mark.needs("probe-tools", "store:redis", "setting:monitor-backend"),
 ]
-
-# The span ``e2e_span_probe`` opens.
-_OWN_SPAN = "e2e_span_probe.own"
 
 
 async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) -> list[dict]:
@@ -60,7 +58,7 @@ async def test_attribution_stamps_the_runs_own_span(extensions_stack: TaiStack, 
     # attribution's tags/metadata — proving the span opened inside the scope.
     tag = uniq("attr")
     metadata = {"origin": uniq("origin")}
-    spans = [s for s in await _drive_attributed(extensions_stack, [tag], metadata) if s["name"] == _OWN_SPAN]
+    spans = [s for s in await _drive_attributed(extensions_stack, [tag], metadata) if s["name"] == OWN_SPAN]
     assert len(spans) == 1, spans
     attribution = spans[0]["attribution"]
     assert attribution is not None, spans[0]
@@ -68,19 +66,18 @@ async def test_attribution_stamps_the_runs_own_span(extensions_stack: TaiStack, 
     assert attribution["metadata"] == metadata, attribution
 
     # A run with NO ambient attribution: its span carries no attribution — no spurious stamp.
-    plain = [s for s in await _drive_unattributed(extensions_stack) if s["name"] == _OWN_SPAN]
+    plain = [s for s in await _drive_unattributed(extensions_stack) if s["name"] == OWN_SPAN]
     assert len(plain) == 1, plain
     assert plain[0]["attribution"] is None, plain[0]
 
 
-async def test_cost_is_groupable_by_attribution(extensions_stack: TaiStack, uniq: Callable[[str], str]) -> None:
-    # Two runs under two DISTINCT attribution tag-sets land two distinguishable
-    # attribution-stamped spans — the "cost groupable by attribution" property, read at the
-    # recorder without any billing module.
+async def test_two_attributions_spans_are_told_apart(extensions_stack: TaiStack, uniq: Callable[[str], str]) -> None:
+    # Two runs under two DISTINCT attribution tag-sets land two spans, each stamped with its
+    # own run's tags, so the recorder tells the two attributions' spans apart.
     tag_a = uniq("group-a")
     tag_b = uniq("group-b")
-    spans_a = [s for s in await _drive_attributed(extensions_stack, [tag_a], {}) if s["name"] == _OWN_SPAN]
-    spans_b = [s for s in await _drive_attributed(extensions_stack, [tag_b], {}) if s["name"] == _OWN_SPAN]
+    spans_a = [s for s in await _drive_attributed(extensions_stack, [tag_a], {}) if s["name"] == OWN_SPAN]
+    spans_b = [s for s in await _drive_attributed(extensions_stack, [tag_b], {}) if s["name"] == OWN_SPAN]
 
     assert len(spans_a) == 1, spans_a
     assert len(spans_b) == 1, spans_b

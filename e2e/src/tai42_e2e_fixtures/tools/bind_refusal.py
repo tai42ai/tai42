@@ -13,12 +13,7 @@ from tai42_contract.conversations import ApiConversationRouteCreate, ChannelConv
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ToolKwargsOf
 
-_BIND_REFUSAL_PROBE = "e2e_bind_refusal_probe"
-
-
-def _bind_refusal_line(preset: str) -> str:
-    """The line the probe's validator refuses a route over ``preset`` with."""
-    return f"preset {preset!r} bakes refuse_bind, which {_BIND_REFUSAL_PROBE} refuses to bind"
+from tai42_e2e_fixtures.bind_refusal_names import BIND_REFUSAL_PROBE, bind_refusal_line
 
 
 @tai42_app.tools.tool(tags={"e2e"})
@@ -38,7 +33,7 @@ async def _refuse_a_baked_bind(
 ) -> list[str]:
     if candidate_body is None or not candidate_body.fixed_kwargs.get("refuse_bind"):
         return []
-    return [_bind_refusal_line(create.target_name)]
+    return [bind_refusal_line(create.target_name)]
 
 
-tai42_app.conversations.register_target_validator("tool", _BIND_REFUSAL_PROBE, _refuse_a_baked_bind)
+tai42_app.conversations.register_target_validator("tool", BIND_REFUSAL_PROBE, _refuse_a_baked_bind)

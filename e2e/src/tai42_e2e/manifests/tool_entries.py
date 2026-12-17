@@ -101,7 +101,7 @@ def _probe_tools_entry(
     if with_undeclared_park_chain:
         # Branch the undeclared parking probe into e2e_undeclared_park_chain: a pausing
         # ``chain`` whose body dispatches the undeclared tool, so a spec drives the refusal
-        # from inside a branch an agent calls.
+        # from inside a branch the client-tool probe calls.
         extensions["e2e_undeclared_park"] = [["chain"]]
     if with_async_worker_branches:
         # Queue the worker-info, slow and blocking probes as by-id jobs: which worker ran a

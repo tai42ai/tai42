@@ -5,7 +5,7 @@ from __future__ import annotations
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import SpanKind
 
-OWN_SPAN = "e2e_span_probe.own"
+from tai42_e2e_fixtures.span_probe_names import OWN_SPAN
 
 
 @tai42_app.tools.tool(tags={"e2e"})

@@ -16,6 +16,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.bind_refusal_names import BIND_REFUSAL_PROBE, bind_refusal_line
 
 pytestmark = pytest.mark.needs(
     "kind:identity",
@@ -25,14 +26,8 @@ pytestmark = pytest.mark.needs(
     "setting:seeded-access-control",
 )
 
-# The probe tool that owns a target-bind validator refusing a version baking ``refuse_bind``.
-_BIND_REFUSAL_PROBE = "e2e_bind_refusal_probe"
 # An https callback URL with no server behind it: no message is ever sent, the route only has to be valid.
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
-
-
-def _bind_refusal_line(preset: str) -> str:
-    return f"preset {preset!r} bakes refuse_bind, which {_BIND_REFUSAL_PROBE} refuses to bind"
 
 
 async def _route_body(api: ApiClient, uniq: Callable[[str], str], preset: str) -> dict[str, str]:
@@ -63,7 +58,7 @@ async def test_a_save_that_cannot_bind_a_bound_route_is_refused_naming_it(
         "/api/presets",
         json={
             "name": preset,
-            "base_tool": _BIND_REFUSAL_PROBE,
+            "base_tool": BIND_REFUSAL_PROBE,
             "description": "probe preset bound to a route",
             "fixed_kwargs": {"refuse_bind": False},
         },
@@ -77,7 +72,7 @@ async def test_a_save_that_cannot_bind_a_bound_route_is_refused_naming_it(
     assert refused.json()["error"] == (
         f"preset {preset!r} cannot be saved — the new version would leave conversation route(s) unable to bind: "
         f"route {route!r}, bound to preset {preset!r}: the new version cannot bind it "
-        f"({_bind_refusal_line(preset)})"
+        f"({bind_refusal_line(preset)})"
     )
     assert (await api.get(f"/api/presets/{preset}"))["fixed_kwargs"] == {"refuse_bind": False}
 
@@ -99,7 +94,7 @@ async def test_a_save_of_a_preset_whose_composer_route_already_could_not_bind_go
         "/api/presets",
         json={
             "name": composed,
-            "base_tool": _BIND_REFUSAL_PROBE,
+            "base_tool": BIND_REFUSAL_PROBE,
             "description": "probe preset another preset composes",
             "fixed_kwargs": {"refuse_bind": False},
         },
@@ -109,7 +104,7 @@ async def test_a_save_of_a_preset_whose_composer_route_already_could_not_bind_go
         "/api/presets",
         json={
             "name": composer,
-            "base_tool": _BIND_REFUSAL_PROBE,
+            "base_tool": BIND_REFUSAL_PROBE,
             "description": "probe preset composing another preset",
             "fixed_kwargs": {"refuse_bind": True, "tool": composed, "tool_kwargs": {}},
         },
@@ -139,7 +134,7 @@ async def test_a_save_of_a_preset_whose_composer_route_already_could_not_bind_go
     }
     rebind = await api.request_raw("POST", f"/api/conversations/{route}", json=await _route_body(api, uniq, composer))
     assert rebind.status_code == 422, rebind.text
-    assert _bind_refusal_line(composer) in rebind.json()["error"]
+    assert bind_refusal_line(composer) in rebind.json()["error"]
 
     # The composer composes the saved preset, so the save judges the composer's route too.
     assert (await api.get(f"/api/presets/{composed}"))["used_by"] == [composer]
@@ -162,7 +157,7 @@ async def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused
         "/api/presets",
         json={
             "name": preset,
-            "base_tool": _BIND_REFUSAL_PROBE,
+            "base_tool": BIND_REFUSAL_PROBE,
             "description": "probe preset bound to a route",
             "fixed_kwargs": {"refuse_bind": True},
         },
@@ -177,7 +172,7 @@ async def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused
     assert refused.json()["error"] == (
         f"preset {preset!r} cannot be rolled back to version {refusing_version} — that version would leave "
         f"conversation route(s) unable to bind: route {route!r}, bound to preset {preset!r}: "
-        f"version {refusing_version} cannot bind it ({_bind_refusal_line(preset)})"
+        f"version {refusing_version} cannot bind it ({bind_refusal_line(preset)})"
     )
     record = await api.get(f"/api/presets/{preset}")
     assert record["active_version"] == quiet_version

@@ -143,7 +143,6 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
     env.update(_redis_agent_state_env(res))
-    env.update(_llm_env(res))
     env.update(_web_channel_env(res))
     # Pin the expiry reaper cadence low so a park killed on expiry resolves in seconds rather than
     # on the 30s default; a live park with a far deadline is unaffected.
