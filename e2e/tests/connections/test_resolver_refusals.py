@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import (
     connect_oauth,
@@ -62,7 +63,7 @@ async def test_an_errored_connection_keeps_its_vendor_revocation_and_refuses_its
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
     await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     connection_id = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     reconnect = f"/api/connections/{connection_id}/reconnect"
     remade = await api_a.post(reconnect, json={"way": "key", "fields": {"e2e_api_key": "SENTINEL"}})
@@ -80,7 +81,7 @@ async def test_an_errored_connection_keeps_its_vendor_revocation_and_refuses_its
     assert view["state_text"], view
 
     await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
 
 
 _DISCOVERED = pytest.mark.needs(
@@ -133,8 +134,8 @@ async def test_a_call_naming_another_principals_many_connection_is_refused(
     # Holding none of its own, and holding one: a call naming another's connection is refused the same.
     named = {"connection": bobs["connection_id"]}
     assert not_yours in await _refusal(stack, _CHANNEL_IN_HAND, named, auth=a_raw)
-    await start_connect(api_a, CHANNEL_CONNECTOR, fields={"account_token": "SENTINEL-a"})
+    alices = await start_connect(api_a, CHANNEL_CONNECTOR, fields={"account_token": "SENTINEL-a"})
     assert not_yours in await _refusal(stack, _CHANNEL_IN_HAND, named, auth=a_raw)
 
-    await disconnect_all(api_a, CHANNEL_CONNECTOR)
-    await disconnect_all(api_b, CHANNEL_CONNECTOR)
+    await api_a.delete(f"/api/connections/{alices['connection_id']}")
+    await api_b.delete(f"/api/connections/{bobs['connection_id']}")

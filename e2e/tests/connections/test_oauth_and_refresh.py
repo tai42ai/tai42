@@ -10,6 +10,7 @@ import secrets
 
 import psycopg
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import connect_oauth, disconnect_all, set_vendor_app
 from tai42_e2e.manifests import IDP_CONNECTOR
@@ -37,7 +38,7 @@ async def _fresh_idp_connection(stack: TaiStack, oauth_idp: OAuthIdp) -> str:
     """The caller's one ``e2e_idp`` connection, made now: started on A, completed on B."""
     api_a = stack.api(port=stack.port_a)
     await set_vendor_app(api_a, IDP_CONNECTOR, IDP_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, IDP_CONNECTOR)
+    await disconnect_all(api_a, IDP_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     return await connect_oauth(api_a, stack.api(port=stack.port_b), IDP_CONNECTOR)
 
 

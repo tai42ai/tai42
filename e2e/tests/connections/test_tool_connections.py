@@ -17,6 +17,7 @@ import hashlib
 from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import disconnect_all, start_connect
 from tai42_e2e.httpapi import ApiClient, refusal_of
@@ -71,7 +72,7 @@ async def _connections_on_runs(api: ApiClient) -> list[dict[str, Any]]:
 async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(connections_stack: TaiStack) -> None:
     stack = connections_stack
     api = stack.api(port=stack.port_a)
-    await disconnect_all(api, TOOL_CONNECTOR)
+    await disconnect_all(api, TOOL_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     assert f"no connection for {TOOL_CONNECTOR}" in await _refused(stack, _IN_HAND)
 
     first = await start_connect(api, TOOL_CONNECTOR, fields={"token": "SENTINEL-first"})
@@ -99,13 +100,13 @@ async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(conne
     assert (shared["id"], shared["shared"]) == (first["connection_id"], True), shared
     assert {"connection_id": first["connection_id"], "shared": True} in await _connections_on_runs(api)
 
-    await disconnect_all(api, TOOL_CONNECTOR)
+    await disconnect_all(api, TOOL_CONNECTOR, DEPLOYMENT_PRINCIPAL)
 
 
 async def test_a_many_connectors_tool_acts_as_the_connection_its_call_names(connections_stack: TaiStack) -> None:
     stack = connections_stack
     api = stack.api(port=stack.port_a)
-    await disconnect_all(api, CHANNEL_CONNECTOR)
+    await disconnect_all(api, CHANNEL_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     assert f"no connection for {CHANNEL_CONNECTOR}" in await _refused(stack, _CHANNEL_IN_HAND)
 
     one = await start_connect(api, CHANNEL_CONNECTOR, fields={"account_token": "SENTINEL-one"})
@@ -127,14 +128,14 @@ async def test_a_many_connectors_tool_acts_as_the_connection_its_call_names(conn
     named = await _in_hand(stack, _CHANNEL_IN_HAND, {"connection": one["connection_id"]})
     assert (named["id"], named["shared"]) == (one["connection_id"], True), named
 
-    await disconnect_all(api, CHANNEL_CONNECTOR)
+    await disconnect_all(api, CHANNEL_CONNECTOR, DEPLOYMENT_PRINCIPAL)
 
 
 @pytest.mark.timeout(180)
 async def test_a_form_field_reaches_the_stdio_servers_environment(connections_stack: TaiStack) -> None:
     stack = connections_stack
     api = stack.api(port=stack.port_a)
-    await disconnect_all(api, WIDGETS_CONNECTOR)
+    await disconnect_all(api, WIDGETS_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     record = await start_connect(api, WIDGETS_CONNECTOR, fields={"e2e_api_key": "SENTINEL-widgets"})
     tool = f"{WIDGETS_CONNECTOR}_default_reflect_env"
 

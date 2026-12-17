@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import (
     authorize,
@@ -93,7 +94,8 @@ _DISCOVERED = pytest.mark.needs(
 class _Administrator:
     """An administrator principal of a known display name, its key and its API clients on both replicas."""
 
-    def __init__(self, stack: TaiStack, name: str, raw: str) -> None:
+    def __init__(self, stack: TaiStack, principal: str, name: str, raw: str) -> None:
+        self.principal = principal
         self.name = name
         self.raw = raw
         self.api_a = stack.api(port=stack.port_a).with_token(raw)
@@ -104,7 +106,7 @@ async def _administrator(stack: TaiStack, uniq: Callable[[str], str], name: str)
     root = stack.api(port=stack.port_a)
     created = await root.post("/api/auth/principals", json={"kind": "service", "display_name": name, "role": "admin"})
     _key_id, raw = await mint_key_for(root, uniq, created["user_id"], scopes=["*"])
-    return _Administrator(stack, name, raw)
+    return _Administrator(stack, created["user_id"], name, raw)
 
 
 @_DISCOVERED
@@ -195,7 +197,7 @@ async def test_a_replaced_record_beside_its_owners_private_one_decides_nothing(
     assert f"setting E2E_CONNECTION names connection {replaced}, which is not shared" in refusal, refusal
 
     for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name)
+        await disconnect_all(administrator.api_a, name, administrator.principal)
     await root.post("/api/marketplace/uninstall", json={"ref": name})
 
 
@@ -227,7 +229,7 @@ async def test_a_replaced_records_write_purges_its_owners_lapsed_private_record_
     assert await reconnect_oauth(first.api_a, first.api_b, replaced) == replaced
 
     for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name)
+        await disconnect_all(administrator.api_a, name, administrator.principal)
     await root.post("/api/marketplace/uninstall", json={"ref": name})
 
 
@@ -261,7 +263,7 @@ async def test_a_replaced_record_beside_a_holder_that_lapsed_reconnects_purging_
     assert await _held_slots(first.api_a, name) == {replaced: True, sharing: True}
 
     for administrator in (first, second):
-        await disconnect_all(administrator.api_a, name)
+        await disconnect_all(administrator.api_a, name, administrator.principal)
     await root.post("/api/marketplace/uninstall", json={"ref": name})
 
 
@@ -289,7 +291,7 @@ async def test_the_owners_unshare_purges_their_lapsed_private_record_and_holds_t
     view = await owner.api_a.get(f"/api/connections/{shared}")
     assert (view["visibility"], view["holds_slot"]) == ("private", True), view
 
-    await disconnect_all(owner.api_a, name)
+    await disconnect_all(owner.api_a, name, owner.principal)
     await root.post("/api/marketplace/uninstall", json={"ref": name})
 
 
@@ -336,7 +338,7 @@ async def test_a_replaced_records_consent_claims_the_slot_a_lapsed_holder_held_a
         assert sorted(view["enabled_sub_services"]) == ["extra", "first"], view
 
     for administrator in (first, second):
-        await disconnect_all(administrator.api_a, CONSENT_CONNECTOR)
+        await disconnect_all(administrator.api_a, CONSENT_CONNECTOR, administrator.principal)
 
 
 @pytest.mark.needs(
@@ -354,7 +356,7 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
     await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     replaced = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     await _share(api_a, replaced)
     own = await start_connect(api_a, TWO_WAY_CONNECTOR, way="key", fields={"e2e_api_key": "SENTINEL"})
@@ -377,4 +379,4 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(
     assert not is_error, handed
     assert replaced in handed, handed
 
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)

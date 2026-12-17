@@ -23,6 +23,7 @@ from tai42_e2e.connections import (
 )
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.pending_asks import pending_ids
+from tai42_e2e.seeding import ROOT_OWNER_ID
 from tai42_e2e.session_driving import close, event, opened, template, turn_reply
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
@@ -69,7 +70,7 @@ async def test_a_connect_naming_the_session_s_ask_answers_it_at_the_flow_s_end(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     session_id, ask_id = await _asked(api, uniq)
     made = await api.post("/api/connections/start", json=_connect_body(uniq("key"), ask_id))
     assert "ask_held" not in made
@@ -83,7 +84,7 @@ async def test_a_reconnect_naming_the_session_s_ask_answers_it_with_the_connecti
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     held = await api.post(
         "/api/connections/start",
         json={"connector_id": SIGNIN_CONNECTOR, "way": _FORM_WAY, "fields": {"token": uniq("old")}},
@@ -105,7 +106,7 @@ async def test_a_step_s_hold_is_printed_by_the_cli_the_connection_made_and_the_a
     sessions_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Any
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     session_id, ask_id = await _asked(api, uniq)
     assert sessions_stack.auth_token is not None, "the sessions stack is seeded with a root token"
     printed = run_tai(
@@ -136,7 +137,7 @@ async def test_a_step_s_fault_fails_the_request_with_no_outcome_the_connection_m
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     session_id, ask_id = await _asked(api, uniq)
     response = await api.request_raw("POST", "/api/connections/start", json=_connect_body(FAULTING_TOKEN, ask_id))
     assert response.status_code == 500
@@ -153,7 +154,7 @@ async def test_an_ask_withdrawn_after_a_sign_in_s_start_is_closed_at_its_complet
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     await set_vendor_app(api, SIGNIN_KIND, SIGNIN_CONNECTOR)
     try:
         session_id, ask_id = await _asked(api, uniq)
@@ -176,7 +177,7 @@ async def test_an_ask_a_step_withdraws_between_the_read_and_the_answer_is_closed
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     session_id, ask_id = await _asked(api, uniq)
     made = await api.post("/api/connections/start", json=_connect_body(WITHDRAWING_TOKEN, ask_id))
     assert made["ask_closed"] == f"ask {ask_id} was withdrawn (cancelled)"
@@ -189,7 +190,7 @@ async def test_a_start_naming_an_ask_that_is_no_connect_ask_of_its_connector_is_
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    await disconnect_all(api, SIGNIN_CONNECTOR)
+    await disconnect_all(api, SIGNIN_CONNECTOR, ROOT_OWNER_ID)
     agent = await template(api, uniq, kind_settings={"ask": {"question": "Proceed?", "answer_format": "confirm"}})
     session_id = await opened(api, agent)
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "go"})

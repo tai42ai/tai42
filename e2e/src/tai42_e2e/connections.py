@@ -71,10 +71,14 @@ async def connections_of(api: ApiClient, connector_id: str) -> list[dict[str, An
     return [item for item in listed["items"] if item["connector_id"] == connector_id]
 
 
-async def disconnect_all(api: ApiClient, connector_id: str) -> None:
-    """End every connection of ``connector_id`` the caller lists."""
+async def disconnect_all(api: ApiClient, connector_id: str, owner: str) -> None:
+    """End every connection of ``connector_id`` that ``owner``, ``api``'s caller, holds.
+
+    The caller lists another principal's shared connection too, which only its owner may end.
+    """
     for item in await connections_of(api, connector_id):
-        await api.delete(f"/api/connections/{item['connection_id']}")
+        if item["owner"] == owner:
+            await api.delete(f"/api/connections/{item['connection_id']}")
 
 
 async def start_connect(

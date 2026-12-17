@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import (
     connect_oauth,
@@ -52,7 +53,7 @@ async def test_the_directory_lists_both_ways_and_a_connect_names_one(
     assert (key["id"], key["label"], key["kind"]) == ("key", "API key", "form"), key
     assert [(field["key"], field["secret"]) for field in key["fields"]] == [("e2e_api_key", True)], key
     assert (signin["id"], signin["label"], signin["kind"], signin["fields"]) == ("signin", "Sign in", "oauth", [])
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
 
     for body, error in (
         (
@@ -85,7 +86,7 @@ async def test_the_one_way_items_connect_with_no_way_named(connections_stack: Ta
         (NOAUTH_ALPHA_CONNECTOR, {}, "open"),
         (WIDGETS_CONNECTOR, {"e2e_api_key": "SENTINEL-widgets"}, "key"),
     ):
-        await disconnect_all(api, connector_id)
+        await disconnect_all(api, connector_id, DEPLOYMENT_PRINCIPAL)
         record = await start_connect(api, connector_id, fields=fields)
         assert record["way"] == way, record
         await api.delete(f"/api/connections/{record['connection_id']}")
@@ -98,7 +99,7 @@ async def test_a_reconnect_re_runs_the_recorded_way_or_re_makes_the_connection_u
     api_a = connections_stack.api(port=connections_stack.port_a)
     api_b = connections_stack.api(port=connections_stack.port_b)
     await set_vendor_app(api_a, TWO_WAY_CONNECTOR, TWO_WAY_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, TWO_WAY_CONNECTOR)
+    await disconnect_all(api_a, TWO_WAY_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     connection_id = await connect_oauth(api_a, api_b, TWO_WAY_CONNECTOR, way="signin")
     reconnect = f"/api/connections/{connection_id}/reconnect"
 

@@ -10,6 +10,7 @@ the tool-filter write survives a reconnect of a connection of its connector.
 from __future__ import annotations
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.connections import connect_oauth, disconnect_all, reconnect_oauth, set_vendor_app
 from tai42_e2e.httpapi import ApiClient
@@ -89,7 +90,7 @@ async def test_a_pick_on_an_items_managed_entry_survives_a_reconnect(
     kept = {f"{title}_ping", f"{title}_echo"}
 
     await set_vendor_app(api_a, IDP_CONNECTOR, IDP_CONNECTOR, oauth_idp.base_url)
-    await disconnect_all(api_a, IDP_CONNECTOR)
+    await disconnect_all(api_a, IDP_CONNECTOR, DEPLOYMENT_PRINCIPAL)
     connection_id = await connect_oauth(api_a, api_b, IDP_CONNECTOR)
 
     async def bound_on_both(present: set[str], absent: set[str]) -> None:
