@@ -29,9 +29,9 @@ from tai42_skeleton.sessions.actor.address_replies import input_address, reply_i
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, turn_principal
 from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
+from tai42_skeleton.sessions.input_media import claimed_input_media
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
-from tai42_skeleton.sessions.media_binding import claimed_input_media
 from tai42_skeleton.sessions.queue import queued_input_messages
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, route_turn_hooks
 

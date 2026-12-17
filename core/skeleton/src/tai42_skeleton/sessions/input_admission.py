@@ -7,7 +7,7 @@ from collections.abc import Collection
 from tai42_contract.sessions import SessionInput, SessionRecord
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions.media_binding import admit_input_media
+from tai42_skeleton.sessions.input_media import admit_input_media
 
 
 def refuse_empty_input(body: SessionInput) -> None:

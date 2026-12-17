@@ -44,7 +44,7 @@ from tai42_kit.net.media_faults import media_rejection_reason
 from tai42_skeleton.channels.inbound_events import emit_inbound_media_ingested, emit_inbound_media_rejected
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import inbound_media_blob_path
-from tai42_skeleton.interactions.media_claims import settle_written_claims
+from tai42_skeleton.interactions.media_claims import REFUSED, run_resolving_claims
 from tai42_skeleton.settings.media_ingest import MediaIngestSettings, media_ingest_settings
 
 # The signature window ``filetype`` reads (``filetype/utils.py:10`` ``_NUM_SIGNATURE_BYTES``); the
@@ -441,15 +441,15 @@ async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
     ``origin.message_id`` is REQUIRED. A pending media of the caller is promoted to the message's
     retention horizon; a re-bind to the same message is idempotent. A media a record already holds
     stays that record's, the message holding its id. A pending media a written record claims is first
-    settled to that record (:func:`settle_written_claims`). Raises :class:`MediaNotFoundError` for any
-    other id (unknown / expired / not-owned — one uniform error).
+    settled to that record (:func:`~tai42_skeleton.interactions.media_claims.run_resolving_claims`). Raises
+    :class:`MediaNotFoundError` for any other id (unknown / expired / not-owned — one uniform error).
     """
     if origin.message_id is None:
         raise ValueError("bind_media requires origin.message_id")
     manager = get_conversations_manager()
     meta_store = manager.media_meta
 
-    async def bind(*, resolved: bool) -> int:
+    async def bind(resolved: bool) -> int:
         now = time.time()
         return await meta_store.bind(
             media_id,
@@ -461,13 +461,7 @@ async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
             resolved=resolved,
         )
 
-    code = await bind(resolved=False)
-    if code == -3:
-        claimed = await meta_store.get(media_id)
-        if claimed is not None:
-            await settle_written_claims(claimed)
-        code = await bind(resolved=True)
-    if code == -1:
+    if await run_resolving_claims(media_id, bind) == REFUSED:
         raise MediaNotFoundError(f"no pending media {media_id!r} to bind")
     meta = await meta_store.get(media_id)
     if meta is None:

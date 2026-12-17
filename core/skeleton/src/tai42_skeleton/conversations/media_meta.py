@@ -54,15 +54,19 @@ def _claims_of(hashed: dict[str, str]) -> tuple[MediaClaim, ...]:
     return tuple(claims)
 
 
-# Whether the hash KEYS[1] holds a claim field.
-_HAS_CLAIM_LUA = """
-local function has_claim(key)
+# The claim fields of the hash ``key``.
+_CLAIM_FIELDS_LUA = (
+    f"local CLAIM_PREFIX = '{_CLAIM_PREFIX}'\n"
+    + """
+local function claim_fields(key)
+  local fields = {}
   for _, field in ipairs(redis.call('HKEYS', key)) do
-    if string.sub(field, 1, 6) == 'claim:' then return true end
+    if string.sub(field, 1, #CLAIM_PREFIX) == CLAIM_PREFIX then table.insert(fields, field) end
   end
-  return false
+  return fields
 end
 """
+)
 
 # Atomic write of the metadata hash AND its expiry-index member. The expiry score is validated
 # numeric at the TOP, before any write, so a malformed score aborts the whole script leaving
@@ -87,7 +91,7 @@ return 1
 # 1 claimed, the horizon moved to ARGV[4]; 2 owned by a record (the writing record holds its id).
 # ARGV = claim field, principal, now, horizon, media_id, resolved ('1' or '0').
 _MEDIA_CLAIM_LUA = (
-    _HAS_CLAIM_LUA
+    _CLAIM_FIELDS_LUA
     + """
 -- conversations:media-meta:claim
 local now = tonumber(ARGV[3])
@@ -98,7 +102,7 @@ if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
 if redis.call('HGET', KEYS[1], 'pending') == '0' then return 2 end
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then return 0 end
-if ARGV[6] == '0' and has_claim(KEYS[1]) then return -3 end
+if ARGV[6] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
 if redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[2] then return -1 end
 local exp = redis.call('ZSCORE', KEYS[2], ARGV[5])
 if (not exp) or tonumber(exp) < now then return -1 end
@@ -111,7 +115,9 @@ return 1
 # Atomic settle of a pending media to one written record, its claims cleared. Codes: -1 removed or
 # retiring (nothing changes); 0 already owned (the record holds its id); 1 now owned by this record.
 # ARGV = record kind, record id, horizon ('' for none: the record's own life), media_id.
-_MEDIA_SETTLE_LUA = """
+_MEDIA_SETTLE_LUA = (
+    _CLAIM_FIELDS_LUA
+    + """
 -- conversations:media-meta:settle
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
@@ -121,9 +127,7 @@ if ARGV[3] ~= '' then
   horizon = tonumber(ARGV[3])
   if horizon == nil then return redis.error_reply('media-meta settle: horizon is not a number') end
 end
-for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
-  if string.sub(field, 1, 6) == 'claim:' then redis.call('HDEL', KEYS[1], field) end
-end
+for _, field in ipairs(claim_fields(KEYS[1])) do redis.call('HDEL', KEYS[1], field) end
 redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_kind', ARGV[1], 'bound_record_id', ARGV[2])
 if horizon == nil then
   redis.call('ZREM', KEYS[2], ARGV[4])
@@ -132,6 +136,7 @@ else
 end
 return 1
 """
+)
 
 # Atomic drop of one record's claim on a pending media; its horizon stays. ARGV = claim field.
 _MEDIA_DROP_LUA = """
@@ -162,7 +167,7 @@ return 1
 # message holds its id, nothing written). ARGV = message_id, channel_id, participant_identity, now,
 # expiry_at, media_id, resolved ('1' or '0').
 _MEDIA_BIND_LUA = (
-    _HAS_CLAIM_LUA
+    _CLAIM_FIELDS_LUA
     + """
 -- conversations:media-meta:bind
 local now = tonumber(ARGV[4])
@@ -182,7 +187,7 @@ if redis.call('HGET', KEYS[1], 'pending') == '0' then
   end
   return 2
 end
-if ARGV[7] == '0' and has_claim(KEYS[1]) then return -3 end
+if ARGV[7] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
 if lapsed then return -1 end
 if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
    or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3] then

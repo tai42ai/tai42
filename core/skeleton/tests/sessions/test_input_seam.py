@@ -55,7 +55,7 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     from types import SimpleNamespace
 
     from tai42_skeleton.interactions.media_claims import media_refusal
-    from tai42_skeleton.sessions import media_binding
+    from tai42_skeleton.sessions import input_media
 
     calls: list[tuple[str, str, str]] = []
 
@@ -78,10 +78,10 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     monkeypatch.setattr(input_seam, "reached_session", reached)
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
     monkeypatch.setattr(input_seam, "caller", lambda: "alice")
-    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: True)
-    monkeypatch.setattr(media_binding, "claim_media", claim)
-    monkeypatch.setattr(media_binding, "drop_media_claim", drop)
-    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: True)
+    monkeypatch.setattr(input_media, "claim_media", claim)
+    monkeypatch.setattr(input_media, "drop_media_claim", drop)
+    monkeypatch.setattr(input_media, "settle_media_claim", settle)
     return calls
 
 

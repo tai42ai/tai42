@@ -11,6 +11,7 @@ OPT-IN (the harness in ``conftest.py``).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 import uuid
@@ -30,8 +31,8 @@ from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions import media_binding
-from tai42_skeleton.sessions.inputs import input_names_media, release_input_media
+from tai42_skeleton.sessions import input_media
+from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media, release_input_media
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.template_holders import fresh_referees
@@ -159,14 +160,14 @@ async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_s
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
     both_claimed = asyncio.Barrier(2)
-    claim = media_binding.claim_media
+    claim = input_media.claim_media
 
     async def claimed_together(media: str, **kwargs: Any) -> bool:
         taken = await claim(media, **kwargs)
         await both_claimed.wait()
         return taken
 
-    monkeypatch.setattr(media_binding, "claim_media", claimed_together)
+    monkeypatch.setattr(input_media, "claim_media", claimed_together)
     first, second = await asyncio.gather(_sent(session_id, media_id), _sent(session_id, media_id))
 
     owner = await _owner(media_store, media_id)
@@ -181,19 +182,43 @@ async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_own
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
-    settle = media_binding.settle_media_claim
+    settle = input_media.settle_media_claim
 
     async def lost(media: str, **kwargs: Any) -> None:
         raise ConnectionError("the worker is gone")
 
-    monkeypatch.setattr(media_binding, "settle_media_claim", lost)
+    monkeypatch.setattr(input_media, "settle_media_claim", lost)
     written = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (True, None, None)
 
-    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
+    monkeypatch.setattr(input_media, "settle_media_claim", settle)
     retry = await _sent(session_id, media_id)
     assert await _owner(media_store, media_id) == (False, "input", written["input_id"])
     assert await input_names_media(retry["input_id"], media_id)
+
+
+async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_and_owns_it(
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+) -> None:
+    session_id = await world.opened()
+    media_id = await _upload(media_store, blobs)
+    lost_input = str(uuid.uuid4())
+    assert await media_claims.claim_media(media_id, kind=INPUT_MEDIA_KIND, record_id=lost_input, principal=_PRINCIPAL)
+    reader = media_claims._KINDS[INPUT_MEDIA_KIND]
+    asked: list[tuple[str, bool]] = []
+
+    async def names_media(record_id: str, media: str) -> bool:
+        names = await reader.names_media(record_id, media)
+        asked.append((record_id, names))
+        return names
+
+    media_claims.register_claiming_kind(dataclasses.replace(reader, names_media=names_media))
+    retry = await _sent(session_id, media_id)
+
+    assert asked[0] == (lost_input, False)
+    assert await _owner(media_store, media_id) == (False, "input", retry["input_id"])
+    assert (await media_store.get(media_id)).claims == ()  # type: ignore[union-attr]
+    assert await media_store.score(media_id) is None
 
 
 async def test_the_input_s_reader_answers_over_its_own_attachments(

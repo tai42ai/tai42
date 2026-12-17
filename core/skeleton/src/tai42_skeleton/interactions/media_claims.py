@@ -24,9 +24,11 @@ logger = logging.getLogger(__name__)
 
 _CLAIMED = (0, 1)
 _HELD = 2
-_REFUSED = -1
 _ASK_READERS = -3
 _REMOVED = -1
+
+REFUSED = -1
+"""The code a claim or bind script answers for an id it refuses: unknown, retiring, expired or not the caller's."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,18 +73,33 @@ async def claim_media(media_id: str, *, kind: str, record_id: str, principal: st
     store = get_conversations_manager().media_meta
     now = time.time()
     horizon = now + media_ingest_settings().pending_ttl_seconds
-    args = {"kind": kind, "record_id": record_id, "principal": principal, "now": now, "horizon": horizon}
-    code = await store.claim(media_id, **args, resolved=False)
-    if code == _ASK_READERS:
-        meta = await store.get(media_id)
-        if meta is not None:
-            await settle_written_claims(meta)
-        code = await store.claim(media_id, **args, resolved=True)
-    if code == _REFUSED:
+
+    async def claim(resolved: bool) -> int:
+        return await store.claim(
+            media_id, kind=kind, record_id=record_id, principal=principal, now=now, horizon=horizon, resolved=resolved
+        )
+
+    code = await run_resolving_claims(media_id, claim)
+    if code == REFUSED:
         raise media_refusal(media_id)
     if code not in (*_CLAIMED, _HELD):
         raise RuntimeError(f"media claim script answered {code}")
     return code != _HELD
+
+
+async def run_resolving_claims(media_id: str, run: Callable[[bool], Awaitable[int]]) -> int:
+    """The code of a claim or bind script ``run``, run again resolved where it asks the claims' readers first.
+
+    Asked, the pending media is first settled to its first claiming record that is written
+    (:func:`settle_written_claims`).
+    """
+    code = await run(False)
+    if code == _ASK_READERS:
+        meta = await get_conversations_manager().media_meta.get(media_id)
+        if meta is not None:
+            await settle_written_claims(meta)
+        code = await run(True)
+    return code
 
 
 async def settle_media_claim(media_id: str, *, kind: str, record_id: str) -> None:
@@ -126,12 +143,14 @@ async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> No
 
 
 __all__ = [
+    "REFUSED",
     "ClaimingKind",
     "claim_media",
     "drop_media_claim",
     "media_refusal",
     "register_claiming_kind",
     "release_owned_media",
+    "run_resolving_claims",
     "settle_media_claim",
     "settle_written_claims",
 ]

@@ -12,7 +12,7 @@ from tai42_contract.interactions import MediaKind
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions import media_binding
+from tai42_skeleton.sessions import input_media
 
 
 def _meta(media_id: str, *, kind: MediaKind = MediaKind.DOCUMENT, **over: Any) -> InboundMediaMeta:
@@ -54,13 +54,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             raise ConnectionError("the media store is gone")
 
     monkeypatch.setattr(
-        media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
+        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
-    monkeypatch.setattr(media_binding, "claim_media", claim)
-    monkeypatch.setattr(media_binding, "drop_media_claim", drop)
-    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
+    monkeypatch.setattr(input_media, "claim_media", claim)
+    monkeypatch.setattr(input_media, "drop_media_claim", drop)
+    monkeypatch.setattr(input_media, "settle_media_claim", settle)
     kind = SimpleNamespace(capabilities=SimpleNamespace(images=False))
-    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: kind.capabilities.images)
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: kind.capabilities.images)
     state["kind"] = kind
     return state
 
@@ -69,7 +69,7 @@ _RECORD: Any = SimpleNamespace(kind="scripted")
 
 
 async def _written(media_ids: list[str]) -> None:
-    async with media_binding.claimed_input_media(_RECORD, "in-1", media_ids, principal="alice"):
+    async with input_media.claimed_input_media(_RECORD, "in-1", media_ids, principal="alice"):
         pass
 
 
@@ -87,7 +87,7 @@ async def test_each_attachment_is_claimed_before_the_write_and_a_claimed_one_set
 
 async def test_a_write_that_fails_drops_every_attachment_s_claim_and_settles_none(world: dict[str, Any]) -> None:
     with pytest.raises(ConnectionError, match=r"^the database is gone$"):
-        async with media_binding.claimed_input_media(_RECORD, "in-1", ["m1", "m2"], principal="alice"):
+        async with input_media.claimed_input_media(_RECORD, "in-1", ["m1", "m2"], principal="alice"):
             raise ConnectionError("the database is gone")
     assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("drop", "m1"), ("drop", "m2")]
 
@@ -103,7 +103,7 @@ async def test_a_settle_that_fails_after_the_write_is_logged_and_the_input_stand
     world: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     world["settle_fails"] = True
-    with caplog.at_level(logging.ERROR, logger=media_binding.__name__):
+    with caplog.at_level(logging.ERROR, logger=input_media.__name__):
         await _written(["m1"])
     assert "input in-1 is written; the settle of its claim on media m1 failed" in caplog.text
 
@@ -125,7 +125,7 @@ async def test_an_image_is_refused_for_a_kind_without_images_before_any_claim(wo
 )
 async def test_a_shaped_input_s_media_is_admitted_with_no_claim(world: dict[str, Any], meta: InboundMediaMeta) -> None:
     world["metas"]["m1"] = meta
-    assert await media_binding.admit_input_media(_RECORD, ["m1"], principal="alice") == [meta]
+    assert await input_media.admit_input_media(_RECORD, ["m1"], principal="alice") == [meta]
     assert world["calls"] == []
 
 
@@ -134,4 +134,4 @@ async def test_a_shaped_input_s_media_not_the_principal_s_is_refused(world: dict
     if meta is not None:
         world["metas"]["m1"] = meta
     with pytest.raises(BadRequestError, match=r"^media m1 is unknown, expired or not yours$"):
-        await media_binding.admit_input_media(_RECORD, ["m1"], principal="alice")
+        await input_media.admit_input_media(_RECORD, ["m1"], principal="alice")

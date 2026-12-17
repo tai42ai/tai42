@@ -32,8 +32,8 @@ from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_s
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
 from tai42_skeleton.sessions.input_admission import refuse_empty_input
+from tai42_skeleton.sessions.input_media import claimed_input_media
 from tai42_skeleton.sessions.inputs import find_input, insert_input
-from tai42_skeleton.sessions.media_binding import claimed_input_media
 from tai42_skeleton.sessions.writes import session_write
 from tai42_skeleton.states.context import current_state_context
 

@@ -19,7 +19,7 @@ from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions import media_binding, route_turn
+from tai42_skeleton.sessions import input_media, route_turn
 from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.inputs import InputRecord
@@ -55,12 +55,12 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     async def settle(media_id: str, *, kind: str, record_id: str) -> None:
         calls.append((media_id, record_id))
 
-    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
-        media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
+        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
-    monkeypatch.setattr(media_binding, "claim_media", claim)
-    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
+    monkeypatch.setattr(input_media, "claim_media", claim)
+    monkeypatch.setattr(input_media, "settle_media_claim", settle)
     return calls
 
 
@@ -154,11 +154,11 @@ async def test_a_cancel_during_the_shaping_binds_nothing_and_the_next_execution_
         meta.pending, meta.bound_record_id = False, record_id
         return True
 
-    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
-        media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
+        input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
-    monkeypatch.setattr(media_binding, "claim_media", claim)
+    monkeypatch.setattr(input_media, "claim_media", claim)
     monkeypatch.setattr(route_turn, "_hooks", _CancelledRoute())
 
     with pytest.raises(asyncio.CancelledError):

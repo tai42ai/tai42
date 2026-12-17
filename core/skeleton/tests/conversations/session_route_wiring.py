@@ -21,7 +21,7 @@ from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.turn import accessors
-from tai42_skeleton.sessions import media_binding
+from tai42_skeleton.sessions import input_media
 from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedLine
@@ -215,7 +215,7 @@ class _HoldsNoMedia:
 
 def serve_media(monkeypatch: pytest.MonkeyPatch, media: object) -> None:
     """Have the input act's admission read its media from ``media``, a store answering ``get``."""
-    monkeypatch.setattr(media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=media))
+    monkeypatch.setattr(input_media, "get_conversations_manager", lambda: SimpleNamespace(media_meta=media))
 
 
 class MediaAdmission:
