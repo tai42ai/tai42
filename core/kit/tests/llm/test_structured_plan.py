@@ -603,17 +603,84 @@ def test_a_non_object_top_level_is_refused_at_plan_time(schema: dict[str, Any], 
     )
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_an_any_of_with_a_true_or_false_variant_is_refused_on_the_tool_tier(flag: bool) -> None:
-    schema = {"title": "Loose", "anyOf": [{"type": "object", "properties": {"a": {"type": "string"}}}, flag]}
+_OBJECT_A = {"title": "A", "type": "object", "properties": {"a": {"type": "string"}}}
+_OBJECT_B = {"title": "B", "type": "object", "properties": {"b": {"type": "integer"}}}
+_NON_OBJECT_VARIANTS = [
+    ({"title": "Loose", "anyOf": [_OBJECT_A, True]}, "anyOf whose variant 1 is true"),
+    ({"title": "Loose", "anyOf": [False, _OBJECT_A]}, "anyOf whose variant 0 is false"),
+    ({"title": "Loose", "anyOf": [{"type": "string"}, _OBJECT_A]}, "anyOf whose variant 0 is of type string"),
+    ({"title": "Loose", "anyOf": [_OBJECT_A, {"type": "integer"}]}, "anyOf whose variant 1 is of type integer"),
+    (
+        {"title": "Loose", "oneOf": [{"title": "S", "type": "string"}, _OBJECT_A]},
+        "oneOf whose variant 0 is of type string",
+    ),
+    (
+        {"title": "Loose", "oneOf": [_OBJECT_A, {"title": "I", "type": "integer"}]},
+        "oneOf whose variant 1 is of type integer",
+    ),
+    (
+        {"title": "Loose", "oneOf": [_OBJECT_A, {"oneOf": [_OBJECT_B, {"title": "E", "enum": ["x"]}]}]},
+        "oneOf whose variant 2 is a schema without a type",
+    ),
+]
+_NON_OBJECT_VARIANT_IDS = [
+    "anyOf true",
+    "anyOf false",
+    "anyOf string",
+    "anyOf integer",
+    "oneOf string",
+    "oneOf integer",
+    "nested oneOf enum",
+]
 
+
+@pytest.mark.parametrize(("schema", "kind"), _NON_OBJECT_VARIANTS, ids=_NON_OBJECT_VARIANT_IDS)
+def test_a_union_with_a_variant_that_is_no_object_schema_is_refused_on_the_tool_tier(
+    schema: dict[str, Any], kind: str
+) -> None:
     with pytest.raises(InvalidResponseFormatError) as raised:
         plan_structured_output(_llm({}), "openai", schema)
 
     assert raised.value.args == (
         "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
-        "got a top-level anyOf with a true or false variant",
+        f"got a top-level {kind}",
     )
+
+
+_NATIVE_TIERS = _PLANNED_TIERS[1:]
+_NATIVE_TIER_IDS = _PLANNED_TIER_IDS[1:]
+
+
+@pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"title": "Scalar", "anyOf": [{"type": "string"}, {"type": "integer"}]},
+        {"title": "Scalar", "oneOf": [{"title": "S", "type": "string"}, {"title": "I", "type": "integer"}]},
+    ],
+    ids=["anyOf", "oneOf"],
+)
+def test_a_union_with_a_non_object_variant_stays_on_the_provider_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    assert plan_structured_output(_llm(profile), provider, schema).mode == "native"
+
+
+_OBJECT_HOLDING_A_NON_OBJECT = {
+    "title": "Holder",
+    "type": "object",
+    "properties": {"value": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+}
+
+
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+def test_a_union_of_objects_binds_whatever_its_variants_nest(union: str) -> None:
+    schema = {"title": "Either", union: [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.mode == "tool"
+    assert plan.tool_schema == {"title": "Either", "oneOf": [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
 
 
 _OPTIONAL_SCHEMA = {"title": "Opt", "type": "object", "properties": {"s": {"type": "string"}}}

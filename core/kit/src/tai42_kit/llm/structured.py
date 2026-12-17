@@ -173,26 +173,41 @@ def _tool_schema(tool_source: dict[str, Any] | type[BaseModel], name: str) -> di
     A pydantic class binds itself. A dict arrives with its ``$ref``s resolved (the shape the graph
     door sends anyway), so a root ``$ref`` into
     ``$defs`` (what a self-referencing pydantic model's JSON schema carries) is judged by the
-    schema it names: a top-level object as authored, a top-level ``oneOf`` of objects as
-    authored (one tool per variant), a top-level ``anyOf`` presented as a ``oneOf`` fan-out
-    whose untitled variants are named ``<name>_any<i>`` (presentation only: validation stays
-    against the authored ``anyOf``). Any other top level, and an ``anyOf`` with a ``true`` or
-    ``false`` variant, is refused with :class:`InvalidResponseFormatError`.
+    schema it names: a top-level object as authored, a top-level ``oneOf`` as authored (one tool
+    per leaf variant), a top-level ``anyOf`` presented as a ``oneOf`` fan-out whose untitled
+    variants are named ``<name>_any<i>`` (presentation only: validation stays against the
+    authored ``anyOf``). Each tool binds an object schema, so any other top level, and a
+    ``oneOf``/``anyOf`` with a leaf variant that is no object schema, is refused with
+    :class:`InvalidResponseFormatError`, the variant named by its 0-based place among the leaves.
     """
-    if not isinstance(tool_source, dict):
+    if not isinstance(tool_source, dict) or _is_object_schema(tool_source):
         return tool_source
-    if tool_source.get("type") == "object" or "properties" in tool_source or "oneOf" in tool_source:
+    union = next((key for key in ("oneOf", "anyOf") if key in tool_source), None)
+    if union is None:
+        raise _untiered_top_level(name, tool_source.get("type", "schema without a type"))
+    for index, variant in enumerate(_one_of_leaves({"oneOf": tool_source[union]})):
+        if not _is_object_schema(variant):
+            raise _untiered_top_level(name, f"{union} whose variant {index} is {_variant_kind(variant)}")
+    if union == "oneOf":
         return tool_source
-    if "anyOf" in tool_source:
-        if any(isinstance(variant, bool) for variant in tool_source["anyOf"]):
-            raise _untiered_top_level(name, "anyOf with a true or false variant")
-        variants = [
-            {**variant, "title": variant.get("title") or f"{name}_any{index}"}
-            for index, variant in enumerate(tool_source["anyOf"])
-        ]
-        fan_out = {key: value for key, value in tool_source.items() if key != "anyOf"}
-        return {**fan_out, "title": name, "oneOf": variants}
-    raise _untiered_top_level(name, tool_source.get("type", "schema without a type"))
+    variants = [
+        {**variant, "title": variant.get("title") or f"{name}_any{index}"}
+        for index, variant in enumerate(tool_source["anyOf"])
+    ]
+    fan_out = {key: value for key, value in tool_source.items() if key != "anyOf"}
+    return {**fan_out, "title": name, "oneOf": variants}
+
+
+def _is_object_schema(node: Any) -> bool:
+    return isinstance(node, dict) and (node.get("type") == "object" or "properties" in node)
+
+
+def _variant_kind(variant: Any) -> str:
+    if isinstance(variant, bool):
+        return "true" if variant else "false"
+    if "type" in variant:
+        return f"of type {variant['type']}"
+    return "a schema without a type"
 
 
 def _untiered_top_level(name: str, kind: object) -> InvalidResponseFormatError:
