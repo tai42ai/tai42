@@ -49,6 +49,7 @@ from ._claude_support import (
     CLAUDE_CODE,
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
+    RESTARTED_STACK_CASE_TIMEOUT,
     assert_engine_code_written,
     claude_session,
     connected,
@@ -263,6 +264,7 @@ async def test_a_settle_past_its_deadline_at_the_close_says_what_the_home_may_ho
         )
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_an_engine_that_does_not_answer_its_shutdown_at_the_close_is_told_with_the_deadline_s_text(
     deadline_stack: TaiStack, uniq: Callable[[str], str]
@@ -280,6 +282,7 @@ async def test_an_engine_that_does_not_answer_its_shutdown_at_the_close_is_told_
     assert not engine_lives(home)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wakes_it_in_a_new_life(
     sleepy_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
@@ -316,6 +319,7 @@ async def test_a_sleep_ends_the_engine_with_its_credentials_and_a_files_act_wake
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_sleep_with_no_engine_up_removes_the_credentials_a_life_left_behind(
     sleepy_stack: TaiStack, uniq: Callable[[str], str]
@@ -333,6 +337,7 @@ async def test_a_sleep_with_no_engine_up_removes_the_credentials_a_life_left_beh
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_redaction_that_fails_at_a_sleep_fails_the_session_until_a_later_shutdown_pays_it(
     sleepy_stack: TaiStack, uniq: Callable[[str], str]
@@ -355,6 +360,7 @@ async def test_a_redaction_that_fails_at_a_sleep_fails_the_session_until_a_later
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_start_or_refuses_it(
     slow_engine_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]

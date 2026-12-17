@@ -40,6 +40,7 @@ from ._claude_conversation import conversing, rewound, said
 from ._claude_home import ledger, lines_below, recorded_rewind
 from ._claude_support import (
     DONE,
+    RESTARTED_STACK_CASE_TIMEOUT,
     asked_blocks,
     asked_texts,
     claude_session,
@@ -411,6 +412,7 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_s_text(
     claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]

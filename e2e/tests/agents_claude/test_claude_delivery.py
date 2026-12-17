@@ -20,6 +20,7 @@ from ._claude_support import (
     ASKS_TO_GO_ON,
     BASH_ALLOWED,
     GO_ON,
+    RESTARTED_STACK_CASE_TIMEOUT,
     TAKE_OVER_CASE_TIMEOUT,
     answered_by_the_next_holder,
     claude_session,
@@ -135,6 +136,7 @@ async def test_a_relay_ended_at_the_kind_s_bound_is_followed_by_the_next_and_eac
     await close(api, session_id)
 
 
+@pytest.mark.timeout(RESTARTED_STACK_CASE_TIMEOUT)
 @pytest.mark.needs("process:restart", "mutable")
 async def test_a_frame_past_the_frame_bound_is_read_whole(
     small_relay_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
