@@ -293,6 +293,28 @@ class LLMSettings(TaiBaseSettings):
     )
 
 
+class LLMLoopSettings(TaiBaseSettings):
+    """The model loop's structured-output re-prompts and its default system-prompt cache mark."""
+
+    model_config = SettingsConfigDict(env_prefix="LLM_LOOP_")
+
+    structured_output_retries: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "How many times the model is re-prompted after an answer that does not match the response format; "
+            "past it the run fails."
+        ),
+    )
+    system_prompt_cache_default: bool = Field(
+        default=True,
+        description=(
+            "Whether a system prompt the caller gives no cache mark gets the provider's default cache mark; "
+            "a provider that takes no mark gets none."
+        ),
+    )
+
+
 class LLMProviderSettings(TaiBaseSettings):
     """Selects the LLM, embedding, checkpoint, and store provider implementations and their connection strings."""
 
@@ -469,6 +491,12 @@ def llm_checkpoint_connection_options() -> LlmCheckpointConnectionOptions:
 def llm_settings() -> LLMSettings:
     """Return the process-wide :class:`LLMSettings`, cached after first load."""
     return LLMSettings()
+
+
+@settings_cache
+def llm_loop_settings() -> LLMLoopSettings:
+    """Return the process-wide :class:`LLMLoopSettings`, cached after first load."""
+    return LLMLoopSettings()
 
 
 @settings_cache

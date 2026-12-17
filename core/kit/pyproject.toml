@@ -86,8 +86,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/kit/CHANGELOG.md"
 # proven on 0.5.2 (tests/llm/test_checkpoint_saver_pin.py). postgres/sqlite
 # backends stay separate extras below.
 llm = [
-    "langchain>=1.3.16,<2",
-    "langchain-core>=1.6,<2",
+    "langchain>=1.5.0,<2",
+    "langchain-core>=1.8.2,<2",
     "langchain-openai>=1.6.7",
     "langgraph>=1.2.12,<2",
     "langgraph-checkpoint>=4.2.0",
@@ -126,8 +126,7 @@ huggingface = [
 ]
 # The classifier backend, imported lazily by llm/classifier.py. It publishes
 # pre-releases only, so uv's if-necessary strategy admits it and the
-# stable-resolution guard stays green; it carries the langchain-core>=1.6.2
-# transitive floor without moving the llm extra's own floor.
+# stable-resolution guard stays green.
 typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.0.1a3,<0.1"]
 
 # Checkpoint/store backends — imported lazily by llm/checkpoint/checkpoint.py and

@@ -13,7 +13,6 @@ from tai42_contract.template import ImageReference
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
-from tai42_skeleton.template.media import MediaBlock
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -148,8 +147,3 @@ async def test_resolve_image_non_image_bytes_raises() -> None:
     manager = _manager()
     with pytest.raises(ValueError, match="requires an image"):
         await manager.resolve_image(b"just some plain text bytes, not an image")
-
-
-def test_media_block_alias_covers_fastmcp_union() -> None:
-    # ``MediaBlock`` is the fastmcp media union used for isinstance narrowing.
-    assert isinstance(Image(data=_PNG, format="png"), MediaBlock)

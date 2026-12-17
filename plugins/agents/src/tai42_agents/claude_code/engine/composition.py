@@ -12,14 +12,14 @@ from typing import Any, Final
 from uuid import uuid4
 
 import claude_agent_sdk
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, Message
+from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, CLIJSONDecodeError, Message
 
 from .asks import Asks
 from .background_work import EngineTasks
 from .bridge_names import BRIDGE_TOOL_PREFIX
 from .bridge_server import BridgeServer
 from .claude_binary import bundled_claude_path
-from .conversation import ClientFactory, ConnectPoint, Conversation, ResumeRefused
+from .conversation import ClientFactory, Connected, ConnectPoint, Conversation, ResumeRefused
 from .credentials import Placement, read_placement
 from .delivery import Acknowledged, Delivery
 from .engine_log import with_last_lines
@@ -97,6 +97,7 @@ class Engine:
         self._is_redacting = start_frame.scrub_transcript
         self._exec_timeout_seconds = start_frame.exec_timeout_seconds
         self._log_tail_lines = start_frame.log_tail_lines
+        self._with_log_tail = partial(with_last_lines, engine_home, start_frame.log_tail_lines)
         self._owner_terminal_name = start_frame.remote_control
         turns = TurnsLedger(engine_home)
         rewind_record = RewindRecord(engine_home)
@@ -122,7 +123,8 @@ class Engine:
             connect_for_turn=lambda reach: self._subprocess.connect_for_turn(reach),
             on_interrupted=lambda: self._bridge.stop_turn(),
             on_quieter=self._restart_where_due,
-            with_log_tail=lambda text: with_last_lines(engine_home, start_frame.log_tail_lines, text),
+            begin_act=self._begin,
+            with_log_tail=self._with_log_tail,
             turn_timeout_seconds=start_frame.turn_timeout_seconds,
             workspace=workspace,
         )
@@ -233,7 +235,10 @@ class Engine:
 
     def _read_activity(self) -> EngineActivity:
         return EngineActivity(
-            is_idle=self._drive.is_idle, work_open=bool(self._tasks.open_works()), turn_open=self._drive.runs_turn
+            is_idle=self._drive.is_idle,
+            work_open=bool(self._tasks.open_works()),
+            turn_open=self._drive.runs_turn,
+            turn_held=self._drive.holds_engine_turn,
         )
 
     def _restart_where_due(self) -> None:
@@ -258,7 +263,6 @@ class Engine:
                 cli_path=bundled_claude_path(),
                 write_log_line=_write_log_line,
                 resume=point.resume,
-                resume_session_at=point.resume_session_at,
                 platform_servers=self._bridge.mcp_servers(),
                 platform_permissions=_PLATFORM_PERMISSIONS,
                 can_use_tool=self._permissions.decide_tool_call,
@@ -271,6 +275,22 @@ class Engine:
     async def _connect(self, start: SubprocessStart, *, in_turn: bool) -> bool:
         if start.placement.runs_on_login and not await self._have_login(in_turn=in_turn):
             return False
+        try:
+            connected = await self._connect_client(start, in_turn=in_turn)
+        except CLIJSONDecodeError as error:
+            # Claude Code wrote a line the SDK cannot take; the client is disconnected.
+            self._drive.report_error(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(str(error)))
+            return False
+        if connected is None:
+            return False
+        self._drive.use_subprocess(connected.client, connected.point.transcript.entries)
+        self._client = connected.client
+        self._reading = asyncio.create_task(self._read_messages())
+        self._reading.add_done_callback(self._note_failure)
+        return True
+
+    async def _connect_client(self, start: SubprocessStart, *, in_turn: bool) -> Connected | None:
+        """The client connected, its owner terminal started; ``None`` where a resume was refused between turns."""
         make_client = self._client_factory(
             start.placement.options, start.placement.environment, reach=start.reach if in_turn else None
         )
@@ -281,17 +301,13 @@ class Engine:
                 connected = await self._conversation.connect(make_client)
             except ResumeRefused as refused:
                 self._report_refused_resume(refused.error)
-                return False
+                return None
         try:
             await self._start_owner_terminal(connected.client, start.placement)
         except BaseException:
             await connected.client.disconnect()
             raise
-        self._drive.use_subprocess(connected.client, connected.point.transcript.entries)
-        self._client = connected.client
-        self._reading = asyncio.create_task(self._read_messages())
-        self._reading.add_done_callback(self._note_failure)
-        return True
+        return connected
 
     def _report_refused_resume(self, error: FrameError) -> None:
         self._report(ErrorCode.RESUME_FAILED, error.message)
@@ -307,7 +323,17 @@ class Engine:
             self._drive.report_error(ErrorCode.REMOTE_CONTROL_REFUSED, refusal)
 
     async def _read_messages(self) -> None:
-        await self._drive.read_messages()
+        try:
+            await self._drive.read_messages()
+        except CLIJSONDecodeError as error:
+            # Claude Code wrote a line the SDK cannot take, and the SDK reads no more of it. That fails the turn; with
+            # none open it is the engine's failure.
+            if not await self._drive.fail_turn(str(error)):
+                raise
+            self._subprocess.lose(error)
+            # Waits for the subprocess's end: one that fails is the engine's.
+            self._restart_where_due()
+            return
         # An exit with no error is the end of the messages alone.
         raise RuntimeError("Claude Code ended by itself")
 
@@ -415,10 +441,11 @@ class Engine:
         error = None if task.cancelled() else task.exception()
         if error is None:
             return
-        if self._failure.done():
-            _logger.error("a further failure of the engine's", exc_info=error)
-        else:
+        if not self._failure.done():
             self._failure.set_exception(error)
+        elif error is not self._failure.exception():
+            # Each act that meets the loss of Claude Code raises the one error it was lost by.
+            _logger.error("a further failure of the engine's", exc_info=error)
 
 
 def _write_log_line(line: str) -> None:

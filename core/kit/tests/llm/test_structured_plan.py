@@ -15,10 +15,13 @@ from typing import Any, cast
 import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel
 
+from tai42_kit.llm import structured
 from tai42_kit.llm.models import native_structured_output_kwargs, supports_native_structured_output
 from tai42_kit.llm.structured import (
+    InvalidResponseFormatError,
     StructuredOutputPlan,
     StructuredOutputUnsupportedError,
     plan_structured_output,
@@ -128,16 +131,6 @@ def test_anthropic_native_carries_the_authored_schema_verbatim() -> None:
 # representable (every object closes itself with additionalProperties:false, except where an open
 # object IS the construct under test), so the named reason (with a JSON path) is exactly this construct.
 _ANTHROPIC_UNSUPPORTED_CONSTRUCTS: dict[str, tuple[dict[str, Any], str]] = {
-    "external ref": (
-        {
-            "title": "Ext",
-            "type": "object",
-            "properties": {"x": {"$ref": "https://example.test/s"}},
-            "required": ["x"],
-            "additionalProperties": False,
-        },
-        "an external $ref at $.properties.x",
-    ),
     "allOf with ref": (
         {
             "title": "AllRef",
@@ -206,8 +199,8 @@ _ANTHROPIC_UNSUPPORTED_CONSTRUCTS: dict[str, tuple[dict[str, Any], str]] = {
 }
 
 # The subset the tool tier can bind from a raw dict (the TypedDict converter carries these); an
-# external $ref, an allOf+$ref and a complex enum member have no dict TypedDict form, so their
-# tool-tier binding is exercised only through the loud-refusal path, which never builds one.
+# allOf+$ref and a complex enum member have no dict TypedDict form, so their tool-tier binding is
+# exercised only through the loud-refusal path, which never builds one.
 _ANTHROPIC_TOOL_BINDABLE = (
     "numeric constraint",
     "string constraint",
@@ -229,6 +222,123 @@ def test_anthropic_unsupported_construct_names_its_reason_when_refused(schema: d
         plan_structured_output(_llm({"structured_output": True, "tool_choice": False}), "anthropic", schema)
     assert reason in str(excinfo.value)
     assert excinfo.value.provider == "anthropic"
+
+
+_PLANNED_TIERS = [
+    ("openai", {}),
+    ("anthropic", {"structured_output": True}),
+    ("anthropic", {"structured_output": True, "tool_choice": False}),
+]
+_PLANNED_TIER_IDS = ["tool-capable", "native with tool choice", "native, tool choice refused"]
+_TIERS = [*_PLANNED_TIERS, ("openai", {"structured_output": False, "tool_choice": False})]
+_TIER_IDS = [*_PLANNED_TIER_IDS, "neither tier"]
+
+
+def _nested(**properties: Any) -> dict[str, Any]:
+    return {
+        "title": "Nested",
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_RULES = "response_format: JSON schema breaks the JSON Schema rules"
+_PROPERTY_X = "response_format: JSON schema property 'x' breaks the JSON Schema rules"
+_OUTSIDE = (
+    "does not resolve: it names a schema outside this one, and no schema is fetched — inline it or move it under $defs"
+)
+_RULE_BREAKS = [
+    (
+        {"$ref": "#/$defs/Missing", "$defs": {}},
+        f"{_RULES} at $ref: $ref '#/$defs/Missing' does not resolve: nothing at '/$defs/Missing'",
+    ),
+    (
+        _nested(x={"$ref": "#/$defs/Missing"}) | {"$defs": {}},
+        f"{_PROPERTY_X}: $ref '#/$defs/Missing' does not resolve: nothing at '/$defs/Missing'",
+    ),
+    ({"$ref": "https://example.test/s"}, f"{_RULES} at $ref: $ref 'https://example.test/s' {_OUTSIDE}"),
+    (_nested(x={"$ref": "https://example.test/s"}), f"{_PROPERTY_X}: $ref 'https://example.test/s' {_OUTSIDE}"),
+    (
+        _nested(x={"$ref": "#/additionalProperties/x"}),
+        f"{_PROPERTY_X}: $ref '#/additionalProperties/x' does not resolve: nothing at '/additionalProperties/x'",
+    ),
+    (_nested(x={"$ref": 5}), f"{_PROPERTY_X}: 5 is not of type 'string'"),
+    (_nested() | {"type": "strng"}, f"{_RULES} at type: 'strng' is not valid under any of the given schemas"),
+]
+_RULE_BREAK_IDS = [
+    "missing at the root",
+    "missing nested",
+    "external at the root",
+    "external nested",
+    "through a scalar",
+    "a ref that is no string",
+    "a malformed dict with no ref",
+]
+
+
+@pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
+@pytest.mark.parametrize(("schema", "message"), _RULE_BREAKS, ids=_RULE_BREAK_IDS)
+def test_a_dict_that_breaks_the_json_schema_rules_is_the_checks_refusal_on_every_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm(profile), provider, schema)
+
+    assert raised.value.args == (message,)
+
+
+_UNINLINABLE = (
+    "response_format: its $refs cannot be inlined: write each as a path of plain names from the root, "
+    "such as #/$defs/Item, use $ref as no property's name and no key of a value, and keep their chain short"
+)
+_DEEP_CHAIN = _nested(x={"$ref": "#/$defs/d0"}) | {
+    "$defs": {**{f"d{index}": {"$ref": f"#/$defs/d{index + 1}"} for index in range(1000)}, "d1000": {"type": "string"}}
+}
+_UNINLINABLE_REFS = [
+    _nested(x={"$ref": "#A"}) | {"$defs": {"a": {"$anchor": "A", "type": "string"}}},
+    _nested(x={"$ref": "#/$defs/a~1b"}) | {"$defs": {"a/b": {"type": "string"}}},
+    _nested(**{"$ref": {"type": "string"}}),
+    _DEEP_CHAIN,
+]
+_UNINLINABLE_IDS = ["to an anchor", "through an escaped name", "a property named $ref", "a chain too deep"]
+
+
+@pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
+@pytest.mark.parametrize("schema", _UNINLINABLE_REFS, ids=_UNINLINABLE_IDS)
+def test_refs_the_resolver_cannot_inline_are_the_kits_one_refusal_on_every_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm(profile), provider, schema)
+
+    assert raised.value.args == (_UNINLINABLE,)
+
+
+@pytest.mark.parametrize(("provider", "profile"), _PLANNED_TIERS, ids=_PLANNED_TIER_IDS)
+def test_a_dict_schema_is_resolved_once_per_plan(
+    monkeypatch: pytest.MonkeyPatch, provider: str, profile: dict[str, Any]
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def counting(schema: dict[str, Any]) -> dict[str, Any]:
+        calls.append(schema)
+        return dereference_refs(schema)
+
+    monkeypatch.setattr(structured, "dereference_refs", counting)
+    schema = {
+        "title": "Once",
+        "type": "object",
+        "properties": {"x": {"$ref": "#/$defs/X"}},
+        "required": ["x"],
+        "additionalProperties": False,
+        "$defs": {"X": {"type": "string"}},
+    }
+
+    plan_structured_output(_llm(profile), provider, schema)
+
+    assert calls == [schema]
 
 
 @pytest.mark.parametrize("key", _ANTHROPIC_TOOL_BINDABLE)
@@ -314,7 +424,7 @@ def test_a_root_ref_to_an_array_is_refused_naming_the_array() -> None:
         "$ref": "#/$defs/Rows",
         "$defs": {"Rows": {"type": "array", "items": {"type": "string"}}},
     }
-    with pytest.raises(ValueError, match="got a top-level array"):
+    with pytest.raises(InvalidResponseFormatError, match=r"got a top-level array$"):
         plan_structured_output(_llm({}), "anthropic", schema)
 
 
@@ -484,8 +594,170 @@ def test_a_top_level_anyof_is_presented_as_a_oneof_fan_out_with_variant_names() 
     ],
 )
 def test_a_non_object_top_level_is_refused_at_plan_time(schema: dict[str, Any], kind: str) -> None:
-    with pytest.raises(ValueError, match=rf"the tool tier binds an object schema .* got a top-level {kind}"):
+    with pytest.raises(InvalidResponseFormatError) as raised:
         plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        f"response_format {schema['title']!r}: the tool tier binds an object schema or a oneOf/anyOf of object "
+        f"schemas; got a top-level {kind}",
+    )
+
+
+_OBJECT_A = {"title": "A", "type": "object", "properties": {"a": {"type": "string"}}}
+_OBJECT_B = {"title": "B", "type": "object", "properties": {"b": {"type": "integer"}}}
+_NON_OBJECT_VARIANTS = [
+    ({"title": "Loose", "anyOf": [_OBJECT_A, True]}, "anyOf whose variant 1 is true"),
+    ({"title": "Loose", "anyOf": [False, _OBJECT_A]}, "anyOf whose variant 0 is false"),
+    ({"title": "Loose", "anyOf": [{"type": "string"}, _OBJECT_A]}, "anyOf whose variant 0 is of type string"),
+    ({"title": "Loose", "anyOf": [_OBJECT_A, {"type": "integer"}]}, "anyOf whose variant 1 is of type integer"),
+    (
+        {"title": "Loose", "oneOf": [{"title": "S", "type": "string"}, _OBJECT_A]},
+        "oneOf whose variant 0 is of type string",
+    ),
+    (
+        {"title": "Loose", "oneOf": [_OBJECT_A, {"title": "I", "type": "integer"}]},
+        "oneOf whose variant 1 is of type integer",
+    ),
+    (
+        {"title": "Loose", "oneOf": [_OBJECT_A, {"oneOf": [_OBJECT_B, {"title": "E", "enum": ["x"]}]}]},
+        "oneOf whose variant 2 is a schema without a type",
+    ),
+]
+_NON_OBJECT_VARIANT_IDS = [
+    "anyOf true",
+    "anyOf false",
+    "anyOf string",
+    "anyOf integer",
+    "oneOf string",
+    "oneOf integer",
+    "nested oneOf enum",
+]
+
+
+@pytest.mark.parametrize(("schema", "kind"), _NON_OBJECT_VARIANTS, ids=_NON_OBJECT_VARIANT_IDS)
+def test_a_union_with_a_variant_that_is_no_object_schema_is_refused_on_the_tool_tier(
+    schema: dict[str, Any], kind: str
+) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        f"got a top-level {kind}",
+    )
+
+
+_NATIVE_TIERS = _PLANNED_TIERS[1:]
+_NATIVE_TIER_IDS = _PLANNED_TIER_IDS[1:]
+
+
+@pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"title": "Scalar", "anyOf": [{"type": "string"}, {"type": "integer"}]},
+        {"title": "Scalar", "oneOf": [{"title": "S", "type": "string"}, {"title": "I", "type": "integer"}]},
+    ],
+    ids=["anyOf", "oneOf"],
+)
+def test_a_union_with_a_non_object_variant_stays_on_the_provider_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    assert plan_structured_output(_llm(profile), provider, schema).mode == "native"
+
+
+def _closed(**schema: Any) -> dict[str, Any]:
+    return {**schema, "type": "object", "additionalProperties": False}
+
+
+_PICK = _closed(title="Pick", properties={"x": {"type": "string"}, "y": {"type": "string"}})
+_OBJECTS_CARRYING_A_ONE_OF = [
+    {**_PICK, "oneOf": [{"required": ["x"]}, {"required": ["y"]}]},
+    {**_PICK, "oneOf": [_closed(**_OBJECT_A), _closed(**_OBJECT_B)]},
+]
+_OBJECTS_CARRYING_A_ONE_OF_IDS = ["exclusive fields", "oneOf of objects"]
+
+
+@pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
+def test_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier(schema: dict[str, Any]) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Pick': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        "got a top-level object schema carrying a oneOf",
+    )
+
+
+@pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
+@pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
+def test_an_object_schema_carrying_a_one_of_is_planned_native_on_a_native_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    plan = plan_structured_output(_llm(profile), provider, schema)
+
+    assert (plan.mode, plan.name) == ("native", "Pick")
+
+
+def test_a_one_of_leaf_that_is_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier() -> None:
+    carrier = {"title": "W", "type": "object", "properties": {"w": {"type": "string"}}, "oneOf": [_OBJECT_B]}
+    schema = {"title": "Loose", "oneOf": [_OBJECT_A, carrier]}
+
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        "got a top-level oneOf whose variant 1 is an object schema carrying a oneOf",
+    )
+
+
+def test_an_anyof_variant_holding_a_one_of_fans_out_its_leaves_named_by_their_place() -> None:
+    untitled_a = {"type": "object", "properties": {"a": {"type": "string"}}}
+    untitled_b = {"type": "object", "properties": {"b": {"type": "integer"}}}
+    schema = {"title": "P", "anyOf": [{"oneOf": [untitled_a, untitled_b]}, _OBJECT_A]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.tool_schema == {
+        "title": "P",
+        "oneOf": [{**untitled_a, "title": "P_any0"}, {**untitled_b, "title": "P_any1"}, _OBJECT_A],
+    }
+    assert plan.validation_schema is schema
+
+
+def test_an_anyof_leaf_with_a_blank_title_is_named_by_its_place() -> None:
+    blank = {"title": "   ", "type": "object", "properties": {"a": {"type": "string"}}}
+    schema = {"title": "P", "anyOf": [blank, _OBJECT_B]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.tool_schema == {"title": "P", "oneOf": [{**blank, "title": "P_any0"}, _OBJECT_B]}
+
+
+def test_an_object_schema_carrying_an_anyof_binds_as_authored() -> None:
+    schema = {"title": "P", "type": "object", "properties": {"a": {"type": "string"}}, "anyOf": [{"required": ["a"]}]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert (plan.mode, plan.tool_schema) == ("tool", schema)
+
+
+_OBJECT_HOLDING_A_NON_OBJECT = {
+    "title": "Holder",
+    "type": "object",
+    "properties": {"value": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+}
+
+
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+def test_a_union_of_objects_binds_whatever_its_variants_nest(union: str) -> None:
+    schema = {"title": "Either", union: [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.mode == "tool"
+    assert plan.tool_schema == {"title": "Either", "oneOf": [_OBJECT_A, _OBJECT_HOLDING_A_NON_OBJECT]}
 
 
 _OPTIONAL_SCHEMA = {"title": "Opt", "type": "object", "properties": {"s": {"type": "string"}}}

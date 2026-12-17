@@ -44,7 +44,7 @@ class ConversationHome:
         )
 
     def client(self, point: ConnectPoint) -> ClaudeSDKClient:
-        options = ClaudeAgentOptions(resume=point.resume, resume_session_at=point.resume_session_at)
+        options = ClaudeAgentOptions(resume=point.resume)
         return self.claude.client(options)
 
     def connect(self, *played: Frame) -> tuple[ConnectPoint, list[Files]]:
@@ -71,10 +71,9 @@ class ConversationHome:
         await connected.client.disconnect()
         return connected.point, files
 
-    def connects(self) -> list[tuple[str | None, str | None]]:
-        """The ``resume`` and the ``resume_session_at`` of each connect so far."""
-        acts = [act for act in self.claude.acts if isinstance(act, _claude_sdk_fake.Connected)]
-        return [(act.options.resume, act.options.resume_session_at) for act in acts]
+    def connects(self) -> list[str | None]:
+        """The ``resume`` of each connect so far."""
+        return [act.options.resume for act in self.claude.acts if isinstance(act, _claude_sdk_fake.Connected)]
 
     # --- The files --------------------------------------------------------------------------
 

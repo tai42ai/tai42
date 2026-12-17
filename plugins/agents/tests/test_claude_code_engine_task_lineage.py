@@ -1,7 +1,8 @@
-"""Whose a task's messages are: the task each is of, and the tasks a refused turn started."""
+"""Which run of a task each message is of, and which runs a refused turn started."""
 
 from __future__ import annotations
 
+import pytest
 from claude_agent_sdk import TaskStartedMessage
 
 from tai42_agents.claude_code.engine.task_lineage import TaskLineage
@@ -24,29 +25,29 @@ async def _read_calls(lineage: TaskLineage, *played: frames.Frame) -> None:
 
 
 @asynchronous
-async def test_a_start_is_of_the_task_whose_message_made_its_call_whatever_its_launcher() -> None:
+async def test_a_start_is_of_the_run_whose_message_made_its_call_whatever_its_launcher() -> None:
     lineage = TaskLineage()
     await _read_calls(lineage, frames.agent_call("ta"))
     await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
     await _read_calls(lineage, frames.agent_call("tk", by="ta"), frames.agent_call("send", name="SendMessage"))
     by_a = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="tk", parent_task_id="a"))
     by_main = await _read_start(lineage, frames.task_started("k", run_id="r2", tool_use_id="send", parent_task_id="a"))
-    assert (lineage.task_of(by_a), lineage.task_of(by_main)) == ("a", None)
+    assert (lineage.run_of(by_a), lineage.run_of(by_main)) == ("r", None)
 
 
 @asynchronous
-async def test_a_start_keeps_its_task_once_its_call_is_answered() -> None:
+async def test_a_start_keeps_its_run_once_its_call_is_answered() -> None:
     lineage = TaskLineage()
     await _read_calls(lineage, frames.agent_call("ta"))
     await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
     await _read_calls(lineage, frames.agent_call("tk", by="ta"))
     start = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="tk"))
     await _read_calls(lineage, frames.tool_result("tk", "launched", parent_tool_use_id="ta"))
-    assert lineage.task_of(start) == "a"
+    assert lineage.run_of(start) == "r"
 
 
 @asynchronous
-async def test_a_start_of_no_call_read_or_of_an_answered_one_is_of_no_task() -> None:
+async def test_a_start_of_no_call_read_or_of_an_answered_one_is_of_no_run() -> None:
     lineage = TaskLineage()
     await _read_calls(lineage, frames.agent_call("ta"))
     await _read_start(lineage, frames.task_started("a", run_id="r", tool_use_id="ta"))
@@ -58,11 +59,11 @@ async def test_a_start_of_no_call_read_or_of_an_answered_one_is_of_no_task() -> 
     callless = await _read_start(
         lineage, frames.task_started("m", run_id="r3", tool_use_id="t") | {"tool_use_id": None}
     )
-    assert [lineage.task_of(start) for start in (answered, unread, callless)] == [None, None, None]
+    assert [lineage.run_of(start) for start in (answered, unread, callless)] == [None, None, None]
 
 
 @asynchronous
-async def test_a_tasks_message_and_its_agents_are_of_that_task() -> None:
+async def test_a_runs_message_and_its_agents_are_of_that_run() -> None:
     lineage = TaskLineage()
     await _read_start(lineage, frames.task_started("k", run_id="r", tool_use_id="t"))
     messages = await messages_of(
@@ -71,43 +72,40 @@ async def test_a_tasks_message_and_its_agents_are_of_that_task() -> None:
         frames.text_delta("a", parent_tool_use_id="t"),
         frames.tool_result("c", "ok", parent_tool_use_id="t"),
     )
-    assert [lineage.task_of(message) for message in messages] == ["k"] * 4
+    assert [lineage.run_of(message) for message in messages] == ["r"] * 4
 
 
 @asynchronous
-async def test_a_message_of_the_turns_own_or_of_a_tool_use_not_read_is_of_no_task() -> None:
+async def test_a_message_of_the_turns_own_or_of_a_tool_use_not_read_is_of_no_run() -> None:
     lineage = TaskLineage()
     messages = await messages_of(
         frames.text_delta("a"), frames.text_delta("a", parent_tool_use_id="unread"), frames.result()
     )
-    assert [lineage.task_of(message) for message in messages] == [None] * 3
+    assert [lineage.run_of(message) for message in messages] == [None] * 3
 
 
 @asynchronous
-async def test_a_refused_task_is_refused_until_it_is_admitted_though_its_next_start_is_read() -> None:
+async def test_a_refusal_is_of_one_run_and_not_of_the_tasks_next() -> None:
     lineage = TaskLineage()
-    start = frames.task_started("k", run_id="r", tool_use_id="t")
-    await _read_start(lineage, start)
-    assert not lineage.is_refused("k")
-    lineage.refuse("k")
-    assert lineage.is_refused("k")
-    assert not lineage.is_refused("another")
-    assert not lineage.is_refused(None)
-    await _read_start(lineage, start)
-    assert lineage.is_refused("k")
-    lineage.admit("k")
-    assert not lineage.is_refused("k")
+    first = await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="t"))
+    await _read_start(lineage, frames.task_started("k", run_id="r2", tool_use_id="t2"))
+    lineage.refuse(first)
+    assert [lineage.is_refused(run) for run in ("r1", "r2", "another", None)] == [True, False, False, False]
+    assert lineage.newest_run_of("k") == "r2"
 
 
 @asynchronous
-async def test_a_task_is_undecided_until_each_of_its_starts_is_refused_or_admitted() -> None:
+async def test_a_resumed_agents_words_under_its_first_launch_are_of_its_newest_run() -> None:
     lineage = TaskLineage()
-    assert not lineage.is_undecided("k")
-    for run_id in ("r1", "r2"):
-        await _read_start(lineage, frames.task_started("k", run_id=run_id, tool_use_id="t"))
-    assert lineage.is_undecided("k")
-    assert not lineage.is_undecided("another")
-    lineage.refuse("k")
-    assert lineage.is_undecided("k")
-    lineage.admit("k")
-    assert not lineage.is_undecided("k")
+    await _read_start(lineage, frames.task_started("k", run_id="r1", tool_use_id="t"))
+    await _read_start(lineage, frames.task_started("k", run_id="r2", tool_use_id="send"))
+    (words,) = await messages_of(frames.text_delta("a", parent_tool_use_id="t"))
+    assert lineage.run_of(words) == "r2"
+
+
+@asynchronous
+async def test_a_start_with_no_run_id_raises() -> None:
+    start = frames.task_started("t", run_id="", tool_use_id="c")
+    del start["run_id"]
+    with pytest.raises(ValueError, match=r"^the engine started the task t with no run_id$"):
+        await _read_start(TaskLineage(), start)

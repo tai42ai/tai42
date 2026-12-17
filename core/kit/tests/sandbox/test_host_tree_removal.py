@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import resource
 import stat
 import sys
 from pathlib import Path
@@ -58,7 +59,13 @@ def test_a_tree_closed_to_its_owner_deeper_than_the_recursion_limit_is_removed(t
         deepest.mkdir()
     make_unwritable_directory(deepest / "closed")
 
-    remove_host_tree(tmp_path / "tree")
+    # The removal holds a descriptor open per level of the tree.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    try:
+        remove_host_tree(tmp_path / "tree")
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
     assert list(tmp_path.iterdir()) == []
 

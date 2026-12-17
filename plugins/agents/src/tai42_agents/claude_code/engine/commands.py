@@ -5,8 +5,13 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Final
 
+from .env_prefix import ENV_PREFIX
+
 #: What every command starts with, run from the engine's home, where the engine's code is.
 ENGINE_COMMAND: Final = ("python3", "-m", "engine.tai_engine")
+
+#: The variable every command is given the session's workspace in: the sandbox's absolute root of it.
+WORKSPACE_VARIABLE: Final = f"{ENV_PREFIX}WORKSPACE"
 
 
 class Command(StrEnum):
@@ -41,7 +46,7 @@ class RewindState(StrEnum):
     DONE_WITH_FILES = "done true"
     #: The conversation is cut, the files left as they were.
     DONE_WITHOUT_FILES = "done false"
-    #: The conversation is not cut, and the files may have moved.
+    #: The conversation may be cut already, and the files may have moved.
     PENDING = "pending"
     #: Nothing moved.
     NONE = "none"

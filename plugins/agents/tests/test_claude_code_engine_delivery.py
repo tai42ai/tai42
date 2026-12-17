@@ -12,6 +12,7 @@ import shutil
 import signal
 import stat
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -65,8 +66,8 @@ from ._waits import DEADLINE_SECONDS, let_run
 
 BOUND = 400
 LIFE = "life-1"
-HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle")
-NOTHING_LOGGED = AttachFrame(acknowledged=None, turn=None, asks=[])
+HELLO = HelloFrame(engine_id=LIFE, sdk_version="0.2.187", state="idle", unanswered=[])
+NOTHING_LOGGED = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 
 
 class Connection:
@@ -154,7 +155,7 @@ def fail(seq: int) -> FailFrame:
 
 
 def turn_frame(id_: str) -> TurnFrame:
-    return TurnFrame(id=id_, turn=2, input=TurnInput(text="go", attachments=[]), reach=[])
+    return TurnFrame(id=id_, turn=2, input=TurnInput(text="go", attachments=[], unseen=[]), reach=[])
 
 
 # --- Sending --------------------------------------------------------------------------------
@@ -398,7 +399,7 @@ def test_attach_drops_the_events_and_the_turn_done_the_log_holds(delivery: Deliv
     newest = delivery.send(event(turn=2))
     kept += [delivery.send(build) for build in (event(turn=2), figures(2), turn_done(2))]
 
-    acknowledged = delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{newest.seq}", turn=None, asks=[]))
+    acknowledged = delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{newest.seq}", turn=None, asks=[], held=[]))
 
     assert acknowledged == [
         Acknowledged(frame=frame, by=AckFrame(seq=frame.seq)) for frame in (logged_event, logged_done, newest)
@@ -411,14 +412,14 @@ def test_attach_keeps_the_figures_of_a_turn_whose_turn_done_is_not_logged(delive
     logged = delivery.send(event())
     done = delivery.send(turn_done(1))
 
-    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{logged.seq}", turn=None, asks=[]))
+    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/{logged.seq}", turn=None, asks=[], held=[]))
 
     assert presented(delivery, tmp_path) == [mid_turn, done]
 
 
 def test_attach_takes_the_handed_turn_as_the_engine_turns_answer(delivery: Delivery, tmp_path: Path) -> None:
     sent = delivery.send(engine_turn)
-    handed = AttachFrame(acknowledged=f"{LIFE}/1", turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[])
+    handed = AttachFrame(acknowledged=f"{LIFE}/1", turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[], held=[])
 
     assert delivery.attach(handed) == [Acknowledged(frame=sent, by=TurnOpenedFrame(seq=1, turn=7))]
 
@@ -432,6 +433,7 @@ def test_attach_takes_a_logged_ask_as_raised_and_presents_the_others(delivery: D
         acknowledged=f"{LIFE}/1",
         turn=OpenTurn(turn=1, frame_id=None),
         asks=[RaisedAsk(frame_id=f"{LIFE}/1", ask_id="a")],
+        held=[],
     )
 
     assert delivery.attach(handed) == [Acknowledged(frame=raised, by=AskRaisedFrame(seq=1, ask_id="a"))]
@@ -445,6 +447,7 @@ def test_attach_naming_another_engine_life_drops_nothing(delivery: Delivery, tmp
         acknowledged="life-0/9",
         turn=OpenTurn(turn=1, frame_id="life-0/2"),
         asks=[RaisedAsk(frame_id="life-0/3", ask_id="a-1")],
+        held=[],
     )
 
     assert delivery.attach(other) == []
@@ -452,14 +455,47 @@ def test_attach_naming_another_engine_life_drops_nothing(delivery: Delivery, tmp
     assert presented(delivery, tmp_path) == sent
 
 
+def test_attach_keeps_a_frame_the_holder_has_and_presents_the_others(delivery: Delivery, tmp_path: Path) -> None:
+    held, other = delivery.send(call("c-1")), delivery.send(call("c-2"))
+
+    assert delivery.attach(replace(NOTHING_LOGGED, held=[f"{LIFE}/{held.seq}"])) == []
+
+    assert presented(delivery, tmp_path) == [other]
+    result = CallResultFrame(call_id="c-1", ok=True, result=1)
+    assert delivery.acknowledge(result) == Acknowledged(frame=held, by=result)
+
+
+@pytest.mark.parametrize("held", [["life-0/1"], []], ids=["another life's", "none"])
+def test_attach_presents_a_frame_its_holder_does_not_have(delivery: Delivery, tmp_path: Path, held: list[str]) -> None:
+    sent = delivery.send(call("c-1"))
+    delivery.attach(replace(NOTHING_LOGGED, held=[f"{LIFE}/{sent.seq}"]))
+
+    delivery.attach(replace(NOTHING_LOGGED, held=held))
+
+    assert presented(delivery, tmp_path) == [sent]
+
+
+def test_the_held_frames_unanswered_are_those_still_kept_when_the_attach_was_read(delivery: Delivery) -> None:
+    for build in (call("c-1"), call("c-2"), ask, ask):
+        delivery.send(build)
+    delivery.acknowledge(CallResultFrame(call_id="c-1", ok=True, result=1))
+    held = [f"{LIFE}/1", f"{LIFE}/2", f"{LIFE}/3", "life-0/4"]
+
+    delivery.attach(replace(NOTHING_LOGGED, asks=[RaisedAsk(frame_id=f"{LIFE}/3", ask_id="a")], held=held))
+
+    assert delivery.unanswered() == [f"{LIFE}/2"]
+    delivery.attach(NOTHING_LOGGED)
+    assert delivery.unanswered() == []
+
+
 def test_attach_with_what_is_no_frame_id_is_a_fault(delivery: Delivery) -> None:
     with pytest.raises(ProtocolFault, match=r"^not a frame id: nine$"):
-        delivery.attach(AttachFrame(acknowledged="nine", turn=None, asks=[]))
+        delivery.attach(AttachFrame(acknowledged="nine", turn=None, asks=[], held=[]))
 
 
 def test_attach_handing_a_turn_for_another_kind_of_frame_is_a_fault(delivery: Delivery) -> None:
     delivery.send(ask)
-    handed = AttachFrame(acknowledged=None, turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[])
+    handed = AttachFrame(acknowledged=None, turn=OpenTurn(turn=7, frame_id=f"{LIFE}/1"), asks=[], held=[])
 
     with pytest.raises(ProtocolFault) as raised:
         delivery.attach(handed)
@@ -571,7 +607,7 @@ def test_a_spilled_file_is_removed_where_the_log_acknowledges_its_frame(
 ) -> None:
     delivery.send(event("x" * BOUND))
 
-    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/1", turn=None, asks=[]))
+    delivery.attach(AttachFrame(acknowledged=f"{LIFE}/1", turn=None, asks=[], held=[]))
 
     assert not (tmp_path / ".outbox/1/frames/1").exists()
 

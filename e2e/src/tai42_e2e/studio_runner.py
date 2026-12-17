@@ -40,7 +40,6 @@ runner is behaviorally identical.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import importlib
 import json
@@ -60,6 +59,7 @@ import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tai42_e2e import ports
+from tai42_e2e.booting import connector_keys
 from tai42_e2e.catalog_seed import seed_epsilon_listing, seed_fixture_catalog
 from tai42_e2e.fixture_catalog import forge_fixture_artifacts
 from tai42_e2e.harness import allocate_resources, connect_infra, release_resources
@@ -506,10 +506,7 @@ def _boot_studio_stack(
         gh_webhook_secret=secrets.token_hex(16),
         studio_dist_path=str(dist),
         idp_base_url=idp.base_url,
-        # The connector crypto settings decode these with STANDARD base64
-        # (the KEK to exactly 32 bytes), so mint padded standard-base64 keys.
-        connectors_kek=base64.b64encode(secrets.token_bytes(32)).decode(),
-        connectors_state_hmac_key=base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
         **mp_kwargs,
     )
     try:

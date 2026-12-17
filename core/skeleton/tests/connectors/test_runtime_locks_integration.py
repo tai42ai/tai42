@@ -20,7 +20,6 @@ from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -54,7 +53,6 @@ async def real_redis() -> AsyncIterator[list[str]]:
     async with client_ctx(RedisClient, connector_store_settings().redis) as client:
         for cid in touched:
             await client.delete(_lock_key(cid))
-    await release_loop_bound_resources()
 
 
 async def _key(cid: str) -> bytes | None:

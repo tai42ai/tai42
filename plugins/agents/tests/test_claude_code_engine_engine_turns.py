@@ -245,7 +245,23 @@ async def test_a_stopped_engines_turn_ends_at_the_next_result(tmp_path: Path) ->
         assert engine.claude.requests == [STOP]
         assert engine.drive.runs_turn
         await engine.read(frames.interrupted_result())
+        assert engine.errors() == []
         assert engine.log()[-1] == "1 done None"
+
+
+@asynchronous
+async def test_an_engines_turn_that_opens_after_a_stopped_one_writes_its_aborted_results_error(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        uuid = await engine.sent_turn(1)
+        engine.claude.answer("interrupt", {"cancelled": [uuid]})
+        await engine.interrupt(1)
+        assert engine.log() == ["1 done"]
+        await engine.read(frames.text_delta("cut"))
+        engine.open_engine_turn(2)
+        await engine.drive.turn_in_flight()
+        await engine.read(frames.interrupted_result())
+        assert engine.errors() == [(2, ErrorCode.ENGINE_RESULT_ERROR.value)]
+        assert engine.log()[-1] == "2 done None"
 
 
 @asynchronous
@@ -261,6 +277,8 @@ async def test_an_engines_turn_has_the_same_time(tmp_path: Path) -> None:
         assert engine.log()[-1] == (
             "1 error the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (60); it was stopped"
         )
+        await engine.read(frames.interrupted_result())
+        assert engine.errors() == [(1, ErrorCode.TURN_TIMEOUT.value)]
 
 
 @asynchronous
@@ -346,7 +364,7 @@ async def test_an_agent_of_a_refused_turn_resumed_in_the_foreground_writes_on_th
     async with TurnEngine(tmp_path).running() as engine:
         await engine.read(frames.task_started("k", run_id="r", tool_use_id="t"), frames.result())
         await engine.refuse_engine_turn()
-        assert engine.lineage.is_refused("k")
+        assert engine.lineage.is_refused("r")
         await engine.sent_turn(2)
         await engine.read(
             frames.task_started("k", run_id="r2", tool_use_id="t", is_backgrounded=False),
@@ -411,13 +429,30 @@ async def test_a_restart_ends_the_interrupt_of_a_refused_turn(tmp_path: Path) ->
         await engine.read(frames.text_delta("a"))
         refusing = engine.refuse_engine_turn()
         await engine.until(lambda: engine.claude.requests == [{"subtype": "interrupt"}])
-        engine.drive.release_subprocess()
+        await engine.release_subprocess()
         await engine.until(refusing.done)
         assert engine.interrupts_answered == 0
 
 
 @asynchronous
-async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_as_that_one_opens(tmp_path: Path) -> None:
+async def test_a_refused_turn_a_restart_ended_takes_nothing_of_the_next_turns(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        engine.claude.hold("interrupt")
+        await engine.read(frames.text_delta("refused"))
+        refusing = engine.refuse_engine_turn()
+        await engine.until(lambda: engine.claude.requests == [{"subtype": "interrupt"}])
+        client = engine.drive._connected()
+        await engine.release_subprocess()
+        await engine.until(refusing.done)
+        engine.drive.use_subprocess(client, ())
+        engine.start(engine.drive.read_messages())
+        uuid = await engine.sent_turn(1)
+        await engine.read(frames.text_delta("a word"), frames.result(uuid))
+        assert engine.log()[1:] == ["1 message.delta a word", "1 message.final done", "1 figures 5 2 0.00012", "1 done"]
+
+
+@asynchronous
+async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_with_its_own(tmp_path: Path) -> None:
     async with TurnEngine(tmp_path).running() as engine:
         await engine.read(
             frames.task_started("k", run_id="r", tool_use_id="t"),
@@ -427,10 +462,62 @@ async def test_a_task_of_a_refused_turn_held_beside_the_next_is_refused_as_that_
             frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
         )
         await engine.refuse_engine_turn()
-        assert engine.work.refused == ["k"]
-        engine.open_engine_turn(2)
-        await engine.drive.turn_in_flight()
         assert engine.work.refused == ["k", "n"]
+
+
+async def _refuse_a_turn_held_behind_a_works(engine: TurnEngine, *beside: frames.Frame) -> None:
+    """Have turn 1 of Claude Code's own start the work ``r`` of the agent ``k``, and refuse the one ``beside`` is in."""
+    await engine.read(
+        frames.agent_call("t"),
+        frames.task_started("k", run_id="r", tool_use_id="t"),
+        frames.result(),
+        frames.echo("b", "go", origin=PEER),
+        *beside,
+        frames.text_delta("refused"),
+        frames.result(),
+    )
+    engine.open_engine_turn(1)
+    await engine.until(lambda: len(engine.asked()) == 2)
+    engine.refuse_engine_turn()
+
+
+@asynchronous
+async def test_what_an_earlier_turns_work_did_beside_a_refused_turn_is_told(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _refuse_a_turn_held_behind_a_works(
+            engine,
+            frames.agent_call("u", by="t"),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+            frames.task_notification("n", run_id="s", tool_use_id="u"),
+            frames.task_notification("k", run_id="r", tool_use_id="t"),
+        )
+        await engine.until(lambda: not engine.drive.holds_engine_turn)
+        told = ["1/r tool.call u", "1/r background.started s", "1/s background.finished s", "1/r background.finished r"]
+        assert [line for line in engine.log() if line.startswith(("1/r", "1/s"))] == told
+        assert engine.work.refused == []
+
+
+@asynchronous
+async def test_an_open_works_agent_a_refused_turn_resumed_is_dropped_with_that_turn(tmp_path: Path) -> None:
+    async with TurnEngine(tmp_path).running() as engine:
+        await _refuse_a_turn_held_behind_a_works(
+            engine,
+            frames.agent_call("u", by="t"),
+            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
+            frames.task_notification("n", run_id="s", tool_use_id="u"),
+            frames.agent_call("v"),
+            frames.task_started("n", run_id="s2", tool_use_id="v"),
+            frames.assistant(frames.tool_use("c", "Bash", {}), parent_tool_use_id="u"),
+            frames.task_notification("n", run_id="s2", tool_use_id="v"),
+        )
+        await engine.until(lambda: not engine.drive.holds_engine_turn)
+        told = ["1/r tool.call u", "1/r background.started s", "1/s background.finished s"]
+        assert [line for line in engine.log() if line.startswith(("1/r", "1/s"))] == told
+        assert engine.work.refused == ["n"]
+        assert [run for run in engine.work.read_in if run[1] == "n"] == [
+            ("task_started", "n", None),
+            ("task_notification", "n", None),
+        ]
 
 
 @asynchronous
@@ -450,22 +537,6 @@ async def test_what_the_refusal_of_a_held_start_raises_is_raised(tmp_path: Path)
         await engine.read(frames.task_started("k", run_id="r", tool_use_id="t"), frames.result())
         with pytest.raises(OSError, match=r"^held$"):
             await engine.drive.run_engine_turn(TurnOpenedFrame(seq=engine.asked()[-1].seq, error=engine.refusal))
-
-
-@asynchronous
-async def test_what_the_refusal_of_a_start_taken_out_of_a_held_turn_raises_is_raised(tmp_path: Path) -> None:
-    async with TurnEngine(tmp_path).running() as engine:
-        await engine.read(
-            frames.task_started("k", run_id="r", tool_use_id="t"),
-            frames.result(),
-            frames.echo("b", "go", origin=PEER),
-            frames.agent_call("u", by="t"),
-            frames.task_started("n", run_id="s", tool_use_id="u", parent_task_id="k"),
-        )
-        await engine.refuse_engine_turn()
-        engine.work.refusal_failure = OSError("taken out")
-        with pytest.raises(OSError, match=r"^taken out$"):
-            await engine.drive.run_engine_turn(TurnOpenedFrame(seq=engine.asked()[-1].seq, turn=2))
 
 
 @pytest.mark.parametrize("has_ended", [False, True])
@@ -636,4 +707,5 @@ async def test_a_cancelled_message_ends_the_turn_with_the_engines_one_it_took(tm
         await engine.interrupt(6)
         assert engine.drive.runs_turn
         await engine.read(frames.interrupted_result())
+        assert engine.errors() == []
         assert engine.log()[-1] == "6 done"

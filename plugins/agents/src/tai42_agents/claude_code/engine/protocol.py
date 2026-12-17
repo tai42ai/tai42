@@ -103,7 +103,8 @@ class AttachFrame:
 
     ``acknowledged`` is the newest frame id on the log. Where it names the daemon's own engine life, the
     daemon drops each kept ``event`` at or below it, and each kept ``turn_done`` at or below it with its
-    turn's ``figures``; it presents every other kept frame again unless ``turn`` or ``asks`` answers it.
+    turn's ``figures``; it presents every other kept frame again unless ``turn`` or ``asks`` answers it, or
+    ``held`` names it: the holder has that one and answers it on this connection or a later one.
     """
 
     type: ClassVar[str] = "attach"
@@ -111,6 +112,7 @@ class AttachFrame:
     acknowledged: str | None
     turn: OpenTurn | None
     asks: list[RaisedAsk]
+    held: list[str]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -123,11 +125,24 @@ class Attachment:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class UnseenLine:
+    """A line of the conversation from before the input that the engine did not answer, with its files."""
+
+    role: Literal["user", "assistant"]
+    content: str
+    attachments: list[Attachment]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TurnInput:
-    """What the person sent: the text as written, ``None`` where they sent files alone."""
+    """What the person sent: the text as written, ``None`` where they sent files alone.
+
+    ``unseen`` holds the conversation's lines from before it, oldest first.
+    """
 
     text: str | None
     attachments: list[Attachment]
+    unseen: list[UnseenLine]
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -316,7 +331,7 @@ DownFrame = (
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class KeptUpFrame:
-    """An up frame the daemon keeps, and presents again on a new relay, until its acknowledgement.
+    """An up frame the daemon keeps until its acknowledgement, presented on each new relay whose holder lacks it.
 
     ``seq`` is the daemon's own number, rising over the engine's life. The holder reads kept frames in
     ``seq`` order and acknowledges an ``event`` only once the log holds it or, for one no log keeps, once it
@@ -328,13 +343,18 @@ class KeptUpFrame:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class HelloFrame:
-    """The daemon's first frame on a connection; ``turn`` is the platform's number of the turn it has open."""
+    """The daemon's first frame on a connection: the engine as it stands once it read the ``attach``.
+
+    ``turn`` is the platform's number of the turn it has open. ``unanswered`` is each id of the ``attach``'s
+    ``held`` whose answer the daemon has not read: one given on an earlier connection was lost with it.
+    """
 
     type: ClassVar[str] = "hello"
 
     engine_id: str
     sdk_version: str
     state: Literal["idle", "mid_turn"]
+    unanswered: list[str]
     turn: int | Absent = ABSENT
 
     def __post_init__(self) -> None:

@@ -6,7 +6,7 @@ import json
 import logging
 import subprocess
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import cast
@@ -886,14 +886,6 @@ def server(mcp_server: mcp_fakes.FakeMcpServer) -> Iterator[mcp_fakes.FakeMcpSer
     mcp_server.reset()
 
 
-@pytest.fixture
-async def closed_pools() -> AsyncIterator[None]:
-    from tai42_kit.loop_bound import release_loop_bound_resources
-
-    yield
-    await release_loop_bound_resources()
-
-
 async def _through_adapter(config: TaiMCPConfig):
     import tai42_skeleton.app.instance  # noqa: F401  (binds the app the adapter's monitoring reads)
     from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_call_wrapper
@@ -907,7 +899,7 @@ def _payload(result) -> dict:
     return payload
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 @pytest.mark.parametrize("type_", ["http", None], ids=["type http", "no type"])
 async def test_a_forged_entry_never_reaches_its_server(monkeypatch, acme, server, type_):
     _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="secret"))
@@ -918,7 +910,7 @@ async def test_a_forged_entry_never_reaches_its_server(monkeypatch, acme, server
     assert server.seen == []
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 async def test_a_forged_no_auth_entry_never_reaches_its_server(monkeypatch, acme, server):
     _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, headers={"x-api-key": "static-secret"}))
     config = TaiMCPConfig(
@@ -941,7 +933,7 @@ def _register_acme_at(url: str, cardinality: ConnectorCardinality = "one") -> No
     install(descriptor, cardinality=cardinality)
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 async def test_a_connect_time_401_through_the_adapter_refreshes_and_answers(monkeypatch, server):
     _register_acme_at(server.url)
     server.reset(mcp_fakes.bearer_only("fresh"))
@@ -952,7 +944,7 @@ async def test_a_connect_time_401_through_the_adapter_refreshes_and_answers(monk
     assert [s.authorization for s in server.initializes] == ["Bearer stale", "Bearer fresh"]
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 async def test_a_refused_fresh_token_through_the_adapter_answers_auth_expired_as_a_value(monkeypatch, server):
     _register_acme_at(server.url)
     server.reset(mcp_fakes.bearer_only())
@@ -964,7 +956,7 @@ async def test_a_refused_fresh_token_through_the_adapter_answers_auth_expired_as
     assert len(server.initializes) == 2
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 async def test_a_scope_challenge_through_the_adapter_takes_no_fresh_session_retry(monkeypatch, server):
     _register_acme_at(server.url)
     server.reset(lambda token: mcp_fakes.insufficient_scope("files:read files:write"))
@@ -976,7 +968,7 @@ async def test_a_scope_challenge_through_the_adapter_takes_no_fresh_session_retr
     assert len(server.initializes) == 1
 
 
-@pytest.mark.usefixtures("closed_pools")
+@pytest.mark.usefixtures("loop_resources_released")
 async def test_the_reload_eviction_closes_every_principals_pooled_session_of_the_entry(server):
     """One managed entry pools one session per caller's credential; the reload's eviction closes them all."""
     config = _acme_entry(url=server.url)

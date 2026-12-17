@@ -22,7 +22,6 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -50,7 +49,6 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Postgres
     await _wipe(token)
     yield PostgresAccessControlStore(), token
     await _wipe(token)
-    await release_loop_bound_resources()
 
 
 async def _wipe(token: str) -> None:

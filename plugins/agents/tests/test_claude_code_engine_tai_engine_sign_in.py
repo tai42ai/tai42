@@ -35,7 +35,7 @@ from ._claude_login_process import (
     read_record,
     write_claude_commands,
 )
-from ._claude_sdk_fake import Connected, Disconnected, Queried, Requested
+from ._claude_sdk_fake import UNREADABLE_LINE, Connected, Disconnected, Queried, Requested
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import Session
 from ._engine_home import start_of
@@ -491,6 +491,23 @@ async def test_a_claude_code_that_dies_while_the_terminal_starts_is_the_engines_
         assert life.disconnects() == 1
 
 
+@asynchronous
+async def test_a_line_the_sdk_cannot_take_while_the_terminal_starts_fails_the_turn(
+    claude_auth: Callable[..., None],
+) -> None:
+    claude_auth(status=SIGNED_IN)
+    async with a_life(frame=WITH_TERMINAL) as (life, holder):
+        life.claude.hold("remote_control")
+        holder.send(on_login("login"), turn_frame(1))
+        await life.claude.next(Requested)
+        life.claude.write_unreadable_line()
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [(1, "error", UNREADABLE_LINE)]
+        assert life.disconnects() == 1
+        life.claude.answer("remote_control", {})
+        await a_signed_in_turn(life, holder, 2)
+
+
 # --- Beside the conversation's acts ---------------------------------------------------------
 
 CHECKPOINTS = {"enable_file_checkpointing": True}
@@ -548,7 +565,7 @@ async def test_a_rewind_needs_no_login_and_starts_no_terminal(claude_auth: Calla
         await answer_with_the_code(holder, 3)
         await life.next_message()
         options = life.clients[-1].options
-        assert (options.resume, options.resume_session_at) == (session.id, session.first_end)
+        assert (options.resume, options.resume_session_at) == (session.id, None)
         assert life.claude.requests[1:] == [TERMINAL_REQUEST]
         assert holder.events() == []
 
@@ -581,6 +598,6 @@ async def test_a_failed_login_waits_for_the_rewind_that_runs_and_the_next_turn_a
         await answer_with_the_code(holder, 4)
         await life.next_message()
         options = life.clients[-1].options
-        assert (options.resume, options.resume_session_at) == (session.id, session.first_end)
+        assert (options.resume, options.resume_session_at) == (session.id, None)
         assert options.model == "two"
         assert not Path("login-failed").exists()

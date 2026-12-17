@@ -8,9 +8,12 @@ per-service real legs depend on.
 
 from __future__ import annotations
 
+import importlib.metadata
 import os
+import shutil
 import subprocess
 import sys
+import sysconfig
 import textwrap
 from pathlib import Path
 
@@ -84,6 +87,26 @@ def test_inbound_selection_requires_public_base_url() -> None:
 def test_outbound_selection_needs_no_public_base_url() -> None:
     # A purely outbound seam (llm) with its cred present passes without a public URL.
     assert_real_selection_ready(_settings("llm"), {"OPENAI_API_KEY": "sk-x"})
+
+
+def test_the_gateway_seam_alone_needs_only_the_gateway_key() -> None:
+    s = _settings("claude_gateway")
+    assert s.is_real("claude_agent") is False
+    assert s.missing_real_creds({}) == {"claude_gateway": ["OPENROUTER_API_KEY"]}
+    assert_real_selection_ready(s, {"OPENROUTER_API_KEY": "made-up"})
+
+
+def test_the_anthropic_seam_alone_needs_only_the_anthropic_key() -> None:
+    s = _settings("claude_agent")
+    assert s.is_real("claude_gateway") is False
+    assert s.missing_real_creds({}) == {"claude_agent": ["ANTHROPIC_API_KEY"]}
+    assert_real_selection_ready(s, {"ANTHROPIC_API_KEY": "made-up"})
+
+
+def test_neither_claude_key_stands_in_for_the_other() -> None:
+    s = _settings("claude_agent,claude_gateway")
+    assert s.missing_real_creds({"OPENROUTER_API_KEY": "made-up"}) == {"claude_agent": ["ANTHROPIC_API_KEY"]}
+    assert s.missing_real_creds({"ANTHROPIC_API_KEY": "made-up"}) == {"claude_gateway": ["OPENROUTER_API_KEY"]}
 
 
 def test_llm_required_cred_follows_selected_provider() -> None:
@@ -203,3 +226,33 @@ def test_the_consent_timeout_defaults_and_reads_its_variable(monkeypatch: pytest
     assert HarnessSettings().consent_timeout == 900.0
     monkeypatch.setenv("TAI_E2E_CONSENT_TIMEOUT", "30")
     assert HarnessSettings().consent_timeout == 30.0
+
+
+def test_the_claude_base_image_is_unset_and_reads_its_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_E2E_CLAUDE_BASE_IMAGE", raising=False)
+    assert HarnessSettings().claude_base_image is None
+    reference = f"registry.example/engine@sha256:{'a' * 64}"
+    monkeypatch.setenv("TAI_E2E_CLAUDE_BASE_IMAGE", reference)
+    assert HarnessSettings().claude_base_image == reference
+
+
+def test_the_sandbox_local_path_puts_this_environments_bin_first_and_reads_its_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("TAI_E2E_SANDBOX_LOCAL_BASE_PATH", raising=False)
+    with monkeypatch.context() as patched:
+        patched.setenv("PATH", "/opt/host/bin:/usr/bin")
+        expected = f"{sysconfig.get_path('scripts')}{os.pathsep}/opt/host/bin:/usr/bin"
+        assert HarnessSettings().sandbox_local_base_path == expected
+    python = shutil.which("python3", path=HarnessSettings().sandbox_local_base_path)
+    assert python is not None
+    version = subprocess.run(
+        [python, "-c", "import importlib.metadata as m; print(m.version('claude-agent-sdk'))"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={},
+    )
+    assert version.stdout.strip() == importlib.metadata.version("claude-agent-sdk")
+    monkeypatch.setenv("TAI_E2E_SANDBOX_LOCAL_BASE_PATH", "/opt/engine/bin:/usr/bin")
+    assert HarnessSettings().sandbox_local_base_path == "/opt/engine/bin:/usr/bin"

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
-
-from claude_agent_sdk import ClaudeSDKClient
 
 from .error_codes import ErrorCode
 
@@ -38,12 +36,13 @@ class ConnectReport:
             text = f"the template's plugin {plugin['plugin']} did not load: {plugin['message']}"
             self._report(ErrorCode.PLUGIN_LOAD_FAILED, text)
 
-    async def ask_again(self, client: ClaudeSDKClient) -> None:
-        """Ask where the servers still connecting stand now, where there is one."""
+    async def ask_again(self, ask_status: Callable[[], Awaitable[Mapping[str, Any] | None]]) -> None:
+        """Ask where the servers still connecting stand now, where there is one; ``None`` is no answer."""
         if not self._pending:
             return
         asked, self._pending = self._pending, set()
-        for server in (await client.get_mcp_status())["mcpServers"]:
+        status = await ask_status()
+        for server in status["mcpServers"] if status is not None else ():
             if server["name"] in asked:
                 self._read_server(server["name"], server["status"], said=server.get("error"))
 

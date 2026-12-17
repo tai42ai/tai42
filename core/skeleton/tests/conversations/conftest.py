@@ -1229,13 +1229,17 @@ def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=
 
 
 class RecordingSaver:
-    """A checkpoint saver that records every thread ``adelete_thread`` was asked to forget."""
+    """A checkpoint saver that records every thread ``adelete_thread`` was asked to forget; it holds no checkpoint."""
 
     def __init__(self) -> None:
         self.deleted: list[str] = []
 
     async def adelete_thread(self, thread_id: str) -> None:
         self.deleted.append(thread_id)
+
+    async def alist(self, config: Any, *, limit: int | None = None) -> AsyncIterator[Any]:
+        return
+        yield
 
 
 def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> None:

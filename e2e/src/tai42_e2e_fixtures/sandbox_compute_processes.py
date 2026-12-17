@@ -1,0 +1,106 @@
+"""Every process of a fake compute, found by the compute its environment names, and their end.
+
+An exec's process group does not hold a descendant that left it (``setsid``), and the worker that ran the
+exec may be gone, so each exec's environment carries its compute directory in :data:`COMPUTE_VARIABLE`,
+which every descendant inherits. A program started with an environment of its own making is not found.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import signal
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from tai42_contract.sandbox import SandboxError
+from tai42_kit.sandbox import ComputeHolder
+
+#: The variable of an exec's environment that names its compute directory.
+COMPUTE_VARIABLE: Final = "SANDBOX_FAKE_COMPUTE"
+
+_ENTRY: Final = f"{COMPUTE_VARIABLE}=".encode()
+_END_WAIT_SECONDS: Final = 10.0
+_POLL_SECONDS: Final = 0.02
+
+
+async def end_compute_processes(directory: Path) -> None:
+    """Kill every process of the compute at ``directory``, and return once none runs."""
+    await _end_processes(lambda compute: compute == directory)
+
+
+async def end_processes_under(root: Path) -> list[ComputeProcess]:
+    """Kill every process of a compute that lies under ``root``, and return, once none runs, those it killed whose
+    compute was gone: no compute's end reaches them."""
+    ended = await _end_processes(lambda compute: root in compute.parents)
+    return [process for process in ended if not process.compute.exists()]
+
+
+async def end_fallen_processes(parent: Path) -> None:
+    """Kill every process of a compute that lay in ``parent`` and is gone, and return once none runs."""
+    await _end_processes(lambda compute: compute.parent == parent and not compute.exists())
+
+
+async def _end_processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
+    deadline = time.monotonic() + _END_WAIT_SECONDS
+    ended: dict[ComputeHolder, ComputeProcess] = {}
+    # Read again after each kill: a process may have started another one meanwhile.
+    while found := _processes(of):
+        processes = [process.holder for process in found]
+        ended |= {process.holder: process for process in found}
+        if time.monotonic() > deadline:
+            pids = ", ".join(str(process.pid) for process in processes)
+            raise SandboxError(
+                f"the compute's processes {pids} still run {_END_WAIT_SECONDS:g} seconds after their kill"
+            )
+        for process in processes:
+            # The pid may be another process's by now.
+            if process.stands():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(process.pid, signal.SIGKILL)
+        await asyncio.sleep(_POLL_SECONDS)  # noqa: TID251 — a killed process that is no child gives no signal of its end
+    return list(ended.values())
+
+
+@dataclass(frozen=True, slots=True)
+class ComputeProcess:
+    """A process of a fake compute, by its identity, and the compute its environment names."""
+
+    holder: ComputeHolder
+    compute: Path
+
+    def describe_leak(self) -> str:
+        """This process named as a leak: it ran at teardown while its compute was gone."""
+        return f"process {self.holder.pid} of the gone fake compute {self.compute} still ran at teardown (leak)"
+
+
+def _processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
+    """Each running process whose environment names a compute ``of`` takes, by its identity."""
+    found: list[ComputeProcess] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        compute = _compute_of(int(entry))
+        if compute is None or not of(compute):
+            continue
+        # One that ended since its environment was read has no identity.
+        with contextlib.suppress(SandboxError):
+            found.append(ComputeProcess(ComputeHolder.of_process(int(entry)), compute))
+    return found
+
+
+def _compute_of(pid: int) -> Path | None:
+    """The compute directory the process's environment names, ``None`` where it names none."""
+    try:
+        environment = Path(f"/proc/{pid}/environ").read_bytes()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        # Ended, or another user's: no exec of this provider's.
+        return None
+    for variable in environment.split(b"\0"):
+        if variable.startswith(_ENTRY):
+            return Path(os.fsdecode(variable.removeprefix(_ENTRY)))
+    return None

@@ -169,8 +169,8 @@ docker compose --profile agents-redis up -d
 - `src/tai42_e2e/` — the harness library (imported by tests, never by the SUT):
   boot engine (`stack.py`), process spawning (`procs.py`), Redis/PG/RabbitMQ admin
   (`redisx.py`, `pg.py`, `rabbitx.py`), the plugin-variant adapters (`variants/`),
-  manifest/env profile builders (`manifests/`), the scripted LLM stub
-  (`llmstub.py`), the severable TCP relay the outage specs inject with
+  manifest/env profile builders (`manifests/`), the scripted LLM stub on the
+  OpenAI and the Anthropic Messages wires (`llmstub.py`), the severable TCP relay the outage specs inject with
   (`tcprelay.py`), the single waiting primitive (`waiting.py`), failure diagnostics
   (`diagnostics.py`), the per-process resident memory of a stack's serve tree
   (`rss.py`), and the memory budget a serve is held to (`memory_budget.py`).
@@ -213,6 +213,9 @@ a change to a shared root, sets `run_e2e`):
   module-capable checkpoint Redis the arq leg points
   `TAI_E2E_CHECKPOINT_REDIS_URL` at. The celery leg brings its RabbitMQ up from
   the compose `celery` profile; non-arq legs deselect `-m "not backendless"`. The
+  tests marked `claude_code_real` run turns on the real Claude Code engine: the suite
+  deselects them, and a step of the arq leg's first shard runs them through
+  `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. The
   langfuse monitoring profile runs on the arq leg only when the `run_monitoring`
   gate is on (a change under `plugins/monitoring-langfuse`, `core`, or `e2e`, or a
   manual `workflow_dispatch`). When the private-repo token is present it also runs

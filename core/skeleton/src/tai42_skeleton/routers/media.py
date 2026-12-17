@@ -21,6 +21,7 @@ from tai42_kit.interactions import media_ingest_cap_settings
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.interactions.media_ingest import MediaOverCapError, MediaTypeRefusedError, ingest_principal_media
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.operations.sessions.session_views import caller
 
@@ -75,7 +76,7 @@ async def _chunks(upload: UploadFile) -> AsyncIterator[bytes]:
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 413, 415, 503),
+        error_statuses=(400, 401, 413, 415, 501, 503),
         success_status=200,
         max_body_bytes=_UPLOAD_MAX_BODY_BYTES,
         max_body_refusal=_over_bound(_MEDIA_READ_BOUND),
@@ -110,6 +111,8 @@ async def upload_media(request: Request) -> Response:
         return _error(str(exc), 503)
     except MediaSourceReadError as exc:
         return _error(str(exc), 400)
+    except NotSupportedError as exc:
+        return _error(exc.message, exc.status)
     finally:
         await form.close()
     return JSONResponse(

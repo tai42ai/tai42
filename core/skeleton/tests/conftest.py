@@ -116,6 +116,7 @@ from ._fakes.ownership_check import admit_every_use, every_registered_preset, se
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._fakes.recording_monitoring import RecordingMonitoring
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
+from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
 from ._interactions_store import configure_interactions_store
 from ._module_identity import restore_states_module_identity
 from ._probe_state import declare_probe_state
@@ -1046,3 +1047,6 @@ def files_extra_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     """A deployment without the ``files`` extra: ``import magika`` raises and the classifier module re-imports."""
     monkeypatch.setitem(sys.modules, "magika", None)
     monkeypatch.delitem(sys.modules, "tai42_skeleton.template.file_loading", raising=False)
+
+
+__all__ = ["integration_test_releases_its_loop", "loop_resources_released"]

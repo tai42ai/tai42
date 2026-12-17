@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,6 @@ from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import Storage
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
@@ -48,7 +47,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[Storage]:
+async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
     """A local-filesystem provider on ``tmp_path`` as the app's content store, a live skeleton database, access off."""
     require_real_pg("the stored file records' table")
     reset_all_settings()
@@ -66,8 +65,7 @@ async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIter
     )
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
     set_ownership_gate(monkeypatch, enable=False)
-    yield provider
-    await release_loop_bound_resources()
+    return provider
 
 
 def _upload_req(resource_id: str, text: str) -> Request:

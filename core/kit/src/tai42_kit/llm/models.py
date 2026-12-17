@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
@@ -36,7 +36,6 @@ from tai42_kit.utils.data.json_schema_util import (
     find_ref_cycle,
     has_array_constraint,
     has_complex_enum_member,
-    has_external_ref,
     has_numeric_constraint,
     has_open_additional_properties,
     has_ref_with_allof,
@@ -51,7 +50,7 @@ class ToolNameTooLongError(ValueError):
 
 
 def check_tool_name(name: str) -> None:
-    """Refuse a tool name longer than :data:`~tai42_contract.agent.TOOL_NAME_MAX_LEN`.
+    """Refuse a tool name longer than :data:`~tai42_contract.tools.TOOL_NAME_MAX_LEN`.
 
     The bound is the strictest among the providers a bound tool is sent to; a longer name is
     refused, never truncated (a truncated name would name a different tool).
@@ -108,6 +107,8 @@ def _build_llm(provider: str, **kwargs) -> BaseChatModel:
         case "openai":
             from langchain_openai import ChatOpenAI
 
+            # The chat model streams no usage figures under a base URL unless asked to.
+            kwargs = {"stream_usage": True, **kwargs}
             return replay_chat_model_class(ChatOpenAI)(**carried("openai", kwargs, ChatOpenAI, _openai_call_parameters))
 
         case "google":
@@ -389,7 +390,6 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
 #: The per-node constructs Anthropic's documented structured-output contract does not
 #: support, paired with the vendor-neutral reason that names each (a JSON path is appended).
 _ANTHROPIC_UNSUPPORTED_NODE_CONSTRUCTS = (
-    (has_external_ref, "an external $ref"),
     (has_ref_with_allof, "allOf combined with $ref"),
     (has_numeric_constraint, "a numeric constraint"),
     (has_string_length_or_pattern, "a string constraint"),
@@ -408,9 +408,9 @@ def _anthropic_representability_reason(schema: dict[str, Any]) -> str | None:
 
     Returns a vendor-neutral description with a JSON path of the FIRST failing construct or
     counted limit. Checks, in order: a recursive schema (a ``$ref`` cycle); then, per node in
-    document order, an external ``$ref``, ``allOf`` combined with ``$ref``, a numeric
-    constraint, a string length/``pattern`` constraint, an array constraint beyond a
-    ``minItems`` of 0 or 1, a complex type as an ``enum`` member, and an object opening its
+    document order, ``allOf`` combined with ``$ref``, a numeric constraint, a string
+    length/``pattern`` constraint, an array constraint beyond a ``minItems`` of 0 or 1, a
+    complex type as an ``enum`` member, and an object opening its
     ``additionalProperties``; then the counted limits — more than 16 parameters using
     ``anyOf`` or type arrays, and more than 24 optional parameters. Everything the contract
     allows is carried: plain enums (including null members), type arrays, ``anyOf``, local

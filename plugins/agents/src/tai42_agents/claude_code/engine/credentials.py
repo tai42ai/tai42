@@ -1,7 +1,7 @@
 """What a ``credentials`` frame placed: the credential files of the engine's home, the sign-in and the options.
 
 The holder writes each environment variable of Claude Code's as one file of ``creds``, named as the variable.
-A variable that is the path of a key file has the key itself under ``creds/files``, by the same name.
+A variable that is the path of a key file has the key itself under ``creds/key-files``, by the same name.
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from .codec import ProtocolFault, write_down_frame
 from .protocol import ConnectionSignin, CredentialsFrame, SettingSignin
 
 CREDENTIALS_DIRECTORY: Final = "creds"
-KEY_FILES_FOLDER: Final = "files"
+#: A name no variable can bear: the variables' names are identifiers.
+KEY_FILES_FOLDER: Final = "key-files"
 
 #: The way of a connection whose credential is the login Claude Code itself keeps: no file holds it.
 LOGIN_WAY: Final = "login"

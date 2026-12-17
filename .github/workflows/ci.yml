@@ -38,9 +38,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The e2e sets that exist only for the plugins/agents kinds: out of the e2e member's
+  # The e2e sets of every plugins/agents agent but claude_code: out of the e2e member's
   # collection and of the e2e job's run, as plugins/agents is out of the member matrix.
-  E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_claude --ignore=tests/agents_deep_durable
+  E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_deep_durable
 
 jobs:
   # An identical tree already proven green by a pull-request run is not re-tested; the run still concludes success for the release gate.
@@ -840,6 +840,10 @@ jobs:
       # repository variable. TAI_E2E_KEY is its login key.
       TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # Whether this run sees each Claude Code vendor secret, for the real legs'
+      # steps (a step's `if:` cannot read `secrets`); the values stay in that step.
+      HAS_CLAUDE_CODE_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL != '' }}
+      HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -914,7 +918,7 @@ jobs:
         # dial listeners on host addresses: the documentation addresses 198.51.100.9-13
         # (public) and a private one the host's resolver names sandbox-local-listener, on a
         # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
-        # The docker sandbox step below relies on the relaxed knob too: without it
+        # The sandbox engine's step below relies on the relaxed knob too: without it
         # rootlesskit cannot clone() the user namespace its rootless dind daemon needs.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
         env:
@@ -932,10 +936,12 @@ jobs:
           sudo ip link set sandbox-local up
           echo "10.112.0.9 sandbox-local-listener" | sudo tee -a /etc/hosts
       - name: Run the suite
+        # The real Claude Code legs run in a step of their own, which alone holds their
+        # credentials.
         working-directory: e2e
         run: >-
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true ${{ env.E2E_IGNORED_SETS }}
-          ${{ matrix.backend != 'arq' && '-m "not backendless"' || '' }}
+          -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
           --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm least_duration
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
@@ -976,8 +982,16 @@ jobs:
         env:
           TAI_E2E_STORAGE: github
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
+      - name: Bring up the sandbox engine (default leg)
+        # The real rootless container engine the next two steps run the docker sandbox
+        # provider against.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        working-directory: e2e
+        run: |
+          scripts/compose-up.sh sandbox sandbox-engine
+          echo "TAI_E2E_SANDBOX_DOCKER=1" >> "$GITHUB_ENV"
       - name: Run the docker sandbox leg (default leg)
-        # The one docker-gated sandbox leg: the real
+        # The docker-gated sandbox set (tests/sandbox_docker): the real
         # sandbox-docker provider driven against a REAL rootless-dind engine, for
         # the kit conformance pass, its network probes on the three tiers, the
         # provider's own filter through reloads and engine restarts, and the
@@ -986,12 +1000,33 @@ jobs:
         # suffices: the default (arq) leg, shard 1.
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
         working-directory: e2e
+        run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
+      - name: Run the real Claude Code legs (default leg)
+        # The tests marked claude_code_real, which the suite's step deselects: turns on
+        # the real engine, on a vendor credential only this step holds. It runs where the
+        # run sees either secret; the script runs the legs whose credential is present,
+        # the others skipping with their reason in pytest's summary.
+        if: >-
+          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')
         env:
-          TAI_E2E_SANDBOX_DOCKER: "1"
+          ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
+          OPENROUTER_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL }}
+          # The published engine image the docker-provider leg runs on.
+          TAI_E2E_CLAUDE_BASE_IMAGE_REF: docker.io/tai42/tai-sandbox-claude-code:latest
+        run: uv run --no-sync python scripts/claude_code_real_legs.py
+      - name: Warn that the real Claude Code legs did not run (default leg)
+        # A run that sees neither secret (a fork's pull request) is green without them.
+        if: >-
+          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          && env.HAS_CLAUDE_CODE_CREDENTIAL != 'true' && env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL != 'true'
         run: |
-          scripts/compose-up.sh sandbox sandbox-engine
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
-          docker compose --profile sandbox down -v
+          echo "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
+          echo "::warning::the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)"
+      - name: Stop the sandbox engine (default leg)
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        working-directory: e2e
+        run: docker compose --profile sandbox down -v
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

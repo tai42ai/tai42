@@ -20,16 +20,15 @@ from .conversation_files import CLAUDE_CODE_DIRECTORY
 from .error_codes import ErrorCode
 from .file_replacement import discard_sibling, replace_file, sibling_path
 from .placed_values import PLACED_VALUES_FILE
+from .text_search import TextSearch, undo_json_escapes
 
-_MARKER: Final = "[REDACTED]"
+_MARKER: Final = b"[REDACTED]"
 _REDACTING_SUFFIX: Final = ".redacting"
 _RECORD_SIBLING_SUFFIX: Final = ".new"
 
 _PRIVATE_KEY: Final = re.compile("-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", re.DOTALL)
 #: Up to its padding.
 _PRIVATE_KEY_LINE: Final = re.compile("^[A-Za-z0-9+/]+", re.MULTILINE)
-#: At any depth of quoting: each one adds backslashes.
-_JSON_ESCAPE: Final = re.compile(r'\\+(["\\/bfnrt]|u[0-9A-Fa-f]{4})')
 
 
 class RedactionFailed(Exception):  # noqa: N818 - the word of the code it carries
@@ -99,6 +98,7 @@ def redact_store(home: Path, values: Collection[str]) -> None:
         RedactionFailed: a directory could not be listed, or a file not be redacted.
     """
     store = home / CLAUDE_CODE_DIRECTORY
+    search = _text_search(values)
 
     def fail(error: OSError) -> None:
         # No directory yet: Claude Code has kept nothing.
@@ -113,37 +113,17 @@ def redact_store(home: Path, values: Collection[str]) -> None:
             with _failing_at(path):
                 regular = stat.S_ISREG(path.lstat().st_mode)
             if regular:
-                redact_file(path, values)
+                _redact_file_with(path, search)
 
 
-def redact_file(path: Path, values: Collection[str]) -> None:
-    """Replace every value in a file, which is whole at every moment; one that is not UTF-8 is no text and stays.
-
-    Raises:
-        RedactionFailed: the file could not be read or replaced; it is whole, as it was or redacted.
-    """
-    with _failing_at(path):
-        try:
-            text = path.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
-            return
-        redacted = text
-        # The longest first: a value that holds another is replaced whole.
-        for form in sorted({form for value in values for form in redaction_forms(value)}, key=len, reverse=True):
-            redacted = redacted.replace(form, _MARKER)
-        for line in sorted({line for value in values for line in private_key_lines(value)}, key=len, reverse=True):
-            redacted = re.sub(_line_pattern(line), _MARKER, redacted)
-        if redacted != text:
-            mode = stat.S_IMODE(path.stat().st_mode)
-            replace_file(path, redacted.encode("utf-8"), sibling_suffix=_REDACTING_SUFFIX, mode=mode)
+def redact_content(content: bytes, values: Collection[str]) -> bytes:
+    """``content`` with every value replaced, as in a file's bytes."""
+    return _text_search(values).replace(content, _MARKER)
 
 
-def redaction_forms(value: str) -> frozenset[str]:
-    """What is searched for a whole value: itself, and its body as a JSON string.
-
-    The body is the one with its non-ASCII raw and the one with it escaped.
-    """
-    return frozenset({value, json.dumps(value, ensure_ascii=False)[1:-1], json.dumps(value)[1:-1]})
+def _text_search(values: Collection[str]) -> TextSearch:
+    """One search, over a file's bytes, for each whole value and each line of a private key one holds."""
+    return TextSearch({text for value in values if value for text in (value, *private_key_lines(value))})
 
 
 def private_key_lines(value: str) -> frozenset[str]:
@@ -151,14 +131,17 @@ def private_key_lines(value: str) -> frozenset[str]:
 
     A key's line stands whole where a tool shows the key's file in part, with its lines numbered, or quoted again.
     """
-    read = _JSON_ESCAPE.sub(lambda escape: json.loads(f'"\\{escape[1]}"'), value)
+    read = undo_json_escapes(value)
     return frozenset(line for key in _PRIVATE_KEY.findall(read) for line in _PRIVATE_KEY_LINE.findall(key))
 
 
-def _line_pattern(line: str) -> str:
-    # A JSON writer may escape these two characters of a line, and each quoting of its text adds backslashes.
-    # A run of them is entered at its first alone: entered at each, a long run takes time that grows with its square.
-    return re.sub("[+/]", lambda sign: rf"(?<!\\)(?:\\*[{sign[0]}]|\\+(?i:u{ord(sign[0]):04x}))", line)
+def _redact_file_with(path: Path, search: TextSearch) -> None:
+    with _failing_at(path):
+        content = path.read_bytes()
+        redacted = search.replace(content, _MARKER)
+        if redacted != content:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            replace_file(path, redacted, sibling_suffix=_REDACTING_SUFFIX, mode=mode)
 
 
 def _read_value(line: str) -> str:

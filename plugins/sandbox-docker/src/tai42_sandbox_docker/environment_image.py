@@ -16,7 +16,7 @@ from collections.abc import AsyncIterable
 
 from tai42_contract.sandbox import PreparedEnvironment, SandboxError
 from tai42_kit.sandbox import ClaimRenewal, EnvironmentMarkers
-from tai42_kit.sandbox.environment import materialisation_commands
+from tai42_kit.sandbox.environment import MaterialisationCommand, materialisation_commands
 
 # Where a built image holds its environment: outside the home, which a persistent session's home disk mounts over.
 ENVIRONMENT_MOUNT = "/opt/tai-env"
@@ -56,11 +56,10 @@ def environment_dockerfile(definition: PreparedEnvironment, base_user: str) -> s
     apt = definition.packages.apt
     if apt:
         # A slim base image ships with no package lists.
-        lines.append(_run(["apt-get", "update"]))
-        lines.append(
-            _run(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", *apt])
-        )
-    lines += [_run(argv) for argv in materialisation_commands(definition, ENVIRONMENT_MOUNT)]
+        lines.append(_run(MaterialisationCommand(("apt-get", "update"))))
+        install = ("apt-get", "install", "-y", "--no-install-recommends", *apt)
+        lines.append(_run(MaterialisationCommand(install, {"DEBIAN_FRONTEND": "noninteractive"})))
+    lines += [_run(command) for command in materialisation_commands(definition, ENVIRONMENT_MOUNT)]
     lines.append(f"USER {base_user or 'root'}")
     return "\n".join(lines) + "\n"
 
@@ -112,5 +111,8 @@ async def read_build_output(lines: AsyncIterable[bytes], cache_key: str, renew: 
             )
 
 
-def _run(argv: list[str]) -> str:
+def _run(command: MaterialisationCommand) -> str:
+    # The exec form keeps each argument one, whatever it holds; with no shell, ``env`` sets the step's variables.
+    assignments = [f"{name}={value}" for name, value in command.env.items()]
+    argv = ["env", *assignments, *command.argv] if assignments else list(command.argv)
     return f"RUN {json.dumps(argv)}"

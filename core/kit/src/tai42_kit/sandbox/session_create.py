@@ -215,12 +215,13 @@ class _Create:
         self, runtime: ManagedSandboxSession, command: list[str], *, stdin: bytes | None = None
     ) -> ExecResult:
         """Run a command of the create's own in the compute, under the compute's own environment."""
+        settings = self._sandbox.sandbox_settings()
         return await runtime._exec(
             command,
             cwd=runtime.workspace_path,
             stdin=stdin,
-            timeout_seconds=self._sandbox.exec_default_timeout_seconds,
-            max_output_bytes=self._sandbox.sandbox_settings().exec_output_max_bytes,
+            timeout_seconds=settings.file_transfer_timeout_seconds,
+            max_output_bytes=settings.exec_output_max_bytes,
         )
 
     async def _write_running(self, running: SessionRow) -> bool:

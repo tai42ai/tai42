@@ -4,9 +4,7 @@ Its lines, in the order written:
 
 - ``<turn> <uuid>``: a turn of the session's, and the uuid of its first message;
 - ``unopened <uuid>``: a turn the engine began by itself and the session has not opened, by the same
-  uuid. These are the file's last lines: a turn that opens drops the ones before it;
-- ``cut <uuid>``, at most one: the conversation was cut before the message of that uuid, a turn the cut
-  dropped; ``cut empty`` where nothing precedes that message.
+  uuid. These are the file's last lines: a turn that opens drops the ones before it.
 
 One process writes the file, whole at every change; any process may read it meanwhile.
 """
@@ -40,26 +38,11 @@ class _Unopened:
         return f"unopened {self.first_message}"
 
 
-@dataclass(frozen=True)
-class Cut:
-    """Where the conversation was cut: before ``dropped_message``, or to nothing at all where it is ``None``."""
-
-    dropped_message: str | None
-
-    def __str__(self) -> str:
-        """The cut's line."""
-        return f"cut {self.dropped_message or 'empty'}"
-
-
-type _Line = _Turn | _Unopened | Cut
+type _Line = _Turn | _Unopened
 
 
 def _read_line(text: str) -> _Line:
     match text.split(" "):
-        case ["cut", "empty"]:
-            return Cut(None)
-        case ["cut", uuid] if uuid:
-            return Cut(uuid)
         case ["unopened", uuid] if uuid:
             return _Unopened(uuid)
         case [turn, uuid] if uuid and turn.isascii() and turn.isdigit():
@@ -79,15 +62,14 @@ class RecordedTurns:
             (line.first_message for line in self.lines if isinstance(line, _Turn) and line.number == turn), None
         )
 
+    def turns_before(self, turn: int) -> tuple[_Line, ...]:
+        """The lines of the turns before ``turn``: what a cut before it keeps."""
+        return tuple(line for line in self.lines if isinstance(line, _Turn) and line.number < turn)
+
     @property
     def unopened(self) -> tuple[str, ...]:
         """The first message of each turn the session has not opened, the earliest first."""
         return tuple(line.first_message for line in self.lines if isinstance(line, _Unopened))
-
-    @property
-    def cut(self) -> Cut | None:
-        """The cut that stands, where one does."""
-        return next((line for line in self.lines if isinstance(line, Cut)), None)
 
 
 class TurnsLedger:
@@ -161,25 +143,16 @@ class TurnsLedger:
         kept = (line for line in recorded.lines if not (isinstance(line, _Unopened) and line.first_message in messages))
         self._write(recorded, kept)
 
-    def cut_before(self, turn: int, *, to_empty: bool) -> None:
-        """Keep the turns before ``turn`` alone, and record the cut in place of an earlier one.
-
-        ``to_empty`` says that nothing precedes the turn's message in the conversation.
+    def cut_before(self, turn: int) -> None:
+        """Keep the turns before ``turn`` alone: a turn of the engine's own after them is dropped with it.
 
         Raises:
             ValueError: the turn has no line.
         """
         recorded = self.read()
-        dropped = recorded.first_message(turn)
-        if dropped is None:
+        if recorded.first_message(turn) is None:
             raise ValueError(f"turn {turn} has no line in the turns ledger")
-        kept = (line for line in recorded.lines if isinstance(line, _Turn) and line.number < turn)
-        self._write(recorded, (*kept, Cut(None if to_empty else dropped)))
-
-    def drop_cut(self) -> None:
-        """Drop the cut's line; every other line stays."""
-        recorded = self.read()
-        self._write(recorded, (line for line in recorded.lines if not isinstance(line, Cut)))
+        self._write(recorded, recorded.turns_before(turn))
 
     def empty(self) -> None:
         """Drop every line: the conversation they name has ended."""

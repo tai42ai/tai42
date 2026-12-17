@@ -48,6 +48,7 @@ from tai42_contract.agent_kinds.runtime import (
     EngineOrigin,
     SessionRuntime,
     ToolBridge,
+    ToolReach,
     TurnRuntime,
     WorkRuntime,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "ShutdownResult",
     "ToolBridge",
     "ToolCallEvent",
+    "ToolReach",
     "ToolResultEvent",
     "TurnRuntime",
     "TurnUsage",

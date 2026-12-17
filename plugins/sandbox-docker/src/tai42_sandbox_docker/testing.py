@@ -21,14 +21,14 @@ from tai42_sandbox_docker.engine_connection import EngineConnection
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 # One package per list the image form installs, each found by its command. The base image carries
-# ``npm``; ``python`` and its ``venv`` come from the apt packages, installed before the pip ones.
+# ``npm``; ``python3`` and its ``venv`` come from the apt package, installed before the pip ones.
 CONFORMANCE_ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
     definition=PreparedEnvironment(
         base_image="node:22-bookworm-slim",
-        packages=PreparedEnvironmentPackages(apt=["python3-venv", "python-is-python3"], pip=["wheel"], npm=["semver"]),
+        packages=PreparedEnvironmentPackages(apt=["python3-venv"], pip=["wheel"], npm=["semver"]),
         home_path="/root",
     ),
-    probes=(("python", "--version"), ("wheel", "version"), ("semver", "1.2.3")),
+    probes=(("python3", "--version"), ("wheel", "version"), ("semver", "1.2.3")),
 )
 
 

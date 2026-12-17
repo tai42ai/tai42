@@ -22,11 +22,14 @@ config/resource/infra descriptions live in :mod:`~tai42_e2e.topology`."""
 
 from __future__ import annotations
 
+import asyncio
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
+from tai42_contract.sandbox import SandboxError
 
 from tai42_e2e import child_env, diagnostics, port_ownership, ports, readiness, restarts, spawning
 from tai42_e2e.httpapi import ApiClient
@@ -35,6 +38,8 @@ from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec
 from tai42_e2e.waiting import wait_for
+from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -178,13 +183,18 @@ class TaiStack:
         self.supervisor.stop()
         errors: list[str] = []
         errors.extend(self._reap_processes())
+        errors.extend(self._reap_sandbox_processes())
         errors.extend(self._release_ports())
         errors.extend(self._release_infra())
         errors.extend(self._reap_relays())
 
         self.procs.clear()
         if not self.infra.settings.keep_stacks:
-            shutil.rmtree(self.root, ignore_errors=True)
+            errors.extend(remove_tree(Path(self.root)))
+            # The fake sandbox's disks lie outside the stack's own directory.
+            sandbox_root = self.config.env.get(ROOT_SETTING)
+            if sandbox_root is not None:
+                errors.extend(remove_tree(Path(sandbox_root)))
         if errors:
             raise RuntimeError("stack teardown found leaks:\n  " + "\n  ".join(errors))
 
@@ -199,6 +209,20 @@ class TaiStack:
             if handle.is_running():
                 errors.append(f"process {handle.name} still running after SIGKILL (leak)")
         return errors
+
+    def _reap_sandbox_processes(self) -> list[str]:
+        """End every process of the fake sandbox's computes of this stack, which outlive its workers and end with it,
+        and name as a leak each whose compute was gone: no compute's end reached it."""
+        root = self.config.env.get(ROOT_SETTING)
+        if root is None:
+            return []
+        # The teardown may run under a test's event loop: the end runs on a loop of its own thread.
+        try:
+            with ThreadPoolExecutor(max_workers=1) as ending:
+                ended = ending.submit(lambda: asyncio.run(end_processes_under(Path(root).resolve()))).result()
+        except SandboxError as exc:
+            return [f"fake sandbox processes: {exc}"]
+        return [process.describe_leak() for process in ended]
 
     def _release_ports(self) -> list[str]:
         """Assert every allocated port was released. A SIGKILL closes the listen socket
@@ -389,3 +413,17 @@ class TaiStack:
         sever the connection mid-run; attaching it here means teardown stops it
         and asserts it left nothing listening (like a leaked port)."""
         self._relays.append(relay)
+
+
+def remove_tree(path: Path) -> list[str]:
+    """Remove the directory ``path`` whole, and name each entry that could not be removed; a directory no run made
+    (a stack whose fake sandbox made no disk) is nothing to remove."""
+    failures: list[str] = []
+
+    def failed(_function: object, failed_path: str | Path, error: BaseException) -> None:
+        if Path(failed_path) == path and isinstance(error, FileNotFoundError):
+            return
+        failures.append(f"remove {failed_path}: {error!r}")
+
+    shutil.rmtree(path, onexc=failed)
+    return failures

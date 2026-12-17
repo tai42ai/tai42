@@ -11,6 +11,7 @@ import pytest
 from tai42_kit.process_testing import process_has_ended
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import AskFrame
 
 from ._asynchronous import asynchronous
@@ -28,7 +29,6 @@ from pathlib import Path
 from engine import composition, tai_engine
 
 composition.bundled_claude_path = lambda: str(Path("claude").resolve())
-tai_engine.WORKSPACE = Path.home()
 raise SystemExit(tai_engine.main(sys.argv[1:]))
 """
 
@@ -36,6 +36,7 @@ raise SystemExit(tai_engine.main(sys.argv[1:]))
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[EngineHome]:
     enter_session_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(WORKSPACE_VARIABLE, str(tmp_path))
     home = EngineHome(Path.cwd(), entry="engine_of_a_test")
     (home.path / "engine_of_a_test.py").write_text(_ENTRY)
     yield home

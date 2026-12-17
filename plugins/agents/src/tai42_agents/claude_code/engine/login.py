@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from .asks import QUESTION_EXPIRED
+from .env_prefix import ENV_PREFIX
 from .protocol import AnswerFrame
 
 #: The file of the engine's home that stands while the stored login is known to have failed.
@@ -30,14 +31,12 @@ SIGNIN_QUESTION: Final = (
 )
 SIGNIN_ANSWER_FORMAT: Final = "text"
 
-NO_ADDRESS: Final = "the sign-in process printed no address within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"
+NO_ADDRESS: Final = f"the sign-in process printed no address within {ENV_PREFIX}EXEC_TIMEOUT_SECONDS ({{timeout}})"
 SIGNIN_ENDED: Final = "the sign-in process ended ({exit})"
-SIGNIN_DID_NOT_END: Final = "the sign-in process did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"
+SIGNIN_DID_NOT_END: Final = f"the sign-in process did not end within {ENV_PREFIX}EXEC_TIMEOUT_SECONDS ({{timeout}})"
 ENDED_BEFORE_CODE: Final = "the sign-in process ended before the code arrived ({exit})"
 SIGNIN_WITHDRAWN: Final = "the sign-in was withdrawn ({cause})"
-STATUS_DID_NOT_END: Final = (
-    "the sign-in status read did not end within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"
-)
+STATUS_DID_NOT_END: Final = f"the sign-in status read did not end within {ENV_PREFIX}EXEC_TIMEOUT_SECONDS ({{timeout}})"
 STATUS_UNREADABLE: Final = "the sign-in status read printed no readable status ({exit})"
 
 #: A terminal hyperlink's escapes, each ended by BEL or by ``ESC \``.

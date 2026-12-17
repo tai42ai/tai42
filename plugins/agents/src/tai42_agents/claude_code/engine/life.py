@@ -140,7 +140,7 @@ async def _daemon_answers(engine_home: Path, max_body_bytes: int) -> bool:
     except (FileNotFoundError, ConnectionRefusedError):
         return False
     try:
-        writer.write(write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[])))
+        writer.write(write_down_frame(AttachFrame(acknowledged=None, turn=None, asks=[], held=[])))
         answer = await read_up_frame(reader, max_body_bytes=max_body_bytes, fetch=_fetch_nothing)
     except ConnectionError:
         return False

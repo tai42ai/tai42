@@ -10,12 +10,9 @@ skip)."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import pytest
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
@@ -28,7 +25,7 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     require_real_pg("the seeded rows")
     # The suite-wide autouse fixture points the catalog store's ``client_ctx`` at an
     # empty-returning fake so the offline suite never opens Postgres; this test needs the
@@ -36,8 +33,6 @@ async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     monkeypatch.setattr(catalog_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
-    yield
-    await release_loop_bound_resources()
 
 
 async def test_fetch_categories_returns_seeded_rows_in_display_order(real_catalog: None) -> None:

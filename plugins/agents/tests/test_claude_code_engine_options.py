@@ -16,27 +16,27 @@ from tai42_agents.claude_code.engine.options import COMPOSED_OPTIONS, build_opti
 
 from ._claude_sdk_fake import Connected, ScriptedClaude
 
-WORKSPACE = Path("/workspace")
-HOME = Path("/home/sandbox")
+WORKSPACE = Path("/srv/sessions/a-workspace")
+HOME = Path("/session/home")
 CLI = "/opt/claude"
 
 SYSTEM_PROMPT = {
     "type": "preset",
     "preset": "claude_code",
     "append": (
-        "You run inside a hosted session of this platform. The project is /workspace, shared with the person "
-        "through the\n"
-        "platform; your own home is /home/sandbox and is private to this session. The platform's tools are the "
+        "You run inside a hosted session of this platform. The project is /srv/sessions/a-workspace, shared with the "
+        "person through the\n"
+        "platform; your own home is /session/home and is private to this session. The platform's tools are the "
         "MCP server\n"
-        '"tai42": call them as any tool. Files the person sends you are under /workspace/.inbox/<turn>/. To ask '
-        "the person\n"
+        '"tai42": call them as any tool. Files the person sends you are under '
+        "/srv/sessions/a-workspace/.inbox/<turn>/. To ask the person\n"
         "something, use AskUserQuestion; to have a plan approved, use plan mode. Background commands and agents "
         "keep running\n"
         "after your reply and their results reach the person when they finish."
     ),
 }
 FIXED_ENVIRONMENT = {
-    "HOME": "/home/sandbox",
+    "HOME": "/session/home",
     "DISABLE_TELEMETRY": "1",
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_AUTOUPDATER": "1",
@@ -48,7 +48,7 @@ COMPOSED: dict[str, Any] = {
     "model": "a-model",
     "fallback_model": "another-model",
     "effort": "high",
-    "thinking": {"type": "enabled", "budget_tokens": 2048},
+    "thinking": {"type": "enabled", "budget_tokens": 2048, "display": "summarized"},
     "max_turns": 7,
     "max_budget_usd": 1.5,
     "permission_mode": "acceptEdits",
@@ -57,7 +57,7 @@ COMPOSED: dict[str, Any] = {
     "agents": {"reviewer": {"description": "Reviews a change.", "prompt": "Review it."}},
     "mcp_servers": {"docs": {"type": "http", "url": "https://mcp.example"}},
     "settings": {"permissions": {"deny": ["Bash(rm:*)"]}, "language": "en"},
-    "plugins": [{"type": "local", "path": "/home/sandbox/.tai42/plugins/linter"}],
+    "plugins": [{"type": "local", "path": "/session/home/.tai42/plugins/linter"}],
     "output_format": {"type": "json_schema", "schema": {"type": "object"}},
     "betas": ["context-1m-2025-08-07"],
     "task_budget": {"total": 5000},
@@ -77,6 +77,7 @@ NOT_PASSED = {
     "max_thinking_tokens",
     "permission_prompt_tool_name",
     "resume_drops_turn",
+    "resume_session_at",
     "sandbox",
     "session_id",
     "session_store",
@@ -124,7 +125,6 @@ def test_every_member_of_the_sdks_options_has_its_value():
         COMPOSED,
         credentials={"ANTHROPIC_API_KEY": "a-key"},
         resume="a-conversation",
-        resume_session_at="an-entry",
         platform_servers={"tai42": bridge},
         platform_permissions={"blockWritesOutsideWorkingDirectories": True, "allow": ["mcp__tai42__*"]},
         can_use_tool=_allow,
@@ -152,7 +152,6 @@ def test_every_member_of_the_sdks_options_has_its_value():
         "include_partial_messages": True,
         "mcp_servers": {"docs": {"type": "http", "url": "https://mcp.example"}, "tai42": bridge},
         "resume": "a-conversation",
-        "resume_session_at": "an-entry",
         "settings": settings,
         "stderr": _ignore,
         "system_prompt": SYSTEM_PROMPT,

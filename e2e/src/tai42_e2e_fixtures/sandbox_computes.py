@@ -27,4 +27,12 @@ def compute_records(root: str, workspace_key: str) -> list[ComputeRecord]:
     ]
 
 
-__all__ = ["compute_parent", "compute_records"]
+def created_hosts(root: str, workspace_key: str, field: str) -> list[str]:
+    """The host names ``field`` of the spec held at the create of ``workspace_key``'s one compute under ``root``."""
+    (record,) = compute_records(root, workspace_key)
+    hosts = record.fields[field]
+    assert isinstance(hosts, list)
+    return [str(host) for host in hosts]
+
+
+__all__ = ["compute_parent", "compute_records", "created_hosts"]

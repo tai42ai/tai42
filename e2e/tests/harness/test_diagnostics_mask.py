@@ -14,6 +14,7 @@ from tai42_e2e.diagnostics import _mask
         "CHANNEL_WHATSAPP_ACCESS_TOKEN",
         "CHANNEL_WHATSAPP_APP_SECRET",
         "TAI_DB_PASSWORD",
+        "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL",
     ],
 )
 def test_a_secret_shaped_setting_is_masked(key: str) -> None:

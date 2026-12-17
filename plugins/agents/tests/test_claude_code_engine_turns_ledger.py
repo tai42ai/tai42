@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_agents.claude_code.engine.turns_ledger import Cut, TurnsLedger
+from tai42_agents.claude_code.engine.turns_ledger import TurnsLedger
 
 
 @pytest.fixture
@@ -35,12 +35,11 @@ def test_a_home_with_no_file_holds_no_turn(ledger: TurnsLedger, tmp_path: Path) 
 
     assert recorded.first_message(1) is None
     assert recorded.unopened == ()
-    assert recorded.cut is None
     assert list(tmp_path.iterdir()) == []
 
 
 def test_a_read_answers_each_kind_of_line(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "3 c", "cut d", "5 e", "unopened f", "unopened g")
+    _hold(tmp_path, "1 a", "3 c", "5 e", "unopened f", "unopened g")
 
     recorded = ledger.read()
 
@@ -48,13 +47,6 @@ def test_a_read_answers_each_kind_of_line(ledger: TurnsLedger, tmp_path: Path) -
     assert recorded.first_message(2) is None
     assert recorded.first_message(5) == "e"
     assert recorded.unopened == ("f", "g")
-    assert recorded.cut == Cut("d")
-
-
-def test_a_cut_to_the_empty_conversation_names_no_message(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "cut empty")
-
-    assert ledger.read().cut == Cut(None)
 
 
 def test_a_read_is_what_the_file_held_then(ledger: TurnsLedger) -> None:
@@ -96,20 +88,12 @@ def test_a_sent_turn_is_appended_and_drops_the_unopened_lines(ledger: TurnsLedge
     assert _held(tmp_path) == ["1 a", "2 d"]
 
 
-def test_a_sent_turn_follows_a_standing_cut(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "cut b")
-
-    ledger.record_sent_turn(3, "c")
-
-    assert _held(tmp_path) == ["1 a", "cut b", "3 c"]
-
-
 def test_an_opened_turn_drops_the_unopened_lines_before_it_alone(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "cut x", "unopened b", "unopened c", "unopened d")
+    _hold(tmp_path, "1 a", "unopened b", "unopened c", "unopened d")
 
     ledger.open_unopened(2, "c")
 
-    assert _held(tmp_path) == ["1 a", "cut x", "2 c", "unopened d"]
+    assert _held(tmp_path) == ["1 a", "2 c", "unopened d"]
 
 
 def test_a_turn_opened_after_a_reset_gets_no_line(ledger: TurnsLedger, tmp_path: Path) -> None:
@@ -167,46 +151,29 @@ def test_a_turn_with_no_line_drops_the_unopened_lines_that_stood(ledger: TurnsLe
 def test_a_cut_keeps_the_turns_before_it_alone(ledger: TurnsLedger, tmp_path: Path) -> None:
     _hold(tmp_path, "1 a", "2 b", "3 c", "unopened d")
 
-    ledger.cut_before(2, to_empty=False)
+    ledger.cut_before(2)
 
-    assert _held(tmp_path) == ["1 a", "cut b"]
-
-
-def test_a_cut_replaces_the_one_that_stood(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "2 b", "cut c", "4 d")
-
-    ledger.cut_before(2, to_empty=False)
-
-    assert _held(tmp_path) == ["1 a", "cut b"]
+    assert _held(tmp_path) == ["1 a"]
 
 
-def test_a_cut_at_the_empty_point_keeps_the_earlier_turns(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "2 b")
+def test_a_cut_before_the_first_turn_leaves_no_line(ledger: TurnsLedger, tmp_path: Path) -> None:
+    _hold(tmp_path, "1 a", "2 b", "unopened c")
 
-    ledger.cut_before(2, to_empty=True)
+    ledger.cut_before(1)
 
-    assert _held(tmp_path) == ["1 a", "cut empty"]
+    assert _held(tmp_path) == []
 
 
 def test_a_cut_before_a_turn_with_no_line_is_refused(ledger: TurnsLedger, tmp_path: Path) -> None:
     _hold(tmp_path, "1 a")
 
     with pytest.raises(ValueError, match=r"^turn 2 has no line in the turns ledger$"):
-        ledger.cut_before(2, to_empty=False)
+        ledger.cut_before(2)
     assert _held(tmp_path) == ["1 a"]
 
 
-@pytest.mark.parametrize("cut", ["cut b", "cut empty"])
-def test_dropping_the_cut_leaves_every_other_line(ledger: TurnsLedger, tmp_path: Path, cut: str) -> None:
-    _hold(tmp_path, "1 a", cut, "3 c", "unopened d")
-
-    ledger.drop_cut()
-
-    assert _held(tmp_path) == ["1 a", "3 c", "unopened d"]
-
-
 def test_emptying_drops_every_line(ledger: TurnsLedger, tmp_path: Path) -> None:
-    _hold(tmp_path, "1 a", "cut b", "3 c", "unopened d")
+    _hold(tmp_path, "1 a", "3 c", "unopened d")
 
     ledger.empty()
 
@@ -223,7 +190,6 @@ def test_emptying_drops_every_line(ledger: TurnsLedger, tmp_path: Path) -> None:
         lambda ledger: ledger.open_unopened(2, "gone"),
         lambda ledger: ledger.take_unopened(2, "gone"),
         lambda ledger: ledger.drop_unopened(["gone"]),
-        lambda ledger: ledger.drop_cut(),
     ],
 )
 def test_a_change_that_leaves_every_line_writes_nothing(

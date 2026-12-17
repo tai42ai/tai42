@@ -1,6 +1,6 @@
 """The prepared environments: a directory per key, filled in a preparation namespace, mounted in each session on it.
 
-On the stand-in tools of :mod:`fake_host`, its ``python`` and ``npm`` first on the sessions' ``PATH``.
+On the stand-in tools of :mod:`fake_host`, its ``python3`` and ``npm`` first on the sessions' ``PATH``.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ K1, K2, K3 = (f"sha256:{digit * 64}" for digit in "123")
 
 @pytest.fixture(autouse=True)
 def _stand_ins_first(stand_in_path: str) -> None:
-    """The stand-in ``python`` and ``npm`` first on the ``PATH`` the provider runs commands on."""
+    """The stand-in ``python3`` and ``npm`` first on the ``PATH`` the provider runs commands on."""
 
 
 def _definition(*, pip: list[str] | None = None, npm: list[str] | None = None) -> PreparedEnvironment:
@@ -113,13 +113,36 @@ async def test_a_prepare_installs_each_list_in_a_preparation_namespace_on_the_eg
     assert Path(plan.compute_directory).parent == local_root.resolve() / ".tai-prepare"
     assert Path(plan.compute_directory).name.startswith(f"{K1}.")
     assert written_rules == [rule_lists("egress", way_hosts=(), internal_cidrs=(), reach=_NO_REACH)]
-    [python] = fake_host.python_calls()
-    assert python == {
-        "argv": ["-m", "venv", str(environment / "venv")],
+    made, layered = fake_host.python_calls()
+    assert made == {
+        "argv": ["-m", "venv", "--system-site-packages", str(environment / "venv")],
+        "cwd": str(environment),
+        "path": stand_in_path,
+    }
+    assert layered == {
+        "argv": ["-c", layered["argv"][1], str(environment / "venv")],
         "cwd": str(environment),
         "path": stand_in_path,
     }
     assert _preparations(local_root) == []
+    await all_ended(fake_host.holder_pids())
+
+
+async def test_a_base_path_holding_the_install_programs_alone_prepares_both_lists(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(fake_host.bin))
+    reset_all_settings()
+
+    await sandbox._prepare_environment(_definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose)
+
+    environment = _environment(local_root)
+    assert (environment / "venv" / "bin" / "alpha").is_file()
+    assert (environment / "node" / "bin" / "beta").is_file()
+    venv = str(environment / "venv")
+    assert fake_host.pip_calls() == [
+        {"argv": ["-m", "pip", "install", "--no-user", "--prefix", venv, "--target", "", "alpha"], "nousersite": "1"}
+    ]
     await all_ended(fake_host.holder_pids())
 
 
@@ -178,7 +201,7 @@ async def test_a_prepare_renews_its_claim_before_each_command_and_for_no_removal
         renewals.append("renewed")
 
     await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
-    assert renewals == ["renewed", "renewed"]
+    assert renewals == ["renewed", "renewed", "renewed"]
 
 
 @pytest.mark.parametrize(
@@ -207,8 +230,9 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
     environment = _environment(local_root)
-    pip = environment / "venv" / "bin" / "pip"
-    failure = f"^the prepare's command {pip} install broken exited 1: ERROR: no matching distribution found for broken$"
+    venv = environment / "venv"
+    install = f"{venv / 'bin' / 'python3'} -m pip install --no-user --prefix {venv} --target ''"
+    failure = f"^the prepare's command {install} broken exited 1: ERROR: no matching distribution found for broken$"
     with pytest.raises(SandboxError, match=failure):
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert not environment.exists()
@@ -224,7 +248,7 @@ async def test_a_preparation_that_cannot_be_ended_after_a_failed_command_is_note
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(provider, "end_compute", _kept_by_the_host)
-    with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+    with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
         await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert raised.value.__notes__ == ["the host kept it"]
     assert not _environment(local_root).exists()
@@ -237,7 +261,7 @@ async def test_a_tree_that_cannot_be_removed_after_a_failed_prepare_is_noted_on_
 ) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(HostEnvironments, "remove", _kept_by_the_host)
-        with pytest.raises(SandboxError, match="install broken exited 1: ") as raised:
+        with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
             await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
     assert raised.value.__notes__ == ["the host kept it"]
     assert _environment(local_root).is_dir()
@@ -251,8 +275,10 @@ async def test_a_command_the_host_lacks_fails_the_prepare_with_what_was_said_of_
     (tmp_path / "no-tools").mkdir()
     monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(tmp_path / "no-tools"))
     reset_all_settings()
-    lacking = "exited 127: setpriv: failed to execute python: No such file or directory"
-    with pytest.raises(SandboxError, match=rf"^the prepare's command python -m venv \S+ {lacking}$"):
+    lacking = "exited 127: setpriv: failed to execute python3: No such file or directory"
+    with pytest.raises(
+        SandboxError, match=rf"^the prepare's command python3 -m venv --system-site-packages \S+ {lacking}$"
+    ):
         await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose)
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []

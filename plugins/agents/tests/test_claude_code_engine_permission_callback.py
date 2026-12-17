@@ -390,7 +390,6 @@ async def _tasks(*starts: dict[str, Any]) -> EngineTasks:
         raw |= {"tool_use_id": f"{start['task_id']}-call", "run_id": f"{start['task_id']}-run"}
         message: Any = parse_message(raw | start)
         lineage.read_start(message)
-        lineage.admit(message.task_id)
         await tasks.read(message, 1)
     return tasks
 

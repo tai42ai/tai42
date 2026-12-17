@@ -88,14 +88,23 @@ async def test_an_echo_is_a_user_row_of_no_tool_and_no_agent(frame: frames.Frame
 
 
 @asynchronous
-async def test_a_text_delta_is_a_message_delta_and_no_other_stream_event_is_anything() -> None:
+async def test_a_text_delta_is_a_message_delta_a_thinking_delta_a_reasoning_delta_and_no_other_is_anything() -> None:
     played = [
         frames.stream_event({"type": "message_start", "message": {}}),
         frames.stream_event({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta"}}),
+        frames.thinking_delta("hm"),
+        frames.stream_event({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta"}}),
         frames.text_delta("he"),
         frames.stream_event({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
     ]
-    assert await _events(*played) == [("message.delta", {"text": "he"})]
+    assert await _events(*played) == [("reasoning.delta", {"text": "hm"}), ("message.delta", {"text": "he"})]
+
+
+@pytest.mark.parametrize("carried", [{"estimated_tokens": 12}, {"thinking": ""}])
+@asynchronous
+async def test_a_thinking_delta_with_no_text_makes_no_event(carried: dict[str, Any]) -> None:
+    event = {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", **carried}}
+    assert await _events(frames.stream_event(event)) == []
 
 
 @asynchronous
@@ -139,10 +148,11 @@ async def test_a_failed_tools_error_is_a_text(content: str | list[frames.Frame],
     EngineToolResult.model_validate(data)
 
 
-async def _result_events(frame: frames.Frame) -> list[tuple[str, dict[str, Any]]]:
+async def _result_events(frame: frames.Frame, *, is_interrupted: bool = False) -> list[tuple[str, dict[str, Any]]]:
     message = await _message(frame)
     assert isinstance(message, ResultMessage)
-    return [(event.name, event.data) for event in result_events(message, with_log_tail=lambda text: f"{text}\nthe log")]
+    events = result_events(message, is_interrupted=is_interrupted, with_log_tail=lambda text: f"{text}\nthe log")
+    return [(event.name, event.data) for event in events]
 
 
 @asynchronous
@@ -184,6 +194,38 @@ async def test_any_other_error_carries_what_the_engine_said_and_the_log(frame: f
     name, data = (await _result_events(frame))[-1]
     assert (name, data) == ("error", {"code": "engine_result_error", "message": f"{message}\nthe log"})
     FailureText.model_validate(data)
+
+
+@pytest.mark.parametrize("terminal_reason", ["aborted_streaming", "aborted_tools"])
+@asynchronous
+async def test_an_aborted_result_of_an_interrupted_turn_makes_no_error(terminal_reason: str) -> None:
+    frame = frames.error_result(subtype="error_during_execution", errors=["a"], terminal_reason=terminal_reason)
+    events = await _result_events(frame | {"result": "half"}, is_interrupted=True)
+    assert events == [("message.final", {"text": "half", "structured": None})]
+
+
+@pytest.mark.parametrize("subtype", ["error_max_turns", "error_max_budget_usd"])
+@asynchronous
+async def test_an_interrupted_turn_that_met_its_bound_is_named_by_it(subtype: str) -> None:
+    frame = frames.error_result(subtype=subtype, errors=["Reached"], terminal_reason="aborted_streaming")
+    events = await _result_events(frame, is_interrupted=True)
+    assert events == [("error", {"code": "turn_bound", "message": f"the turn ended at its bound: {subtype}"})]
+
+
+@pytest.mark.parametrize("terminal_reason", ["api_error", None])
+@asynchronous
+async def test_an_interrupted_turns_result_that_no_abort_ended_is_an_error(terminal_reason: str | None) -> None:
+    frame = frames.error_result(subtype="error_during_execution", errors=["a"], terminal_reason=terminal_reason)
+    events = await _result_events(frame, is_interrupted=True)
+    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log"})]
+
+
+@pytest.mark.parametrize("terminal_reason", ["aborted_streaming", "aborted_tools"])
+@asynchronous
+async def test_an_aborted_result_of_a_turn_no_interrupt_was_sent_for_is_an_error(terminal_reason: str) -> None:
+    frame = frames.error_result(subtype="error_during_execution", errors=["a"], terminal_reason=terminal_reason)
+    events = await _result_events(frame)
+    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log"})]
 
 
 def test_an_error_event_carries_its_code_and_text() -> None:

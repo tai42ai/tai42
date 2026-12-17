@@ -18,9 +18,20 @@ from dataclasses import dataclass
 from typing import Any, Final
 from uuid import uuid4
 
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, CLIConnectionError, Message, ProcessError, Transport
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    CLIConnectionError,
+    CLIJSONDecodeError,
+    Message,
+    ProcessError,
+    Transport,
+)
 
 from ._claude_sdk_frames import Frame, error_result
+
+#: What the SDK raises for a line past its buffer.
+UNREADABLE_LINE: Final = "Failed to decode JSON: JSON message exceeded maximum buffer size of 4096 bytes..."
 
 #: How long ``ScriptedClaude.next`` waits for the code under test before the test fails.
 PATIENCE_SECONDS: Final = 5.0
@@ -90,7 +101,7 @@ class ScriptedClaude:
         self._seen: Counter[type[Act]] = Counter()
         self._acted = asyncio.Event()
         self._refused_connects: deque[str | Exception] = deque()
-        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {}
+        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {"stop_task": _Success({})}
         self._waiting: dict[str, list[str]] = {}
         self._process: _ScriptedProcess | None = None
         # The process's own requests, by id, until the client answers.
@@ -173,6 +184,10 @@ class ScriptedClaude:
         callback = self._connected().options.stderr
         if callback is not None:
             callback(line)
+
+    def write_unreadable_line(self) -> None:
+        """Write a line past the SDK's buffer: the SDK reads nothing more of the process, which runs on."""
+        self._connected().put_error(unreadable_line())
 
     def die(self, exit_code: int = 1) -> None:
         """End the connected process under its client."""
@@ -319,6 +334,10 @@ def _agent(agent_id: str | None) -> dict[str, Any]:
     return {} if agent_id is None else {"agent_id": agent_id}
 
 
+def unreadable_line() -> CLIJSONDecodeError:
+    return CLIJSONDecodeError("JSON message exceeded maximum buffer size of 4096 bytes", ValueError("too long"))
+
+
 class _Client(ClaudeSDKClient):
     """The SDK's client over a scripted process, its calls noted."""
 
@@ -359,7 +378,7 @@ class _ScriptedProcess(Transport):
         self._claude = claude
         self._start_refusal: str | None = None
         self._exit_code: int | None = None
-        self._stdout: asyncio.Queue[Frame | ProcessError | None] = asyncio.Queue()
+        self._stdout: asyncio.Queue[Frame | Exception | None] = asyncio.Queue()
 
     async def connect(self) -> None:
         self.hooks = None
@@ -371,6 +390,10 @@ class _ScriptedProcess(Transport):
     def put(self, frame: Frame) -> None:
         # A frame crosses as JSON, so a value that is none fails where it is played.
         self._stdout.put_nowait(json.loads(json.dumps(frame)))
+
+    def put_error(self, error: Exception) -> None:
+        """Have the SDK's reading of this process end with ``error``."""
+        self._stdout.put_nowait(error)
 
     def end(self, exit_code: int) -> None:
         self._exit_code = exit_code
@@ -404,7 +427,7 @@ class _ScriptedProcess(Transport):
 
     async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
         while (item := await self._stdout.get()) is not None:
-            if isinstance(item, ProcessError):
+            if isinstance(item, Exception):
                 raise item
             yield item
 

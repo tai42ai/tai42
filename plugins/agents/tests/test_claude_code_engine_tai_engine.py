@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, __version__
+from claude_agent_sdk import __version__
 
 from tai42_agents.claude_code.engine import composition, tai_engine
 from tai42_agents.claude_code.engine.codec import write_down_frame
-from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, WHOLE_CONVERSATION, Command
+from tai42_agents.claude_code.engine.commands import ENGINE_COMMAND, WHOLE_CONVERSATION, WORKSPACE_VARIABLE, Command
 from tai42_agents.claude_code.engine.conversation_files import CLAUDE_CODE_DIRECTORY
 from tai42_agents.claude_code.engine.life import StartRefused
 from tai42_agents.claude_code.engine.protocol import (
@@ -41,7 +41,7 @@ from tai42_agents.claude_code.engine.protocol import (
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
-from ._claude_sdk_fake import Connected, Disconnected, Queried, ScriptedClaude
+from ._claude_sdk_fake import Connected, Disconnected, Queried
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET
 from ._engine_home import (
@@ -52,12 +52,12 @@ from ._engine_home import (
     start_daemon,
     start_frame,
 )
-from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, stuck
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, let_run, until, wait_until
 
-IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
+IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 PEER = {"kind": "peer", "name": "main"}
 
 
@@ -65,6 +65,7 @@ PEER = {"kind": "peer", "name": "main"}
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # A socket's path is bounded by the kernel: it is named from the home, as the engine names it.
     enter_session_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(WORKSPACE_VARIABLE, str(tmp_path))
 
 
 # --- A turn ---------------------------------------------------------------------------------
@@ -135,7 +136,9 @@ async def test_a_turn_sent_again_on_another_relay_runs_once_and_hello_names_it()
         holder.close()
         again = await Holder.join(ATTACH, turn)
         await again.taken(turn.id)
-        assert again.read[0] == HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=1)
+        assert again.read[0] == HelloFrame(
+            engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=1, unanswered=[]
+        )
         life.claude.play(frames.result(uuid))
         await again.next(TurnDoneFrame)
         assert sum(isinstance(act, Queried) for act in life.claude.acts) == 1
@@ -212,7 +215,7 @@ async def test_hello_names_the_engines_turn_the_attach_has_just_numbered() -> No
         asked = await holder.next(EngineTurnFrame)
         holder.close()
         opened = OpenTurn(turn=2, frame_id=f"{ENGINE_ID}/{asked.seq}")
-        again = await Holder.join(AttachFrame(acknowledged=None, turn=opened, asks=[]))
+        again = await Holder.join(AttachFrame(acknowledged=None, turn=opened, asks=[], held=[]))
         hello = await again.next(HelloFrame)
         assert (hello.state, hello.turn) == ("mid_turn", 2)
         life.claude.play(frames.result())
@@ -414,24 +417,6 @@ async def test_credentials_that_name_an_absent_file_are_its_end_and_are_not_take
         assert holder.taken_ids() == {"c-1"}
 
 
-class _StuckClient:
-    """A client whose disconnect fails, over one that connects."""
-
-    def __init__(self, client: ClaudeSDKClient) -> None:
-        self._client = client
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
-
-    async def disconnect(self) -> None:
-        await self._client.disconnect()
-        raise OSError("it does not end")
-
-
-def stuck(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
-    return _StuckClient(claude.client(options))
-
-
 @asynchronous
 async def test_what_fails_after_the_failure_goes_to_the_log(caplog: pytest.LogCaptureFixture) -> None:
     async with a_life(stuck) as (life, holder):
@@ -450,9 +435,25 @@ async def test_a_second_failure_goes_to_the_log(caplog: pytest.LogCaptureFixture
         await life.next_message()
         holder.send(InterruptFrame(id="stop", turn=1))
         await life.requested()
+        # The stop is answered ahead of the end: each fails by an error of its own.
+        life.claude.refuse("interrupt", "it does not stop")
+        life.claude.die(3)
+        assert "it does not stop" in await _fatal_of(holder)
+        assert "a further failure of the engine's" in caplog.text
+        assert "exit code 3" in caplog.text
+
+
+@asynchronous
+async def test_one_failure_that_ends_two_acts_is_told_once(caplog: pytest.LogCaptureFixture) -> None:
+    async with a_life() as (life, holder):
+        life.claude.hold("interrupt")
+        holder.send(turn_frame(1))
+        await life.next_message()
+        holder.send(InterruptFrame(id="stop", turn=1))
+        await life.requested()
         life.claude.die(3)
         assert "exit code 3" in await _fatal_of(holder)
-        assert "a further failure of the engine's" in caplog.text
+        assert "a further failure of the engine's" not in caplog.text
 
 
 # --- The shutdown ---------------------------------------------------------------------------
@@ -684,7 +685,6 @@ def test_a_daemon_begins_with_none_of_an_ended_ones_spills_and_the_redaction_it_
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         at_the_start.append((left.exists(), kept.read_text()))
 
-    monkeypatch.setattr(tai_engine, "WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
     tai_engine._run_daemon(start_frame(), lambda: None)
     assert at_the_start == [(False, "it is [REDACTED]")]
@@ -702,7 +702,6 @@ def test_a_spill_an_ended_engine_left_that_cannot_be_removed_refuses_the_start_w
     async def run_engine(frame: StartFrame, listening: Callable[[], None], **_: object) -> None:
         raise AssertionError("the engine ran")
 
-    monkeypatch.setattr(tai_engine, "WORKSPACE", tmp_path)
     monkeypatch.setattr(composition, "run_engine", run_engine)
     with pytest.raises(StartRefused) as raised:
         tai_engine._run_daemon(start_frame(), lambda: None)

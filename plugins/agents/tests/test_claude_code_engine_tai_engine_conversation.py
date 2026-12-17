@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -149,7 +150,7 @@ async def test_a_resume_refused_between_turns_fails_the_session_and_keeps_the_co
 
 
 @asynchronous
-async def test_a_rewind_restores_the_files_and_the_next_turn_goes_on_from_the_cut() -> None:
+async def test_a_rewind_restores_the_files_and_cuts_the_conversation_and_the_next_turn_resumes_it_plainly() -> None:
     session = Session(Path.cwd())
     async with an_attached_life(frame=CHECKPOINTS) as (life, holder):
         life.claude.answer("rewind_files", {})
@@ -164,12 +165,14 @@ async def test_a_rewind_restores_the_files_and_the_next_turn_goes_on_from_the_cu
         assert life.disconnects() == 2
         act = life.clients[1].options
         assert (act.resume, act.model, act.enable_file_checkpointing) == (session.id, "one", True)
-        assert lines("turns") == [f"1 {session.first}", f"cut {session.second}"]
+        assert lines("turns") == [f"1 {session.first}"]
+        record = json.loads(session.script.path.read_text(encoding="utf-8").splitlines()[-1])
+        assert (record["leafUuid"], record["cutUuid"]) == (session.first_end, session.second)
         assert "r-1" not in holder.taken_ids()
 
         holder.send(turn_frame(4))
         await life.next_message()
-        assert resumed(life.clients[2].options) == (session.id, session.first_end)
+        assert resumed(life.clients[2].options) == (session.id, None)
 
 
 @asynchronous
@@ -228,13 +231,18 @@ async def test_a_rewind_after_claude_code_began_a_turn_of_its_own_not_yet_read_i
         holder.send(credentials("c-1"))
         await run_turn(life, holder, 3)
         drive = life.engine._drive
+        unread = drive._unread
+        assert unread is not None
+        busy = drive._one_at_a_time
         # The drive is busy, as while a frame's write waits: what Claude Code sends meanwhile stays unread.
-        await drive._one_at_a_time.acquire()
+        await busy.acquire()
         life.claude.play(frames.state_changed("running"), frames.echo("own-1", "a prompt of its own"))
+        # Both are received: the reader waits for the drive with the first, and the second is queued behind it.
+        await until(lambda: bool(busy._waiters) and unread.qsize() == 1)
         holder.send(RewindFrame(id="r-1", turn=2))
-        # Time for the rewind to come to its check while the drive is still busy.
-        await asyncio.sleep(0.05)
-        drive._one_at_a_time.release()
+        # The rewind's wait for what was received to be read is queued behind them while the drive is still busy.
+        await until(lambda: unread.qsize() == 2)
+        busy.release()
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", error=ENGINE_IN_TURN)
         await holder.next(EngineTurnFrame)
         assert life.disconnects() == 0
@@ -339,7 +347,7 @@ async def test_a_rewind_ends_the_interrupt_claude_code_had_not_answered() -> Non
         let_pass(60)
         await life.acted()
         await run_turn(life, holder, 4)
-        assert resumed(life.clients[1].options) == (session.id, session.first_end)
+        assert resumed(life.clients[1].options) == (session.id, None)
 
 
 class _RefusedLater:
@@ -508,10 +516,10 @@ async def test_a_rewinds_claude_code_has_the_platforms_tools_as_they_were_descri
         life.claude.answer("rewind_files", {})
         assert await result_of(holder, "r-1") == RewindResultFrame(id="r-1", files_restored=True)
 
-        # The next turn's is told its own reach, and goes on from the cut.
+        # The next turn's is told its own reach, and resumes the conversation as it stands.
         await a_turn_with_a_tool(life, holder, 4)
         assert len(sent(holder, DescribeFrame)) == 2
-        assert resumed(life.clients[2].options) == (session.id, session.first_end)
+        assert resumed(life.clients[2].options) == (session.id, None)
 
 
 @asynchronous
@@ -598,7 +606,7 @@ async def test_a_rewind_after_a_turn_stopped_in_its_call_goes_on_from_the_cut_wi
         holder.send(call_result(stopped, "late"))
 
         await a_turn_with_a_tool(life, holder, 4)
-        assert resumed(life.clients[1].options) == (session.id, session.first_end)
+        assert resumed(life.clients[1].options) == (session.id, None)
         calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="v"))
         call = await holder.next(CallFrame, 2)
         assert call.turn == 4

@@ -24,11 +24,13 @@ from tai42_agents.claude_code.engine.protocol import (
     ConnectionSignin,
     CredentialsFrame,
     DownFrame,
+    EngineTurnFrame,
     EventFrame,
     SettingSignin,
     StartFrame,
     TakenFrame,
     TurnDoneFrame,
+    TurnOpenedFrame,
     UpFrame,
 )
 
@@ -38,11 +40,30 @@ from ._claude_turn_engine import turn_frame
 from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
 from ._waits import DEADLINE_SECONDS, until
 
-ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
+ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
 #: Claude Code's answer to an interrupt that found no message waiting.
 CANCELLED = {"still_queued": [], "cancelled": []}
 
 MakeClient = Callable[[ScriptedClaude, ClaudeAgentOptions], ClaudeSDKClient]
+
+
+class _StuckClient:
+    """A client whose disconnect fails, over one that connects."""
+
+    def __init__(self, client: ClaudeSDKClient) -> None:
+        self._client = client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    async def disconnect(self) -> None:
+        await self._client.disconnect()
+        raise OSError("it does not end")
+
+
+def stuck(claude: ScriptedClaude, options: ClaudeAgentOptions) -> Any:
+    """A client whose process does not end: its disconnect raises ``OSError("it does not end")``."""
+    return _StuckClient(claude.client(options))
 
 
 def credentials(id_: str, **options: Any) -> CredentialsFrame:
@@ -168,6 +189,10 @@ class Life:
         """Wait until nothing the engine runs on a frame goes on."""
         await until(lambda: not self.engine._acts)
 
+    async def acted_but_for_turn(self) -> None:
+        """Wait until nothing the engine runs on a frame goes on but the turn that runs."""
+        await until(lambda: len(self.engine._acts) == 1)
+
     def disconnects(self) -> int:
         return sum(isinstance(act, Disconnected) for act in self.claude.acts)
 
@@ -206,6 +231,45 @@ async def a_first_turn(life: Life, holder: Holder) -> None:
     holder.send(turn_frame(1))
     life.claude.play(frames.result(await life.next_message()))
     await holder.next(TurnDoneFrame)
+
+
+async def runs_turn(life: Life, holder: Holder, number: int) -> None:
+    """Run a platform turn to its result, on whatever Claude Code the engine has for it."""
+    ended = len(sent(holder, TurnDoneFrame))
+    holder.send(turn_frame(number))
+    life.claude.play(frames.result(await life.next_message()))
+    assert (await holder.next(TurnDoneFrame, ended + 1)).turn == number
+
+
+async def has_read(life: Life, *played: frames.Frame) -> None:
+    """Play frames, and wait until the engine has read every one."""
+    drive = life.engine._drive
+    life.claude.play(frames.state_changed("running"))
+    await until(lambda: not drive.is_idle)
+    life.claude.play(*played, frames.state_changed("idle"))
+    await until(lambda: drive.is_idle)
+
+
+async def a_held_turn_left(life: Life, holder: Holder, *left: frames.Frame) -> int:
+    """Have a turn of Claude Code's own that ended held, ``left`` written in it: the ``seq`` it asks by."""
+    await has_read(life, *left, frames.result())
+    return (await holder.next(EngineTurnFrame)).seq
+
+
+async def answers_the_held_turn(life: Life, holder: Holder, *, is_refused: bool) -> None:
+    """Refuse the turn Claude Code began by itself after turn 1, or open it as turn 2; then run the next turn."""
+    seq = (await holder.next(EngineTurnFrame)).seq
+    if is_refused:
+        holder.send(TurnOpenedFrame(seq=seq, error="turn 1 ran since the event"))
+    else:
+        holder.send(TurnOpenedFrame(seq=seq, turn=2))
+        await holder.next(TurnDoneFrame, 2)
+    await runs_turn(life, holder, 2 if is_refused else 3)
+
+
+def stopped(life: Life) -> list[str]:
+    """The tasks Claude Code was asked to stop, in order."""
+    return [request["task_id"] for request in life.claude.requests if request["subtype"] == "stop_task"]
 
 
 def sent[F](holder: Holder, kind: type[F]) -> list[F]:

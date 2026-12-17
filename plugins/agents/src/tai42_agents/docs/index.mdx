@@ -56,7 +56,7 @@ Redis URL:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TAI_AGENTS_REDIS_URL` | falls back to `TAI_DEFAULT_REDIS_URL` | The agents plugin's Redis. It holds the park index and the workspace lease. With neither set there is no durable park index, so a park-capable run refuses the async ask loudly rather than parking where it cannot be resumed. The workspace lease serializes the turns of one `thread_id` across workers, so a threaded `claude_code` or `langchain_deep_agent` run needs this Redis even when it never parks; with neither set, such a run fails loudly when it takes the lease. A run with no `thread_id` takes no lease and does not touch Redis. |
+| `TAI_AGENTS_REDIS_URL` | falls back to `TAI_DEFAULT_REDIS_URL` | The agents plugin's Redis. It holds the park index and the workspace lease. With neither set there is no durable park index, so a park-capable run refuses the async ask loudly rather than parking where it cannot be resumed. The workspace lease serializes the turns of one `thread_id` across workers, so a threaded `langchain_deep_agent` run needs this Redis even when it never parks; with neither set, such a run fails loudly when it takes the lease. A run with no `thread_id` takes no lease and does not touch Redis. |
 
 The park index is the agents plugin's own Redis, independent of the checkpoint provider
 and the interactions store. It is the platform kit's shared park index library
@@ -105,7 +105,7 @@ nested run that async-parks, the agent parks on that **call** rather than blocki
 nested run reaches its terminal the agent's turn resumes with that terminal as the tool's
 result, and a non-success terminal comes back as a model-visible tool error.
 
-The parking agents (`tools_agent`, `langchain_deep_agent`, `claude_code`) set `parks = True`,
+The parking agents (`tools_agent`, `langchain_deep_agent`) set `parks = True`,
 so the platform declares their run tools as tools that can pause; the hidden `agent_resume` and
 `deliver_chained_park` tools declare it themselves (`meta={"tai42/pauses": True}`). A caller's
 park recognition accepts the park they return. A tool an agent calls that returns a park signal
@@ -152,7 +152,6 @@ Which faces carry it:
 | `refine_agent` | default at each role's model build |
 | `langchain_deep_agent` | default at the model build (the mark rides the deep agent's per-run system message) |
 | `retrieval_tools_agent` | excluded — its graph prepends the system prompt into the message list it rolls to the newest breakpoint, so a system mark there is stripped by any later turn mark; use `user_content_kwargs` to mark the user turn |
-| `claude_code` | not applicable — the system prompt is handed to the Agent SDK verbatim, never as a content block |
 
 ### Per-provider history shaping
 
@@ -190,7 +189,6 @@ its `VotingOutput`; the vqa agent runs one completion with no tools and no threa
 | `refine_agent` | `evaluator_message`, `critic_message`, `max_iterations`, `evaluator_llm_provider`, `critic_llm_provider`, `checkpoint_provider`, `evaluator_llm_kwargs`, `critic_llm_kwargs`, `evaluator_langgraph_config`, `critic_langgraph_config`, `user_content_kwargs` |
 | `voting_agent` | `judge_tools`, `voter_tools`, `judge_message`, `voter_message`, `judge_llm_provider`, `checkpoint_provider`, `judge_llm_kwargs`, `voters`, `judge_langgraph_config`, `voter_langgraph_config`, `user_content_kwargs` |
 | `vqa_agent` | `image_url`, `query`, `llm_provider`, `llm_kwargs` |
-| `claude_code` | `system_message`, `skills`, `inline_skills`, `max_turns`, `subagents` |
 
 Live in-process `tools` are the platform's framework-neutral `ClientTool` handles (from
 `tai42_app.tools.get_client_tools`, or any object with `name`, `description`, `input_schema` and
@@ -206,8 +204,8 @@ route refuses a start that sets a continuity key.
 
 ## Session credentials
 
-`claude_code` and `langchain_deep_agent` turn their operator `creds` list into what a
-session receives by one rule:
+`langchain_deep_agent` turns its operator `creds` list into what a session receives by one
+rule:
 
 | Entry | Resolved channel | Where it lands |
 | --- | --- | --- |
@@ -290,64 +288,420 @@ interrupt, which takes precedence over the missing-structured raise.
 
 ## claude_code
 
-Runs Claude Code as a platform agent: it drives the real `claude` binary through the
-Claude Agent SDK **inside a sandbox session** over a versioned exec protocol. The plugin
-server never imports the SDK — the SDK lives in the session image, and only the runner
-payload (shipped as data and executed in-session) imports it.
+Runs Claude Code as the agent of a session: the real `claude` binary, driven through the Claude
+Agent SDK by an engine that runs **inside the session's sandbox**. The plugin server never runs the
+SDK: at each start the kind writes the engine's code into the session's home, and the engine runs
+there on the sandbox's Python and SDK. The project Claude Code works in is the session's workspace,
+`/workspace`, shared with the person through the platform; its home, `/home/sandbox`, is the
+session's private disk, where Claude Code keeps its conversation, its memory and its settings as
+on a machine.
 
 ### Sandbox requirement
 
 `claude_code` requires a registered sandbox provider. Install one, e.g.
-`tai plugins install tai42-sandbox-docker`. A run on a box with no provider raises a loud
-`SandboxUnavailableError` on every door. The session image is operator-configured and MUST
-be a digest reference (a bare tag is rejected at run start).
+`tai marketplace install tai42-sandbox-docker`. With none registered, no session gets a compute
+(`SandboxUnavailableError`).
+
+On `tai42-sandbox-local` no image runs: the host's own `python3` runs the engine, and must carry the
+Claude Agent SDK at the pin and the `mcp` package beside it, as [an image](#the-image-and-the-pin)
+does.
+
+### The engine and when it is up
+
+The platform brings the engine up for a turn. It stays up between turns while background work is
+open, or while the session keeps running between turns ("Keep running between turns", the
+template's `keep_running`); otherwise it shuts down once the turn ends. It also shuts down when the
+session sleeps, moves to a new version, expires or is closed. The conversation stays on the home
+disk, so the next engine goes on with it.
+
+Claude Code reads its credentials, its options and the platform's tools when it starts. Where its
+credentials or options change, Claude Code is restarted at a quiet moment, with no turn of its own
+running and no background work open: between turns, or before the next turn's message. Where the
+session's tools change, it is restarted before the next turn's message, at such a moment. Where the
+moment is not quiet, Claude Code runs on what it has.
+
+The engine refuses to start on an image whose Claude Agent SDK is not the kind's pin (see
+[The image and the pin](#the-image-and-the-pin)): the session fails with `engine_version_mismatch`.
+
+### What a template says
+
+A template of kind `claude_code` says, in the platform's own fields:
+
+- **`instructions`**: the project's agent file, written to `/workspace/CLAUDE.md`.
+- **`skills`**: each skill under `/workspace/.claude/skills/<name>/`.
+- **`kind_folders`**: each folder is a Claude Code plugin, written to
+  `/home/sandbox/.tai42/plugins/<name>/` and loaded by Claude Code.
+- **`tools`**: the platform's tools the session reaches (see
+  [MCP servers](#mcp-servers)).
+- **`environment`**: packages added to the base image, or an image of the template's own.
+- **`keep_running`**: whether the engine stays up between turns.
+
+A build writes these files and removes the ones the previous version wrote and this one does not.
+Whatever else a person put in the workspace or the home stays.
+
+In `kind_settings` it says what Claude Code itself is told. A field left out takes the deployment's
+default, or Claude Code's own.
+
+| Field | What it says |
+| --- | --- |
+| `model` | The model Claude Code runs on, as the provider names it. Unset, `TAI_AGENTS_CLAUDE_MODEL`. |
+| `fallback_model` | The model Claude Code switches to when the model is overloaded. |
+| `effort` | `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of each reply. |
+| `thinking` | `{type: adaptive}`, `{type: enabled, budget_tokens}` or `{type: disabled}`. The first two take a `display`: `summarized` streams the thinking's text as Claude Code thinks, `omitted` (the newer models' default) returns none of it. |
+| `max_turns` | The most model turns one reply may take, at most `TAI_AGENTS_CLAUDE_MAX_TURNS`. A larger value is refused. |
+| `max_budget_usd` | The most one reply may cost, at most `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD`. A larger value is refused. |
+| `permission_mode` | `default`, `acceptEdits` or `plan`; `default` when left out. `bypassPermissions`, `dontAsk` and `auto` are refused: under them a question or a plan approval would not reach a person. |
+| `engine_tools` | Which of Claude Code's own tools exist: a list of names, or `{type: preset, preset: claude_code}`. Unset, all of them. |
+| `engine_disallowed_tools` | Claude Code tools the session never has. |
+| `agents` | Claude Code subagents, each with its `description` and `prompt`, and optionally its `tools`, `disallowed_tools`, `model`, `skills`, `memory`, `mcpServers`, `max_turns`, `background`, `effort` and `permission_mode`. |
+| `mcp_servers` | MCP servers Claude Code loads, by name: `stdio` (a command run in the session), `sse` or `http` (an address). The name `tai42` is refused. |
+| `settings` | A Claude Code settings object: permission rules, hooks and the rest, as in a settings file. An entry that would give the engine a second credential or provider is refused (see [Providers](#providers)). |
+| `slash_commands` | Commands a person types as `/name`, each a markdown prompt, written to `/workspace/.claude/commands/<name>.md`. A name is 1 to 64 letters, digits, `_` or `-`. |
+| `output_format` | `{type: json_schema, schema}`: a JSON schema every reply also answers in. |
+| `betas` | Anthropic API betas: `context-1m-2025-08-07`. |
+| `task_budget` | `{total}`: a token budget the model is told of, so it paces its work. |
+| `file_checkpointing` | `{enabled}`, off when left out: keep a checkpoint of each file Claude Code changes. |
+| `remote_control` | `{enabled}`, off when left out: the owner terminal (see [The owner terminal](#the-owner-terminal)). |
+
+A template's `max_turns` and `max_budget_usd` are read against the deployment's bounds as they stand
+at each engine start and each turn, not only at the save. Where a bound is lowered under a saved
+template's value, that template's sessions fail at their next engine start or turn, a rewind, a fork
+or an open among them, or at a refresh of their credentials between turns, with `start_failed` or
+`placement_failed` and a text naming the bound.
+
+The deployment's `TAI_AGENTS_CLAUDE_SETTINGS` is joined over a template's `settings` key by key, and
+its keys win. Claude Code also loads its own settings files, the home's and the project's, as on a
+machine.
+
+### MCP servers
+
+Claude Code loads the MCP servers of the template's `mcp_servers`, the platform's own server,
+`tai42`, and the ones its own configuration names, as on a machine: the workspace's `.mcp.json`, the
+home's `.claude.json`, the plugins it loads and, under the Claude sign-in, the connectors of the
+signed-in claude.ai account. The `tai42` server lists the platform's tools the session
+reaches, by the template's `tools`, each with its full description and argument schema. A call of
+one runs on the platform as the act of the turn, or of the background work whose agent made it, and
+the platform's own checks decide whether it may run: outside plan mode, Claude Code asks no person
+about one unless the settings it loads say to, by a `permissions.ask` rule or a hook. A change to
+the session's tools reaches Claude Code at its next restart.
+
+### Hosts the engine dials
+
+Every session reaches the hosts Claude Code dials for its model calls, its sign-in and the owner
+terminal's Remote Control, whatever its network tier, so a session on `none` still runs its turns,
+its login and its terminal: `api.anthropic.com`, `platform.claude.com`, `oauth2.googleapis.com`,
+`www.googleapis.com`, `claude.googleapis.com` and `login.microsoftonline.com`, plus the host of
+`env.ANTHROPIC_BASE_URL` in `TAI_AGENTS_CLAUDE_SETTINGS` where it names one. Each must resolve, and
+to no private address; otherwise no `claude_code` session gets a compute, whichever model service it
+uses, and the error names the host. So this setting cannot name a model gateway on a private
+network; a template's `settings` can, for a session whose network reaches it. The host of
+`env.ANTHROPIC_BASE_URL` is read as the setting reads at each start, so a change to it reaches a
+running session from its next restart. A provider way whose host follows its credential's fields (a
+region, a resource) adds that host to the session, read at the session's create from the credential
+it was created under: a connection, or the deployment's fall-back. It too must resolve, and to no
+private address; otherwise that session gets no compute, and the error names the host. Where it
+does, a changed host reaches the session from its next create (a wake, a version move); until then,
+on a tier that does not reach the new host, its turns end with Claude Code's error. Any other
+address Claude Code is sent to, by a template's `settings` or a proxy variable, is reached only
+where the session's network reaches it; elsewhere the turn ends with Claude Code's error.
+
+### System prompt
+
+Claude Code runs under its own system prompt, with the platform's fixed text appended:
+
+```text
+You run inside a hosted session of this platform. The project is /workspace, shared with the person through the
+platform; your own home is /home/sandbox and is private to this session. The platform's tools are the MCP server
+"tai42": call them as any tool. Files the person sends you are under /workspace/.inbox/<turn>/. To ask the person
+something, use AskUserQuestion; to have a plan approved, use plan mode. Background commands and agents keep running
+after your reply and their results reach the person when they finish.
+```
+
+What a template wants Claude Code to know goes in its `instructions`, the agent file.
+
+### Questions, plan approval, permission prompts and write confinement
+
+Each of these reaches the session's person as one question of the session, a form, wherever the
+session's questions reach them. A question that expires or is withdrawn is a denial, and Claude Code
+reads it as one.
+
+**Questions.** Claude Code's `AskUserQuestion` becomes one form with one choice per question, its
+options as the answers, several picks where the question allows them. The engine reads the answers
+as its tool's result.
+
+**Plan approval.** Claude Code may enter plan mode by itself. Its request to leave it asks the person
+to `approve` or `revise` the plan, whose text the question carries, with optional feedback. A revise
+hands the feedback back, or "revise the plan" where there is none, and Claude Code plans again. A
+request with no written plan is asked about too, with the text "The agent asks to leave plan mode and
+start the work, but has written no plan."
+
+**Permission prompts.** A tool call Claude Code's rules neither allow nor deny, by the mode and the
+settings, asks the person to `allow` or `deny` it. The question shows the tool, its input, and the
+reason and the blocked path where Claude Code gives them. A denial reads "the person denied
+`<tool>`".
+
+**Write confinement.** Claude Code's file tools write under `/workspace` and nowhere else, in every
+mode, unless the settings add folders: the platform sets
+`permissions.blockWritesOutsideWorkingDirectories`, which no setting lifts, and
+`permissions.additionalDirectories`, in any settings Claude Code reads, the workspace's and the
+home's among them, adds writable folders. Claude Code's own files of the session under the home, such as its plan files and memory, stay
+writable. `Bash` is not confined: the sandbox is its boundary.
+
+### Background work and the engine's own turns
+
+A command or an agent Claude Code runs in the background, with no tool call waiting for it, is
+background work of the session: `background.started` with its `work_id` and `label`, then
+`background.finished` with `ok` and its `result`. A result past the session's event bound carries its
+head, and `result_path` names the workspace file under `/workspace/.outbox/` that holds it whole. A
+call or a question of a background agent belongs to its work, not to the turn that runs. The engine
+stays up while work is open.
+
+Claude Code may begin a turn by itself between a person's, for example when background work ends.
+The engine opens it through the platform as a turn of the session, with its origin. Where the
+platform refuses it, what Claude Code writes in that turn is dropped. A refusal because a turn still
+runs, or because the session's own identity cannot be bound, leaves nothing in the session's log. One
+that comes after the turn waited for its place is written as `engine_turn_refused`, and a credential
+that does not resolve as `credential_unresolved`.
 
 ### Model call replay
 
-`claude_code` calls its vendor from inside the session, so its model calls cannot be recorded
-or replayed. With `MODEL_REPLAY_MODE` set to `record` or `replay`, a run fails at its start
-with `ModelReplayUnsupportedError`.
+`claude_code` calls its vendor from inside the session, so its model calls cannot be recorded or
+replayed. With `MODEL_REPLAY_MODE` set to `record` or `replay`, no engine starts: the session fails
+with `engine_start_failed`, whose text says to run the server with `MODEL_REPLAY_MODE=off`.
 
 ### Configuration (`TAI_AGENTS_CLAUDE_*`)
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TAI_AGENTS_CLAUDE_API_KEY` | unset | The metered `ANTHROPIC_API_KEY` path. Set this XOR `OAUTH_TOKEN` — exactly one, or run start fails loudly. |
-| `TAI_AGENTS_CLAUDE_OAUTH_TOKEN` | unset | The subscription `CLAUDE_CODE_OAUTH_TOKEN` path (from `claude setup-token`). Set this XOR `API_KEY`. |
-| `TAI_AGENTS_CLAUDE_SESSION_IMAGE` | required | The claude session image — a digest reference `…@sha256:<64 hex>`; a bare tag is rejected. |
-| `TAI_AGENTS_CLAUDE_HOOK_SETTINGS` | unset | A Claude Code hooks fragment materialized verbatim into the adapter-authored `.claude/settings.json`. Executable configuration — operator-scoped, never a caller field. |
-| `TAI_AGENTS_CLAUDE_MODEL` | SDK default | Model pin; production deployments should pin. |
-| `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | Per-run turn ceiling. |
-| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | Per-run cost ceiling. |
-| `TAI_AGENTS_CLAUDE_RUN_TIMEOUT_SECONDS` | `3600` | Wall-clock ceiling for one drive; the exec times out loudly on expiry. Set ≥ the platform turn budget. |
-| `TAI_AGENTS_CLAUDE_SESSION_TTL_SECONDS` | `86400` | Workspace/session idle-reap deadline. |
-| `TAI_AGENTS_CLAUDE_NETWORK` | inherit | Narrows the platform egress posture (`none`/`internal`/`egress`); a value looser than the platform ceiling is refused at session create. |
-| `TAI_AGENTS_CLAUDE_CRASH_RESUME` | `false` | Re-dispatch a recycled detached run at-least-once (re-executes from scratch). Recycle-class. |
+| `TAI_AGENTS_CLAUDE_BASE_IMAGE` | required | The image a session's engine runs on, by digest: `<name>@sha256:<64 hex>`. A bare tag is refused. |
+| `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | unset | Secret. The model credential the deployment pays for, an object `{way, fields}`: one of the sign-in ways of [Providers](#providers) and that way's fields. A turn runs under it where its owner has no connection. |
+| `TAI_AGENTS_CLAUDE_CONNECTIONS` | `[]` | The shared connections the engine receives, a list of objects `{connection_id, env}`. See [Shared connections](#shared-connections). |
+| `TAI_AGENTS_CLAUDE_MODEL` | unset | The model a template that names none runs. Unset, Claude Code's own default. |
+| `TAI_AGENTS_CLAUDE_MAX_TURNS` | `100` | The most model turns one reply may take: the default of a template that says none, and the bound on one that does. |
+| `TAI_AGENTS_CLAUDE_MAX_BUDGET_USD` | unset | The most one reply may cost, in USD: the default of a template that says none, and the bound on one that does. Unset, no bound. |
+| `TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS` | `3600` | The longest a turn's engine runs. |
+| `TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS` | `60` | The deadline of each one-shot command the kind runs in a session. |
+| `TAI_AGENTS_CLAUDE_LOCK_WAIT_INTERVAL_SECONDS` | `0.2` | How often an engine process that finds the home's engine lock taken tries again. |
+| `TAI_AGENTS_CLAUDE_FRAME_MAX_BYTES` | `262144` | The largest frame of the engine protocol. A larger value travels as a workspace file. |
+| `TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES` | `786432` | The most output one command of the kind's passes. Set it under the sandbox's `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`, which kills a command that passes it. |
+| `TAI_AGENTS_CLAUDE_SETTINGS` | unset | A Claude Code settings object for every session. It is joined with a template's key by key, and its keys win. An entry that would give the engine a second model credential or provider is refused. |
+| `TAI_AGENTS_CLAUDE_SDK_BUFFER_BYTES` | `1048576` | The longest line of Claude Code's output the Agent SDK reads. |
+| `TAI_AGENTS_CLAUDE_LOG_TAIL_LINES` | `20` | How many of the last lines of a process's log an error carries. |
 
-Session creds (`TAI_AGENTS_CLAUDE_CREDS`) are a list of static values or per-caller
-connection references injected into a CLEAN session env or a per-turn bearer
-credential-helper file — never the host env. A connection-reference cred resolves per-caller
-and fails closed on a door with no bound execution identity. See
-[Session credentials](#session-credentials) for the one rule both sandbox agents apply.
+### Providers
 
-**Adapter-proxied platform tools.** Granted `tool_names` run under the run's own execution
-identity through the same `run_tool` seam every agent uses — the session reaches no
-platform network surface and holds no key or MCP endpoint. The model sees each granted tool
-with its own description and argument schema. A non-empty `tool_names` on a
-door with no bound execution identity is refused loudly (fail-closed).
+Claude Code calls its model under one sign-in: one way of the `claude_code` connector, with the
+fields that way asks for. A person connects their own from the Studio or the CLI:
 
-**Stated residual (security is configuration).** The one injected model credential lives in
-the session env, so the session's own Bash can read it and it can reach the persisted
-transcript. The credential scrub removes credential FILES on a terminal exit; when the
-platform `sandbox_scrub_transcript` flag is on, injected credential VALUES are also redacted
-from the kept transcript. Of a service-account key, the private key is redacted, in whole or in
-part, line by line; a line shown cut short, or a key shown in another encoding such as base64,
-stays. The file's other fields, such as the project and the account's email, may stay.
+```bash
+tai connections connect claude_code --way bedrock_api_key \
+  --field aws_bearer_token_bedrock=... --field aws_region=us-east-1
+```
 
-Async `ask` parks are supported on threaded (conversation) runs and use the same
-`[park]` extra + `TAI_AGENTS_REDIS_URL` as the other parking agents (see
-[Async-park index](#async-park-index)); an async ask on a thread-less tool-face run is
-refused loudly (its ephemeral workspace could never be resumed).
+A connection holds the fields of one way; a field of another way is refused. A turn runs under
+exactly one sign-in: the session owner's own connection, else the one the deployment shares, else
+`TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL`. With none of them the turn is refused. The deployment's
+credential is a JSON object that names a way and uses the same field keys:
+
+```json
+{"way": "api_key", "fields": {"anthropic_api_key": "..."}}
+```
+
+The engine receives each field as the environment variable of the same name in upper case
+(`aws_region` as `AWS_REGION`), and beside the fields the variables of the last column, each set
+to `1`. They select the provider and, for a gateway, turn the provider's own authentication off.
+
+The platform resolves the sign-in before every turn. The kind writes each variable as a file of the
+engine's credential folder on the session's home disk, named as the variable, and Claude Code starts
+with them as its environment. A changed value reaches Claude Code at its next restart (see
+[The engine and when it is up](#the-engine-and-when-it-is-up)). The engine removes the credential
+files each time it shuts down.
+
+| Way | Shown as | Fields | Also set |
+| --- | --- | --- | --- |
+| `api_key` | API key (Remote Control needs the full login) | `anthropic_api_key` | none |
+| `auth_token` | Bearer token (an Anthropic or gateway token) | `anthropic_auth_token` | none |
+| `setup_token` | Setup token (Remote Control needs the full login) | `claude_code_oauth_token` | none |
+| `login` | Claude sign-in (Remote Control available) | none | none |
+| `bedrock_api_key` | Amazon Bedrock API key | `aws_bearer_token_bedrock`, `aws_region` | `CLAUDE_CODE_USE_BEDROCK` |
+| `bedrock_aws_keys` | Amazon Bedrock with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `aws_region` | `CLAUDE_CODE_USE_BEDROCK` |
+| `mantle_aws_keys` | Amazon Bedrock Mantle with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `aws_region` | `CLAUDE_CODE_USE_MANTLE` |
+| `anthropic_aws_api_key` | Claude Platform on AWS API key | `anthropic_aws_api_key`, `anthropic_aws_workspace_id`, `aws_region` | `CLAUDE_CODE_USE_ANTHROPIC_AWS` |
+| `anthropic_aws_keys` | Claude Platform on AWS with AWS access keys | `aws_access_key_id`, `aws_secret_access_key`, `aws_session_token` (optional), `anthropic_aws_workspace_id`, `aws_region` | `CLAUDE_CODE_USE_ANTHROPIC_AWS` |
+| `vertex_service_account` | Google Cloud Agent Platform service account | `google_application_credentials`, `anthropic_vertex_project_id`, `cloud_ml_region`, the region of a model (optional, below) | `CLAUDE_CODE_USE_VERTEX` |
+| `google_cloud_service_account` | Claude Models on Google Cloud service account | `google_application_credentials`, `anthropic_google_cloud_project`, `anthropic_google_cloud_workspace_id`, `anthropic_google_cloud_location` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD` |
+| `foundry_api_key` | Microsoft Foundry API key | `anthropic_foundry_api_key`, `anthropic_foundry_resource` | `CLAUDE_CODE_USE_FOUNDRY` |
+| `foundry_auth_token` | Microsoft Foundry Entra token | `anthropic_foundry_auth_token`, `anthropic_foundry_resource` | `CLAUDE_CODE_USE_FOUNDRY` |
+| `bedrock_gateway` | Amazon Bedrock through a gateway | `anthropic_bedrock_base_url`, `anthropic_auth_token` (optional), `aws_region` (optional) | `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_SKIP_BEDROCK_AUTH` |
+| `mantle_gateway` | Amazon Bedrock Mantle through a gateway | `anthropic_bedrock_mantle_base_url`, `anthropic_auth_token` (optional), `aws_region` (optional) | `CLAUDE_CODE_USE_MANTLE`, `CLAUDE_CODE_SKIP_MANTLE_AUTH` |
+| `anthropic_aws_gateway` | Claude Platform on AWS through a gateway | `anthropic_aws_base_url`, `anthropic_aws_workspace_id`, `anthropic_auth_token` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_AWS`, `CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH` |
+| `vertex_gateway` | Google Cloud Agent Platform through a gateway | `anthropic_vertex_base_url`, `anthropic_vertex_project_id`, `cloud_ml_region`, `anthropic_auth_token` (optional), the region of a model (optional, below) | `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_SKIP_VERTEX_AUTH` |
+| `google_cloud_gateway` | Claude Models on Google Cloud through a gateway | `anthropic_google_cloud_base_url`, `anthropic_google_cloud_project`, `anthropic_google_cloud_workspace_id` (optional), `anthropic_auth_token` (optional) | `CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD`, `CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH` |
+| `foundry_gateway` | Microsoft Foundry through a gateway | `anthropic_foundry_base_url`, `anthropic_foundry_api_key` (optional) | `CLAUDE_CODE_USE_FOUNDRY`, `CLAUDE_CODE_SKIP_FOUNDRY_AUTH` where `anthropic_foundry_api_key` is empty |
+
+- **`login`** asks for no field, because the platform holds nothing of that sign-in. It cannot be
+  the deployment's credential. The sign-in is done once, inside the session: the first turn that
+  runs on it with no login kept asks the session's person to open a sign-in address and paste back
+  the code the page shows. The code is used once; the login stays on the session's private home
+  disk, which the platform never reads. Where Claude Code finds the login refused, the next turn
+  asks again. A sign-in that fails ends its turn with the error `login_failed`.
+- **`google_application_credentials`** takes the content of the service-account key file, not its
+  path. The engine receives the key as a file.
+- **The region of a model** overrides `cloud_ml_region` for the calls to that model:
+  `vertex_region_claude_3_5_haiku`, `vertex_region_claude_3_5_sonnet`,
+  `vertex_region_claude_3_7_sonnet`, `vertex_region_claude_4_0_opus`,
+  `vertex_region_claude_4_0_sonnet`, `vertex_region_claude_4_1_opus`,
+  `vertex_region_claude_4_5_opus`, `vertex_region_claude_4_5_sonnet`,
+  `vertex_region_claude_4_6_opus`, `vertex_region_claude_4_6_sonnet`,
+  `vertex_region_claude_4_7_opus`, `vertex_region_claude_4_8_opus`,
+  `vertex_region_claude_5_opus`, `vertex_region_claude_5_sonnet`,
+  `vertex_region_claude_5_5_opus`, `vertex_region_claude_5_5_sonnet`,
+  `vertex_region_claude_fable_5`, `vertex_region_claude_fable_5_1`,
+  `vertex_region_claude_fable_5_2`, `vertex_region_claude_haiku_4_5`,
+  `vertex_region_claude_haiku_5_5`.
+
+The ways "through a gateway" are for a gateway that speaks the provider's own format. For a
+gateway that speaks the Anthropic format, use `api_key` or `auth_token` and name the gateway's
+address in `TAI_AGENTS_CLAUDE_SETTINGS`:
+
+```json
+{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}
+```
+
+In the project's tests, the `api_key` way and an Anthropic-format gateway under `auth_token` run
+against the real services. The other ways are tested with no provider account: each way's
+connection, and the variables the engine receives for it.
+
+The way is the only place for a credential or a provider. A Claude Code settings object, the
+deployment's or a template's, is refused when its `env` names a variable of any way, or when it
+holds `apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` or `gcpAuthRefresh`.
+
+Claude Code reads `allowedProviders` and `deniedModels` from managed settings only, so a settings
+object, the deployment's or a template's, cannot set them. The ways above are the one fence on the
+providers a session uses.
+
+### Shared connections
+
+`TAI_AGENTS_CLAUDE_CONNECTIONS` gives every session of the kind connections the deployment shares,
+beside its sign-in. Each entry names one shared connection by its id and the environment variable
+the engine reads it as:
+
+```json
+[{"connection_id": "...", "env": "GITHUB_TOKEN"}]
+```
+
+The variable receives the connection's one value: its access token or its one field. A connection
+holding no value or more than one fails the session with the error `placement_failed`.
+
+The platform checks the value when it is written. A write is refused when the value is not such a
+list, when it names one `env` twice, or when an `env` is a variable of a sign-in way of
+[Providers](#providers): a turn runs under one way. The platform resolves each listed connection
+before every turn, and again between turns, while the engine stays up, a minute before the
+soonest of the session's tokens expires, the sign-in's included. Before a turn, a value the platform refuses, a listed connection that
+is not one the deployment shares, or a shared connection that is revoked, expired past its refresh
+or in error, leaves the turn unrun with the error `credential_unresolved`. Between turns, the same
+refusal is written as the session's `credential_unresolved` error and the engine goes on with the
+values it has.
+
+Each value is handed to the engine as the sign-in's are: at every resolution, the kind writes it as
+the file of its `env` in the engine's credential folder, and Claude Code receives it as that
+environment variable from its next start (see
+[The engine and when it is up](#the-engine-and-when-it-is-up)). Every value of a shared connection
+is a secret, redacted as the sign-in's secrets are (see
+[Stated residual and redaction](#stated-residual-and-redaction)).
+
+### Stated residual and redaction
+
+Claude Code runs with the turn's credential values in its environment, so the session's own Bash can
+read them, and they can reach the kept transcript. The engine removes the credential files from the
+home each time it shuts down.
+
+When the platform `sandbox_scrub_transcript` flag is on, the secret values the engine was given
+(the sign-in's secret fields and every shared connection's value) are replaced with `[REDACTED]`
+wherever one stands whole in the files Claude Code keeps under the home, whenever the engine shuts
+down: after a turn, once no background work is open and the session does not keep running between turns, and when the session
+sleeps, moves to a new version, expires or is closed. An engine that ended without its shutdown
+leaves the redaction owed, and the next start or shutdown makes it; no engine starts until it is
+made. So between a reply's end and that shutdown, the transcript holds the values. A redaction that
+fails is never silent: on a session that has not ended, the session fails with the cause; on one
+that has ended, its owner is notified that its kept transcript may hold unredacted values. With the
+flag off, nothing is redacted.
+
+Of a service-account key, the private key is redacted, in whole or in part, line by line; a line
+shown cut short, or a key shown in another encoding such as base64, stays. The file's other fields,
+such as the project and the account's email, may stay.
+
+### Fork and rewind
+
+**Fork.** A session forked from one of this kind, from before a turn or as it stands, goes on with
+the source's conversation. The source's engine copies the conversation, up to the message before
+that turn or whole, beside the one the source keeps, which is not changed; the copy is read through
+the source's exec and written into the new session's home one piece at a time, each at most
+`TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES` once encoded, and the new session's first engine resumes it.
+A copy as it stands ends where a rewind of the source cut the conversation, and holds nothing of a
+turn Claude Code began by itself that the platform has not opened. Of the source's home only the
+conversation is carried: nothing else Claude Code keeps there is copied. With the platform
+`sandbox_scrub_transcript` flag on, the secret values the source's kept transcript has not yet been
+redacted of are replaced with `[REDACTED]` in the copy (see
+[Stated residual and redaction](#stated-residual-and-redaction)).
+
+Where there is nothing to carry (the source has no conversation, or the turn is its first), the new
+session starts a new one. Of a source that was cleared, nothing from before the `/clear` is carried:
+the copy begins with what Claude Code itself writes at a clear. Where the copy cannot be made, the
+new session fails with `fork_failed`, whose text says why; a turn with no point in the source's
+conversation gives the texts listed for the rewind, below.
+
+**Rewind.** A rewind of the session to before a turn brings the engine up and takes Claude Code's
+conversation back to the message before that turn: the turns from it on are dropped, and Claude
+Code resumes from there. With `file_checkpointing` on, the files Claude Code checkpointed are first
+restored to that point, and `session.rewound` carries `files_restored: true`; with it off, the files
+stay as they are and `files_restored` is false. After a rewind to before the conversation's first
+turn the conversation stays, with no turn in it: the next message is its first.
+
+The rewind is refused with `rewind_refused`, nothing moved, where:
+
+- Claude Code is running a turn of its own: "the engine is running a turn of its own: rewind once it
+  ends";
+- the turn has no point in the conversation: "turn N has no point in the engine's conversation: the
+  conversation was cleared since, or Claude Code showed the kind no message of it; name another
+  turn", or "turn N has no point in the conversation Claude Code resumes: it is before a compaction,
+  which keeps only its summary and the last messages before it; name another turn", or "turn N has
+  no point in the conversation Claude Code resumes: a rewind dropped it; name another turn", or "the
+  transcript holds no message of turn N";
+- Claude Code refuses to resume the conversation, or to restore the files: its own text.
+
+Where the engine ends during a rewind, the kind reads on the home how far it got. A rewind that was
+done is reported as done. One that had moved nothing is refused with the engine's end's text. One
+left between is refused with "the engine ended during the rewind to turn N; the files may be
+restored to its point already and the conversation may be cut already: rewind again to finish it",
+and a home that cannot be read with "the engine ended during the rewind to turn N and its home could
+not be read: …; rewind again". A rewind asked again for the same turn finishes what was left.
+
+### The image and the pin
+
+A session runs on `TAI_AGENTS_CLAUDE_BASE_IMAGE`, or on a template's own image
+(`environment.image`), with the template's packages added. The kind pins one Claude Agent SDK
+release, `0.2.187`. The engine refuses an image whose SDK is another release: the session fails with
+`engine_version_mismatch`, saying to install the pin in the image. A template's own image must
+carry:
+
+- `python3` on `PATH`, with the Claude Agent SDK at the pin and the `mcp` package of release 1
+  (`mcp>=1.23,<2`) beside it, as the SDK alone would install release 2, on which the engine cannot
+  start;
+- the image user's home at `/home/sandbox`, writable by that user, where the session's home disk
+  mounts;
+- `/workspace`;
+- the commands the sandbox provider's exec needs.
+
+### The owner terminal
+
+With `remote_control` on, the session's Claude Code can be reached from claude.ai/code and the
+Claude mobile app under the session's id: the engine starts Remote Control each time it brings
+Claude Code up. It needs the session to run on a `claude_code` connection made with the Claude
+sign-in (`login`); on any other sign-in, the error `remote_control_refused` says so. Claude Code is
+brought up for a message, so after the session opens, wakes, moves to a new version or is rewound,
+the terminal is reachable from its next message on. It stays reachable between messages only while the engine
+stays up: with "Keep running between turns", or while background work is open.
 
 ## refine_agent
 

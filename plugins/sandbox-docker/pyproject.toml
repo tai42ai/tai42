@@ -57,16 +57,16 @@ dev = [
     "fakeredis[lua]>=2.21",
     "pytest>=8",
     "pytest-timeout>=2.3",
-    # 1.4 runs the exec-attachment suite on each loop factory its conftest names.
+    # 1.4 runs the exec-attachment and engine-response suites on each loop factory their conftests name.
     "pytest-asyncio>=1.4",
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
     # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
-    # Loopback TLS certificates for the exec-attachment suite's mTLS engine peer.
+    # Loopback TLS certificates for the mTLS engine peer of the exec-attachment and engine-response suites.
     "trustme>=1.1",
-    # The exec-attachment suite runs on uvloop as well as asyncio.
+    # The exec-attachment and engine-response suites run on uvloop as well as asyncio.
     "uvloop>=0.22; sys_platform != 'win32'",
 ]
 

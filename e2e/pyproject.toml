@@ -176,6 +176,9 @@ markers = [
     # backend seam. Non-default backend legs deselect them with -m "not
     # backendless" — running them under every backend buys nothing.
     "backendless: the module's stacks run no backend; skip on non-default backend legs",
+    # These tests run turns on the real Claude Code engine, so they need a vendor
+    # credential and spend on it. They run in an invocation of their own.
+    "claude_code_real: the test runs the real Claude Code engine against a live vendor credential",
 ]
 
 [tool.uv]
@@ -242,8 +245,13 @@ ignore = [
 [tool.pyright]
 include = ["src", "tests", "fixtures"]
 # Import roots: the harness source, and the etalib fixture distribution's source tree,
-# which the eta fixture server imports as the dependency installed beside it at run time.
-extraPaths = ["src", "fixtures/marketplace_plugins/etalib/src"]
+# which the eta fixture server imports as the dependency installed beside it at run time,
+# and the directory of the package ``engine`` the harness imports by that name.
+extraPaths = [
+    "src",
+    "fixtures/marketplace_plugins/etalib/src",
+    "../plugins/agents/src/tai42_agents/claude_code",
+]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"

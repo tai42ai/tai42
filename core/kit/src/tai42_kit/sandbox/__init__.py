@@ -25,8 +25,10 @@ host-process compute record of :mod:`~tai42_kit.sandbox.host_compute_record`
 :func:`~tai42_kit.sandbox.host_compute_record.remove_compute_directory`,
 :func:`~tai42_kit.sandbox.host_compute_record.remove_computes_left_on_key`,
 :func:`~tai42_kit.sandbox.host_compute_record.list_compute_objects`,
-:func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`), and keeps beside each
-compute's record its session's facts (:mod:`~tai42_kit.sandbox.host_session_facts`). Every
+:func:`~tai42_kit.sandbox.host_compute_record.destroy_recorded_compute`,
+:func:`~tai42_kit.sandbox.host_compute_record.hold_directory_lock`), and keeps beside each
+compute's record its session's facts (:mod:`~tai42_kit.sandbox.host_session_facts`). A provider whose
+compute is held by a holder process starts it with :func:`~tai42_kit.sandbox.holder_start.start_holder`. Every
 interactive exec handle is bounded by the one :class:`~tai42_kit.sandbox.exec_deadline.ExecDeadline`
 its exec fixes as it starts.
 Both one-shot runners below end the exec at the exec output bound as at its timeout, the output
@@ -71,6 +73,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.create_checks import check_reach
 from tai42_kit.sandbox.exec_deadline import ExecDeadline
 from tai42_kit.sandbox.fallen_compute import remove_fallen_compute
+from tai42_kit.sandbox.holder_start import StartedHolder, start_holder
 from tai42_kit.sandbox.host_compute_record import (
     ComputeHolder,
     ComputeRecord,
@@ -80,6 +83,7 @@ from tai42_kit.sandbox.host_compute_record import (
     compute_directory_of,
     compute_key_of,
     destroy_recorded_compute,
+    hold_directory_lock,
     list_compute_directories,
     list_compute_directories_of_key,
     list_compute_objects,
@@ -172,11 +176,13 @@ __all__ = [
     "SandboxSettings",
     "SessionFacts",
     "StandingCompute",
+    "StartedHolder",
     "apply_reach",
     "check_reach",
     "compute_directory_of",
     "compute_key_of",
     "destroy_recorded_compute",
+    "hold_directory_lock",
     "image_of",
     "list_compute_directories",
     "list_compute_directories_of_key",
@@ -196,6 +202,7 @@ __all__ = [
     "run_host_process",
     "run_sandbox_conformance",
     "sandbox_settings",
+    "start_holder",
     "tier_rules",
     "way_hosts_of",
     "workspace_key_of",

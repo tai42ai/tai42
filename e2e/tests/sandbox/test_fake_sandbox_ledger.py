@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
     SandboxDiskLostError,
     SandboxError,
     SandboxRefusedError,
+    SandboxStreamChunk,
 )
 from tai42_kit.sandbox import (
     ComputeMarkers,
@@ -58,7 +59,7 @@ def _peer(sandbox: Any) -> Any:
 
 
 async def _leftover_compute(sandbox: Any, key: str, row_id: str, durability: Any = "persistent") -> Path:
-    """A compute on ``key`` carrying ``row_id``, held by this process, that no create of the case made."""
+    """A compute on ``key`` carrying ``row_id``, not yet held, that no create of the case made."""
     made = await make_compute_directory(
         Path(sandbox.root, ".compute"),
         ComputeMarkers.of_session(workspace_key=key, row_id=row_id, spec=fake_spec(key, durability)),
@@ -238,16 +239,18 @@ async def test_a_worker_refuses_a_session_whose_facts_name_an_image_that_is_no_s
         await fake_sandbox.destroy_session(created.id)
 
 
-async def test_a_worker_ends_its_processes_in_a_compute_another_worker_removed_at_its_next_listing(
+async def test_a_compute_another_worker_removed_has_no_process_left_and_takes_none_after_this_workers_next_listing(
     fake_sandbox: Any,
 ) -> None:
     session = await fake_sandbox.create_session(fake_spec("removed-elsewhere"))
     runtime: Any = await runtime_of(session)
-    await session.exec_start(["sleep", "60"], timeout_seconds=120)
+    handle = await session.exec_start(["sleep", "60"], timeout_seconds=120)
     await _peer(fake_sandbox).destroy_session(session.id)
-    assert runtime.command_lines() == ["sleep 60"]
-    assert await fake_sandbox._list_objects() == []
+    assert [chunk async for chunk in handle.output if isinstance(chunk, SandboxStreamChunk)] == []
     assert runtime.command_lines() == []
+    assert await fake_sandbox._list_objects() == []
+    with pytest.raises(SandboxError, match="has ended"):
+        await runtime._spawn(["sleep", "60"], cwd="/", stdin=False)
 
 
 async def test_an_exec_the_compute_s_end_overtook_is_killed_and_refused(

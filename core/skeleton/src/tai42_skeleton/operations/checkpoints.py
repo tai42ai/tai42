@@ -33,11 +33,10 @@ external cron of ``tai checkpoints sweep`` is the busless alternative.
 from __future__ import annotations
 
 import logging
-from contextlib import aclosing
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final
 
-from tai42_kit.llm.checkpoint import checkpoint_provider_facts, live_threads
+from tai42_kit.llm.checkpoint import checkpoint_provider_facts, delete_checkpoint_thread, live_threads
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.llm.settings import llm_provider_settings
 
@@ -47,8 +46,6 @@ from tai42_skeleton.operations.checkpoint_metrics import sweep_spared_counter
 from tai42_skeleton.operations.response_models.checkpoints import CheckpointSweepResult
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from tai42_kit.llm.checkpoint import FinishedThreadLedger
 
@@ -56,29 +53,6 @@ logger = logging.getLogger(__name__)
 
 # Candidate threads handled per page (one ledger read and one live-thread filter pass each).
 _PAGE: Final = 1000
-
-# ``adelete_thread`` removes every document the thread holds when it is called; a checkpoint
-# written meanwhile survives it, so the sweep deletes again until none remains, at most this
-# many rounds.
-_MAX_DELETE_ROUNDS: Final = 100
-
-
-class CheckpointSweepError(RuntimeError):
-    """A thread could not be removed from the checkpoint store."""
-
-
-async def _delete_thread(saver: BaseCheckpointSaver, thread_id: str) -> None:
-    for _ in range(_MAX_DELETE_ROUNDS):
-        await saver.adelete_thread(thread_id)
-        remaining = False
-        tuples_of_thread = cast("AsyncGenerator[Any]", saver.alist({"configurable": {"thread_id": thread_id}}, limit=1))
-        async with aclosing(tuples_of_thread) as tuples:
-            async for _tup in tuples:
-                remaining = True
-                break
-        if not remaining:
-            return
-    raise CheckpointSweepError(f"thread {thread_id} still holds checkpoints after {_MAX_DELETE_ROUNDS} delete rounds")
 
 
 class _Sweep:
@@ -106,7 +80,7 @@ class _Sweep:
                 sweep_spared_counter().labels(horizon=horizon, owner=owner).inc()
                 self.spared.append(thread_id)
                 continue
-            await _delete_thread(self.saver, thread_id)
+            await delete_checkpoint_thread(self.saver, thread_id, provider=self.provider)
             deleted.append(thread_id)
         return deleted
 

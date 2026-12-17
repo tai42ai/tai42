@@ -66,11 +66,11 @@ async def test_a_pending_server_is_asked_for_until_it_settles() -> None:
         _server("c", "connected"),
         _server("d", "failed"),
     )
-    await reported.report.ask_again(client)
+    await reported.report.ask_again(client.get_mcp_status)
     assert reported.errors == [(ErrorCode.ENGINE_SERVER_FAILED, "the engine's MCP server a is failed: no answer")]
     reported.status(_server("b", "needs-auth"))
-    await reported.report.ask_again(client)
-    await reported.report.ask_again(client)
+    await reported.report.ask_again(client.get_mcp_status)
+    await reported.report.ask_again(client.get_mcp_status)
     await client.disconnect()
     assert reported.errors[1:] == [(ErrorCode.ENGINE_SERVER_FAILED, "the engine's MCP server b is needs-auth")]
     assert reported.claude.requests == [{"subtype": "mcp_status"}] * 2
@@ -82,6 +82,6 @@ async def test_a_new_connect_forgets_the_servers_of_the_one_before() -> None:
     client = await reported.connect()
     reported.report.read({"mcp_servers": [_server("a", "pending")]})
     reported.report.expect()
-    await reported.report.ask_again(client)
+    await reported.report.ask_again(client.get_mcp_status)
     await client.disconnect()
     assert reported.claude.requests == []

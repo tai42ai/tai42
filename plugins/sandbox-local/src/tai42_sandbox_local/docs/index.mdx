@@ -35,8 +35,8 @@ sandbox_module: tai42_sandbox_local.provider
   `pivot_root` (Docker's default profile admits them only with `CAP_SYS_ADMIN`). A
   host that denies one fails the create with a `SandboxError` naming the step:
   `the local provider could not start the namespace holder: ...`.
-- `python` with its `venv` module, and `npm`, on `SANDBOX_LOCAL_BASE_PATH`, where a
-  prepared environment names `pip` or `npm` packages.
+- `python3` with its `venv` module, and `npm` with the `node` it runs on, on
+  `SANDBOX_LOCAL_BASE_PATH`, where a prepared environment names `pip` or `npm` packages.
 - The server runs under an init process (`docker run --init`, or an init as the
   entrypoint — the published `tai` image runs under `tini`): see Stopping a command.
 
@@ -135,9 +135,13 @@ a single box whose own disk is that storage.)
 A prepared environment is the directory
 `<SANDBOX_LOCAL_ROOT>/.tai-env/<digest>`, `<digest>` its cache key's. A prepare installs
 its `pip` packages in a virtual environment and its `npm` packages under a prefix
-there, with the host's `python` and `npm`, in a preparation namespace of its own on
+there, with the host's `python3`, and `npm` with the `node` it runs on, in a preparation namespace of its own on
 the `egress` tier under the allow-list in force; the namespace ends once the installs
-end. An install that fails fails the prepare with its stderr, and leaves nothing
+end. The installs run as the provider's user under that user's own `pip` and `npm`
+configuration (such as `~/.config/pip/pip.conf` and `~/.npmrc`), its package index,
+proxy and certificates among it; the packages land in the environment's directory
+whatever its `user`, `prefix`, `target` or `bin-links` say, while a `root` or `python`
+it sets moves these installs as it moves every other that user makes. An install that fails fails the prepare with its stderr, and leaves nothing
 behind. A session on the environment sees the directory read-only at the same path,
 its commands first on the session's `PATH`.
 

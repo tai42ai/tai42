@@ -14,9 +14,8 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
-from tai42_contract.presets import PresetOwnership
+from tai42_contract.presets import PresetOwnership, PresetSpec
 from tests.tools._client_handle_counter import BODY_RUNS
 
 import tai42_skeleton.operations._authority as authority

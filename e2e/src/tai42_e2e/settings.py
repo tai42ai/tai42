@@ -9,6 +9,8 @@ the switch is inert until a service is named."""
 
 from __future__ import annotations
 
+import os
+import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -95,6 +97,15 @@ def real_llm_provider(environ: Mapping[str, str]) -> LlmProvider:
     """The provider the real ``llm`` seam uses — ``REAL_E2E_LLM_PROVIDER`` (default
     ``openai``). An unknown name raises loudly at collection/build."""
     return _resolve_llm_provider(environ, "REAL_E2E_LLM_PROVIDER", embeddings=False)
+
+
+def real_llm_model(environ: Mapping[str, str], provider: LlmProvider) -> str:
+    """The model a real leg runs on ``provider``: ``REAL_E2E_LLM_MODEL`` where set and ``provider`` is the one the
+    real ``llm`` seam selects, the variable naming a model of that provider; else ``provider``'s cheap default."""
+    configured = environ.get("REAL_E2E_LLM_MODEL")
+    if configured and real_llm_provider(environ) == provider:
+        return configured
+    return provider.default_llm_model
 
 
 def real_embedding_provider(environ: Mapping[str, str]) -> LlmProvider:
@@ -242,11 +253,12 @@ REAL_SERVICES: dict[str, RealService] = {
         required_env=("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"),
         inbound=True,
     ),
-    # ONE seam gates BOTH agents' real legs off the single ``.env`` ``ANTHROPIC_API_KEY``: it is
-    # exactly ``claude_code``'s metered API-key auth mode AND exactly the key
-    # ``langchain_deep_agent``'s server-side Anthropic model call needs. No vendor callback, so no
-    # ``E2E_PUBLIC_BASE_URL`` (``inbound=False``).
+    # The Anthropic key serves the ``claude_code`` legs that call Anthropic and the
+    # ``langchain_deep_agent`` ones.
     "claude_agent": RealService(required_env=("ANTHROPIC_API_KEY",), inbound=False),
+    # The gateway key serves the ``claude_code`` leg that reaches its model through a gateway;
+    # it toggles independently of ``claude_agent``.
+    "claude_gateway": RealService(required_env=("OPENROUTER_API_KEY",), inbound=False),
     "marketplace-github": RealService(required_env=("MP_GITHUB_TOKEN",), inbound=False),
     # Real pypi.org is public — no operator credential; the real leg only repoints
     # the index env keys, so there is nothing to loud-fail on.
@@ -342,6 +354,17 @@ class HarnessSettings(BaseSettings):
     # Opt in to the docker-sandbox suite (requires a live rootless-dind engine, so it runs
     # on CI / an engine host only). When false, tests/sandbox_docker is skipped at collection.
     sandbox_docker: bool = Field(default=False)
+
+    # The published ``claude_code`` base image the docker-provider leg runs on, as
+    # ``<name>@sha256:<digest>`` (the kind refuses a tag). Unset by default.
+    claude_base_image: str | None = None
+
+    # The ``PATH`` the sandbox-local ``claude_code`` leg gives its provider. The default is
+    # this environment's ``bin`` before the ``PATH`` the harness runs under: its ``python3``
+    # is the one that has the pinned SDK.
+    sandbox_local_base_path: str = Field(
+        default_factory=lambda: f"{sysconfig.get_path('scripts')}{os.pathsep}{os.environ['PATH']}"
+    )
 
     # Opt in to the memory suite (a long load against one stack, sampling its process
     # tree). When false, tests/memory is skipped at collection.

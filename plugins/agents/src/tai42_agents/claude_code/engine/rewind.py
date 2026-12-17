@@ -1,14 +1,14 @@
 """The rewind of the conversation, and of the files where they are checkpointed, to before a turn.
 
-The record is written before anything moves and the cut is the last write, so an engine that ends in between
-leaves an act that the same rewind, asked again, finishes.
+The record is written before anything moves, and the cut is the last two writes: the record appended to the
+transcript that cuts the conversation, then the turns ledger without the dropped turns. An engine that ends in
+between leaves an act that the same rewind, asked again, finishes.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import cast
 
 from claude_agent_sdk import ClaudeSDKClient
 
@@ -18,12 +18,12 @@ from .error_codes import ErrorCode
 from .protocol import FrameError
 from .rewind_record import RewindRecord
 from .rewind_state import read_rewind_progress
-from .turn_point import NoTurnPointError, find_turn_point
+from .turn_point import NoTurnPointError, TurnPoint, find_turn_point
 from .turns_ledger import TurnsLedger
 
 
 class RewindRefused(Exception):  # noqa: N818 - the word of the code it carries
-    """The rewind is refused and the conversation is not cut; ``error`` is what the session is told."""
+    """The rewind is refused and this act cut nothing; ``error`` is what the session is told."""
 
     def __init__(self, message: str) -> None:
         """Take the text a person reads."""
@@ -63,7 +63,8 @@ class Rewinder:
 
         Raises:
             RewindRefused: Nothing moved, unless an earlier act on the same turn had moved it.
-            Exception: The SDK gave up on the restore, so the files may have moved; the record stands.
+            Exception: The SDK gave up on the restore, so the files may have moved, or the transcript could not
+                be written; the record stands.
         """
         progress = read_rewind_progress(self._record, self._turns, turn)
         match progress.state:
@@ -75,31 +76,30 @@ class Rewinder:
         try:
             # Nothing is awaited from here to the disconnect: a turn of the engine's own that Claude Code begins
             # after what was read is ended by the disconnect, unseen.
-            message, point = self._find_point(turn, message, engine_in_turn=engine_in_turn)
+            found = self._find_point(turn, message, engine_in_turn=engine_in_turn)
             if recorded is None:
                 recorded = self._record.begin(turn, files_restored=files_checkpointed)
             await disconnect()
             if not recorded.files_done:
                 if recorded.files_restored:
-                    await self._restore_files(message, make_client)
+                    await self._restore_files(found.message, make_client)
                 recorded = self._record.end_files(recorded)
         except RewindRefused:
             if recorded is not None:
                 self._record.remove()
             raise
-        self._turns.cut_before(turn, to_empty=point is None)
+        self._conversation.cut(found.point, found.entry)
+        self._turns.cut_before(turn)
         return recorded.files_restored
 
-    def _find_point(self, turn: int, message: str | None, *, engine_in_turn: bool) -> tuple[str, str | None]:
-        """The turn's first message, and the entry before it, where the rewind can be made now."""
+    def _find_point(self, turn: int, message: str | None, *, engine_in_turn: bool) -> TurnPoint:
+        """Where the conversation stood before the turn, where the rewind can be made now."""
         if engine_in_turn:
             raise RewindRefused("the engine is running a turn of its own: rewind once it ends")
         try:
-            point = find_turn_point(turn, message, self._conversation.transcript())
+            return find_turn_point(turn, message, self._conversation.transcript())
         except NoTurnPointError as refusal:
             raise RewindRefused(str(refusal)) from refusal
-        # A turn without a first message has no point.
-        return cast("str", message), point
 
     async def _restore_files(self, message: str, make_client: ClientFactory) -> None:
         try:

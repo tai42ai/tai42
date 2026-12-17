@@ -7,6 +7,7 @@ run of its task: an agent resumed under its ``task_id`` is another work.
 from __future__ import annotations
 
 import asyncio
+import logging
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
@@ -17,6 +18,8 @@ from claude_agent_sdk import TaskNotificationMessage, TaskStartedMessage, TaskUp
 
 from .protocol import ABSENT, Absent, EngineEvent
 from .task_lineage import TaskLineage
+
+_logger: Final = logging.getLogger(__name__)
 
 #: The event of a work's end.
 WORK_FINISHED: Final = "background.finished"
@@ -79,7 +82,7 @@ class EngineTasks:
     ) -> None:
         """Hold no task.
 
-        ``lineage`` knows the tasks a refused turn started, ``read_received`` returns once every message
+        ``lineage`` knows the runs a refused turn started, ``read_received`` returns once every message
         received so far is read, and a result past ``event_result_max_bytes`` is kept whole under ``outbox_dir``.
         """
         self._lineage = lineage
@@ -88,7 +91,8 @@ class EngineTasks:
         self._event_result_max_bytes = event_result_max_bytes
         self._outbox_dir = outbox_dir
         self._runs: dict[str, Task] = {}
-        self._current_runs: dict[str, str] = {}
+        # The refused tasks that run in the background, each until it ends or is taken to be stopped.
+        self._refused_works: set[str] = set()
         self._changed = asyncio.Condition()
 
     async def read(
@@ -101,26 +105,46 @@ class EngineTasks:
             return await self._update(message)
         return await self._finish(message)
 
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
-        """Answer whoever waits for the task of a start the lineage has just taken as refused."""
+    async def refuse(self, message: TaskStartedMessage | TaskUpdatedMessage | TaskNotificationMessage) -> None:
+        """Take a message of a run the lineage holds as refused, and answer whoever waits for that run."""
+        if isinstance(message, TaskNotificationMessage):
+            self._refused_works.discard(message.task_id)
+        elif _is_backgrounded(message) and self._lineage.newest_run_of(message.task_id) == message.data["run_id"]:
+            # A stop names a task and no run: where the task was started again, this run is over.
+            self._refused_works.add(message.task_id)
         async with self._changed:
             self._changed.notify_all()
 
-    def open_work_of(self, task_id: str | None) -> Binding | None:
-        """The nearest open work from the task's current run up the runs whose calls started each, ``None`` if none."""
-        return self._open_work_from(self._current_run_of(task_id))
+    def take_refused_works(self) -> set[str]:
+        """The refused tasks that run in the background, each given once: they are to be stopped."""
+        works, self._refused_works = self._refused_works, set()
+        return works
+
+    def open_work_of(self, run_id: str | None) -> Binding | None:
+        """The nearest open work from the run up the runs whose calls started each, ``None`` if none.
+
+        A run whose start is refused or held is of none.
+        """
+        while run_id in self._runs:
+            task = self._runs[run_id]
+            if task.is_work and not task.finished:
+                return Binding(turn=task.turn, work_id=task.work_id)
+            run_id = task.caller_run_id
+        return None
 
     async def work_of(self, agent_id: str) -> Binding | None:
-        """Whose an act of the agent is, once its newest start is refused or admitted: its open work's, else the turn's.
+        """Whose an act of the agent is: its open work's, else the turn's.
 
+        Judged once its newest run is refused, or told and not ended; after a told run ends, at its next start.
         ``None`` where the session refused the turn the run started in.
         """
         await self._read_received()
         async with self._changed:
-            await self._changed.wait_for(lambda: self._is_settled(agent_id))
-            if self._lineage.is_refused(agent_id):
+            await self._changed.wait_for(lambda: self._is_settled(self._lineage.newest_run_of(agent_id)))
+            run_id = self._lineage.newest_run_of(agent_id)
+            if self._lineage.is_refused(run_id):
                 return None
-            work = self.open_work_of(agent_id)
+            work = self.open_work_of(run_id)
         return Binding(turn=await self._turn_in_flight()) if work is None else work
 
     def open_works(self) -> set[str]:
@@ -129,30 +153,26 @@ class EngineTasks:
 
     async def _start(self, message: TaskStartedMessage, turn_in_flight: int | None) -> list[BoundEvent]:
         data = message.data
-        run_id = data.get("run_id")
-        if run_id is None:
-            raise ValueError(f"the engine started the task {message.task_id} with no run_id")
-        caller_run_id = self._current_run_of(self._lineage.task_of(message))
-        caller_work = self._open_work_from(caller_run_id)
+        caller_run_id = self._lineage.run_of(message)
+        caller_work = self.open_work_of(caller_run_id)
         turn = turn_in_flight if caller_work is None else caller_work.turn
         if turn is None:
             raise ValueError(f"the engine started the task {message.task_id} in no turn and under no open work")
         task = Task(
             task_id=message.task_id,
-            run_id=run_id,
+            run_id=data["run_id"],
             description=message.description,
             caller_run_id=caller_run_id,
-            backgrounded=data.get("is_backgrounded") is True,
+            backgrounded=_is_backgrounded(message),
             awaited=data.get("awaited") is True,
             turn=turn,
         )
-        self._current_runs[task.task_id] = run_id
         await self._record(task)
         return [self._started(task)] if task.is_work else []
 
     async def _update(self, message: TaskUpdatedMessage) -> list[BoundEvent]:
         # A run's end is its notification's to tell: the update that precedes it carries no output.
-        if message.patch.get("is_backgrounded") is not True:
+        if not _is_backgrounded(message):
             return []
         task = self._run_of(message)
         if task.backgrounded or task.awaited or task.finished:
@@ -162,6 +182,10 @@ class EngineTasks:
         return [self._started(task)]
 
     async def _finish(self, message: TaskNotificationMessage) -> list[BoundEvent]:
+        if message.data.get("run_id") is None and not self._is_open(message.task_id):
+            # Claude Code names the run of every task it started itself: this one an earlier Claude Code left running.
+            _logger.warning("a task an earlier Claude Code left running is over: %s", message.summary)
+            return []
         task = self._run_of(message)
         if task.finished:
             return []
@@ -193,30 +217,23 @@ class EngineTasks:
             raise ValueError(f"the engine reported on a run it never started: task {message.task_id}, run_id {run_id}")
         return self._runs[run_id]
 
-    def _current_run_of(self, task_id: str | None) -> str | None:
-        return None if task_id is None else self._current_runs.get(task_id)
+    def _is_settled(self, run_id: str | None) -> bool:
+        return self._lineage.is_refused(run_id) or (run_id in self._runs and not self._runs[run_id].finished)
 
-    def _open_work_from(self, run_id: str | None) -> Binding | None:
-        while run_id is not None:
-            task = self._runs[run_id]
-            if task.is_work and not task.finished:
-                return Binding(turn=task.turn, work_id=task.work_id)
-            run_id = task.caller_run_id
-        return None
-
-    def _is_settled(self, task_id: str) -> bool:
-        if self._lineage.is_undecided(task_id):
-            return False
-        return self._lineage.is_refused(task_id) or self._runs_now(task_id)
-
-    def _runs_now(self, task_id: str) -> bool:
-        return task_id in self._current_runs and not self._runs[self._current_runs[task_id]].finished
+    def _is_open(self, task_id: str) -> bool:
+        return any(task.task_id == task_id and task.is_work and not task.finished for task in self._runs.values())
 
     def _started(self, task: Task) -> BoundEvent:
         return BoundEvent(
-            binding=self._open_work_from(task.caller_run_id) or Binding(turn=task.turn),
+            binding=self.open_work_of(task.caller_run_id) or Binding(turn=task.turn),
             event=EngineEvent(name="background.started", data={"work_id": task.work_id, "label": task.description}),
         )
+
+
+def _is_backgrounded(message: TaskStartedMessage | TaskUpdatedMessage) -> bool:
+    """Whether the message says that its task runs in the background, as it starts or from now on."""
+    facts = message.data if isinstance(message, TaskStartedMessage) else message.patch
+    return facts.get("is_backgrounded") is True
 
 
 def finished_result(

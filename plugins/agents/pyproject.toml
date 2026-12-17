@@ -96,13 +96,13 @@ dev = [
     # Test-only: the skeleton-boot e2e integration test (tests/test_skeleton_e2e.py)
     # boots the real tai42-skeleton app in-process to prove tools_agent registers,
     # reports spec_runnable, authors, and streams end-to-end through it, and
-    # tests/test_claude_code_doors.py drives the claude_code kind through the skeleton's
-    # own readers of a kind. Resolved
+    # tests/test_claude_code_doors.py and tests/test_claude_kind_registration.py drive the
+    # claude_code kind through the skeleton's own readers of a kind and its registration. Resolved
     # from PyPI under a --no-sources install, or from the local checkout named in
     # [tool.uv.sources] below when those overrides apply. This is a DEV/TEST-only
     # dependency, NEVER a runtime one — the shipped wheel stays contract-facing and
     # never imports tai42-skeleton (the ruff banned-api guard enforces that for src;
-    # those two test files are the only, per-file-exempted importers).
+    # those three test files are the only, per-file-exempted importers).
     "tai42-skeleton>=54.0,<55",
 ]
 
@@ -150,12 +150,14 @@ ignore = ["N815", "TRY003"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "N801", "N802", "N806", "N814"]
-# The two deliberate exemptions to the tai42_skeleton import ban below: one test boots
+# The three deliberate exemptions to the tai42_skeleton import ban below: one test boots
 # the real skeleton app in-process to prove tools_agent composes and streams end-to-end,
-# the other drives the claude_code kind through the skeleton's own readers of a kind.
+# the others drive the claude_code kind through the skeleton's own readers of a kind and
+# its registration.
 # The ban still guards all of src.
 "tests/test_skeleton_e2e.py" = ["TID251"]
 "tests/test_claude_code_doors.py" = ["TID251"]
+"tests/test_claude_kind_registration.py" = ["TID251"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "tai42_skeleton".msg = "tai42-agents imports tai42-contract + tai42-kit + the agent runtime only; it is contract-facing and never imports tai42-skeleton."

@@ -100,7 +100,10 @@ class SandboxSettings(RedisConnectionSettingsBase):
     file_transfer_timeout_seconds: float = Field(
         default=120,
         gt=0,
-        description="The bound of one file transfer or directory listing.",
+        description=(
+            "The bound of one file transfer or directory listing, of each of the sandbox's own commands at a "
+            "create, and of the silence of a provider's environment stream at a create."
+        ),
     )
     egress_allow: list[str] = Field(
         default_factory=list,

@@ -7,8 +7,8 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.connections import fallback_credential
 from tai42_e2e.manifests import build_fake_kinds_stack
+from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_FALLBACK_SETTING
 

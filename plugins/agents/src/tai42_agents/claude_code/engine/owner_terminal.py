@@ -6,10 +6,11 @@ from typing import Any, Final
 
 from claude_agent_sdk import ClaudeSDKClient
 
+from .env_prefix import ENV_PREFIX
 from .protocol import ConnectionSignin, SettingSignin
 
 _NO_ANSWER: Final = (
-    "the engine did not answer the owner terminal's start within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS ({timeout})"
+    f"the engine did not answer the owner terminal's start within {ENV_PREFIX}EXEC_TIMEOUT_SECONDS ({{timeout}})"
 )
 _NEEDS_SIGNIN: Final = (
     "the owner terminal needs the Claude sign-in; this session runs on {signin}: "

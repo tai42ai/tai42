@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from datetime import timedelta
 from ipaddress import ip_network
 from typing import cast
@@ -21,6 +21,7 @@ from tai42_contract.sandbox import (
     SandboxDurabilityChangeError,
     SandboxEnvironmentNotReadyError,
     SandboxError,
+    SandboxExecTimeoutError,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxWorkspaceHeldError,
@@ -30,6 +31,7 @@ from tai42_kit.sandbox import ClaimLostError, ReadyEnvironment, SandboxDiskGoneE
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import (
     followed_by,
+    overridden_settings,
     permissive_policy,
     raising,
     renewed_after,
@@ -41,6 +43,7 @@ from tai42_kit.sandbox.exec_channels import base_env_write_command
 from tai42_kit.sandbox.ledger import CreateOutcome
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
+from tai42_kit.time_testing import in_virtual_time
 
 from .fakes import FakeSandbox, FakeSandboxSession, session_spec
 from .session_ways import KEPT_FILE, KEY, arrange, kept_disks_recorded, persistent_spec, put_asleep, row_of
@@ -381,6 +384,51 @@ async def test_a_marker_command_that_exits_non_zero_fails_the_create_and_is_no_l
         await sandbox.create_session(persistent_spec())
     assert type(failed.value) is SandboxError
     assert error_kind(failed.value) is ErrorKind.UPSTREAM_ERROR
+
+
+@pytest.mark.parametrize(
+    ("way", "command"),
+    [
+        (CreateOutcome.FIRST, marker_write_command(KEY, _PATHS)),
+        (CreateOutcome.ADOPTION, marker_read_command(_PATHS)),
+        (CreateOutcome.WAKE, marker_read_command(_PATHS)),
+        (CreateOutcome.FIRST, _ENV_WRITE[1]),
+    ],
+)
+@in_virtual_time
+async def test_the_create_s_own_commands_time_out_at_the_transfer_timeout(
+    way: CreateOutcome, command: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await arrange(sandbox, way)
+    answering = FakeSandboxSession._exec
+
+    async def _hanging(
+        session: FakeSandboxSession,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        stdin: bytes | None = None,
+        timeout_seconds: float,
+        max_output_bytes: int,
+    ) -> ExecResult:
+        if list(argv) != command:
+            return await answering(
+                session, argv, cwd=cwd, stdin=stdin, timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
+            )
+        await asyncio.sleep(timeout_seconds)
+        raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
+
+    monkeypatch.setattr(FakeSandboxSession, "_exec", _hanging)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with (
+        overridden_settings(sandbox, file_transfer_timeout_seconds=7.0),
+        pytest.raises(SandboxExecTimeoutError) as timed_out,
+    ):
+        await sandbox.create_session(persistent_spec())
+    assert timed_out.value.timeout_seconds == 7.0
+    assert loop.time() - started == pytest.approx(7.0)
 
 
 async def test_a_create_that_stopped_before_its_markers_leaves_disks_no_later_create_accepts() -> None:

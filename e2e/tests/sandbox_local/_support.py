@@ -1,8 +1,8 @@
 """The local sandbox provider live on this host: its sessions, what they reach and how a test reads it.
 
-The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E2E_REDIS_URL``) under a
-key prefix of its own, as a deployment configures it through the ``TAI_SANDBOX_`` env. The provider
-registers itself on ``tai42_app`` as its module is imported, so a stub app is bound for that import alone.
+The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E2E_REDIS_URL``), as a
+deployment configures it through the ``TAI_SANDBOX_`` env. The provider registers itself on ``tai42_app`` as
+its module is imported, so a stub app is bound for that import alone.
 
 The host allows unprivileged user namespaces and carries the provider's host tools. Its resolver answers
 :data:`PRIVATE_LISTENER_NAME` with a private address of its own off its default route, and it holds the
@@ -18,7 +18,6 @@ import socket
 import socketserver
 import sys
 import threading
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,7 +35,6 @@ with sandbox_registration_taken():
     from tai42_sandbox_local.provider import LocalSandbox
 
 os.environ.setdefault("TAI_SANDBOX_REDIS_URL", HarnessSettings().redis_url)
-os.environ.setdefault("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-local:{uuid.uuid4().hex}:")
 
 # The name the host's resolver answers with a private address of its own, off its default route.
 PRIVATE_LISTENER_NAME = "sandbox-local-listener"

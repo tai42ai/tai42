@@ -10,6 +10,7 @@ from tai42_e2e.settings import (
     HarnessSettings,
     real_classifier_provider,
     real_embedding_provider,
+    real_llm_model,
     real_llm_provider,
 )
 from tai42_e2e.topology import StackResources
@@ -21,6 +22,17 @@ if TYPE_CHECKING:
 # The deployment public address a stack declares as ``TAI_PUBLIC_BASE_URL`` when it mints
 # callback URLs or advertises the MCP door; the host is never dialled.
 PUBLIC_BASE_URL = "https://e2e.local"
+
+
+#: The parent of every stack's fake sandbox disks: one with no home among its own parents. A program a session
+#: runs reads its working directory's parents, as Claude Code reads each parent's ``CLAUDE.md`` and ``.claude``,
+#: so a disk under a home would hand the session that home's files.
+SANDBOX_FAKE_PARENT = "/tmp"
+
+
+def sandbox_fake_root(res: StackResources) -> str:
+    """The directory of the stack's fake sandbox disks."""
+    return os.path.join(SANDBOX_FAKE_PARENT, f"{res.bus_namespace}-sandbox-fake")
 
 
 def _switch() -> HarnessSettings:
@@ -113,7 +125,7 @@ def _llm_env(res: StackResources) -> dict[str, str]:
         provider = real_llm_provider(os.environ)
         env["LLM_PROVIDER_LLM"] = provider.provider
         env["LLM_API_KEY"] = os.environ[provider.api_key_env]
-        env["LLM_MODEL"] = os.environ.get("REAL_E2E_LLM_MODEL", provider.default_llm_model)
+        env["LLM_MODEL"] = real_llm_model(os.environ, provider)
     elif res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"
@@ -205,7 +217,7 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     env["TAI_URL_GUARD_ALLOW_CIDRS"] = json.dumps(["127.0.0.0/8", "::1/128"])
     # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
     # shares, as its workers share the stack's sandbox ledger.
-    env[ROOT_SETTING] = os.path.join(res.storage_root, "sandbox-fake")
+    env[ROOT_SETTING] = sandbox_fake_root(res)
     # The process-based providers reach no isolation, so the operator floor sits at the one they offer.
     env["TAI_MCP_SANDBOX_ISOLATION"] = "none"
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access

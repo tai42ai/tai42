@@ -9,7 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -17,6 +26,7 @@ from uuid import uuid4
 
 from claude_agent_sdk import (
     ClaudeSDKClient,
+    CLIJSONDecodeError,
     ConversationResetMessage,
     Message,
     ResultMessage,
@@ -30,7 +40,8 @@ from claude_agent_sdk import (
 from .background_work import WORK_FINISHED
 from .connect_report import ConnectReport
 from .delivery import Delivery
-from .engine_turns import EngineTurns, Held, ReadResult, origin_kind
+from .engine_turns import EngineTurns, Held, ReadItem, ReadResult, origin_kind
+from .env_prefix import ENV_PREFIX
 from .error_codes import ErrorCode
 from .figures import ConversationCost
 from .input_message import input_message
@@ -90,12 +101,16 @@ class BackgroundWork(Protocol):
         """Take a task's message, and return its events; ``turn_in_flight`` is ``None`` between turns."""
         ...
 
-    def open_work_of(self, task_id: str | None) -> Binding | None:
-        """The nearest open work from the task up, ``None`` where there is none."""
+    def open_work_of(self, run_id: str | None) -> Binding | None:
+        """The nearest open work from the run up, ``None`` where there is none."""
         ...
 
-    async def refuse_start(self, message: TaskStartedMessage) -> None:
-        """Take the start of a task in a turn that was refused: what its agent does is no turn's and no work's."""
+    async def refuse(self, message: TaskMessage) -> None:
+        """Take a message of a run started in a turn that was refused: what it does is no turn's and no work's."""
+        ...
+
+    def take_refused_works(self) -> Iterable[str]:
+        """The refused tasks that run in the background, each given once."""
         ...
 
 
@@ -114,12 +129,18 @@ class _Turn:
     is_stopped: bool = False
     sending: asyncio.Task[None] | None = None
 
+    @property
+    def is_interrupted(self) -> bool:
+        """Whether the daemon stopped it once its message was given, so sends Claude Code the interrupt for it."""
+        return self.is_stopped and self.is_sent
+
 
 class TurnDrive:
     """The turns of one engine life, over each subprocess it connects.
 
     ``run_turn``, ``run_engine_turn``, ``interrupt`` and ``read_messages`` each run for as long as what they
-    do lasts, so each call is a task of its own; what one raises is the engine's end.
+    do lasts, so each call is a task of its own; what one raises is the engine's end, but for the error
+    ``fail_turn`` ends a turn by.
     """
 
     def __init__(
@@ -133,6 +154,7 @@ class TurnDrive:
         connect_for_turn: Callable[[Sequence[ReachTool]], Awaitable[bool]],
         on_interrupted: Callable[[], None],
         on_quieter: Callable[[], None],
+        begin_act: Callable[[Coroutine[Any, Any, None]], None],
         with_log_tail: Callable[[str], str],
         turn_timeout_seconds: float,
         workspace: Path,
@@ -143,12 +165,13 @@ class TurnDrive:
             delivery: Sends each frame.
             ledger: The first message of each turn.
             work: The engine's tasks.
-            lineage: Whose each task's messages are.
+            lineage: Which run each message is of, and which runs a refused turn started.
             on_message: Handed each message once, as it is read and before anything comes of it.
             connect_for_turn: Has a subprocess connected for a turn of that reach, ``False`` where it could
                 not; cancelled where the turn is stopped first.
             on_interrupted: Called once Claude Code has answered an interrupt.
-            on_quieter: Called where the state turned idle, a work finished or a turn ended.
+            on_quieter: Called where the state turned idle, a work finished, or a turn ended or was refused.
+            begin_act: Runs an act as a task of its own; what it raises is the engine's end.
             with_log_tail: Gives an error's text with the last lines of the engine's log behind it.
             turn_timeout_seconds: How long the engine itself may run in one turn.
             workspace: Where an attachment's relative path starts.
@@ -161,6 +184,7 @@ class TurnDrive:
         self._connect_for_turn = connect_for_turn
         self._on_interrupted = on_interrupted
         self._on_quieter = on_quieter
+        self._begin_act = begin_act
         self._with_log_tail = with_log_tail
         self._turn_timeout_seconds = turn_timeout_seconds
         self._workspace = workspace
@@ -175,8 +199,8 @@ class TurnDrive:
         # What was received of the client and is not read yet, from its first reading to its release; an event
         # among the messages is set once every one before it is read.
         self._unread: asyncio.Queue[Message | asyncio.Event | None] | None = None
-        # Each request the client has not answered, which its release ends.
-        self._requests: set[asyncio.Task[dict[str, Any]]] = set()
+        # Receives the client's messages: once it is done, the client answers nothing more.
+        self._receiving: asyncio.Task[None] | None = None
         self._is_idle = True
 
         self._turn: _Turn | None = None
@@ -225,9 +249,8 @@ class TurnDrive:
     async def read_received(self) -> None:
         """Wait until every message received so far is read.
 
-        The SDK hands on a request of Claude Code's at once, past the messages written before it. Where the
-        reading ends first, this waits until it is cancelled: a request of Claude Code's is, with its subprocess,
-        and any other caller keeps the subprocess from being disconnected meanwhile.
+        The SDK hands on a request of Claude Code's at once, past the messages written before it. Where a
+        disconnect or the engine's end leaves some unread, this waits until it is cancelled.
         """
         if self._unread is None:
             return
@@ -267,7 +290,7 @@ class TurnDrive:
         Cancelled before the disconnect, it reads none of those that are left.
         """
         unread = self._unread = asyncio.Queue[Message | asyncio.Event | None]()
-        receiving = asyncio.create_task(_receive(self._connected(), unread))
+        receiving = self._receiving = asyncio.create_task(_receive(self._connected(), unread))
         try:
             while (received := await unread.get()) is not None:
                 if isinstance(received, asyncio.Event):
@@ -282,27 +305,54 @@ class TurnDrive:
     def release_subprocess(self) -> None:
         """Let the client go, to be disconnected.
 
-        Its word of its state ends with it, so the engine reads as idle; what it was asked and has not answered is
-        asked no more.
+        Its word of its state ends with it, so the engine reads as idle, and so does a refused turn it still runs.
         """
         self._client = None
         self._unread = None
         self._is_idle = True
-        for request in self._requests:
-            request.cancel()
+        self._engine_turns.release_subprocess()
 
     async def end_cut_turn(self) -> None:
         """End the open turn, where there is one, with what was read of it: its subprocess was disconnected.
 
-        One whose frame was taken and whose run was cancelled before it began is open too.
+        One whose frame was taken and whose run has not begun it yet is open too.
         """
         async with self._one_at_a_time:
-            if self._unbegun is not None:
-                await self._begin(self._unbegun)
-            if self._turn is not None:
-                if self._turn.sending is not None:
-                    self._turn.sending.cancel()
-                self._end_turn(None)
+            await self._end_open_turn(None)
+
+    async def fail_turn(self, message: str) -> bool:
+        """End the turn in flight by the error its client's messages ended with, and let the client go.
+
+        That is the open turn, as ``end_cut_turn`` has it, else the one held for its number, which ends under it.
+
+        Returns:
+            Whether there was one.
+        """
+        error = error_event(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(message))
+        # An act that waits for the lock already may ask the client, so it is let go behind that act.
+        async with self._one_at_a_time:
+            unread = self._unread
+            self.release_subprocess()
+            if not (await self._end_open_turn(error) or self._engine_turns.fail(error)):
+                return False
+            # Every message was read: what is left are the waits for that.
+            while unread is not None and not unread.empty():
+                if isinstance(left := unread.get_nowait(), asyncio.Event):
+                    left.set()
+            return True
+
+    async def _end_open_turn(self, because: EngineEvent | None) -> bool:
+        if self._unbegun is not None:
+            await self._begin(self._unbegun)
+        turn = self._turn
+        if turn is None:
+            return False
+        if because is not None:
+            self._send_event(because, turn.number)
+        if turn.sending is not None:
+            turn.sending.cancel()
+        self._end_turn(None)
+        return True
 
     def report_error(self, code: ErrorCode, message: str) -> None:
         """Write an error of the engine's on the turn that runs, or first on the next one where none does."""
@@ -333,6 +383,9 @@ class TurnDrive:
 
     async def _run_turn(self, frame: TurnFrame, message: str, begin: Callable[[], Awaitable[_Turn]]) -> None:
         async with self._one_at_a_time:
+            if self._unbegun is not begin:
+                # It was begun and ended with the client that failed.
+                return
             turn = await self._begin(begin)
         turn.sending = asyncio.create_task(self._send_message(turn, frame, message))
         timing = asyncio.create_task(self._stop_at_timeout(turn))
@@ -371,6 +424,9 @@ class TurnDrive:
 
     async def _run_engine_turn(self, begin: Callable[[], Awaitable[_Turn | None]]) -> None:
         async with self._one_at_a_time:
+            if self._unbegun is not begin:
+                # It was begun and ended with the client that failed.
+                return
             turn = await self._begin(begin)
             if turn is None:
                 return
@@ -390,13 +446,16 @@ class TurnDrive:
 
     async def _refuse_engine_turn(self, frame: TurnOpenedFrame) -> None:
         async with self._one_at_a_time:
-            held = self._engine_turns.refuse(frame.seq)
+            held = self._engine_turns.asked_by(frame.seq)
             if held is None:
                 return
             _logger.warning("the session refused a turn the engine began: %s", frame.error)
+            self._engine_turns.refuse_first()
             for message in held.messages:
-                await self._refuse_start(message)
+                await self._refuse_held(message)
+            self._stop_refused_works()
             self._engine_turns.ask_next()
+            self._on_quieter()
         if not held.has_ended and await self._interrupt({}) is not None:
             self._on_interrupted()
 
@@ -418,20 +477,40 @@ class TurnDrive:
 
     async def _write_held(self, messages: Iterable[Held]) -> None:
         for message in messages:
-            if self._lineage.is_refused(self._lineage.task_of(message)):
-                await self._drop(message)
-            else:
-                await self._write(message)
+            await self._write(message.item, message.run_id)
         self._announce_number()
 
-    async def _drop(self, message: Held) -> None:
+    async def _drop(self, message: ReadItem) -> None:
         self._engine_turns.drop(message)
-        await self._refuse_start(message)
+        await self._refuse(message)
 
-    async def _refuse_start(self, message: Held) -> None:
+    async def _refuse_held(self, held: Held) -> None:
+        item = held.item
+        if (
+            not isinstance(item, ReadResult | EngineEvent | TaskStartedMessage)
+            and owner_of(item) is not Owner.TURN
+            and not self._lineage.is_refused(held.run_id)
+        ):
+            # An agent's or a task's held beside the refused turn, of no run it started: it is no part of that turn.
+            await self._write(item, held.run_id)
+        else:
+            await self._refuse(item)
+
+    async def _refuse(self, message: ReadItem) -> None:
         if isinstance(message, TaskStartedMessage):
-            self._lineage.refuse(message.task_id)
-            await self._work.refuse_start(message)
+            self._lineage.refuse(message)
+        if isinstance(message, TaskMessage) and self._lineage.is_refused(message.data.get("run_id")):
+            await self._work.refuse(message)
+
+    def _stop_refused_works(self) -> None:
+        """Have Claude Code stop what a refused turn left running in the background."""
+        for task_id in self._work.take_refused_works():
+            self._begin_act(self._stop_task(task_id))
+
+    async def _stop_task(self, task_id: str) -> None:
+        # Where the client is let go, the task ended with its subprocess.
+        if (client := self._client) is not None:
+            await self._ask(client.stop_task(task_id))
 
     def _announce_number(self) -> None:
         # What the refused turn asks before it ends is not the open turn's.
@@ -455,7 +534,7 @@ class TurnDrive:
         if await turn.clock.runs_out():
             seconds = self._turn_timeout_seconds
             text = (
-                "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS "
+                f"the turn ran longer than {ENV_PREFIX}TURN_TIMEOUT_SECONDS "
                 f"({int(seconds) if seconds == int(seconds) else seconds}); it was stopped"
             )
             await self._stop(turn, because=error_event(ErrorCode.TURN_TIMEOUT, text))
@@ -481,18 +560,32 @@ class TurnDrive:
                 self._end_unread(turn)
 
     async def _interrupt(self, members: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Claude Code's answer to an interrupt, ``None`` where its subprocess was released before it gave one."""
-        # The SDK's own ``interrupt`` does not return the answer, which names the messages this cancelled, and a
-        # disconnect leaves the request waiting.
+        """Claude Code's answer to an interrupt, ``None`` where its messages were over before it gave one."""
+        # The SDK's own ``interrupt`` does not return the answer, which names the messages this cancelled.
         query: Any = self._connected()._query
-        request = asyncio.create_task(query._send_control_request({"subtype": "interrupt", **members}))
-        self._requests.add(request)
+        return await self._ask(query._send_control_request({"subtype": "interrupt", **members}))
+
+    async def _ask[Answer](self, request: Coroutine[Any, Any, Answer]) -> Answer | None:
+        """Claude Code's answer to a request, ``None`` where its messages were over before it gave one.
+
+        Of itself the SDK ends such a request only where it waits as the messages end by an error; one that meets
+        their plain end, or is sent after either, it leaves to its timeout.
+        """
+        receiving = self._receiving
+        if receiving is None or receiving.done():
+            request.close()
+            return None
+        asking = asyncio.create_task(request)
         try:
-            await asyncio.wait({request})
+            await asyncio.wait({asking, receiving}, return_when=asyncio.FIRST_COMPLETED)
+            if not asking.done():
+                return None
+            return asking.result()
+        except CLIJSONDecodeError:
+            # What ended the messages is raised by their reading too, which ends the turn or the engine by it.
+            return None
         finally:
-            self._requests.discard(request)
-            request.cancel()
-        return None if request.cancelled() else request.result()
+            asking.cancel()
 
     def _end_unread(self, turn: _Turn) -> None:
         """End a turn whose message Claude Code will never read: at once, or with the turn that runs in its window."""
@@ -510,9 +603,10 @@ class TurnDrive:
         if owner is Owner.ENGINE:
             self._read_of_engine(message)
         elif owner is Owner.TURN:
-            await self._read_of_turn(message)
+            await self._read_of_turn(message, None)
         else:
             await self._read_of_task(message)
+        self._stop_refused_works()
 
     def _read_of_engine(self, message: Message) -> None:
         if isinstance(message, ConversationResetMessage):
@@ -525,7 +619,7 @@ class TurnDrive:
                 if self._is_idle:
                     self._on_quieter()
 
-    async def _read_of_turn(self, message: Message) -> None:
+    async def _read_of_turn(self, message: Message, run_id: str | None) -> None:
         item = ReadResult(message, self._cost.figures_of(message)) if isinstance(message, ResultMessage) else message
         if self._engine_turns.refused_runs:
             await self._drop(item)
@@ -534,37 +628,42 @@ class TurnDrive:
             if not self._ends_turn(item):
                 return
         if self._turn is not None:
-            await self._write(item)
+            await self._write(item, run_id)
         elif not (isinstance(item, UserMessage) and item.uuid in self._sent):
-            self._engine_turns.hold(item)
+            self._engine_turns.hold(Held(item, run_id))
 
     async def _read_of_task(self, message: Message) -> None:
         is_start = isinstance(message, TaskStartedMessage)
         if is_start:
             self._lineage.read_start(message)
-        task_id = self._lineage.task_of(message)
-        if self._work.open_work_of(task_id) is not None:
-            await self._write(message)
-        elif is_start and task_id is None:
-            await self._read_of_turn(message)
+        run_id = self._lineage.run_of(message)
+        if self._engine_turns.holds_run(run_id):
+            self._engine_turns.hold_beside(Held(message, run_id))
+        elif self._work.open_work_of(run_id) is not None:
+            await self._write(message, run_id)
+        elif is_start and run_id is None:
+            await self._read_of_turn(message, None)
+        elif self._lineage.is_refused(run_id):
+            await self._refuse(message)
         elif self._engine_turns.holds_any:
-            # What it belongs to may be held, its task's start among it, or the start that resumes a refused task.
-            self._engine_turns.hold_beside(message)
-        elif self._lineage.is_refused(task_id):
-            await self._drop(message)
+            # It is of no run known here, or of one that is over: it keeps its place.
+            self._engine_turns.hold_beside(Held(message, run_id))
         elif is_start:
-            await self._read_of_turn(message)
+            await self._read_of_turn(message, run_id)
         else:
-            await self._write(message)
+            await self._write(message, run_id)
 
     # --- What the holder is sent ------------------------------------------------------------
 
-    async def _write(self, item: Held) -> None:
-        """Write a message's events on the open work it is of, else on the turn that runs."""
+    async def _write(self, item: ReadItem, run_id: str | None) -> None:
+        """Write a message's events on the open work its run is of, else on the turn that runs."""
         if isinstance(item, ReadResult):
             await self._write_result(item)
             return
-        work = self._work.open_work_of(self._lineage.task_of(item)) if owner_of(item) is not Owner.TURN else None
+        if isinstance(item, EngineEvent):
+            self._write_failure(item)
+            return
+        work = self._work.open_work_of(run_id)
         if (
             self._turn is not None
             and work is None
@@ -583,8 +682,6 @@ class TurnDrive:
                     _logger.warning("an agent of no open work wrote between turns: %s", event)
 
     async def _write_task(self, message: TaskMessage) -> None:
-        if isinstance(message, TaskStartedMessage):
-            self._lineage.admit(message.task_id)
         for bound in await self._work.read(message, self._turn.number if self._turn is not None else None):
             self._send_event(bound.event, bound.binding.turn, bound.binding.work_id)
             if bound.event.name == WORK_FINISHED:
@@ -592,17 +689,25 @@ class TurnDrive:
 
     async def _write_result(self, read: ReadResult) -> None:
         turn = self._running()
-        for event in result_events(read.message, with_log_tail=self._with_log_tail):
+        for event in result_events(read.message, is_interrupted=turn.is_interrupted, with_log_tail=self._with_log_tail):
             self._send_event(event, turn.number)
         is_end = self._ends_turn(read)
         try:
-            if is_end and self._client is not None:
-                await self._connect_report.ask_again(self._client)
+            if is_end and (client := self._client) is not None:
+                await self._connect_report.ask_again(lambda: self._ask(client.get_mcp_status()))
         finally:
             # A disconnect cuts the question, never what the result gave.
             self._count_result(turn, read)
             if is_end:
                 self._end_turn(origin_kind(read.message.origin))
+
+    def _write_failure(self, error: EngineEvent) -> None:
+        """Write the error a held turn ended with, which ends it, or leaves the platform turn that took it running."""
+        turn = self._running()
+        self._send_event(error, turn.number)
+        turn.in_flight = False
+        if turn.is_engines:
+            self._end_turn(None)
 
     def _count_result(self, turn: _Turn, read: ReadResult) -> None:
         turn.in_flight = False
@@ -616,7 +721,7 @@ class TurnDrive:
             )
         )
 
-    def _ends_turn(self, item: Held) -> bool:
+    def _ends_turn(self, item: ReadItem) -> bool:
         if self._turn is None or not isinstance(item, ReadResult):
             return False
         result, message = item.message, self._turn.message

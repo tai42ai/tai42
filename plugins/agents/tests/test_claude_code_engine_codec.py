@@ -58,6 +58,7 @@ from tai42_agents.claude_code.engine.protocol import (
     TurnFrame,
     TurnInput,
     TurnOpenedFrame,
+    UnseenLine,
     UpFrame,
 )
 
@@ -116,27 +117,42 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
             "remote_control": None,
         },
     ),
-    (AttachFrame(acknowledged=None, turn=None, asks=[]), {"acknowledged": None, "turn": None, "asks": []}),
+    (
+        AttachFrame(acknowledged=None, turn=None, asks=[], held=[]),
+        {"acknowledged": None, "turn": None, "asks": [], "held": []},
+    ),
     (
         AttachFrame(
-            acknowledged="e/7", turn=OpenTurn(turn=3, frame_id="e/5"), asks=[RaisedAsk(frame_id="e/6", ask_id="a")]
+            acknowledged="e/7",
+            turn=OpenTurn(turn=3, frame_id="e/5"),
+            asks=[RaisedAsk(frame_id="e/6", ask_id="a")],
+            held=["e/4"],
         ),
         {
             "acknowledged": "e/7",
             "turn": {"turn": 3, "frame_id": "e/5"},
             "asks": [{"frame_id": "e/6", "ask_id": "a"}],
+            "held": ["e/4"],
         },
     ),
     (
-        AttachFrame(acknowledged="e/7", turn=OpenTurn(turn=3, frame_id=None), asks=[]),
-        {"acknowledged": "e/7", "turn": {"turn": 3, "frame_id": None}, "asks": []},
+        AttachFrame(acknowledged="e/7", turn=OpenTurn(turn=3, frame_id=None), asks=[], held=[]),
+        {"acknowledged": "e/7", "turn": {"turn": 3, "frame_id": None}, "asks": [], "held": []},
     ),
     (
         TurnFrame(
             id="d1",
             turn=3,
             input=TurnInput(
-                text="hé \ud83d", attachments=[Attachment(path="p.png", media_type="image/png", kind="image")]
+                text="hé \ud83d",
+                attachments=[Attachment(path="p.png", media_type="image/png", kind="image")],
+                unseen=[
+                    UnseenLine(
+                        role="assistant",
+                        content="Sent.",
+                        attachments=[Attachment(path="q.pdf", media_type="application/pdf", kind="document")],
+                    )
+                ],
             ),
             reach=[ReachTool(name="status", description="The status.")],
         ),
@@ -146,13 +162,20 @@ DOWN: list[tuple[DownFrame, dict[str, Any]]] = [
             "input": {
                 "text": "hé \ud83d",
                 "attachments": [{"path": "p.png", "media_type": "image/png", "kind": "image"}],
+                "unseen": [
+                    {
+                        "role": "assistant",
+                        "content": "Sent.",
+                        "attachments": [{"path": "q.pdf", "media_type": "application/pdf", "kind": "document"}],
+                    }
+                ],
             },
             "reach": [{"name": "status", "description": "The status."}],
         },
     ),
     (
-        TurnFrame(id="d1", turn=3, input=TurnInput(text=None, attachments=[]), reach=[]),
-        {"id": "d1", "turn": 3, "input": {"text": None, "attachments": []}, "reach": []},
+        TurnFrame(id="d1", turn=3, input=TurnInput(text=None, attachments=[], unseen=[]), reach=[]),
+        {"id": "d1", "turn": 3, "input": {"text": None, "attachments": [], "unseen": []}, "reach": []},
     ),
     (InterruptFrame(id="d2", turn=3), {"id": "d2", "turn": 3}),
     (
@@ -208,12 +231,12 @@ FAILURE = {"code": "transcript_redaction_failed", "message": "no"}
 # Each up frame beside the members its JSON holds, ``v`` and ``type`` apart.
 UP: list[tuple[UpFrame, dict[str, Any]]] = [
     (
-        HelloFrame(engine_id="e", sdk_version="0.2.187", state="idle"),
-        {"engine_id": "e", "sdk_version": "0.2.187", "state": "idle"},
+        HelloFrame(engine_id="e", sdk_version="0.2.187", state="idle", unanswered=[]),
+        {"engine_id": "e", "sdk_version": "0.2.187", "state": "idle", "unanswered": []},
     ),
     (
-        HelloFrame(engine_id="e", sdk_version="0.2.187", state="mid_turn", turn=3),
-        {"engine_id": "e", "sdk_version": "0.2.187", "state": "mid_turn", "turn": 3},
+        HelloFrame(engine_id="e", sdk_version="0.2.187", state="mid_turn", turn=3, unanswered=["e/4"]),
+        {"engine_id": "e", "sdk_version": "0.2.187", "state": "mid_turn", "turn": 3, "unanswered": ["e/4"]},
     ),
     (
         EventFrame(seq=1, turn=3, event=EngineEvent(name="message.delta", data={"text": "a"})),
@@ -637,9 +660,18 @@ def test_a_stream_that_ends_before_a_whole_frame_has_no_frame(data: bytes) -> No
             },
             "start lacks remote_control",
         ),
-        ({"type": "attach", "acknowledged": 1, "turn": None, "asks": []}, "attach.acknowledged is not str and "),
-        ({"type": "attach", "acknowledged": None, "turn": None, "asks": [1]}, "attach.asks[0] is not RaisedAsk"),
-        ({"type": "attach", "acknowledged": None, "turn": {"turn": 1}, "asks": []}, "attach.turn lacks frame_id"),
+        (
+            {"type": "attach", "acknowledged": 1, "turn": None, "asks": [], "held": []},
+            "attach.acknowledged is not str and ",
+        ),
+        (
+            {"type": "attach", "acknowledged": None, "turn": None, "asks": [1], "held": []},
+            "attach.asks[0] is not RaisedAsk",
+        ),
+        (
+            {"type": "attach", "acknowledged": None, "turn": {"turn": 1}, "asks": [], "held": []},
+            "attach.turn lacks frame_id",
+        ),
         (
             {"type": "credentials", "id": "d", "signin": {"way": "w"}, "secret": [], "options": {}},
             "credentials.signin lacks label",
@@ -672,7 +704,7 @@ def test_a_down_frame_the_table_refuses_is_the_fault(members: dict[str, Any], fa
     ("members", "fault"),
     [
         (
-            {"type": "hello", "engine_id": "e", "sdk_version": "1", "state": "idle", "turn": 1},
+            {"type": "hello", "engine_id": "e", "sdk_version": "1", "state": "idle", "turn": 1, "unanswered": []},
             "a turn goes with the state mid_turn",
         ),
         ({"type": "fail", "seq": 1, "message": "no"}, "fail lacks code"),

@@ -271,6 +271,19 @@ def test_build_llm_openai_branch_builds_real_chatopenai():
     assert isinstance(built, ChatOpenAI)
 
 
+def test_build_llm_openai_streams_usage_under_a_base_url():
+    built: Any = models._build_llm("openai", model="gpt-4o", api_key="sk-test", base_url="http://models.test/v1")
+    assert built.stream_usage is True
+
+
+@pytest.mark.parametrize("stream_usage", [False, True])
+def test_build_llm_openai_keeps_the_callers_stream_usage(stream_usage: bool):
+    built: Any = models._build_llm(
+        "openai", model="gpt-4o", api_key="sk-test", base_url="http://models.test/v1", stream_usage=stream_usage
+    )
+    assert built.stream_usage is stream_usage
+
+
 def _assert_replays(built: Any, vendor: type, mixin: type, hooks: tuple[str, ...]) -> None:
     assert isinstance(built, vendor)
     assert type(built) is not vendor

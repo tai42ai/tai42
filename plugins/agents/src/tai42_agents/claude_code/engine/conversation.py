@@ -12,13 +12,13 @@ from pathlib import Path
 
 from claude_agent_sdk import ClaudeSDKClient, ConversationResetMessage, Message, ResultError, SystemMessage
 
+from .conversation_end import append_cut_record
 from .conversation_files import CONVERSATION_ID_FILE
-from .cut_point import Cleared, EndsAt, read_conversation_end
 from .error_codes import ErrorCode
 from .file_replacement import replace_file
 from .protocol import FrameError
 from .rewind_record import RewindRecord
-from .transcript import Transcript, read_transcript
+from .transcript import Transcript, read_transcript, transcript_path
 from .turns_ledger import TurnsLedger
 
 
@@ -28,9 +28,6 @@ class ConnectPoint:
 
     resume: str | None
     """The conversation's id; ``None`` begins a new one."""
-
-    resume_session_at: str | None
-    """The entry a cut left the conversation at; ``None`` is its end."""
 
     transcript: Transcript
     """The conversation's transcript as the connect found it, with no entry for a new one."""
@@ -84,6 +81,22 @@ class Conversation:
         """The stored conversation's transcript as it stands, with no entry where no id is stored."""
         return read_transcript(self._workspace, self.stored_id())
 
+    def cut(self, point: str | None, cut_entry: str) -> None:
+        """Cut the conversation at ``point``, ``None`` the empty conversation: the next resume goes on from there.
+
+        ``cut_entry`` is the entry of the first message dropped.
+
+        Raises:
+            ValueError: no conversation is stored.
+            OSError: the transcript could not be written.
+        """
+        stored = self.stored_id()
+        if stored is None:
+            raise ValueError(f"{self._path} names no conversation to cut")
+        append_cut_record(
+            transcript_path(self._workspace, stored), conversation_id=stored, point=point, cut_entry=cut_entry
+        )
+
     def read_message(self, message: Message) -> None:
         """Follow the conversation through a message of the client's; every one of them is handed here.
 
@@ -101,10 +114,10 @@ class Conversation:
         """Connect a client where the conversation stands, or on a new one where none is stored.
 
         Raises:
-            ResumeRefused: Claude Code refused the resume; the conversation's files are as they were, but for
-                the line of a cut the conversation had gone on from, which leaves before the connect.
+            ResumeRefused: Claude Code refused the resume; the conversation's files are as they were.
         """
-        point = self._connect_point()
+        stored = self.stored_id()
+        point = ConnectPoint(stored, read_transcript(self._workspace, stored))
         client = make_client(point)
         try:
             await client.connect()
@@ -123,21 +136,6 @@ class Conversation:
             report(refused.error)
             self._end()
         return await self.connect(make_client)
-
-    def _connect_point(self) -> ConnectPoint:
-        stored = self.stored_id()
-        transcript = read_transcript(self._workspace, stored)
-        end = read_conversation_end(self._turns.read().cut, transcript)
-        if isinstance(end, Cleared):
-            # The id first: an end of the engine in between must not leave it without its cut.
-            self._path.unlink(missing_ok=True)
-            self._turns.drop_cut()
-            return ConnectPoint(None, None, read_transcript(self._workspace, None))
-        if isinstance(end, EndsAt):
-            return ConnectPoint(stored, end.entry, transcript)
-        if end.is_cut_spent:
-            self._turns.drop_cut()
-        return ConnectPoint(stored, None, transcript)
 
     def _end(self) -> None:
         self._path.unlink(missing_ok=True)

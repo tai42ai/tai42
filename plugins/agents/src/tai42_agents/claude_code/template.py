@@ -34,7 +34,8 @@ from tai42_kit.utils.data.json_schema_util import (
 
 from tai42_agents.claude_code.connector import engine_settings_refusals
 from tai42_agents.claude_code.engine.bridge_names import BRIDGE_SERVER_NAME
-from tai42_agents.claude_code.settings import ENV_PREFIX, deployment_settings
+from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
+from tai42_agents.claude_code.settings import deployment_settings
 
 _COMMAND_NAME = "[A-Za-z0-9_-]{1,64}"
 
@@ -124,13 +125,18 @@ class _Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+ThinkingDisplay = Annotated[Literal["summarized", "omitted"], _one_rule("must be summarized or omitted")]
+
+
 class AdaptiveThinking(_Settings):
     type: Literal["adaptive"]
+    display: ThinkingDisplay | None = None
 
 
 class EnabledThinking(_Settings):
     type: Literal["enabled"]
     budget_tokens: PositiveInteger
+    display: ThinkingDisplay | None = None
 
 
 class DisabledThinking(_Settings):
@@ -266,7 +272,11 @@ class ClaudeCodeKindSettings(_Settings):
     thinking: Thinking | None = Field(
         default=None,
         title="Thinking",
-        description="Whether Claude Code thinks before it answers: adaptive, enabled with a token budget, or disabled.",
+        description=(
+            "Whether Claude Code thinks before it answers: adaptive, enabled with a token budget, or disabled; and "
+            "whether its thinking text is streamed as it thinks (summarized) or not returned at all (omitted, the "
+            "newer models' default)."
+        ),
     )
     max_turns: Annotated[PositiveInteger, AfterValidator(_within_max_turns)] | None = Field(
         default=None,

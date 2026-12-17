@@ -28,8 +28,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 import tai42_kit.db.migrations as kit_migrations
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_contract.presets import PresetSpec
 from tai42_kit.db import ComponentStatus, MigrationScript
 
 import tai42_skeleton.versioning.store as store_module

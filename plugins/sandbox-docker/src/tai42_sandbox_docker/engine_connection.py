@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import ssl
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -20,10 +21,13 @@ from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImp
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.loop_bound.registry import CleanupFn
+from tai42_kit.utils.uncancellable_wait import wait_through_cancellation
 
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
 from tai42_sandbox_docker.settings import DockerSandboxSettings
+
+logger = logging.getLogger(__name__)
 
 # aiodocker re-types an aiohttp connection failure raised mid-request as a ``DockerError`` of this
 # status: the daemon went away.
@@ -196,7 +200,34 @@ class EngineConnection:
 async def engine_response(docker: Any, path: str, method: str = "GET", **request: Any) -> AsyncIterator[Any]:
     """The engine's response to the request ``method`` ``path`` of the REST client ``docker``, released at the end.
 
-    The client's query leaves its response open; a release before the body's end closes the connection.
+    The client's query leaves its response open; a release before the body's end closes the connection,
+    and the block ends once that close is done, through any cancellation of the caller, so no connection
+    of it outlives the block. The client's own close never reaches such a connection: its pool no longer
+    holds it.
     """
-    async with docker._query(path, method, **request) as response, response:
-        yield response
+    async with docker._query(path, method, **request) as response:
+        connection = response.connection
+        protocol = None if connection is None else connection.protocol
+        try:
+            async with response:
+                yield response
+        finally:
+            if protocol is not None and not protocol.is_connected() and (closed := protocol.closed) is not None:
+                cancelled = await wait_through_cancellation(closed)
+                # The response holds without a clean close. The release itself closed the connection, so the engine
+                # may still be sending or may reset: an abortive end is still the close the release asked for. An
+                # engine that never answers the close holds the block until the TLS shutdown times out.
+                if (error := closed.exception()) is not None:
+                    if isinstance(error.__cause__, TimeoutError):
+                        logger.warning(
+                            "the Docker engine did not answer the close of a connection its response's release "
+                            "closed, which was dropped once the wait for it timed out: %r",
+                            error,
+                        )
+                    else:
+                        logger.debug(
+                            "a connection to the Docker engine its response's release closed ended abortively: %r",
+                            error,
+                        )
+                if cancelled is not None:
+                    raise cancelled

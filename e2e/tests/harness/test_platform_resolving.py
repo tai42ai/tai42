@@ -79,8 +79,8 @@ def test_after_the_block_both_loops_lookups_are_restored_and_the_name_no_longer_
 
 
 _PROCESS_CHECK = f"""
-import asyncio, asyncio.base_events, importlib, socket, uvloop
-import tai42_e2e_fixtures.signin_way_hosts_resolving as module
+import asyncio, asyncio.base_events, importlib, socket, sys, uvloop
+module = importlib.import_module(sys.argv[1])
 wrapped = (asyncio.base_events.BaseEventLoop.getaddrinfo, uvloop.Loop.getaddrinfo)
 importlib.reload(module)
 assert (asyncio.base_events.BaseEventLoop.getaddrinfo, uvloop.Loop.getaddrinfo) == wrapped, "wrapped again"
@@ -89,7 +89,7 @@ async def addresses(host):
     return {{i[4][0] for i in await asyncio.get_running_loop().getaddrinfo(host, 443)}}
 
 async def check():
-    for name, address in module.SIGNIN_WAY_HOST_ADDRESSES.items():
+    for name, address in getattr(module, sys.argv[2]).items():
         assert await addresses(name) == {{address}}, name
     assert "127.0.0.1" in await addresses("localhost")
     try:
@@ -102,9 +102,22 @@ print(uvloop.run(check()), asyncio.run(check()))
 """
 
 
-def test_the_lifecycle_module_answers_the_sign_in_way_hosts_for_the_process_once_however_often_it_runs() -> None:
+@pytest.mark.parametrize(
+    ("module", "answers"),
+    [
+        ("signin_way_hosts_resolving", "SIGNIN_WAY_HOST_ADDRESSES"),
+        ("claude_code_hosts_resolving", "CLAUDE_CODE_HOST_ADDRESSES"),
+    ],
+)
+def test_a_lifecycle_module_answers_its_hosts_for_the_process_once_however_often_it_runs(
+    module: str, answers: str
+) -> None:
     done = subprocess.run(
-        [sys.executable, "-c", _PROCESS_CHECK], capture_output=True, text=True, timeout=60, check=False
+        [sys.executable, "-c", _PROCESS_CHECK, f"tai42_e2e_fixtures.{module}", answers],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "ok ok"

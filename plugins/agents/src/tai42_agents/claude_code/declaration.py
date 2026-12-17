@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from tai42_contract.agent_kinds import KindCapabilities
+from tai42_contract.agent_kinds import ConnectionsSetting, KindCapabilities
 from tai42_contract.sandbox.models import PreparedEnvironment, PreparedEnvironmentPackages
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
@@ -12,15 +12,13 @@ from tai42_agents.claude_code.connector import CONNECTOR, KIND_NAME
 from tai42_agents.claude_code.settings import (
     CONNECTIONS_SETTING,
     SIGNIN_FALLBACK_SETTING,
+    ClaudeConnectionEntries,
     deployment_settings,
 )
 from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 #: The image user's home, where the home disk mounts: one path for the base image and a template's own.
 HOME_PATH = "/home/sandbox"
-
-#: The engine's own directory in the home.
-ENGINE_HOME = f"{HOME_PATH}/.tai42"
 
 #: The hosts the engine dials whatever the credential: the model service, the sign-in, and the token
 #: hosts of the ways whose host follows no field.
@@ -34,6 +32,16 @@ FIXED_ENGINE_HOSTS = (
 )
 
 
+def engine_home(home: str) -> str:
+    """The engine's own directory in the session's ``home``."""
+    return f"{home}/.tai42"
+
+
+def plugin_directory(home: str, name: str) -> str:
+    """Where the engine reads the plugin that the template's kind folder ``name`` is, under the session's ``home``."""
+    return f"{engine_home(home)}/plugins/{name}"
+
+
 class ClaudeCodeDeclaration:
     """The members of the kind the platform reads without a session."""
 
@@ -41,7 +49,9 @@ class ClaudeCodeDeclaration:
     capabilities: KindCapabilities = KindCapabilities(images=True, structured_output=True, custom_image=True)
     kind_settings_schema: type[ClaudeCodeKindSettings] = ClaudeCodeKindSettings
     skills_path: str = ".claude/skills"
-    connections_setting: str | None = CONNECTIONS_SETTING
+    connections_setting: ConnectionsSetting | None = ConnectionsSetting(
+        name=CONNECTIONS_SETTING, entries=ClaudeConnectionEntries
+    )
     signin_connector: str | None = CONNECTOR.id
     signin_fallback_setting: str | None = SIGNIN_FALLBACK_SETTING
     remove: Callable[[SessionRecord], Awaitable[None]] | None = None
@@ -67,4 +77,4 @@ class ClaudeCodeDeclaration:
         )
 
 
-__all__ = ["ENGINE_HOME", "FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration"]
+__all__ = ["FIXED_ENGINE_HOSTS", "HOME_PATH", "ClaudeCodeDeclaration", "engine_home", "plugin_directory"]

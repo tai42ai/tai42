@@ -10,16 +10,21 @@ from pathlib import Path
 import pytest
 
 from tai42_agents.claude_code.engine.codec import write_down_frame
+from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 
 from ._engine_conversation import SECRET, Session, lines, owe_what_cannot_be_redacted, write
 from ._engine_home import EngineHome, ended, start_daemon, start_frame
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS
 
+#: The session's workspace the commands are given; a fork reads only its name.
+_WORKSPACE = Path("/session-workspace")
+
 
 @pytest.fixture(autouse=True)
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     enter_session_home(tmp_path, monkeypatch)
+    monkeypatch.setenv(WORKSPACE_VARIABLE, str(_WORKSPACE))
     return tmp_path
 
 
@@ -40,7 +45,7 @@ def printed(engine: EngineHome, command: str, *arguments: str) -> tuple[int, str
 @pytest.fixture
 def session() -> Session:
     """The conversation where the commands look for it: in the project of a session."""
-    return Session(Path("/workspace"))
+    return Session(_WORKSPACE)
 
 
 # --- The redaction an ended life owes -------------------------------------------------------
@@ -85,7 +90,7 @@ def test_a_fork_is_printed_as_its_line_and_read_in_pieces(engine: EngineHome, se
     status, line, errors = printed(engine, "fork", point)
     assert (status, errors) == (0, "")
     copy_id, size, directory = line.removesuffix("\n").split(" ")
-    assert directory == "-workspace"
+    assert directory == "-session-workspace"
 
     middle = int(size) // 2
     copy = b""
@@ -117,7 +122,7 @@ def test_a_fork_whose_placed_values_do_not_read_says_so(engine: EngineHome, sess
 
 @pytest.mark.parametrize(
     ("stands", "path"),
-    [("fork/projects/-workspace", "fork/projects/-workspace/an-id.jsonl"), (".", "fork/projects")],
+    [("fork/projects/-session-workspace", "fork/projects/-session-workspace/an-id.jsonl"), (".", "fork/projects")],
 )
 def test_a_piece_of_no_copy_says_what_failed(engine: EngineHome, stands: str, path: str) -> None:
     Path(stands).mkdir(parents=True, exist_ok=True)
@@ -127,8 +132,8 @@ def test_a_piece_of_no_copy_says_what_failed(engine: EngineHome, stands: str, pa
 
 
 def test_a_piece_and_the_state_of_a_rewind_are_printed_without_loading_the_sdk(engine: EngineHome) -> None:
-    Path("fork/projects/-workspace").mkdir(parents=True)
-    Path("fork/projects/-workspace/an-id.jsonl").write_text("{}")
+    Path("fork/projects/-session-workspace").mkdir(parents=True)
+    Path("fork/projects/-session-workspace/an-id.jsonl").write_text("{}")
     engine.withhold_the_sdk()
     assert printed(engine, "fork-read", "an-id", "0", "9") == (0, "e30=\n", "")
     assert printed(engine, "rewind-state", "2") == (0, "none\n", "")
@@ -140,8 +145,8 @@ def test_a_piece_and_the_state_of_a_rewind_are_printed_without_loading_the_sdk(e
     [
         ([], ["2 a-message"], "none"),
         (["2 true"], ["2 a-message"], "pending"),
-        (["2 true", "files"], ["cut a-message"], "done true"),
-        (["2 false", "files"], ["cut a-message"], "done false"),
+        (["2 true", "files"], ["1 another-message"], "done true"),
+        (["2 false", "files"], [], "done false"),
     ],
 )
 def test_the_state_of_a_rewind_is_printed(engine: EngineHome, record: list[str], turns: list[str], state: str) -> None:

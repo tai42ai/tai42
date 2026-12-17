@@ -33,8 +33,8 @@ from tai42_agents.claude_code.engine.protocol import (
 from ._engine_home import ENGINE_ID, SDK_VERSION, start_frame
 from ._waits import DEADLINE_SECONDS, until
 
-ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[])
-HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle")
+ATTACH = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
+HELLO = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 
 
 class Engine:
@@ -117,7 +117,7 @@ def run(scenario: Callable[[Engine], Awaitable[None]], *, close_timeout_seconds:
 def test_an_attach_is_answered_with_hello_the_kept_frames_and_every_later_one() -> None:
     async def scenario(engine: Engine) -> None:
         logged, kept = engine.send(), engine.send()
-        relay = await Relay.join(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[]))
+        relay = await Relay.join(AttachFrame(acknowledged=f"{ENGINE_ID}/1", turn=None, asks=[], held=[]))
 
         assert await relay.read() == HELLO
         assert await relay.read() == kept
@@ -133,7 +133,21 @@ def test_hello_names_the_turn_that_is_open() -> None:
         engine.turn = 4
         relay = await Relay.join(ATTACH)
 
-        assert await relay.read() == HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=4)
+        assert await relay.read() == HelloFrame(
+            engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="mid_turn", turn=4, unanswered=[]
+        )
+
+    run(scenario)
+
+
+def test_hello_names_the_held_frame_whose_answer_was_not_read() -> None:
+    async def scenario(engine: Engine) -> None:
+        engine.send()
+        relay = await Relay.join(AttachFrame(acknowledged=None, turn=None, asks=[], held=[f"{ENGINE_ID}/1"]))
+
+        hello = await relay.read()
+        assert isinstance(hello, HelloFrame)
+        assert hello.unanswered == [f"{ENGINE_ID}/1"]
 
     run(scenario)
 

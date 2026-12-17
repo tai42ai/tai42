@@ -28,6 +28,7 @@ from tai42_kit.sandbox import (
     ProviderRef,
     SandboxDiskGoneError,
     compute_directory_of,
+    holder_start,
     put_reach_in_force,
     write_compute_record,
 )
@@ -36,7 +37,7 @@ from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
-from tai42_sandbox_local import holder_start, provider
+from tai42_sandbox_local import provider
 from tai42_sandbox_local.computes import HostComputes, end_compute, record_holder
 from tai42_sandbox_local.holder import HolderPlan
 from tai42_sandbox_local.network import RESOLVER, pasta_argv, rule_lists
@@ -356,28 +357,6 @@ async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
     fake_host.holder_hangs()
     with pytest.raises(SandboxError, match=r"^the local provider could not start the namespace holder: it did not"):
         await create_compute(sandbox)
-    assert _computes_left(local_root) == []
-    await all_ended(fake_host.holder_pids())
-
-
-async def test_a_holder_whose_kill_fails_after_it_did_not_report_ready_is_noted_on_what_it_said(
-    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    kill = holder_start._kill
-
-    async def kill_unproven(process: Any) -> None:
-        await kill(process)
-        raise SandboxError("the kill was not proven")
-
-    monkeypatch.setattr(holder_start, "_kill", kill_unproven)
-    fake_host.holder_reports("build the session's root: refused")
-    with pytest.raises(
-        SandboxError, match=r"could not start the namespace holder: build the session's root: refused$"
-    ) as raised:
-        await create_compute(sandbox)
-    said = raised.value.__cause__
-    assert said is not None
-    assert said.__notes__ == ["the kill was not proven"]
     assert _computes_left(local_root) == []
     await all_ended(fake_host.holder_pids())
 

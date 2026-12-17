@@ -1,7 +1,7 @@
 """The host processes one worker's execs run in one compute of the fake sandbox provider, and their end with it.
 
-An exec is a child of the worker that started it, so each worker ends its own: a compute another worker removed
-leaves this worker's processes to this worker.
+An exec is a child of the worker that started it, so each worker holds its own: a compute another worker removed
+has no process left, and this worker's hold of it ends here at this worker's next listing.
 """
 
 from __future__ import annotations

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -45,7 +45,6 @@ from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Jsonb
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.states.store as store_module
@@ -1797,21 +1796,8 @@ def states_fake_app_bound() -> Iterator[None]:
         yield
 
 
-@pytest.fixture
-async def loop_pools_released() -> AsyncIterator[None]:
-    """Close the test's pooled Postgres clients at teardown.
-
-    Each test runs on its own event loop and the store caches its pool per loop, so without the
-    close the pool's connections outlive the test and a real-Postgres run exhausts the server's
-    ``max_connections``. Requested before the test's other fixtures (a ``usefixtures`` mark), so
-    this teardown runs after their cleanup has opened and returned its own connections."""
-    yield
-    await release_loop_bound_resources()
-
-
-# A real-Postgres states test's fixtures, ``loop_pools_released`` ahead of the test's own so its
-# teardown runs after theirs.
-REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "loop_pools_released", "door_context")
+# A real-Postgres states test's fixtures.
+REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "door_context")
 
 
 @pytest.fixture

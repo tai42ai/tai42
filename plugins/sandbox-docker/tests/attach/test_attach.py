@@ -163,9 +163,13 @@ async def test_the_attach_starts_the_exec_with_the_engine_hijack_request(engine:
     lines = head.decode().split("\r\n")
     assert lines[0] == "POST /exec/exec-1/start HTTP/1.1"
     authority = "localhost" if engine.kind == "unix" else f"127.0.0.1:{peer.port}"
-    assert {"Host: " + authority, "Connection: Upgrade", "Upgrade: tcp", "Content-Type: application/json"} <= set(
-        lines[1:]
-    )
+    assert {
+        "Host: " + authority,
+        "Connection: Upgrade",
+        "Upgrade: tcp",
+        "Content-Type: application/json",
+        f"Content-Length: {len(body)}",
+    } <= set(lines[1:])
     assert json.loads(body) == {"Detach": False, "Tty": False}
 
 

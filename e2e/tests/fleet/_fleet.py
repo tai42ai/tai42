@@ -31,9 +31,7 @@ the ``!ENV`` scenarios a raw-text manifest carrying a marker the written env key
 
 from __future__ import annotations
 
-import base64
 import copy
-import secrets
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +41,7 @@ import pytest
 import yaml
 
 from tai42_e2e import StackConfig, Topology, wait_for, wait_for_async
+from tai42_e2e.booting import connector_keys
 from tai42_e2e.manifests import build_bare_stack, build_connections_stack
 from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 
@@ -193,12 +192,10 @@ def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> Sta
 
 def connectors_resource_kwargs(idp_base_url: str) -> dict[str, str]:
     """The ``resource_kwargs`` the connector fleet needs — the stub-IdP origin plus
-    random per-stack connector crypto keys (padded standard base64, as the connector
-    settings' strict decode requires; mirrors the root ``connections_stack`` fixture)."""
+    random per-stack connector crypto keys (as the root ``connections_stack`` fixture)."""
     return {
         "idp_base_url": idp_base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
 
 

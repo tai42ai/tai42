@@ -993,7 +993,7 @@ def test_rollback_restores_target_version_description(versioning_pg, emit):
 
 
 def _spec(name: str, *, base_tool: str, fixed_kwargs: dict[str, Any] | None = None):
-    from tai42_contract.agent.base import PresetSpec
+    from tai42_contract.presets import PresetSpec
 
     return PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs or {})
 

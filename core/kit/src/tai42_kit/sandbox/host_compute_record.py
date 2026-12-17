@@ -5,9 +5,11 @@ kit's markers saying which. One record per compute, :data:`RECORD_NAME`, in a co
 named by its resolved path, one name for every worker whatever spelling of the parent each reads. A
 record reads in one of three states: not yet held (of this boot, naming no holder), held (of this
 boot, its holder standing with that identity) and dead (of another boot, or its holder gone or
-carrying another start time). The removal and the write each hold an exclusive ``flock(2)`` on the
-compute directory for their whole act, so neither runs inside the other; a record or a directory
-gone (``ENOENT``) at a read or a removal is another worker's removal.
+carrying another start time). A compute directory is made with its record not yet held; its creator
+writes it again with the holder it started. The removal and the write each hold an exclusive
+``flock(2)`` on the compute directory for their whole act (:func:`hold_directory_lock`), so neither
+runs inside the other; a record or a directory gone (``ENOENT``) at a read or a removal is another
+worker's removal.
 """
 
 from __future__ import annotations
@@ -163,7 +165,7 @@ async def write_compute_record(
 ) -> ComputeRecord:
     """Write ``directory``'s record, whole and flushed, under the directory's lock; a directory gone fails it."""
     record = ComputeRecord(markers=markers, boot_id=current_boot_id(), holder=holder, fields=dict(fields or {}))
-    async with _directory_lock(directory) as directory_fd:
+    async with hold_directory_lock(directory) as directory_fd:
         if directory_fd is None:
             raise SandboxError(f"the compute directory {directory} is gone: its record cannot be written")
         _write_record(directory, directory_fd, record.model_dump_json())
@@ -177,18 +179,17 @@ async def make_compute_directory(
     end_holder: EndHolder,
     fields: Mapping[str, JsonValue] | None = None,
 ) -> MadeCompute:
-    """Make a fresh compute directory with its record, this process its holder.
+    """Make a fresh compute directory with its record, not yet held.
 
     The directory is minted under the resolved ``parent`` for the key ``markers`` name; ``fields`` are
     the provider's fields of the record. An ephemeral session's workspace is a fresh directory inside it. A
     record that cannot be written removes the directory, which no reader knows yet; a workspace that
-    cannot be made removes the directory through :func:`remove_compute_directory`.
+    cannot be made removes the directory through :func:`remove_compute_directory`. The caller records
+    the holder it starts with :func:`write_compute_record`.
     """
     directory = mint_compute_directory(parent.resolve(), markers.key)
     try:
-        record = await write_compute_record(
-            directory, markers=markers, holder=ComputeHolder.of_process(os.getpid()), fields=fields
-        )
+        record = await write_compute_record(directory, markers=markers, holder=None, fields=fields)
     except SandboxError as failed:
         try:
             shutil.rmtree(directory)
@@ -285,7 +286,7 @@ async def remove_compute_directory(directory: Path, *, end_holder: EndHolder) ->
     A holder that stands is ended through ``end_holder`` before the directory goes. Returns whether
     this call removed it: ``False`` where the directory or its record is gone, or it holds no record.
     """
-    async with _directory_lock(directory) as directory_fd:
+    async with hold_directory_lock(directory) as directory_fd:
         if directory_fd is None:
             return False
         record = _read_record(directory, directory_fd=directory_fd)
@@ -419,7 +420,7 @@ def _read_record(directory: Path, *, directory_fd: int | None) -> ComputeRecord 
 
 
 @asynccontextmanager
-async def _directory_lock(directory: Path) -> AsyncIterator[int | None]:
+async def hold_directory_lock(directory: Path) -> AsyncIterator[int | None]:
     """Hold an exclusive ``flock`` on ``directory``, yielding its descriptor, or ``None`` where it is gone.
 
     A held lock is tried again every :data:`LOCK_WAIT_SECONDS`, whoever holds it — another process
@@ -431,7 +432,7 @@ async def _directory_lock(directory: Path) -> AsyncIterator[int | None]:
     except FileNotFoundError:
         directory_fd = None
     except OSError as exc:
-        raise SandboxError(f"the compute directory {directory} cannot be opened: {exc}") from exc
+        raise SandboxError(f"the directory {directory} cannot be opened: {exc}") from exc
     if directory_fd is None:
         yield None
         return
@@ -443,7 +444,7 @@ async def _directory_lock(directory: Path) -> AsyncIterator[int | None]:
                 await asyncio.sleep(LOCK_WAIT_SECONDS)
                 continue
             except OSError as exc:
-                raise SandboxError(f"the lock on the compute directory {directory} cannot be taken: {exc}") from exc
+                raise SandboxError(f"the lock on the directory {directory} cannot be taken: {exc}") from exc
             break
         yield directory_fd
     finally:

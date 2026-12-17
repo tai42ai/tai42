@@ -98,7 +98,10 @@ def test_the_kept_frames_are_those_a_side_presents_again() -> None:
         (lambda: DescribeResultFrame(name="n"), "a describe_result carries a definition or an error"),
         (lambda: AskRaisedFrame(seq=1, ask_id="a", error="e"), "an ask_raised carries an ask_id or an error"),
         (lambda: TurnOpenedFrame(seq=1), "a turn_opened carries a turn or an error"),
-        (lambda: HelloFrame(engine_id="e", sdk_version="1", state="mid_turn"), "a turn goes with the state mid_turn"),
+        (
+            lambda: HelloFrame(engine_id="e", sdk_version="1", state="mid_turn", unanswered=[]),
+            "a turn goes with the state mid_turn",
+        ),
         (lambda: RewindResultFrame(id="d"), "a rewind_result carries files_restored or an error"),
         (lambda: ShutdownResultFrame(id="d"), "a shutdown_result carries ok or errors"),
         (lambda: ShutdownResultFrame(id="d", errors=[]), "a shutdown_result's errors name at least one"),

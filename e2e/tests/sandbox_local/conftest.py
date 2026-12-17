@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -21,14 +22,16 @@ def coordinates() -> Iterator[Coordinates]:
 
 @pytest.fixture
 def local_root(tmp_path: Path, coordinates: Coordinates, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
-    """The provider's root for the test, the deployment's private network the private listener's address.
+    """The provider's root for the test, its ledger under a key prefix of its own, the deployment's private network
+    the private listener's address: one root and one ledger are one hosting layer.
 
-    A session's ``PATH`` starts with this process's interpreter's directory, whose ``python`` makes a prepared
+    A session's ``PATH`` starts with this process's interpreter's directory, whose ``python3`` makes a prepared
     environment's ``venv``.
     """
     root = tmp_path / "root"
     root.mkdir()
     monkeypatch.setenv("SANDBOX_LOCAL_ROOT", str(root))
+    monkeypatch.setenv("TAI_SANDBOX_KEY_PREFIX", f"e2e-sandbox-local:{uuid.uuid4().hex}:")
     monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", f"{Path(sys.executable).parent}:/usr/local/bin:/usr/bin:/bin")
     monkeypatch.setenv("TAI_SANDBOX_INTERNAL_CIDRS", coordinates.internal_cidr)
     reset_all_settings()

@@ -17,7 +17,6 @@ from tai42_agents.claude_code.settings import (
     CONNECTIONS_SETTING,
     SIGNIN_FALLBACK_SETTING,
     ClaudeCodeSettings,
-    SharedConnection,
     claude_code_settings,
     deployment_settings,
 )
@@ -39,16 +38,11 @@ def _refusal(monkeypatch: pytest.MonkeyPatch, setting: str, value: str) -> str:
     return refusal
 
 
-def _connections(*names: str) -> str:
-    """The ``CONNECTIONS`` value with one entry per variable name."""
-    return json.dumps([{"connection_id": f"c-{index}", "env": name} for index, name in enumerate(names)])
-
-
 def test_the_defaults():
     assert claude_code_settings().model_dump() == {
         "base_image": CLAUDE_BASE_IMAGE,
         "deployment_credential": None,
-        "connections": [],
+        "connections": "[]",
         "model": None,
         "max_turns": 100,
         "max_budget_usd": None,
@@ -67,7 +61,6 @@ def test_the_values_the_environment_sets(monkeypatch: pytest.MonkeyPatch):
     credential = json.dumps({"way": "api_key", "fields": {"anthropic_api_key": "k"}})
     values = {
         "DEPLOYMENT_CREDENTIAL": credential,
-        "CONNECTIONS": _connections("ACME_TOKEN", "OTHER_TOKEN"),
         "MODEL": "a-model",
         "MAX_BUDGET_USD": "2.5",
         "SETTINGS": '{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}',
@@ -78,10 +71,6 @@ def test_the_values_the_environment_sets(monkeypatch: pytest.MonkeyPatch):
     assert settings.deployment_credential is not None
     assert settings.deployment_credential.get_secret_value() == credential
     assert credential not in repr(settings)
-    assert settings.connections == [
-        SharedConnection(connection_id="c-0", env="ACME_TOKEN"),
-        SharedConnection(connection_id="c-1", env="OTHER_TOKEN"),
-    ]
     assert settings.model == "a-model"
     assert settings.max_budget_usd == 2.5
     assert settings.settings == {"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}
@@ -110,49 +99,6 @@ def test_a_base_image_not_named_by_digest_is_refused(monkeypatch: pytest.MonkeyP
         "TAI_AGENTS_CLAUDE_BASE_IMAGE: "
         f"claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: {image}"
     )
-
-
-def test_a_variable_two_connections_name_is_refused(monkeypatch: pytest.MonkeyPatch):
-    assert _refusal(monkeypatch, "CONNECTIONS", _connections("ACME_TOKEN", "OTHER_TOKEN", "ACME_TOKEN")) == (
-        "TAI_AGENTS_CLAUDE_CONNECTIONS: env ACME_TOKEN is named twice"
-    )
-
-
-@pytest.mark.parametrize(
-    "name", ["ANTHROPIC_API_KEY", "AWS_REGION", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH"]
-)
-def test_a_connection_under_a_variable_of_a_sign_in_way_is_refused(monkeypatch: pytest.MonkeyPatch, name: str):
-    assert _refusal(monkeypatch, "CONNECTIONS", _connections(name)) == (
-        f"TAI_AGENTS_CLAUDE_CONNECTIONS: env {name} is a variable of the engine's sign-in way; "
-        "a turn runs under one way"
-    )
-
-
-def test_every_refused_connection_variable_is_told(monkeypatch: pytest.MonkeyPatch):
-    value = _connections("ACME_TOKEN", "AWS_REGION", "ACME_TOKEN")
-    assert _refusal(monkeypatch, "CONNECTIONS", value) == (
-        "TAI_AGENTS_CLAUDE_CONNECTIONS: env ACME_TOKEN is named twice; "
-        "TAI_AGENTS_CLAUDE_CONNECTIONS: env AWS_REGION is a variable of the engine's sign-in way; "
-        "a turn runs under one way"
-    )
-
-
-@pytest.mark.parametrize(
-    ("entry", "refusal"),
-    [
-        ("c-1", ": Input should be a valid dictionary or instance of SharedConnection"),
-        ({"connection_id": "c-1"}, ".env: Field required"),
-        ({"env": "ACME_TOKEN"}, ".connection_id: Field required"),
-        ({"connection_id": "", "env": "ACME_TOKEN"}, ".connection_id: String should have at least 1 character"),
-        (
-            {"connection_id": "c-1", "env": "acme/token"},
-            ".env: String should match pattern '^[A-Za-z_][A-Za-z0-9_]*$'",
-        ),
-        ({"connection_id": "c-1", "env": "ACME_TOKEN", "other": 1}, ".other: Extra inputs are not permitted"),
-    ],
-)
-def test_a_connection_entry_of_another_shape_is_refused(monkeypatch: pytest.MonkeyPatch, entry: Any, refusal: str):
-    assert _refusal(monkeypatch, "CONNECTIONS", json.dumps([entry])) == f"TAI_AGENTS_CLAUDE_CONNECTIONS.0{refusal}"
 
 
 @pytest.mark.parametrize(
@@ -282,6 +228,7 @@ def test_the_descriptor_lists_the_settings_the_group_reads():
     assert [setting.key for setting in item.settings if setting.secret] == [SIGNIN_FALLBACK_SETTING]
     assert [field.env_var for field in group.fields if field.secret] == [SIGNIN_FALLBACK_SETTING]
     assert CONNECTIONS_SETTING in {setting.key for setting in item.settings}
+    assert item.signin_fallback_setting == SIGNIN_FALLBACK_SETTING
 
 
 def test_the_deployments_settings_as_they_read():
@@ -304,7 +251,6 @@ def test_every_setting_at_fault_is_told_and_no_value_is_printed(monkeypatch: pyt
     assert "a-word" not in printed
 
 
-@pytest.mark.parametrize("setting", ["CONNECTIONS", "SETTINGS"])
 @pytest.mark.parametrize(
     ("value", "reason"),
     [
@@ -313,23 +259,19 @@ def test_every_setting_at_fault_is_told_and_no_value_is_printed(monkeypatch: pyt
         ('{"env": {"ACME_TOKEN": "a-secret-value"}', "Expecting ',' delimiter: line 1 column 41 (char 40)"),
     ],
 )
-def test_a_setting_that_is_no_json_is_named_without_its_value(
-    monkeypatch: pytest.MonkeyPatch, setting: str, value: str, reason: str
-):
-    monkeypatch.setenv(f"TAI_AGENTS_CLAUDE_{setting}", value)
+def test_a_setting_that_is_no_json_is_named_without_its_value(monkeypatch: pytest.MonkeyPatch, value: str, reason: str):
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", value)
     with pytest.raises(UnavailableError) as caught:
         deployment_settings()
     assert str(caught.value) == (
-        "agent kind claude_code: these deployment settings do not hold: "
-        f"TAI_AGENTS_CLAUDE_{setting}: not JSON: {reason}"
+        f"agent kind claude_code: these deployment settings do not hold: TAI_AGENTS_CLAUDE_SETTINGS: not JSON: {reason}"
     )
     assert "a-secret-value" not in "".join(traceback.format_exception(caught.value))
 
 
-@pytest.mark.parametrize("setting", ["CONNECTIONS", "SETTINGS"])
-def test_a_setting_that_is_no_json_hides_no_other_fault(monkeypatch: pytest.MonkeyPatch, setting: str):
+def test_a_setting_that_is_no_json_hides_no_other_fault(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_MAX_TURNS", "0")
-    assert set(_refusal(monkeypatch, setting, "[1").split("; ")) == {
+    assert set(_refusal(monkeypatch, "SETTINGS", "[1").split("; ")) == {
         "TAI_AGENTS_CLAUDE_MAX_TURNS: Input should be greater than 0",
-        f"TAI_AGENTS_CLAUDE_{setting}: not JSON: Expecting ',' delimiter: line 1 column 3 (char 2)",
+        "TAI_AGENTS_CLAUDE_SETTINGS: not JSON: Expecting ',' delimiter: line 1 column 3 (char 2)",
     }

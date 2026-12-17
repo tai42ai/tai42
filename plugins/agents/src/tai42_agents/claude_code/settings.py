@@ -5,28 +5,35 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Sequence
 from typing import Annotated, Any
 
 from pydantic import (
     AnyHttpUrl,
-    BaseModel,
-    ConfigDict,
     Field,
     SecretStr,
     TypeAdapter,
     ValidationError,
     field_validator,
+    model_validator,
 )
-from pydantic_core import ErrorDetails
+from pydantic_core import ErrorDetails, PydanticCustomError
 from pydantic_settings import NoDecode, SettingsConfigDict
+from tai42_contract.agent_kinds import ConnectionEntries, ConnectionEntry
 from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 from tai42_agents.claude_code.connector import KIND_NAME, engine_settings_refusals, variable_refusal
+from tai42_agents.claude_code.engine.env_prefix import ENV_PREFIX
+from tai42_agents.claude_code.engine.relay import OUTPUT_BOUND_VARIABLE
 
-ENV_PREFIX = "TAI_AGENTS_CLAUDE_"
 CONNECTIONS_SETTING = f"{ENV_PREFIX}CONNECTIONS"
 SIGNIN_FALLBACK_SETTING = f"{ENV_PREFIX}DEPLOYMENT_CREDENTIAL"
+
+#: What a command of the kind met where the sandbox cut its output, and the setting that keeps it under that bound.
+EXEC_BOUND_PASSED = (
+    f"passed the sandbox exec bound; set {OUTPUT_BOUND_VARIABLE} under TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES"
+)
 
 _DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 _URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
@@ -46,13 +53,29 @@ def _model_service_host(settings: dict[str, Any]) -> str | None:
     return host.strip("[]")
 
 
-class SharedConnection(BaseModel):
+class ClaudeConnectionEntry(ConnectionEntry):
     """A shared connection the engine receives, and the environment variable it reads it as."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    connection_id: str = Field(min_length=1)
     env: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class ClaudeConnectionEntries(ConnectionEntries, frozen=True):
+    """The value of :data:`CONNECTIONS_SETTING`: no variable named twice, none a sign-in way's."""
+
+    root: Sequence[ClaudeConnectionEntry]
+
+    @model_validator(mode="after")
+    def _refuse_taken_variables(self) -> ClaudeConnectionEntries:
+        refusals: list[str] = []
+        for name, count in Counter(entry.env for entry in self.root).items():
+            if count > 1:
+                refusals.append(f"env {name} is named twice")
+            if variable_refusal(name) is not None:
+                refusals.append(f"env {name} is a variable of the engine's sign-in way; a turn runs under one way")
+        if refusals:
+            # A custom error's text is the rule alone, as the platform tells it behind the setting's name.
+            raise PydanticCustomError("connection_entries", "{rule}", {"rule": "; ".join(refusals)})
+        return self
 
 
 class ClaudeCodeSettings(TaiBaseSettings):
@@ -75,8 +98,9 @@ class ClaudeCodeSettings(TaiBaseSettings):
             "owner has no connection."
         ),
     )
-    connections: Annotated[list[SharedConnection], NoDecode] = Field(
-        default_factory=list,
+    # The platform reads and refuses this value against ClaudeConnectionEntries and hands its entries to each turn.
+    connections: str = Field(
+        default="[]",
         description=(
             "The shared connections the engine receives, [{connection_id, env}]: env is the environment variable "
             "the engine reads the connection as."
@@ -141,7 +165,7 @@ class ClaudeCodeSettings(TaiBaseSettings):
         description="How many of the last lines of a process's log an error carries.",
     )
 
-    @field_validator("connections", "settings", mode="before")
+    @field_validator("settings", mode="before")
     @classmethod
     def _read_json(cls, value: Any) -> Any:
         if not isinstance(value, str):
@@ -158,19 +182,6 @@ class ClaudeCodeSettings(TaiBaseSettings):
             raise ValueError(
                 f"claude_code base image must be a digest reference '<name>@sha256:<64 hex>', not a bare tag: {value}"
             )
-        return value
-
-    @field_validator("connections")
-    @classmethod
-    def _refuse_taken_variables(cls, value: list[SharedConnection]) -> list[SharedConnection]:
-        refusals: list[str] = []
-        for name, count in Counter(connection.env for connection in value).items():
-            if count > 1:
-                refusals.append(f"env {name} is named twice")
-            if variable_refusal(name) is not None:
-                refusals.append(f"env {name} is a variable of the engine's sign-in way; a turn runs under one way")
-        if refusals:
-            raise ValueError("\n".join(refusals))
         return value
 
     @field_validator("settings")
@@ -197,7 +208,7 @@ def claude_code_settings() -> ClaudeCodeSettings:
 def _reasons(error: ErrorDetails) -> list[str]:
     """Why a setting is refused, each reason behind the setting's name.
 
-    Of what the deployment wrote, a reason quotes the image, a variable's name and an unknown entry member's name.
+    Of what the deployment wrote, a reason quotes the image and a variable's name.
     """
     field, *path = error["loc"]
     setting = ".".join([f"{ENV_PREFIX}{str(field).upper()}", *map(str, path)])
@@ -224,10 +235,11 @@ def deployment_settings() -> ClaudeCodeSettings:
 
 __all__ = [
     "CONNECTIONS_SETTING",
-    "ENV_PREFIX",
+    "EXEC_BOUND_PASSED",
     "SIGNIN_FALLBACK_SETTING",
     "ClaudeCodeSettings",
-    "SharedConnection",
+    "ClaudeConnectionEntries",
+    "ClaudeConnectionEntry",
     "claude_code_settings",
     "deployment_settings",
 ]

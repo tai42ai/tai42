@@ -22,9 +22,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from tai42_contract.agent.events import (
     InterruptFinal,
@@ -38,13 +38,6 @@ from tai42_contract.agent.events import (
 )
 from tai42_contract.errors import ErrorKind
 from tai42_contract.template import TemplatedText
-
-#: The longest tool name the platform binds to a model: the strictest bound among the kit's providers
-#: (OpenAI function names).
-TOOL_NAME_MAX_LEN: Final[int] = 64
-
-#: The preset-name law: a preset name becomes a live tool name and a ``{name}`` path segment.
-PRESET_NAME_PATTERN: Final[str] = rf"^[A-Za-z0-9_-]{{1,{TOOL_NAME_MAX_LEN}}}$"
 
 
 class AgentInterruptedError(Exception):
@@ -139,19 +132,6 @@ class AgentTerminals:
         if isinstance(event, MessageFinal):
             return event.text
         return event
-
-
-class PresetSpec(BaseModel):
-    """A base tool bound to fixed kwargs, bound as one more tool of the run that carries it.
-
-    ``name`` follows :data:`PRESET_NAME_PATTERN`. A base tool that interprets its fixed kwargs as a
-    nested document carries that document opaquely here.
-    """
-
-    name: str = Field(pattern=PRESET_NAME_PATTERN)
-    description: str = ""
-    base_tool: str
-    fixed_kwargs: dict[str, Any] = Field(default_factory=dict)
 
 
 class AddressedMemory(BaseModel, frozen=True):

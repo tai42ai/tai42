@@ -96,6 +96,12 @@ class ApiClient:
         """A sibling client for the same base URL authenticating as another key."""
         return ApiClient(self._base_url, auth_token=auth_token, timeout=self._timeout)
 
+    def at(self, base_url: str) -> ApiClient:
+        """A sibling client for another base URL authenticating as the same key."""
+        sibling = ApiClient(base_url, timeout=self._timeout)
+        sibling._headers = dict(self._headers)
+        return sibling
+
     async def sse_until_idle(self, path: str, *, headers: dict[str, str] | None = None) -> str:
         """The body of an SSE stream read up to its first ``: keepalive`` comment — its replay, the stream gone idle.
 

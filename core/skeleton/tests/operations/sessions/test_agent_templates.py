@@ -12,8 +12,8 @@ import pytest
 from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import Response
-from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sandbox import SandboxPolicy
 
 from tai42_skeleton.app import instance

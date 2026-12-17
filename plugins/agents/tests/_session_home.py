@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_agents.claude_code.declaration import ENGINE_HOME
+from tai42_agents.claude_code.declaration import engine_home
 
 
 def enter_session_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -15,9 +15,8 @@ def enter_session_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     Claude Code's store is the one under ``home``, and the working directory is the engine's home, as the
     engine's own is.
     """
-    engine_home = home / Path(ENGINE_HOME).name
-    engine_home.mkdir(parents=True)
+    engine = Path(engine_home(str(home)))
+    engine.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.chdir(engine_home)
-    return engine_home
+    monkeypatch.chdir(engine)
+    return engine

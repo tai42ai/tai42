@@ -30,7 +30,7 @@ from ._fetch_nothing import fetch_nothing
 from ._refused_removal import refuse_to_remove
 from ._waits import DEADLINE_SECONDS, let_run
 
-HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle")
+HELLO = HelloFrame(engine_id="life-1", sdk_version="0.2.187", state="idle", unanswered=[])
 NOT_REDACTED = FrameError(
     code="transcript_redaction_failed", message="PermissionError: refused at /home/.claude/projects/1.jsonl"
 )
@@ -40,7 +40,7 @@ STEPS = ["end_acts", "disconnect", "end_turn", "redact_owed"]
 @pytest.fixture
 def engine_home(tmp_path: Path) -> Path:
     """A home whose life placed a variable and a key file."""
-    key_files = tmp_path / "creds" / "files"
+    key_files = tmp_path / "creds" / "key-files"
     key_files.mkdir(parents=True)
     (tmp_path / "creds" / "A_TOKEN").write_text("a-secret")
     (key_files / "A_KEY").write_text("a-key")
@@ -72,7 +72,7 @@ class _Engine:
 
     def attach(self) -> None:
         self._written = b""
-        self.delivery.attach(AttachFrame(acknowledged=None, turn=None, asks=[]))
+        self.delivery.attach(AttachFrame(acknowledged=None, turn=None, asks=[], held=[]))
         self.delivery.present(HELLO, self._write)
 
     def _write(self, data: bytes) -> None:
