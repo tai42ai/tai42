@@ -52,7 +52,7 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
     The connections router and the connector store's KEK serve the stack's ``stripe`` connection,
     which the ``stripe_stack`` fixture makes from :func:`stripe_connection_fields` after boot.
     The fixture seeds a root key + the public webhook/callback route table before boot, and the
-    FakeStripe stub's origin, the two secrets and the KEK ride in as resources.
+    FakeStripe stub's origin, the two secrets and the connector keys ride in as resources.
 
     ``TAI_PUBLIC_BASE_URL`` is filled at boot with replica B's origin so the
     callback URL the platform mints is DIALABLE by the bridge running inside the stack (the
@@ -121,6 +121,8 @@ def build_stripe_stack(res: StackResources, variants: Variants) -> StackConfig:
         env["STRIPE_API_BASE"] = res.stripe_stub_base
     if res.connectors_kek is not None:
         env["CONNECTORS_KEK"] = res.connectors_kek
+    if res.connectors_state_hmac_key is not None:
+        env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
     # The topic's stripe verifier reads this env name; MOCK signs deliveries with the
     # harness-minted secret, REAL feeds the dashboard endpoint's ``whsec_`` signing secret.
     if stripe_real:

@@ -5,13 +5,12 @@ KEK rotation serves through the decrypt ring and converges."""
 from __future__ import annotations
 
 import asyncio
-import base64
-import secrets
 
 import psycopg
 import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
+from tai42_e2e.booting import connector_keys
 from tai42_e2e.connections import connect_oauth, disconnect_all, set_vendor_app
 from tai42_e2e.manifests import IDP_CONNECTOR
 from tai42_e2e.oauth_idp import OAuthIdp
@@ -111,7 +110,7 @@ async def test_kek_rotation_serves_via_ring_and_converges(connections_stack: Tai
 
     key_a = connections_stack.resources.connectors_kek
     assert key_a is not None
-    key_b = base64.b64encode(secrets.token_bytes(32)).decode()
+    key_b = connector_keys()["connectors_kek"]
     connections_stack.rotate_connectors_kek(new_kek=key_b, previous=[key_a])
     assert (await _resolve(connections_stack, connections_stack.port_a)).get("resolved"), "no resolve via the ring"
 
