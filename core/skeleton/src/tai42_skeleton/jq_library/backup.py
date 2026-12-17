@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.jq_library.holder import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, LIBRARY_FILES_DIR_ID, uploaded_file_id
+from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, LIBRARY_FILES_DIR_ID, uploaded_file_id
 from tai42_skeleton.jq_library.writes import JqLibraryChanges, checked_library_files, stored_text
 
 _FILES_PREFIX = f"{LIBRARY_FILES_DIR_ID}/"

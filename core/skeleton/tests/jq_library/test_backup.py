@@ -61,7 +61,7 @@ def _unit(files: dict[str, str] | None = None, *templates: tuple[dict[str, Any],
 
 
 async def _stored_library_verifies() -> None:
-    await library_candidate(tai42_app.storage.resource_manager, {})
+    await library_candidate(tai42_app.storage.resource_manager, {}, instance.app.bus)
 
 
 # --------------------------------------------------------------------------- #

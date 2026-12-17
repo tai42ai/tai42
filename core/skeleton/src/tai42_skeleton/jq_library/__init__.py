@@ -3,13 +3,12 @@
 They are loaded once and reloaded when an eviction reaches them; every write of them is one checked write.
 """
 
-from tai42_skeleton.jq_library.holder import (
+from tai42_skeleton.jq_library.holder import StoredJqLibrary, library_candidate
+from tai42_skeleton.jq_library.places import (
     JQ_FILE_SUFFIX,
     LIBRARY_DIR_ID,
     LIBRARY_FILES_DIR_ID,
     TEMPLATE_FILES_DIR_ID,
-    StoredJqLibrary,
-    library_candidate,
     template_file_id,
     template_name,
     uploaded_file_id,

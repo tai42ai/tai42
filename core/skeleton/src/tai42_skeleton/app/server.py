@@ -145,7 +145,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         self._compute_facet = ComputeFacet(self)
 
         # The stored jq library this app's jq programs compose once it starts, reloaded on its templates' eviction.
-        self._jq_library = StoredJqLibrary(lambda: self._resource_manager)
+        self._jq_library = StoredJqLibrary(lambda: self._resource_manager, lambda: self.bus)
         self._on_template_evicted(self._jq_library.evicted)
 
         # The eager boot-scaffold core, the un-booted app's read target: an un-booted app
