@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import socket
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +21,7 @@ import pytest
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode
 from tai42_kit.logging import redaction as kit_redaction
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
@@ -265,15 +264,10 @@ def _stale_uds_socket(path: str) -> None:
 
 
 @pytest.fixture
-def uds_dir():
-    """A short-path directory for AF_UNIX sockets: ``tmp_path`` nests test-name
-    subdirs that can push a socket path past the ~104-char ``sun_path`` limit, so
-    bind under a shorter ``mkdtemp`` base instead."""
-    directory = tempfile.mkdtemp()
-    try:
-        yield Path(directory)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
 
 
 @pytest.fixture(scope="module")

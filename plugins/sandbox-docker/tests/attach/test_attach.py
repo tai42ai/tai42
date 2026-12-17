@@ -15,7 +15,7 @@ import logging
 import socket
 import ssl
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
@@ -23,6 +23,7 @@ import pytest
 import trustme
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 from tai42_sandbox_docker.attach import ExecAttachment
 from tai42_sandbox_docker.attach_carrier import AttachCarrier
@@ -67,14 +68,14 @@ def certs() -> EngineCerts:
 class _Engine:
     """Starts a fake engine of one carrier kind and opens attachments to it."""
 
-    def __init__(self, kind: str, certs: EngineCerts, tmp_path: Path) -> None:
+    def __init__(self, kind: str, certs: EngineCerts, uds_dir: Path) -> None:
         self.kind = kind
         self.certs = certs
-        self.tmp_path = tmp_path
+        self.uds_dir = uds_dir
 
     def peer(self, script: Callable[[PeerConnection], None]) -> EnginePeer:
         if self.kind == "unix":
-            return EnginePeer(script, unix_path=str(self.tmp_path / "engine.sock"))
+            return EnginePeer(script, unix_path=str(self.uds_dir / "engine.sock"))
         return EnginePeer(script, tls=self.certs.server_context if self.kind == "tls" else None)
 
     def endpoint(self, peer: EnginePeer) -> EngineEndpoint:
@@ -87,7 +88,7 @@ class _Engine:
     def listener(self) -> tuple[socket.socket, EngineEndpoint]:
         """A listening socket of this carrier kind that runs no engine, and the endpoint that dials it."""
         if self.kind == "unix":
-            path = str(self.tmp_path / "engine.sock")
+            path = str(self.uds_dir / "engine.sock")
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(path)
             listener.listen(1)
@@ -102,9 +103,16 @@ class _Engine:
         return await ExecAttachment.open(self.endpoint(peer), "exec-1", ssl_context=context)
 
 
+@pytest.fixture
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
+
+
 @pytest.fixture(params=CARRIERS)
-def engine(request: pytest.FixtureRequest, certs: EngineCerts, tmp_path: Path) -> _Engine:
-    return _Engine(request.param, certs, tmp_path)
+def engine(request: pytest.FixtureRequest, certs: EngineCerts, uds_dir: Path) -> _Engine:
+    return _Engine(request.param, certs, uds_dir)
 
 
 def _small_send_buffer(attachment: ExecAttachment) -> None:
@@ -568,9 +576,9 @@ async def test_a_tls_layer_that_refuses_its_close_fails_the_end_of_stdin(
 # -- the endpoints the attachment dials --------------------------------------------------
 
 
-async def test_a_missing_unix_socket_fails_the_attach(tmp_path: Path) -> None:
+async def test_a_missing_unix_socket_fails_the_attach(uds_dir: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        await ExecAttachment.open(UnixSocketEndpoint(path=str(tmp_path / "none.sock")), "exec-1", ssl_context=None)
+        await ExecAttachment.open(UnixSocketEndpoint(path=str(uds_dir / "none.sock")), "exec-1", ssl_context=None)
 
 
 # -- the provider's door -------------------------------------------------------------------

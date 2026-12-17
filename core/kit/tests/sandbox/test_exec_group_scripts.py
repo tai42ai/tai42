@@ -1152,13 +1152,13 @@ async def test_a_later_exec_fails_on_an_identity_it_cannot_read(tmp_path: Path) 
 
 
 async def test_a_later_exec_fails_on_an_identity_it_cannot_open_with_one_line_giving_the_reason(
-    tmp_path: Path,
+    tmp_path: Path, uds_dir: Path
 ) -> None:
     started = tmp_path / "started"
     identity = tmp_path / "tai-exec.socket.out"
     # A socket is there yet cannot be opened (ENXIO).
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.bind(str(identity))
+        sock.bind(str(uds_dir / identity.name))
         status, _, stderr, _ = await _run_wrapped(tmp_path, "after", "touch", str(started))
     assert status == 126
     assert stderr.startswith(f"cannot read the sandbox exec output identity {identity}: ".encode())

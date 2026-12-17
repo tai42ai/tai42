@@ -18,6 +18,7 @@ import pytest
 
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.liveness.testing import liveness_file_at
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 # Env-var prefixes every kit settings group reads. ``LLM_`` also covers
 # ``LLM_PROVIDER_``; ``CONTEXT_`` covers ``CONTEXT_OVERFLOW_`` and
@@ -98,6 +99,13 @@ def liveness_path(tmp_path: Path) -> Iterator[Path]:
     """The backend liveness file bound for the test, inside the test's own directory."""
     with liveness_file_at(tmp_path / "liveness") as path:
         yield path
+
+
+@pytest.fixture
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
 
 
 @pytest.fixture(autouse=True)

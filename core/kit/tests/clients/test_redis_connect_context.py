@@ -99,12 +99,12 @@ async def _tcp_stub(*, close_after_ping: bool = False) -> AsyncIterator[_Stub]:
 
 
 @asynccontextmanager
-async def _unix_stub(tmp_path: Path) -> AsyncIterator[_Stub]:
+async def _unix_stub(uds_dir: Path) -> AsyncIterator[_Stub]:
     stub = _Stub()
-    path = tmp_path / "redis.sock"
+    path = uds_dir / "redis.sock"
     server = await asyncio.start_unix_server(_command_answerer(stub), path=str(path))
     async with server:
-        stub.url = f"unix://{path}"
+        stub.url = f"unix:{path}"
         yield stub
 
 
@@ -142,8 +142,8 @@ async def test_a_pooled_client_connection_keeps_no_context_of_the_caller_that_op
             await client.close(url=url)
 
 
-async def test_a_unix_socket_connection_keeps_no_context_of_its_caller(tmp_path: Path) -> None:
-    async with _unix_stub(tmp_path) as stub:
+async def test_a_unix_socket_connection_keeps_no_context_of_its_caller(uds_dir: Path) -> None:
+    async with _unix_stub(uds_dir) as stub:
         redis = async_redis_from_url(stub.url)
         try:
             marker = await _caller_marker_after(redis.ping)
