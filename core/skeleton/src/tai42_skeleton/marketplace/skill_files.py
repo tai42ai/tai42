@@ -105,10 +105,7 @@ async def delete_skill_items(names: Collection[str]) -> None:
 
 
 async def remove_created_folders(written: WrittenSkillFolders) -> None:
-    """Delete the version folders ``written`` names as created, as :func:`delete_skill_items` deletes.
-
-    A record naming one of them refuses the whole delete with the store's ``409`` in the caller's view.
-    """
+    """Delete the version folders ``written`` names as created, as :func:`delete_skill_items` deletes."""
     await _delete_folders(written.created)
 
 
