@@ -145,6 +145,17 @@ class StackResources:
     classifier_base_url: str | None = None
 
 
+def drop_service_db(infra: Infra, resources: StackResources) -> list[str]:
+    """Drop the allocation's service database where it has one: the failure it met, or nothing."""
+    if resources.service_pg_db is None:
+        return []
+    try:
+        infra.pg.drop_stack_db(resources.service_pg_db)
+    except Exception as exc:
+        return [f"drop service db {resources.service_pg_db}: {exc!r}"]
+    return []
+
+
 @dataclass(frozen=True)
 class StackConfig:
     """A frozen description of one stack: its shape, the rendered manifest, the

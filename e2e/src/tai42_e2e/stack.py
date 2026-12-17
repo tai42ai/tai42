@@ -32,12 +32,11 @@ import yaml
 from tai42_contract.sandbox import SandboxError
 
 from tai42_e2e import child_env, diagnostics, port_ownership, ports, readiness, restarts, spawning
-from tai42_e2e.harness import drop_service_db
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
-from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec
+from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec, drop_service_db
 from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING

@@ -15,7 +15,7 @@ from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.redisx import RedisAdmin
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.target import Target
-from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources
+from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources, drop_service_db
 from tai42_e2e.variants import resolve_variants
 
 
@@ -193,17 +193,6 @@ def allocate_resources(
             infra.checkpoint_redis.release_db(checkpoint_idx)
         infra.redis.release_db(idx)
         raise
-
-
-def drop_service_db(infra: Infra, resources: StackResources) -> list[str]:
-    """Drop the allocation's service database where it has one: the failure it met, or nothing."""
-    if resources.service_pg_db is None:
-        return []
-    try:
-        infra.pg.drop_stack_db(resources.service_pg_db)
-    except Exception as exc:
-        return [f"drop service db {resources.service_pg_db}: {exc!r}"]
-    return []
 
 
 def release_resources(infra: Infra, resources: StackResources) -> None:
