@@ -60,8 +60,10 @@ from tai42_kit.sandbox import (
     ReadyEnvironment,
     SandboxDiskGoneError,
     SandboxSettings,
+    StartedHolder,
     compute_directory_of,
     reach_in_force,
+    start_holder,
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach, check_reach
 from tai42_kit.sandbox.environment import MaterialisationCommand, materialisation_commands
@@ -72,8 +74,7 @@ from tai42_kit.sandbox.network import ReachPolicy
 from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
 from tai42_sandbox_local.environments import HostEnvironments, materialise
 from tai42_sandbox_local.execs import ComputeExecs
-from tai42_sandbox_local.holder import HolderPlan
-from tai42_sandbox_local.holder_start import StartedHolder, start_holder
+from tai42_sandbox_local.holder import KEEP, READY, HolderPlan, holder_argv, holder_pid
 from tai42_sandbox_local.host_tools import HostTools, find_entry_tools, find_host_tools
 from tai42_sandbox_local.namespace_entry import NamespaceEntry
 from tai42_sandbox_local.network import RESOLVER, attach_pasta, make_rule_door, rule_lists, write_rule_lists
@@ -92,6 +93,8 @@ _ROOT_MOUNT_POINT = "root"
 _SCRATCH = "scratch"
 
 _UNCAPPED = "the local provider caps nothing"
+
+_HOLDER_NAME = "the namespace holder"
 
 # The tier a preparation fetches its packages on.
 _PREPARATION_TIER: Final[SandboxNetwork] = "egress"
@@ -262,7 +265,14 @@ class LocalSandbox(ManagedSandbox):
                 os.mkdir(directory / _ROOT_MOUNT_POINT)
             plan = _holder_plan(directory, root, tools, disks=mounted)
             with _step("start the namespace holder"):
-                started = await start_holder(tools.unshare, plan)
+                started = await start_holder(
+                    holder_argv(tools.unshare, plan),
+                    env={},
+                    holder_pid=holder_pid,
+                    name=_HOLDER_NAME,
+                    ready_line=READY,
+                    keep_line=KEEP,
+                )
             with _step("record the namespace holder"):
                 ref = await record_holder(directory, markers, ComputeHolder.of_process(started.pid))
             with _step("keep the namespace holder"):
