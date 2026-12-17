@@ -36,6 +36,7 @@ from tai42_kit.sandbox.conformance_harness import no_claim_to_lose
 from tai42_kit.sandbox.exec_channels import base_env_file, base_env_path, wrap_exec
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
+from tai42_kit.sandbox.reach_in_force import reach_in_force
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.engine_code import codec, commands, protocol
@@ -219,6 +220,23 @@ async def test_the_fall_of_a_compute_whose_holder_died_ends_its_daemon(
     os.kill(holder.pid, signal.SIGKILL)
     await _ended(holder)
     assert await _listed(sandbox) == []
+    assert not Path(compute.runtime.id).exists()
+    assert not daemon.stands()
+
+
+@pytest.mark.parametrize("removal", ["create on its key", "reach apply"])
+async def test_a_create_or_reach_apply_that_removes_a_compute_whose_holder_died_ends_its_daemon(
+    sandbox: Any, watched: list[ComputeHolder], removal: str
+) -> None:
+    compute = await _compute(sandbox, "fallen")
+    daemon = await _daemon(compute, watched)
+    holder = compute_holder(compute.ref)
+    os.kill(holder.pid, signal.SIGKILL)
+    await _ended(holder)
+    if removal == "create on its key":
+        await _compute(sandbox, "fallen")
+    else:
+        await sandbox._apply_reach_policy(reach_in_force())
     assert not Path(compute.runtime.id).exists()
     assert not daemon.stands()
 

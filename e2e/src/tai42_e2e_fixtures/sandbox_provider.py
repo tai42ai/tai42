@@ -431,6 +431,7 @@ class FakeSandbox(ManagedSandbox):
         await remove_computes_left_on_key(
             compute_parent(self._root), key, renew=renew, end_holder=self._end_held_compute
         )
+        await self._end_fallen_processes()
         async with self._computes_lock():
             made = await make_compute_directory(
                 compute_parent(self._root),
@@ -507,6 +508,7 @@ class FakeSandbox(ManagedSandbox):
             standing = await read_standing_computes(
                 list_compute_directories(compute_parent(self._root)), end_holder=self._end_held_compute
             )
+            await self._end_fallen_processes()
             computes = [
                 (compute, compute.record.markers)
                 for compute in standing
@@ -580,6 +582,13 @@ class FakeSandbox(ManagedSandbox):
             self._processes.pop(directory, None)
         await end_compute_processes(directory)
 
+    async def _end_fallen_processes(self) -> None:
+        """End the processes of every compute gone from the computes' directory.
+
+        The kit removes a compute that fell with its holder without its end, and its processes outlive the holder.
+        """
+        await end_fallen_processes(compute_parent(self._root).resolve())
+
     # -- the listing ------------------------------------------------------------------------
 
     async def _list_objects(self) -> list[ProviderObject]:
@@ -594,8 +603,7 @@ class FakeSandbox(ManagedSandbox):
         for directory in held:
             if directory not in standing:
                 await self._end_processes(directory)
-        # No worker's end reached a compute that fell with its holder.
-        await end_fallen_processes(compute_parent(self._root).resolve())
+        await self._end_fallen_processes()
         return [*computes, *(ListedEnvironment(cache_key=key) for key in prepared_cache_keys(self._root))]
 
     async def describe(self, row: SessionRow) -> str:
