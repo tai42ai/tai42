@@ -10,7 +10,7 @@ from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 
 from .._fakes.listing import keys_under
 from .._fakes.template_holders import app_held_templates, app_write_refused_by
@@ -58,10 +58,10 @@ async def test_dead_by_default_raises_loudly() -> None:
         write_refused_by=app_write_refused_by,
     )  # provider is None
 
-    with pytest.raises(RuntimeError, match="no Storage provider registered"):
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await manager.fetch_template("greeting.j2")
 
-    with pytest.raises(RuntimeError, match="no Storage provider registered"):
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await manager.list_resources()
 
 

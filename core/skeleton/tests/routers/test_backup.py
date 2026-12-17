@@ -855,6 +855,40 @@ async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch
     assert "backing subsystem is not installed" in doc["errors"]["absent"]
 
 
+def _no_provider_storage() -> SimpleNamespace:
+    """The storage facet with a REAL resource manager and no storage provider registered (dead by default)."""
+    from tai42_skeleton.template import ResourceManager
+
+    from .._fakes.template_holders import app_held_templates, app_write_refused_by
+
+    manager = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+    )
+    return _storage(manager)
+
+
+async def test_storage_export_without_a_provider_records_the_storage_message_as_the_section_error(monkeypatch):
+    _install(monkeypatch, storage=_no_provider_storage())
+
+    resp = await export_backup(_post_req({"sections": ["storage"]}))
+    assert resp.status_code == 200
+    doc = _json(resp)
+    assert "storage" not in doc["sections"]
+    assert doc["errors"] == {"storage": "storage needs a storage-provider plugin"}
+
+
+async def test_storage_import_without_a_provider_reports_the_storage_message(monkeypatch):
+    _install(monkeypatch, storage=_no_provider_storage())
+    document = {"version": 1, "sections": {"storage": {"a.j2": {"content_text": "hi"}}}}
+
+    data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"]})))["data"]
+    assert data["ok"] is False
+    assert data["sections"]["storage"]["errors"] == ["storage needs a storage-provider plugin"]
+
+
 # -- access_control pattern + validation -------------------------------------
 
 

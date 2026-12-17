@@ -33,6 +33,7 @@ from tai42_skeleton.jq_library.holder import (
     library_candidate,
     template_file_id,
 )
+from tai42_skeleton.template.errors import NoStorageProviderError
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.resource_manager import ResourceManager
 
@@ -40,7 +41,6 @@ __all__ = [
     "LIBRARY_LOCK_NAME",
     "JqLibraryChanges",
     "LibraryWrite",
-    "NoLibraryStoreError",
     "checked_library_files",
     "checked_library_write",
     "library_after",
@@ -53,10 +53,6 @@ JqLibraryChanges = Mapping[str, str | None]
 
 LIBRARY_LOCK_NAME: Final = LIBRARY_DIR_ID
 """The fleet lock every library write holds."""
-
-
-class NoLibraryStoreError(RuntimeError):
-    """A library write would store a file while no storage provider is registered."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +108,8 @@ async def checked_library_write(
     for the caller's block, and the lock is held until the block ends. Changes that leave every stored file as it is
     build and check nothing and yield a write of nothing; the lock is still held for the caller's block, so a document
     the block writes never interleaves with a library write's referees. With no storage provider there is no stored
-    library: a change that stores a text raises :class:`NoLibraryStoreError`, and any other yields a write of nothing.
+    library: a change that stores a text raises
+    :class:`~tai42_skeleton.template.errors.NoStorageProviderError`, and any other yields a write of nothing.
     """
     from tai42_skeleton.app import instance
 
@@ -143,8 +140,8 @@ async def library_after(changes: Callable[[frozenset[str]], JqLibraryChanges]) -
 
     The library :func:`checked_library_write` pins for the same ``changes``, built without its lock and without
     asking its referees. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses,
-    and :class:`NoLibraryStoreError` when a change stores a text with no storage provider registered; with none and
-    no such change it is the empty library.
+    and :class:`~tai42_skeleton.template.errors.NoStorageProviderError` when a change stores a text with no storage
+    provider registered; with none and no such change it is the empty library.
     """
     manager = tai42_app.storage.resource_manager
     if not manager.has_provider:
@@ -154,10 +151,9 @@ async def library_after(changes: Callable[[frozenset[str]], JqLibraryChanges]) -
 
 
 def _refuse_texts_without_store(changes: JqLibraryChanges) -> None:
-    """Raise :class:`NoLibraryStoreError` when ``changes`` stores a text; called with no storage provider."""
-    texts = sorted(file_id for file_id, text in changes.items() if text is not None)
-    if texts:
-        raise NoLibraryStoreError(f"jq library files {texts} cannot be stored: no storage provider is registered")
+    """Raise :class:`NoStorageProviderError` when ``changes`` stores a text; called with no storage provider."""
+    if any(text is not None for text in changes.values()):
+        raise NoStorageProviderError
 
 
 def checked_library_files(files: object) -> dict[str, str]:

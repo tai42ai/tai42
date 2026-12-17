@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from tai42_contract.states import StateTemplateDocument
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
-from tai42_skeleton.jq_library import NoLibraryStoreError, template_library_file
+from tai42_skeleton.jq_library import template_library_file
 from tai42_skeleton.operations import (
     ConflictError,
     NotFoundError,
@@ -31,8 +31,8 @@ from tai42_skeleton.operations.response_models.states import (
     StateTemplateInstall,
 )
 from tai42_skeleton.operations.states_door import states_door, states_facet
-from tai42_skeleton.operations.storage_provider import NO_PROVIDER_MESSAGE
 from tai42_skeleton.operations.template_door import template_door
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 
 @operation(
@@ -73,7 +73,7 @@ async def get_state_template(name: str) -> dict[str, Any]:
     summary="Create or replace a state template and its jq file",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, ValidationRejectedError, ConflictError],
+    errors=[NotSupportedError, NoStorageProviderError, ValidationRejectedError, ConflictError],
     response_model=StateTemplateDocument,
 )
 async def put_state_template(
@@ -117,10 +117,8 @@ async def delete_state_template(name: str) -> dict[str, Any]:
 
 @contextmanager
 def _library_door() -> Iterator[None]:
-    """A refused jq library write is a ``422``; a jq file with no storage provider a ``501``."""
+    """A refused jq library write is a ``422``."""
     try:
         yield
     except JqLibraryError as exc:
         raise ValidationRejectedError(str(exc)) from exc
-    except NoLibraryStoreError as exc:
-        raise NotSupportedError(f"a state template's jq file: {NO_PROVIDER_MESSAGE}") from exc

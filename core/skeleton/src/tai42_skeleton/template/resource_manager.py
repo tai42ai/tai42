@@ -35,6 +35,7 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
+from tai42_skeleton.template.errors import NoStorageProviderError
 from tai42_skeleton.template.include_reach import reaches, roots_reaching
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
 from tai42_skeleton.template.media import MediaBlock
@@ -171,18 +172,13 @@ class ResourceManager:
 
     @property
     def provider(self) -> Storage:
-        """The active Storage provider, or a loud failure when none is registered.
+        """The active Storage provider; :class:`NoStorageProviderError` when none is registered.
 
         The skeleton ships no backend (dead by default): an unconfigured manager
         must never silently no-op, so every use that needs storage raises here.
         """
         if self._provider is None:
-            raise RuntimeError(
-                "ResourceManager has no Storage provider registered. The skeleton "
-                "ships no storage backend (dead by default); register one via "
-                "tai42_app.storage.register_storage before fetching or rendering a "
-                "stored resource."
-            )
+            raise NoStorageProviderError
         return self._provider
 
     @contextmanager

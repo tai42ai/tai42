@@ -20,7 +20,7 @@ from tai42_contract.template import (
     TemplateRenderError,
 )
 
-from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 from tai42_skeleton.template.render_locale import LOCALE_CONTEXT_KEY
 
 from ._manager_fixtures import _InMemoryStorage, _manager, _no_holders, _no_write_refusals
@@ -180,7 +180,7 @@ async def test_an_unconfigured_manager_rendering_an_include_raises_its_own_error
     manager = ResourceManager(
         None, on_evicted=lambda _eviction: None, held_templates=_no_holders, write_refused_by=_no_write_refusals
     )
-    with pytest.raises(RuntimeError, match="no Storage provider registered"):
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await manager.render_templated_text(TemplatedText(content="{% include 'dep.j2' %}"))
 
 

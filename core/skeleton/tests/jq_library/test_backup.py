@@ -16,6 +16,7 @@ pytest.importorskip("jq")
 
 from tai42_contract.app import tai42_app
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.backup.storage_section import export_storage, import_storage
@@ -359,3 +360,18 @@ async def test_the_library_section_round_trips_the_files_and_the_templates(
 
         assert report.errors == []
         assert await export_jq_library() == payload
+
+
+async def test_without_a_storage_provider_a_unit_with_a_file_is_refused_with_the_storage_message(
+    place: LibraryPlace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    monkeypatch.setattr(instance.app._resource_manager_cache, "_provider", None)
+    payload = _unit({"u.jq": "def g: 1;"}, (_template("tee", "1 > 0"), "def t_one: 1;"))
+
+    with import_mode("overwrite"):
+        report = await import_jq_library(payload)
+
+    assert report.errors == ["jq library: storage needs a storage-provider plugin"]
+    assert await tai42_app.states.get_template("tee") is None
+    assert place.published() == []
