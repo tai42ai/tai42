@@ -224,8 +224,8 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
     env = _base_env(res, variants)
     env.update(_memory_agent_state_env())
     env.update(_llm_env(res))
-    # The fixture monitoring backend records the SDK cost emission only while it reports an
-    # active trace; name the opt-in so it fires on this stack.
+    # The fixture monitoring backend reports an active trace on this stack, so the platform's
+    # trace-guarded spans open with no activated span.
     env["E2E_MONITOR_ACTIVE_TRACE"] = "1"
     # The metered API-key auth mode (the OAuth mode is exercised per-test); a stub digest image.
     env["TAI_AGENTS_CLAUDE_API_KEY"] = "e2e-fake-claude-key"
