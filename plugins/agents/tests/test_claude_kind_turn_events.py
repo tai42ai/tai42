@@ -16,6 +16,7 @@ from tai42_contract.agent_kinds import (
     MessageDeltaEvent,
     MessageFinalEvent,
     MessageText,
+    ReasoningDeltaEvent,
     ToolCallEvent,
     ToolResultEvent,
     TurnUsage,
@@ -39,6 +40,7 @@ def event(name: str, data: dict[str, Any]) -> EventFrame:
     ("name", "data", "read"),
     [
         ("message.delta", {"text": "Hel"}, MessageDeltaEvent(data=MessageText(text="Hel"))),
+        ("reasoning.delta", {"text": "Hm"}, ReasoningDeltaEvent(data=MessageText(text="Hm"))),
         (
             "message.final",
             {"text": "Done", "structured": {"n": 1}},

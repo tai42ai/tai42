@@ -4,6 +4,7 @@
 message                                        events                                              whose
 =============================================  ==================================================  =================
 a stream event with a text delta               ``message.delta``                                   the turn in flight
+a stream event with a thinking delta's text    ``reasoning.delta``                                 the turn in flight
 any other stream event                         none                                                the turn in flight
 an assistant message                           ``tool.call`` per tool use of the engine's own      the turn in flight
 a user message with tool results               ``tool.result`` per result of such a call           the turn in flight
@@ -19,7 +20,7 @@ The bridge server's tools write their own events, so a use of one makes none her
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from enum import Enum, auto
 from typing import Any, Final, TypeIs
 
@@ -92,10 +93,7 @@ class MessageTable:
     def events(self, message: TurnMessage) -> list[EngineEvent]:
         """The events of a message of a turn's or a subagent's."""
         if isinstance(message, StreamEvent):
-            delta = message.event.get("delta") if message.event.get("type") == "content_block_delta" else None
-            if delta is None or delta.get("type") != "text_delta":
-                return []
-            return [EngineEvent(name="message.delta", data={"text": delta["text"]})]
+            return _delta_events(message.event)
         if isinstance(message, AssistantMessage):
             return [self._call(block) for block in message.content if _is_own_tool_use(block)]
         return [self._result(block) for block in _tool_results(message) if block.tool_use_id in self._tool_names]
@@ -112,6 +110,19 @@ class MessageTable:
         else:
             data["result"] = block.content
         return EngineEvent(name="tool.result", data=data)
+
+
+def _delta_events(event: Mapping[str, Any]) -> list[EngineEvent]:
+    """The event of a raw stream event that carries a piece of the answer's or the thinking's text."""
+    if event.get("type") != "content_block_delta":
+        return []
+    delta = event["delta"]
+    if delta["type"] == "text_delta":
+        return [EngineEvent(name="message.delta", data={"text": delta["text"]})]
+    # Thinking whose text is not returned streams deltas that carry an estimate of its tokens alone.
+    if delta["type"] == "thinking_delta" and delta.get("thinking"):
+        return [EngineEvent(name="reasoning.delta", data={"text": delta["thinking"]})]
+    return []
 
 
 def result_events(

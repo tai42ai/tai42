@@ -84,6 +84,11 @@ def text_delta(value: str, *, parent_tool_use_id: str | None = None) -> Frame:
     return stream_event(event, parent_tool_use_id=parent_tool_use_id)
 
 
+def thinking_delta(value: str, *, parent_tool_use_id: str | None = None) -> Frame:
+    event = {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": value}}
+    return stream_event(event, parent_tool_use_id=parent_tool_use_id)
+
+
 def result(
     *uuids: str,
     text: str = "done",
