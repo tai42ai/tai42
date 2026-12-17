@@ -21,9 +21,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .conftest import LIVE_REDIS_URL, needs_live_redis
+import pytest
 
-pytestmark = needs_live_redis
+pytestmark = pytest.mark.integration
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``);
@@ -132,13 +132,13 @@ _WORKER_SCRIPT = textwrap.dedent(
 _TESTS_DIR = Path(__file__).parent
 
 
-def _run_gevent_job(tmp_path: Path, body: str, seconds: float, budget: int) -> dict[str, Any]:
+def _run_gevent_job(redis_url: str, tmp_path: Path, body: str, seconds: float, budget: int) -> dict[str, Any]:
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
             _WORKER_SCRIPT,
-            LIVE_REDIS_URL,
+            redis_url,
             str(_TESTS_DIR),
             str(tmp_path / "liveness"),
             body,
@@ -160,8 +160,8 @@ def _largest_gap(stamps: list[float], end: float) -> float:
     return max(later - earlier for earlier, later in itertools.pairwise(edges))
 
 
-def test_a_cpu_bound_job_keeps_the_refresher_reporting_and_refreshing(tmp_path: Path) -> None:
-    outcome = _run_gevent_job(tmp_path, "spin", 3.0, budget=60)
+def test_a_cpu_bound_job_keeps_the_refresher_reporting_and_refreshing(live_redis: str, tmp_path: Path) -> None:
+    outcome = _run_gevent_job(live_redis, tmp_path, "spin", 3.0, budget=60)
 
     assert outcome["status"] == "finished", outcome
     ran, reports, heartbeats = outcome["ran"], outcome["reports"], outcome["heartbeats"]
@@ -170,8 +170,8 @@ def test_a_cpu_bound_job_keeps_the_refresher_reporting_and_refreshing(tmp_path: 
     assert outcome["errors"] == []
 
 
-def test_a_job_that_yields_is_ended_at_its_budget(tmp_path: Path) -> None:
-    outcome = _run_gevent_job(tmp_path, "nap", 4.0, budget=1)
+def test_a_job_that_yields_is_ended_at_its_budget(live_redis: str, tmp_path: Path) -> None:
+    outcome = _run_gevent_job(live_redis, tmp_path, "nap", 4.0, budget=1)
 
     assert outcome["status"] == "failed", outcome
     assert "JobTimeoutException" in (outcome["exc_string"] or ""), outcome
@@ -179,9 +179,9 @@ def test_a_job_that_yields_is_ended_at_its_budget(tmp_path: Path) -> None:
     assert [message for message in outcome["errors"] if "exception raised while executing" not in message] == []
 
 
-def test_a_job_that_holds_the_cpu_past_its_budget_stops_the_reports(tmp_path: Path) -> None:
+def test_a_job_that_holds_the_cpu_past_its_budget_stops_the_reports(live_redis: str, tmp_path: Path) -> None:
     """The gevent timeout fires only when the job yields: past its budget, the refresher stops reporting."""
-    outcome = _run_gevent_job(tmp_path, "spin", 2.5, budget=1)
+    outcome = _run_gevent_job(live_redis, tmp_path, "spin", 2.5, budget=1)
 
     assert outcome["reports"], "the refresher never reported inside the budget"
     assert max(outcome["reports"]) < 1.3, f"reports went on past the budget: {outcome['reports'][-3:]}"

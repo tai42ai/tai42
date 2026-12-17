@@ -1,7 +1,6 @@
 """The outbox sweep's lifecycle, offline: start, restart, the epoch's cancel, a failing pass, the gauges, shutdown.
 
-A pass's database work is proven on real Postgres in ``tests/states/outbox``; here the store and the
-applies are stand-ins, so the loop, the gauges and the shutdown grace are proven on their own.
+The store and the applies are stand-ins, so the loop, the gauges and the shutdown grace are proven on their own.
 """
 
 from __future__ import annotations
@@ -105,22 +104,6 @@ def test_a_sweep_task_that_died_is_logged(caplog: pytest.LogCaptureFixture) -> N
     assert "the sweep task died unexpectedly" in caplog.text
 
 
-async def test_shutdown_waits_the_grace_then_cancels_and_names_what_is_left(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _settings(monkeypatch, grace=0.05)
-    quick = asyncio.create_task(asyncio.sleep(0), name="tai-states-outbox-quick")
-    stuck = asyncio.create_task(asyncio.sleep(30), name="tai-states-outbox-stuck")
-    monkeypatch.setattr(sweep_mod, "in_flight_tasks", lambda: {quick, stuck})
-    with caplog.at_level(logging.WARNING, logger=sweep_mod.__name__):
-        await sweep_mod.stop_state_outbox_sweep()
-    assert quick.done()
-    assert not quick.cancelled()
-    assert stuck.cancelled()
-    assert "shutdown cancelled 1 in-flight pending-save task(s)" in caplog.text
-    assert "tai-states-outbox-stuck" in caplog.text
-
-
 async def test_shutdown_with_every_apply_finished_in_the_grace_logs_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -133,25 +116,23 @@ async def test_shutdown_with_every_apply_finished_in_the_grace_logs_nothing(
     assert caplog.text == ""
 
 
-async def test_shutdown_waits_for_the_applies_spawn_tracked_started_and_none_stays_tracked(
+async def test_shutdown_waits_the_grace_then_cancels_and_names_what_is_left_and_none_stays_tracked(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _settings(monkeypatch, grace=0.2)
-    done = asyncio.Event()
-
-    async def _quick() -> None:
-        done.set()
 
     async def _stuck() -> None:
         await asyncio.Event().wait()
 
-    spawn_tracked(_quick(), name="tai-states-outbox-1")
-    spawn_tracked(_stuck(), name="tai-states-outbox-2")
+    quick = spawn_tracked(asyncio.sleep(0), name="tai-states-outbox-quick")
+    stuck = spawn_tracked(_stuck(), name="tai-states-outbox-stuck")
     with caplog.at_level(logging.WARNING, logger=sweep_mod.__name__):
         await sweep_mod.stop_state_outbox_sweep()
-    assert done.is_set()
+    assert quick.done()
+    assert not quick.cancelled()
+    assert stuck.cancelled()
     assert "shutdown cancelled 1 in-flight pending-save task(s)" in caplog.text
-    assert "tai-states-outbox-2" in caplog.text
+    assert "tai-states-outbox-stuck" in caplog.text
     assert in_flight_tasks() == set()
 
 

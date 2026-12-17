@@ -20,26 +20,25 @@ import contextlib
 import uuid
 from typing import Any, cast
 
+import pytest
 from redis import Redis
 from rq import Queue
 
 from tai42_backend_rq.backend import RqBackend
-
-from .conftest import LIVE_REDIS_URL, needs_live_redis
 
 # The registry a fleet op would mutate in the worker's MAIN process. A work-horse
 # child inherits its value AT FORK, so the value a job observes is the one the
 # main process held when that job's child was forked.
 _APPLIED_REGISTRY = "registry-v0"
 
-pytestmark = needs_live_redis
+pytestmark = pytest.mark.integration
 
 
-def observe_registry(list_key: str) -> str:
+def observe_registry(redis_url: str, list_key: str) -> str:
     """RQ job body (runs in a forked work-horse): record the registry value this
     child inherited by pushing it onto ``list_key``, using its own post-fork Redis
     connection."""
-    conn = Redis.from_url(LIVE_REDIS_URL)
+    conn = Redis.from_url(redis_url)
     try:
         conn.rpush(list_key, _APPLIED_REGISTRY)
     finally:
@@ -60,10 +59,10 @@ async def _await_list(conn: Redis, list_key: str, length: int, timeout: float = 
             await asyncio.sleep(0.05)
 
 
-async def test_next_task_forked_child_sees_a_main_process_apply() -> None:
+async def test_next_task_forked_child_sees_a_main_process_apply(live_redis: str) -> None:
     global _APPLIED_REGISTRY
 
-    conn = Redis.from_url(LIVE_REDIS_URL)
+    conn = Redis.from_url(live_redis)
     list_key = f"tai-live-verify:{uuid.uuid4().hex}"
     queue = Queue(connection=conn)
 
@@ -76,7 +75,7 @@ async def test_next_task_forked_child_sees_a_main_process_apply() -> None:
             [
                 "worker",
                 "--redis-url",
-                LIVE_REDIS_URL,
+                live_redis,
                 "--name",
                 f"live-verify-{uuid.uuid4().hex}",
                 "--loglevel",
@@ -88,7 +87,7 @@ async def test_next_task_forked_child_sees_a_main_process_apply() -> None:
     )
     try:
         # First job: its forked child reads the initial registry.
-        queue.enqueue(observe_registry, list_key)
+        queue.enqueue(observe_registry, live_redis, list_key)
         first = await _await_list(conn, list_key, 1)
         assert first == ["registry-v0"]
         assert not worker_task.done(), "the work loop must still be running (off-thread)"
@@ -99,7 +98,7 @@ async def test_next_task_forked_child_sees_a_main_process_apply() -> None:
         _APPLIED_REGISTRY = "registry-v1"
 
         # Next job: its child is forked AFTER the apply, so it must inherit it.
-        queue.enqueue(observe_registry, list_key)
+        queue.enqueue(observe_registry, live_redis, list_key)
         both = await _await_list(conn, list_key, 2)
         assert both == ["registry-v0", "registry-v1"], "the next task's forked child did not see the main-process apply"
     finally:

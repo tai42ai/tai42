@@ -26,6 +26,7 @@ from tai42_kit.llm.checkpoint import (
 from tai42_kit.settings import reset_all_settings
 
 from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ._checkpoint_store_params import checkpoint_store_params
 from ._real_redis import real_redis_url
 from .conftest import put_checkpoint
 
@@ -34,7 +35,6 @@ pytestmark = pytest.mark.usefixtures("noop_monitoring")
 SWITCH_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
 SIZE_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES"
 COMPRESS_ENV = "LLM_PROVIDER_CHECKPOINT_INLINE_COMPRESS_BYTES"
-_REAL: frozenset[str] = frozenset({"redis", "postgres"})
 
 # One document above the 1 KiB threshold whose fields are each below it: stored once, one digest.
 DOC = {"title": "document", "a": "a" * 600, "b": "b" * 600}
@@ -86,11 +86,7 @@ class Store:
         return await self.resource.values.held_digests(thread_id)
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(name, marks=pytest.mark.integration) if name in _REAL else name for name in checkpoint_providers()
-    ]
-)
+@pytest.fixture(params=checkpoint_store_params())
 async def store(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Store]:

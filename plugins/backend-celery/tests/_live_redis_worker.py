@@ -2,9 +2,9 @@
 
 The relay forwards in its own process (``_tcp_relay.py``), driven as a context manager.
 
-The live modules are ``integration`` tests on the Redis broker ``TAI_TEST_CELERY_BROKER`` names:
-selected with it unset, they fail naming it, and an unreachable broker fails them. The
-``live_broker`` and ``run_worker`` fixtures are registered for every module by ``conftest.py``.
+The live modules are ``integration`` tests on the Redis broker ``TAI_TEST_CELERY_BROKER`` names, which each
+takes from the ``live_broker`` fixture: selected with it unset, they fail naming it, and an unreachable broker
+fails them.
 """
 
 from __future__ import annotations
@@ -29,36 +29,31 @@ from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import AsyncTask
 
 _BROKER_ENV = "TAI_TEST_CELERY_BROKER"
-_BROKER = os.environ.get(_BROKER_ENV, "")
 _RELAY_PROGRAM = Path(__file__).with_name("_tcp_relay.py")
 
 
 @pytest.fixture
 def live_broker() -> str:
-    """The live Redis broker URL; fails the calling test, naming ``TAI_TEST_CELERY_BROKER``, when it is unset."""
-    if not _BROKER:
+    """The live Redis broker URL ``TAI_TEST_CELERY_BROKER`` names, pinged; fails the calling test, naming the
+    variable, when it is unset."""
+    url = os.environ.get(_BROKER_ENV, "")
+    if not url:
         pytest.fail(
             f"{_BROKER_ENV} is not set: this integration test runs a real worker on the live Redis broker it names "
             "(no fake); deselect it with -m 'not integration'",
             pytrace=False,
         )
-    return _BROKER
+    redis.Redis.from_url(url).ping()
+    return url
 
 
 def _live_marks() -> list[pytest.MarkDecorator]:
-    """The marks of a module that drives a live worker: ``integration``, failing when no broker is given.
+    """The marks of a module that drives a live worker: ``integration``.
 
-    A given broker is pinged here, so one that does not answer fails the module loudly.
     A live worker boot legitimately emits framework warnings; they are not errors for these
     integration tests.
     """
-    if _BROKER:
-        redis.Redis.from_url(_BROKER).ping()
-    return [
-        pytest.mark.integration,
-        pytest.mark.usefixtures("live_broker"),
-        pytest.mark.filterwarnings("ignore"),
-    ]
+    return [pytest.mark.integration, pytest.mark.filterwarnings("ignore")]
 
 
 class _Relay:

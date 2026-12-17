@@ -526,23 +526,17 @@ async def cancel_mid_wait(wait: Awaitable[Any], reads: list[str]) -> None:
 
 # -- The live Redis of the ``integration`` tests ---------------------------------------------------
 
-LIVE_REDIS_ENV = "TAI_TEST_RQ_REDIS"
-
-#: The live Redis the ``integration`` tests run against, as ``TAI_TEST_RQ_REDIS`` names it; empty when it is unset.
-LIVE_REDIS_URL = os.environ.get(LIVE_REDIS_ENV, "")
+_LIVE_REDIS_ENV = "TAI_TEST_RQ_REDIS"
 
 
 @pytest.fixture
 def live_redis() -> str:
-    """The live Redis URL; fails the calling test, naming ``TAI_TEST_RQ_REDIS``, when it is unset."""
-    if not LIVE_REDIS_URL:
+    """The live Redis URL ``TAI_TEST_RQ_REDIS`` names; fails the calling test, naming the variable, when it is unset."""
+    url = os.environ.get(_LIVE_REDIS_ENV, "")
+    if not url:
         pytest.fail(
-            f"{LIVE_REDIS_ENV} is not set: this integration test runs against the live Redis it names (a real rq "
+            f"{_LIVE_REDIS_ENV} is not set: this integration test runs against the live Redis it names (a real rq "
             "worker, no fake); deselect it with -m 'not integration'",
             pytrace=False,
         )
-    return LIVE_REDIS_URL
-
-
-#: The marks of a module whose tests run against the live Redis: ``integration``, failing when none is given.
-needs_live_redis = [pytest.mark.integration, pytest.mark.usefixtures("live_redis")]
+    return url

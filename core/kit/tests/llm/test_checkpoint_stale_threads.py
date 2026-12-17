@@ -20,10 +20,11 @@ pytest.importorskip("langgraph")
 
 from langgraph.checkpoint.base import empty_checkpoint
 
-from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts, checkpoint_providers
+from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
 from ..real_backends import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ._checkpoint_store_params import checkpoint_store_params
 from ._real_redis import real_redis_url
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
@@ -45,15 +46,7 @@ def _conn_string(provider: str, tmp: Path) -> str | None:
     return None
 
 
-_REAL: frozenset[str] = frozenset({"redis", "postgres"})
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(provider, marks=pytest.mark.integration) if provider in _REAL else provider
-        for provider in checkpoint_providers()
-    ]
-)
+@pytest.fixture(params=checkpoint_store_params())
 async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[tuple[str, Any, Any]]:
     """``(provider, saver, ledger)`` of one registered store, built through the checkpoint registry."""
     provider = request.param

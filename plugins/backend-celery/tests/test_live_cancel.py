@@ -28,7 +28,7 @@ from tai42_kit.backend import UnsupportedBackendTool
 
 from tai42_backend_celery.core import inspection
 
-from ._live_redis_worker import _BROKER, _app_on, _live_marks, _result
+from ._live_redis_worker import _app_on, _live_marks, _result
 
 _WORKER_PROGRAM = Path(__file__).with_name("_worker_process.py")
 
@@ -75,8 +75,10 @@ def _worker_in_its_own_process(app: Any) -> Iterator[None]:
             raise
 
 
-async def test_a_stop_on_the_threads_pool_raises_the_worker_s_refusal(monkeypatch, run_worker) -> None:
-    app = _app_on(monkeypatch, _BROKER)
+async def test_a_stop_on_the_threads_pool_raises_the_worker_s_refusal(
+    live_broker: str, monkeypatch, run_worker
+) -> None:
+    app = _app_on(monkeypatch, live_broker)
     monkeypatch.setattr(inspection, "celery_app", app)
     run_worker(app, pool="threads", concurrency=2)
     assert _result(app, timeout=30) == 5
@@ -97,8 +99,10 @@ async def test_a_stop_on_the_threads_pool_raises_the_worker_s_refusal(monkeypatc
     assert job.get(timeout=5, disable_sync_subtasks=False) == 3.0
 
 
-async def test_a_stop_while_a_solo_worker_runs_the_task_is_not_confirmed(monkeypatch, run_worker) -> None:
-    app = _app_on(monkeypatch, _BROKER)
+async def test_a_stop_while_a_solo_worker_runs_the_task_is_not_confirmed(
+    live_broker: str, monkeypatch, run_worker
+) -> None:
+    app = _app_on(monkeypatch, live_broker)
     monkeypatch.setattr(inspection, "celery_app", app)
     started = threading.Event()
 
@@ -121,8 +125,8 @@ async def test_a_stop_while_a_solo_worker_runs_the_task_is_not_confirmed(monkeyp
     assert AsyncResult(job.id, app=app).get(timeout=5, disable_sync_subtasks=False) == 3.0
 
 
-async def test_a_cancel_of_a_failed_task_keeps_its_failure(monkeypatch, run_worker) -> None:
-    app = _app_on(monkeypatch, _BROKER)
+async def test_a_cancel_of_a_failed_task_keeps_its_failure(live_broker: str, monkeypatch, run_worker) -> None:
+    app = _app_on(monkeypatch, live_broker)
     monkeypatch.setattr(inspection, "celery_app", app)
 
     @app.task(name="tests.live_fail")

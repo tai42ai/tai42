@@ -21,9 +21,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .conftest import LIVE_REDIS_URL, needs_live_redis
+import pytest
 
-pytestmark = needs_live_redis
+pytestmark = pytest.mark.integration
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``); on
@@ -133,13 +133,13 @@ _WORKER_SCRIPT = textwrap.dedent(
 _TESTS_DIR = Path(__file__).parent
 
 
-def _run() -> dict[str, Any]:
+def _run(redis_url: str) -> dict[str, Any]:
     completed = subprocess.run(
         [
             sys.executable,
             "-c",
             _WORKER_SCRIPT,
-            LIVE_REDIS_URL,
+            redis_url,
             str(_TESTS_DIR),
             f"tai-gevent-scheduler-{uuid.uuid4().hex}",
         ],
@@ -154,8 +154,10 @@ def _run() -> dict[str, Any]:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-def test_a_delayed_job_is_moved_by_a_scheduler_in_the_worker_process_and_the_host_s_loop_runs_on() -> None:
-    outcome = _run()
+def test_a_delayed_job_is_moved_by_a_scheduler_in_the_worker_process_and_the_host_s_loop_runs_on(
+    live_redis: str,
+) -> None:
+    outcome = _run(live_redis)
 
     assert outcome["scheduler_pid"] == outcome["worker_pid"], "rq's scheduler registered from another process"
     assert outcome["work_returned"] is True, "the work loop did not return"

@@ -25,7 +25,7 @@ import pytest
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 
 from . import _live_probe as probe  # registers the probe task on celery_app
-from ._live_redis_worker import _BROKER, _live_marks
+from ._live_redis_worker import _live_marks
 
 _REGISTRY = frozenset({FleetOpEffect.registry})
 _NONE: frozenset[FleetOpEffect] = frozenset()
@@ -78,14 +78,14 @@ def _wait_worker_ready(turnover: Any, celery_app: Any, timeout: float = 40.0) ->
 
 
 @pytest.fixture
-def live_worker() -> Iterator[Any]:
+def live_worker(live_broker: str) -> Iterator[Any]:
     """Boot a real prefork worker (concurrency 1) in a background thread, wired to
     the Redis broker, with the turnover's signals of a worker runtime connected; yields
     that runtime. Torn down by requesting worker shutdown and reaping any surviving pool child."""
     from tai42_backend_celery.core.app import celery_app
     from tai42_backend_celery.core.backend import CeleryWorkerRuntime
 
-    celery_app.conf.update(broker_url=_BROKER, result_backend=_BROKER)
+    celery_app.conf.update(broker_url=live_broker, result_backend=live_broker)
 
     # Wire the turnover's Celery signals (node-name capture + readiness), exactly
     # as the worker runtime's ``build`` does.
