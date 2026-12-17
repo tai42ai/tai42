@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
-from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, build_session_routes_stack
+from tai42_e2e.manifests.sessions import build_session_routes_stack
 from tai42_e2e.manifests.tool_entries import _OWNED_KINDS_ENTRY, PROBE_TOOLS_TITLE, _probe_tools_entry
 
 if TYPE_CHECKING:
@@ -72,14 +72,6 @@ def build_ownership_stack(res: StackResources, variants: Variants) -> StackConfi
     return with_neutral_accounts(replace(base, name="ownership", manifest=manifest, env=env), OWNERSHIP_MEMBERS)
 
 
-def build_ownership_idle_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The ownership stack whose idle sessions sleep within ``SESSIONS_CLOCK_IDLE_SECONDS``, so a next act wakes them
-    through a build."""
-    base = build_ownership_stack(res, variants)
-    env = {**base.env, "TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS": str(SESSIONS_CLOCK_IDLE_SECONDS)}
-    return replace(base, name="ownership-idle", env=env)
-
-
 __all__ = [
     "OWNERSHIP_COMPLETE_INTERVAL_SECONDS",
     "OWNERSHIP_DELIVERY_CALLBACK_TIMEOUT_SECONDS",
@@ -87,6 +79,5 @@ __all__ = [
     "OWNERSHIP_DELIVERY_SEND_TIMEOUT_SECONDS",
     "OWNERSHIP_MEMBERS",
     "OWNERSHIP_VIEW_PAGE_SIZE",
-    "build_ownership_idle_stack",
     "build_ownership_stack",
 ]

@@ -29,7 +29,11 @@ def _created_ms(request: InteractionRequest) -> int:
 
 
 def _timeout_ms(request: InteractionRequest) -> int:
-    return int(request.timeout_at.timestamp() * 1000)
+    return _instant_ms(request.timeout_at)
+
+
+def _instant_ms(at: datetime) -> int:
+    return int(at.timestamp() * 1000)
 
 
 def _expiry_ms(request: InteractionRequest) -> int:

@@ -35,7 +35,12 @@ _QUEUEING_LIFETIME_SECONDS = 15
 _EXPIRY_DEADLINE = 40.0
 
 #: Every override these cases set, cleared.
-_CLEARED: dict[str, Any] = {"max_open_sessions": None, "max_lifetime_seconds": None}
+_CLEARED: dict[str, Any] = {"max_open_sessions": None, "max_lifetime_seconds": None, "idle_shutdown_seconds": None}
+
+
+def _lifetime(seconds: int) -> dict[str, int]:
+    """A lifetime override, its idle bound brought within it: an idle bound past the lifetime is refused."""
+    return {"max_lifetime_seconds": seconds, "idle_shutdown_seconds": seconds}
 
 
 async def _person(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[ApiClient, ApiClient]:
@@ -109,7 +114,7 @@ async def test_an_expired_session_counts_toward_the_open_sessions_limit_until_it
     root, api = await _person(limits_stack, uniq)
     agent = await template(api, uniq)
     used = await _open_count(api)
-    limits = {"max_open_sessions": used + 1, "max_lifetime_seconds": _SHORT_LIFETIME_SECONDS}
+    limits = {"max_open_sessions": used + 1, **_lifetime(_SHORT_LIFETIME_SECONDS)}
     await root.put(f"/api/limits/{_MEMBER}", json=limits)
     try:
         session_id = await opened(api, agent)
@@ -131,7 +136,7 @@ async def test_an_input_past_the_deadline_is_refused_and_one_queued_before_it_is
 ) -> None:
     root, api = await _person(limits_stack, uniq)
     agent = await template(api, uniq, kind_settings={"hold": True})
-    await root.put(f"/api/limits/{_MEMBER}", json={**_CLEARED, "max_lifetime_seconds": _QUEUEING_LIFETIME_SECONDS})
+    await root.put(f"/api/limits/{_MEMBER}", json={**_CLEARED, **_lifetime(_QUEUEING_LIFETIME_SECONDS)})
     try:
         session_id = await opened(api, agent)
         await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})

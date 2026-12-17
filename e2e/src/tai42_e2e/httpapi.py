@@ -10,9 +10,11 @@ for those."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json as _json
 import socket as _socket
 import time as _time
+from collections.abc import AsyncGenerator
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -102,13 +104,9 @@ class ApiClient:
         sibling._headers = dict(self._headers)
         return sibling
 
-    async def sse_until_idle(self, path: str, *, headers: dict[str, str] | None = None) -> str:
-        """The body of an SSE stream read up to its first ``: keepalive`` comment — its replay, the stream gone idle.
-
-        A non-``200`` answer raises :class:`ApiError` with its body.
-        """
+    async def _sse_lines(self, path: str, headers: dict[str, str] | None) -> AsyncGenerator[str]:
+        """Each line of an SSE stream as it arrives. A non-``200`` answer raises :class:`ApiError` with its body."""
         merged = {**self._headers, **(headers or {})}
-        lines: list[str] = []
         async with (
             httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client,
             client.stream("GET", path, headers=merged) as response,
@@ -117,6 +115,16 @@ class ApiClient:
                 await response.aread()
                 raise ApiError(f"GET {path} -> {response.status_code}; body: {response.text}")
             async for line in response.aiter_lines():
+                yield line
+
+    async def sse_until_idle(self, path: str, *, headers: dict[str, str] | None = None) -> str:
+        """The body of an SSE stream read up to its first ``: keepalive`` comment — its replay, the stream gone idle.
+
+        A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        lines: list[str] = []
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
                 if line.startswith(": keepalive"):
                     break
                 lines.append(line)
@@ -134,16 +142,9 @@ class ApiClient:
 
         ``reading`` is set once the first frame arrived. A non-``200`` answer raises :class:`ApiError` with its body.
         """
-        merged = {**self._headers, **(headers or {})}
         lines: list[str] = []
-        async with (
-            httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client,
-            client.stream("GET", path, headers=merged) as response,
-        ):
-            if response.status_code != 200:
-                await response.aread()
-                raise ApiError(f"GET {path} -> {response.status_code}; body: {response.text}")
-            async for line in response.aiter_lines():
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
                 lines.append(line)
                 if not line.startswith("data: "):
                     continue
@@ -152,6 +153,16 @@ class ApiClient:
                 if _json.loads(line[len("data: ") :]).get("event") == event:
                     break
         return "\n".join(lines)
+
+    async def sse_data(self, path: str, *, headers: dict[str, str] | None = None) -> AsyncGenerator[dict[str, Any]]:
+        """The JSON of each ``data:`` line of an SSE stream as it arrives, until the stream ends.
+
+        A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
+                if line.startswith("data: "):
+                    yield _json.loads(line[len("data: ") :])
 
     async def request_raw(
         self,

@@ -32,7 +32,7 @@ from tai42_e2e.session_driving import (
     turn_reply,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_now, run_refused
+from tai42_e2e.tool_runs import await_result, await_terminal, run_now, run_refused, submit
 from tai42_e2e_kinds.engine import WORK_WORDS
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
@@ -48,6 +48,11 @@ async def _session(api: Any, uniq: Callable[[str], str], **fields: Any) -> str:
 
 async def _sent(api: Any, session_id: str, text: str) -> dict[str, Any]:
     return await run_now(api, "session_input", session_id=session_id, text=text)
+
+
+async def _run_detached(api: Any, tool_name: str, **arguments: Any) -> Any:
+    """A member's run of ``tool_name`` through a detached run, to its result: the one-shot run is administrators'."""
+    return await await_result(api, await submit(api, tool_name, arguments))
 
 
 def _bound_refusal(input_id: str) -> tuple[int, str]:
@@ -122,15 +127,18 @@ async def test_a_restricted_key_reads_its_own_input_s_turn_in_its_principal_s_se
     _, raw = await mint_owned(owner, uniq)
     keyed = sessions_stack.api().with_token(raw)
     session_id = await _session(owner, uniq)
-    owners = await _sent(owner, session_id, "from the account")
-    await run_now(owner, "session_wait", session_id=session_id, input_id=owners["input_id"])
+    owners = await _run_detached(owner, "session_input", session_id=session_id, text="from the account")
+    await _run_detached(owner, "session_wait", session_id=session_id, input_id=owners["input_id"])
 
-    keys = await _sent(keyed, session_id, "from the key")
-    ended = await run_now(keyed, "session_wait", session_id=session_id, input_id=keys["input_id"])
+    keys = await _run_detached(keyed, "session_input", session_id=session_id, text="from the key")
+    ended = await _run_detached(keyed, "session_wait", session_id=session_id, input_id=keys["input_id"])
     assert (ended["turn"], ended["message"]) == (2, "echo: from the key")
     assert set(ended["usage"]) == {"input_tokens", "output_tokens", "cost_usd"}
-    assert await run_refused(keyed, "session_wait", session_id=session_id, input_id=owners["input_id"]) == (
-        404,
+    refused = await await_terminal(
+        keyed, await submit(keyed, "session_wait", {"session_id": session_id, "input_id": owners["input_id"]})
+    )
+    assert (refused["status"], refused["error"]) == (
+        "failed",
         f"input {owners['input_id']} is not yours or does not exist",
     )
     await close(owner, session_id)
@@ -192,7 +200,7 @@ async def test_the_bound_refuses_the_read_and_a_read_after_it_finds_the_turn_whe
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = sessions_stack.api()
-    session_id = await _session(api, uniq, kind_settings={"hold": True})
+    session_id = await _session(api, uniq, kind_settings={"hold": True, "unanswered_after_hold": True})
     accepted = await _sent(api, session_id, "long")
     assert await run_refused(
         api, "session_wait", session_id=session_id, input_id=accepted["input_id"]
@@ -242,7 +250,11 @@ async def test_an_ask_withdrawn_worker_lost_under_the_run_s_answer_is_refused_an
     api = sessions_takeover_stack.api()
     question = uniq("which-region")
     session_id = await _session(
-        api, uniq, tools=["ask"], kind_settings={"call_tool": "ask", "call_arguments": {"question": question}}
+        api,
+        uniq,
+        tools=["ask"],
+        # The engine still runs the turn when the next holder attaches, so the turn reads its lost call's result.
+        kind_settings={"call_tool": "ask", "call_arguments": {"question": question}, "attach_state": "mid_turn"},
     )
     accepted = await _sent(api, session_id, "go")
     ask = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]

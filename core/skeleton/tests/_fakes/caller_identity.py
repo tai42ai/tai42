@@ -23,13 +23,16 @@ from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
 from .access_control_gate import set_execution_gate
 
 
-def caller_identity(user_id: str, *, owner: str | None = None, is_admin: bool = False) -> CallerIdentity:
+def caller_identity(
+    user_id: str, *, owner: str | None = None, is_admin: bool = False, principal_is_admin: bool = False
+) -> CallerIdentity:
     """The identity a request by ``user_id`` (owned by ``owner`` when given) acts as."""
     return CallerIdentity(
         user_id=user_id,
         principal=owner if owner is not None else user_id,
         claims={} if owner is None else {OWNER_USER_ID_CLAIM: owner},
         is_admin=is_admin,
+        principal_is_admin=principal_is_admin,
         key_fingerprint="",
     )
 
@@ -46,7 +49,7 @@ def bound_request_caller_id(user_id: str | None) -> Iterator[None]:
 
 @contextmanager
 def bound_caller_identity(
-    user_id: str | None, *, owner: str | None = None, is_admin: bool = False
+    user_id: str | None, *, owner: str | None = None, is_admin: bool = False, principal_is_admin: bool = False
 ) -> Iterator[CallerIdentity | None]:
     """Bind :func:`caller_identity` and ``user_id`` as the request's caller for the block; nothing for ``None``."""
     if user_id is None:
@@ -54,7 +57,9 @@ def bound_caller_identity(
         return
     with (
         bound_request_caller_id(user_id),
-        execution_identity_scope(caller_identity(user_id, owner=owner, is_admin=is_admin)) as identity,
+        execution_identity_scope(
+            caller_identity(user_id, owner=owner, is_admin=is_admin, principal_is_admin=principal_is_admin)
+        ) as identity,
     ):
         yield identity
 

@@ -25,7 +25,6 @@ from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_D
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
 from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _render_confirm_page
 
-from ..._fakes.settling_channel import settle_deadline
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
 from ..._interactions_store import await_add_event
@@ -103,9 +102,7 @@ async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wi
 
     assert response_data(first)["status"] == "answered"
     assert response_data(second)["status"] == "already_answered"
-    settlement = ChannelSettlement(
-        interaction_id="i1", recipient="r1", timeout_at=settle_deadline(request.timeout_at), end="answered"
-    )
+    settlement = ChannelSettlement(interaction_id="i1", recipient="r1", timeout_at=request.timeout_at, end="answered")
     assert wired.settles == [("neutral", settlement)]
 
 

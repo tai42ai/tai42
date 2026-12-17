@@ -620,6 +620,8 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("DELETE", "/api/auth/public-routes"),
     ("POST", "/api/auth/claim-links"),
     ("POST", "/api/auth/api-keys/{user_id}/policy/rollback"),
+    # The media door refuses a deployment with no redis conversations backend, which holds its metadata.
+    ("POST", "/api/media"),
 }
 
 

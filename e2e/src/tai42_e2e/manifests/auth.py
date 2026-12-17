@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.core import build_async_park_stack
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env
+from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env
 from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -34,7 +34,7 @@ def _auth_manifest(variants: Variants) -> dict:
         # isolation suite can drive a channel-delivered ask — the ticket-contained
         # mode where the callback URL rides the channel — and pin the add-frame carries
         # no ticket.
-        "channel_modules": ["tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [STUB_CHANNEL_MODULE],
         # The login router mounts the always-public claim-exchange door (POST
         # /api/login/claim) the owned-key onboarding leg exchanges against; the
         # notifications router mounts the internal sink's read/send doors the isolation
@@ -141,11 +141,12 @@ def build_runs_scope_stack(res: StackResources, variants: Variants) -> StackConf
     The owned-keys manifest and env (access control on, accounts sessions and service-owned
     keys, the tool-runs store, the runs index) plus the seams probes, whose ``e2e_run_probe``
     and ``e2e_usage_probe`` name the row they run in, and the fixture monitoring backend, which
-    records, so every row carries a trace id the trace routes are checked against; the export
-    bound is five rows."""
+    records, so every row carries a trace id the trace routes, mounted with the observability router, are
+    checked against; the export bound is five rows."""
     owned = build_owned_keys_stack(res, variants)
     manifest = {
         **owned.manifest,
+        "routers_modules": [*owned.manifest["routers_modules"], "tai42_skeleton.routers.observability"],
         "monitoring_module": "tai42_e2e_fixtures.monitor_backend",
         "tools": [*owned.manifest["tools"], _SEAMS_TOOLS_ENTRY],
     }
@@ -181,7 +182,7 @@ def build_async_park_authz_stack(res: StackResources, variants: Variants) -> Sta
 
     Same two-replica, backendless park wiring as ``build_async_park_stack`` (park on A, resolve
     on B) with the identity provider + Postgres policy store wired ON, so a key acts as its own
-    principal: a restricted key parks, a different identity answers, and the resume runs under the
+    principal: another principal's key parks, a different identity answers, and the resume runs under the
     key the park stored. Booted with ``seed_auth=True`` (the fixture passes it to ``boot_stack``) so
     the stack token is the seeded root key."""
     from dataclasses import replace
@@ -246,8 +247,8 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     invites in its own ``accounts_*`` tables (applied into the e2e template DB, so
     the per-stack clone carries them); ``redis`` keeps ``sk-`` API keys validatable
     on the same deployment. The public ``/api/login`` aggregator + the plugin's
-    login/users routers are mounted, plus the authed ``/api/system/kinds`` door and the
-    backup doors (the plugin's ``accounts`` archive restores through them).
+    login/users routers are mounted, plus the authed ``/api/system/kinds`` door, the door registry's
+    ``/api/doors`` and the backup doors (the plugin's ``accounts`` archive restores through them).
     Seeded with a root key (``seed_auth=True``) so a spec can compare key-auth and
     session-auth against one stack. The setup door is mounted (``routers.setup``) behind the
     pinned ``TAI_SETUP_TOKEN``; the deployment is seeded, so the door answers 409 and a
@@ -264,6 +265,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
             "tai42_skeleton.routers.members",
             "tai42_skeleton.routers.member_actions",
             "tai42_skeleton.routers.system_kinds",
+            "tai42_skeleton.routers.doors",
             "tai42_skeleton.routers.backup",
             "tai42_accounts_postgres.routes_login",
             "tai42_accounts_postgres.routes_users",

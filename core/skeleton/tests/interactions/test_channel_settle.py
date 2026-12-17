@@ -33,7 +33,7 @@ from tai42_skeleton.operations.errors import ConflictError
 
 from .._ask_delivery import delivery_window
 from .._fakes.caller_identity import bound_caller_identity
-from .._fakes.settling_channel import record_settles, settle_deadline
+from .._fakes.settling_channel import record_settles
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import async_req, await_continuation_tasks, make_captured
 from ._continuation_support import make_wired as _make_wired
@@ -77,7 +77,7 @@ def _settled(request: InteractionRequest, end: str) -> tuple[str, ChannelSettlem
         interaction_id=request.interaction_id,
         recipient="r1",
         sender_identity="line-1",
-        timeout_at=settle_deadline(request.timeout_at),
+        timeout_at=request.timeout_at,
         end=end,  # type: ignore[arg-type]
     )
     return ("neutral", settlement)
@@ -142,7 +142,7 @@ async def test_an_end_before_the_deadline_owes_the_delivering_channel_one_settle
         sender_identity="line-1",
         end=end,
         attempts=0,
-        deadline_ms=_ms(deadline),
+        timeout_at=deadline,
     )
     assert await wired.fake.zscore(wired.store.settle_due_index_key, "g1") is not None
 
@@ -195,7 +195,13 @@ async def _past_deadline_record(wired, interaction_id: str, *, over: bool) -> No
     """A settle owed past its deadline, due now; ``over``: its delivery reported its exit."""
     await wired.fake.hset(
         wired.store.settle_due_key(interaction_id),
-        mapping={"channel": "neutral", "recipient": "r1", "end": "withdrawn", "attempts": "0", "deadline_ms": "1"},
+        mapping={
+            "channel": "neutral",
+            "recipient": "r1",
+            "end": "withdrawn",
+            "attempts": "0",
+            "timeout_at": "1970-01-01T00:00:00.001000+00:00",
+        },
     )
     await wired.fake.zadd(wired.store.settle_due_index_key, {interaction_id: 0})
     if over:

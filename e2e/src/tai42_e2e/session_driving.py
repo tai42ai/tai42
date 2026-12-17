@@ -20,7 +20,7 @@ from tai42_e2e.runs_index import row_of
 from tai42_e2e.seeding import SeededKey, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e.waiting import wait_for, wait_for_async, wait_for_each_async
 from tai42_e2e_fixtures import sandbox_switches
 from tai42_e2e_kinds.engine_state import ATTACHED_FILE, ENGINE_ACTS_FILE
 from tai42_e2e_kinds.host_signals import read_opened
@@ -35,6 +35,10 @@ TAKE_OVER_DEADLINE = 90.0
 #: How long a worker's graceful stop runs before it is killed: the server's own cap on the requests it still serves,
 #: then the app's stop, the holders' bound among it.
 STOP_GRACE = 60.0
+
+#: The workspace itself as a files route's ``{path}``: its dot segment percent-encoded, since a client drops a bare
+#: ``.`` segment from a URL (RFC 3986 § 5.2.4) and the route would get no path.
+WORKSPACE_ROOT = "%2E"
 
 #: The line the server writes as the app's stop begins; the app tells each of its holders at once after it.
 APP_STOP_LINE = "Waiting for application shutdown."
@@ -127,6 +131,27 @@ async def events(api: ApiClient, session_id: str) -> list[dict[str, Any]]:
     return frames(await api.sse_until_idle(f"/api/sessions/{session_id}/events"))
 
 
+async def logged_until[T](
+    api: ApiClient,
+    session_id: str,
+    wanted: Callable[[list[dict[str, Any]]], T | None],
+    *,
+    deadline: float = SESSION_DEADLINE,
+    message: str,
+) -> T:
+    """The first answer other than ``None`` ``wanted`` gives on the session's log as its owner's attach sends it,
+    judged at each frame on the frames sent so far, waited for up to ``deadline`` seconds."""
+    logged: list[dict[str, Any]] = []
+
+    def judged(frame: dict[str, Any]) -> T | None:
+        logged.append(frame)
+        return wanted(logged)
+
+    return await wait_for_each_async(
+        api.sse_data(f"/api/sessions/{session_id}/events"), judged, deadline=deadline, message=message
+    )
+
+
 async def event_names(api: ApiClient, session_id: str) -> list[str]:
     """The name of each event of the session's log, in order."""
     return [frame["event"] for frame in await events(api, session_id)]
@@ -149,29 +174,22 @@ def engine_turns(logged: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def input_ids(api: ApiClient, session_id: str, count: int) -> dict[str, str]:
     """Each logged input's id by its text, once ``count`` are logged."""
 
-    async def logged() -> dict[str, str] | None:
-        received = await events_named(api, session_id, "input.received")
-        return (
-            {frame["data"]["text"]: frame["data"]["input_id"] for frame in received} if len(received) >= count else None
-        )
+    def received(logged: list[dict[str, Any]]) -> dict[str, str] | None:
+        echoes = [frame for frame in logged if frame["event"] == "input.received"]
+        return {frame["data"]["text"]: frame["data"]["input_id"] for frame in echoes} if len(echoes) >= count else None
 
-    return await wait_for_async(logged, deadline=SESSION_DEADLINE, message=f"{count} inputs never reached {session_id}")
+    return await logged_until(api, session_id, received, message=f"{count} inputs never reached {session_id}")
 
 
 async def engine_turn_final(api: ApiClient, session_id: str) -> dict[str, Any]:
     """The ``message.final`` of the session's first engine-originated turn, once it is logged."""
 
-    async def logged() -> dict[str, Any] | None:
-        logged_events = await events(api, session_id)
-        opened_by_engine = {frame["turn"] for frame in engine_turns(logged_events)}
-        finals = [
-            frame for frame in logged_events if frame["event"] == "message.final" and frame["turn"] in opened_by_engine
-        ]
+    def final(logged: list[dict[str, Any]]) -> dict[str, Any] | None:
+        opened_by_engine = {frame["turn"] for frame in engine_turns(logged)}
+        finals = [frame for frame in logged if frame["event"] == "message.final" and frame["turn"] in opened_by_engine]
         return finals[0] if finals else None
 
-    return await wait_for_async(
-        logged, deadline=SESSION_DEADLINE, message=f"{session_id} logged no engine turn's final"
-    )
+    return await logged_until(api, session_id, final, message=f"{session_id} logged no engine turn's final")
 
 
 async def event(
@@ -179,11 +197,13 @@ async def event(
 ) -> dict[str, Any]:
     """The ``count``-th event ``name`` of the session's log, waited for up to ``deadline`` seconds."""
 
-    async def logged() -> dict[str, Any] | None:
-        named = await events_named(api, session_id, name)
+    def nth(logged: list[dict[str, Any]]) -> dict[str, Any] | None:
+        named = [frame for frame in logged if frame["event"] == name]
         return named[count - 1] if len(named) >= count else None
 
-    return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never logged {name}")
+    return await logged_until(
+        api, session_id, nth, deadline=deadline, message=f"session {session_id} never logged {name}"
+    )
 
 
 async def state(
@@ -237,20 +257,43 @@ async def engine_turn_refused(api: ApiClient, session_id: str, message: str, sig
     assert engine_turns(await events(api, session_id)) == []
 
 
+def _ended_turn_text(logged: list[dict[str, Any]], turn: int) -> str | None:
+    """The text of turn ``turn``'s ``message.final`` once ``logged`` holds the turn's ``turn.ended``."""
+    if not any(frame["event"] == "turn.ended" and frame["turn"] == turn for frame in logged):
+        return None
+    (final,) = [frame for frame in logged if frame["event"] == "message.final" and frame["turn"] == turn]
+    return str(final["data"]["text"])
+
+
 async def turn_reply(api: ApiClient, session_id: str, *, count: int = 1, deadline: float = SESSION_DEADLINE) -> str:
-    """The final text of the session's ``count``-th turn, its start and its end each waited for up to ``deadline``
+    """The final text of the session's ``count``-th turn, its start and its end waited for up to ``deadline``
     seconds."""
-    started = await event(api, session_id, "turn.started", count=count, deadline=deadline)
-    await event(api, session_id, "turn.ended", count=count, deadline=deadline)
-    return await final_text(api, session_id, started["turn"])
+
+    def replied(logged: list[dict[str, Any]]) -> str | None:
+        started = [frame for frame in logged if frame["event"] == "turn.started"]
+        return _ended_turn_text(logged, started[count - 1]["turn"]) if len(started) >= count else None
+
+    return await logged_until(
+        api, session_id, replied, deadline=deadline, message=f"session {session_id} never ended turn {count}"
+    )
 
 
 async def input_reply(api: ApiClient, session_id: str, text: str, *, deadline: float = SESSION_DEADLINE) -> str:
-    """The final text of the turn the input ``text`` runs, its start and its end each waited for up to ``deadline``
+    """The final text of the turn the input ``text`` starts, its start and its end waited for up to ``deadline``
     seconds."""
-    turns = (await event_names(api, session_id)).count("turn.started")
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": text})
-    return await turn_reply(api, session_id, count=turns + 1, deadline=deadline)
+    input_id = (await api.post(f"/api/sessions/{session_id}/input", json={"text": text}))["input_id"]
+
+    def replied(logged: list[dict[str, Any]]) -> str | None:
+        started = [
+            frame["turn"]
+            for frame in logged
+            if frame["event"] == "turn.started" and frame["data"].get("input_id") == input_id
+        ]
+        return _ended_turn_text(logged, started[0]) if started else None
+
+    return await logged_until(
+        api, session_id, replied, deadline=deadline, message=f"session {session_id} never ended the turn of {text!r}"
+    )
 
 
 async def turn_tool_call(api: ApiClient, session_id: str, tool: str, /, **arguments: Any) -> dict[str, Any]:
@@ -538,6 +581,7 @@ __all__ = [
     "SESSION_DEADLINE",
     "STOP_GRACE",
     "TAKE_OVER_DEADLINE",
+    "WORKSPACE_ROOT",
     "account",
     "api_route",
     "api_route_body",
@@ -561,6 +605,7 @@ __all__ = [
     "input_ids",
     "input_reply",
     "listed_row",
+    "logged_until",
     "lose_the_holder",
     "media_upload",
     "opened",

@@ -18,7 +18,12 @@ from tai42_e2e.manifests.channels import (
     _telegram_channel_env,
     _web_channel_env,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.feature_env import (
+    STUB_CHANNEL_MODULE,
+    _base_env,
+    _memory_agent_state_env,
+    _switch,
+)
 from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -442,7 +447,7 @@ def build_working_signal_stack(res: StackResources, variants: Variants) -> Stack
     base = build_bridge_stack(res, variants)
     manifest = {
         **base.manifest,
-        "channel_modules": [*base.manifest["channel_modules"], "tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [*base.manifest["channel_modules"], STUB_CHANNEL_MODULE],
     }
     env = {
         **base.env,

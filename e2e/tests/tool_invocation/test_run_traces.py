@@ -20,7 +20,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import listed, row_of
 from tai42_e2e.stack import TaiStack
 
-from ._runs_scope_support import TRACE_REFUSAL, create_shared_preset, provision_person, run_tool
+from ._runs_scope_support import TRACE_REFUSAL, create_shared_preset, provision_person, submit_tool
 
 pytestmark = pytest.mark.needs(
     "kind:identity", "kind:accounts", "setting:tai42_e2e_fixtures.seams", "setting:seeded-access-control"
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.needs(
 _ROUTES = (
     "/api/observability/runs/{}/trace",
     "/api/observability/runs/{}/trace/outline",
-    "/api/observability/runs/{}/spans/e2e-span/resolved",
+    "/api/observability/runs/{}/spans/e2e-span/resolved?field=input",
     "/api/observability/runs/{}/trace/export",
 )
 
@@ -51,7 +51,7 @@ async def test_a_trace_passes_its_rows_principal_and_key_and_refuses_every_other
 ) -> None:
     owner = await provision_person(runs_scope_stack, uniq, keys=2)
     key, sibling = owner.keys
-    run = await run_tool(key.api)
+    run = await submit_tool(key.api)
     trace_id = (await row_of(key.api, run))["traceId"]
     assert trace_id, run
 
@@ -70,7 +70,7 @@ async def test_a_sharee_is_refused_the_trace_and_reads_the_row_with_no_trace_id(
     sharee = await provision_person(runs_scope_stack, uniq)
     preset = uniq("traced-probe").replace("_", "-")
     await create_shared_preset(owner.account, preset, [sharee.principal])
-    trace_id = (await row_of(owner.account, await run_tool(owner.account, preset, {})))["traceId"]
+    trace_id = (await row_of(owner.account, await submit_tool(owner.account, preset, {})))["traceId"]
 
     (facts,) = await listed(sharee.account, preset=preset)
     assert "traceId" not in facts, facts

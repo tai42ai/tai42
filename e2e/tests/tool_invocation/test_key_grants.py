@@ -3,8 +3,9 @@
 Over ``runs_scope_stack`` (access control on) every route resolves to the ``e2e-all`` scope, and a
 route resolving to several scopes needs each of them. The case maps ``GET /api/tools`` to one scope
 more: a person's key, minted with ``e2e-all`` alone, is then refused the projected ``list_tools``
-operation at ``POST /api/run-tool``, MCP ``tools/call`` and the background submit, while the person
-itself runs it; ``list_extensions``, inside the key's grants, runs for the key at all three doors.
+operation at MCP ``tools/call`` and the background submit, while the person itself runs it;
+``list_extensions``, inside the key's grants, runs for the key at both doors. The synchronous
+``POST /api/run-tool`` is administrators' alone: the key and the person are refused it whatever the tool.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_refused
 
 from ._runs_scope_support import Key, provision_person, root_api
 
@@ -34,6 +36,8 @@ _OUTSIDE = "list_tools"
 _OUTSIDE_ROUTE = "/api/tools"
 _INSIDE = "list_extensions"
 _REFUSAL = "insufficient scope"
+#: The synchronous run door's refusal of a caller who is no administrator.
+_FENCED = "Forbidden"
 
 
 @asynccontextmanager
@@ -46,10 +50,6 @@ async def _route_narrowed(root: ApiClient, uniq: Callable[[str], str]) -> AsyncI
     finally:
         removed = await root.request_raw("DELETE", "/api/auth/scopes/urls", json={"url": _OUTSIDE_ROUTE})
         assert removed.status_code == 200, removed.text
-
-
-async def _run_tool(api: ApiClient, tool: str) -> httpx.Response:
-    return await api.request_raw("POST", "/api/run-tool", json={"tool_name": tool, "arguments": {}})
 
 
 async def _submit(api: ApiClient, tool: str) -> httpx.Response:
@@ -69,22 +69,19 @@ async def test_a_tool_outside_a_keys_grants_is_refused_at_every_door_and_one_ins
     async with _route_narrowed(root_api(runs_scope_stack), uniq):
 
         async def refused() -> httpx.Response | None:
-            answer = await _run_tool(key.api, _OUTSIDE)
+            answer = await _submit(key.api, _OUTSIDE)
             return answer if answer.status_code == 403 else None
 
-        answer = await wait_for_async(refused, deadline=30.0, message="the narrowed route never refused the key")
-        assert _REFUSAL in answer.text, answer.text
-        submitted = await _submit(key.api, _OUTSIDE)
-        assert submitted.status_code == 403, submitted.text
+        submitted = await wait_for_async(refused, deadline=30.0, message="the narrowed route never refused the key")
         assert _REFUSAL in submitted.text, submitted.text
         over_mcp = await _over_mcp(runs_scope_stack, key, _OUTSIDE)
         assert over_mcp.is_error, over_mcp
         assert _REFUSAL in str(over_mcp.content), over_mcp
 
-        ran = await _run_tool(person.account, _OUTSIDE)
-        assert ran.status_code == 200, ran.text
+        ran = await _submit(person.account, _OUTSIDE)
+        assert ran.status_code == 202, ran.text
 
-        inside = await _run_tool(key.api, _INSIDE)
-        assert inside.status_code == 200, inside.text
         assert (await _submit(key.api, _INSIDE)).status_code == 202
         assert not (await _over_mcp(runs_scope_stack, key, _INSIDE)).is_error
+        for caller in (key.api, person.account):
+            assert await run_refused(caller, _INSIDE) == (403, _FENCED)

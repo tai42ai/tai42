@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.agent_templates import agent_kind_row, build_agent_templates_stack
 from tai42_e2e.manifests.connectors import channel_installed_connector
+from tai42_e2e.manifests.feature_env import STUB_CHANNEL_MODULE
 from tai42_e2e.manifests.tool_entries import _CONNECTIONS_TOOLS_ENTRY, _SESSIONS_TOOLS_ENTRY
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL, RECORDING_PLAIN_CHANNEL
 from tai42_e2e_kinds.names import DECLARING_KINDS_MODULE, TRANSIENT_KIND_MODULE
@@ -91,7 +92,8 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
     bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
     document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``, and a run's read of its input's turn
-    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the projected ``session_input`` is branched into
+    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the redis conversations backend holds the media door's metadata; the
+    projected ``session_input`` is branched into
     ``session_input_schedule_task`` so a schedule's fire writes an input, and the builtin ``session_wait`` and
     ``connection_request`` load. The connections
     and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
@@ -136,6 +138,8 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         "TAI_SANDBOX_PUT_FILE_MAX_BYTES": str(SESSIONS_PUT_FILE_MAX_BYTES),
         "MEDIA_INGEST_MAX_DOCUMENT_BYTES": str(SESSIONS_MEDIA_DOCUMENT_MAX_BYTES),
         "TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS": str(SESSIONS_INPUT_WAIT_MAX_SECONDS),
+        "CONVERSATIONS_REDIS_URL": res.redis_url,
+        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
     if res.connectors_kek is not None:
         env["CONNECTORS_KEK"] = res.connectors_kek
@@ -179,12 +183,7 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
             channel_installed_connector().model_dump(mode="json", exclude_none=True),
         ],
     }
-    env = {
-        **base.env,
-        "CONVERSATIONS_REDIS_URL": res.redis_url,
-        "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
-        "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS),
-    }
+    env = {**base.env, "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS)}
     return replace(base, name="session-routes", manifest=manifest, env=env)
 
 
@@ -229,10 +228,15 @@ def build_sessions_curated_faces_stack(res: StackResources, variants: Variants) 
 
 
 def build_sessions_without_public_address_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask."""
+    """The sessions stack with no deployment public address: the machinery refuses an ``external`` ask. The stub
+    channel, whose startup needs that address, is not loaded."""
     base = build_sessions_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "channel_modules": [module for module in base.manifest["channel_modules"] if module != STUB_CHANNEL_MODULE],
+    }
     env = {key: value for key, value in base.env.items() if key != "TAI_PUBLIC_BASE_URL"}
-    return replace(base, name="sessions-without-public-address", env=env)
+    return replace(base, name="sessions-without-public-address", manifest=manifest, env=env)
 
 
 __all__ = [

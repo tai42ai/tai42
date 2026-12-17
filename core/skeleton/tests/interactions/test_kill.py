@@ -29,7 +29,6 @@ from tai42_kit.interactions import park_kill as kit_park_kill
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
 from tests._fakes.addressing_channels import AddressingChannel
-from tests._fakes.settling_channel import settle_deadline
 
 from tai42_skeleton.interactions import authorization
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -181,7 +180,7 @@ def _withdrawn(request: InteractionRequest) -> ChannelSettlement:
         interaction_id=request.interaction_id,
         recipient=request.recipient,
         sender_identity=request.sender_identity,
-        timeout_at=settle_deadline(request.timeout_at),
+        timeout_at=request.timeout_at,
         end="withdrawn",
     )
 

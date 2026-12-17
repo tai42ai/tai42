@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelSettlement
 
@@ -27,11 +25,6 @@ class _SettlingChannel:
         if self._faults[0] > 0:
             self._faults[0] -= 1
             raise ChannelDeliveryError("settle store unreachable", retryable=True)
-
-
-def settle_deadline(timeout_at: datetime) -> datetime:
-    """The deadline a settle hands the channel for a question due at ``timeout_at``, kept by the store to the ms."""
-    return datetime.fromtimestamp(int(timeout_at.timestamp() * 1000) / 1000, UTC)
 
 
 def record_settles(monkeypatch: pytest.MonkeyPatch, *, faults: int = 0) -> list[tuple[str, ChannelSettlement]]:

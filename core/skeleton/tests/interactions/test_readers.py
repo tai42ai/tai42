@@ -91,6 +91,8 @@ def test_current_reader_reads_the_bound_identity() -> None:
         assert current_reader() == AskReader(principal="alice", restricted_key=None, is_admin=False)
     with bound_caller_identity("root", is_admin=True):
         assert current_reader() == AskReader(principal="root", restricted_key=None, is_admin=True)
+    with bound_caller_identity("k-narrow", owner="root", principal_is_admin=True):
+        assert current_reader() == AskReader(principal="root", restricted_key=None, is_admin=True)
     assert current_reader() == _NOBODY
 
 

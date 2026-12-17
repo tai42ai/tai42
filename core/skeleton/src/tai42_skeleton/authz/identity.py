@@ -60,6 +60,9 @@ class CallerIdentity:
     claim), so it cannot be forged, and it is not projected to any client-facing surface.
     ``False`` when the caller is not admin or no principal is bound.
 
+    ``principal_is_admin`` is the role of the account the identity acts as: its owner's own admin verdict for an owned
+    key, else ``is_admin``. A key whose own grants are narrower than its administrator's acts for an administrator.
+
     ``key_fingerprint`` is set ONLY on an identity the execution-identity builder
     built: the per-mint key identity the bind anchored to (``""`` for an account), carried so
     a capability dispatch's mid-turn liveness re-read asserts the SAME equality, and the mark
@@ -73,7 +76,13 @@ class CallerIdentity:
     effective_scopes: tuple[str, ...] | None = None
     claims: Mapping[str, Any] | None = None
     is_admin: bool = False
+    principal_is_admin: bool = False
     key_fingerprint: str | None = None
+
+    def __post_init__(self) -> None:
+        """An admin identity's principal is an administrator."""
+        if self.is_admin:
+            object.__setattr__(self, "principal_is_admin", True)
 
 
 # The platform-internal principal — always allowed.

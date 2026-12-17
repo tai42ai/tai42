@@ -64,6 +64,7 @@ ALICE_KEY = CallerIdentity(user_id="k-alice", principal="alice")
 ROBOT_KEY = CallerIdentity(user_id="k-robot", principal="robot")
 ROOT_ACCOUNT = CallerIdentity(user_id="root", principal="root", is_admin=True)
 ROOT_KEY = CallerIdentity(user_id="k-root", principal="root", is_admin=True)
+ROOT_NARROWED_KEY = CallerIdentity(user_id="k-root-narrowed", principal="root", principal_is_admin=True)
 
 
 @pytest.mark.parametrize("writer", [ALICE_ACCOUNT, ALICE_KEY], ids=["account", "key"])
@@ -75,7 +76,9 @@ async def test_a_member_s_write_with_no_audience_addresses_their_principal_and_a
     assert join_asks == []
 
 
-@pytest.mark.parametrize("writer", [ROOT_ACCOUNT, ROOT_KEY], ids=["account", "key"])
+@pytest.mark.parametrize(
+    "writer", [ROOT_ACCOUNT, ROOT_KEY, ROOT_NARROWED_KEY], ids=["account", "key", "key-narrowed-below-admin"]
+)
 async def test_an_administrator_s_write_with_no_audience_is_deployment_wide_and_reads_no_row(
     principal_reads: list[str], writer: CallerIdentity
 ) -> None:

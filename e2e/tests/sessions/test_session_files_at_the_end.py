@@ -58,7 +58,7 @@ async def test_a_put_whose_wake_lands_past_the_deadline_is_refused_with_the_expi
     putting = asyncio.ensure_future(
         api.request_raw("PUT", f"/api/sessions/{session_id}/files/late.txt", content=b"late")
     )
-    wait_for_held_act(sessions_clock_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     await state(api, session_id, "expired", deadline=EXPIRY_DEADLINE)
     release_held_act(sessions_clock_stack, tag)
 
@@ -81,7 +81,7 @@ async def test_a_wake_read_after_a_close_is_not_applied_and_its_get_answers_the_
     await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
     # The input route waits on the holder for its answer, so it is sent beside the hold and read after it.
     sending = asyncio.ensure_future(api.post(f"/api/sessions/{session_id}/input", json={"text": "before the close"}))
-    wait_for_held_act(sessions_clock_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md"))
     await wakes_written(sessions_clock_stack, session_id)
     await api.post(f"/api/sessions/{session_id}/close", json={})
@@ -109,7 +109,7 @@ async def test_a_transfer_the_expiry_ends_fails_with_503(
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/{HELD_TRANSFER_FILE}"))
-    wait_for_held_act(sessions_clock_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     release_held_act(sessions_clock_stack, tag)
 

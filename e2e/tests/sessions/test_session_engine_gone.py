@@ -454,7 +454,9 @@ async def test_a_report_during_attach_over_the_open_turn_is_read_as_gone_with_th
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "worker lost")
     await _the_loss(api, session_id)
-    assert await _errors(api, session_id) == [GONE_ERROR]
+    # The open turn's end writes its own error beside the engine's.
+    turn_lost = (1, {"code": "worker_lost", "message": "turn 1 was lost with its worker"})
+    assert await _errors(api, session_id) == [turn_lost, GONE_ERROR]
     await state(api, session_id, "idle", deadline=TAKE_OVER_DEADLINE)
     await _acts_reach(api, session_id, "start", 2)
     await close(api, session_id)

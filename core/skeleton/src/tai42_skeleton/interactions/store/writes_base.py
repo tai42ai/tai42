@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, cast
 
 from redis.exceptions import WatchError
@@ -38,7 +39,7 @@ _PRUNE_FIELDS = (
     "channel",
     "recipient",
     "sender_identity",
-    "timeout_at_ms",
+    "timeout_at",
 )
 
 
@@ -59,7 +60,7 @@ class _PruneFields:
     channel: str | None
     recipient: str | None
     sender_identity: str | None
-    timeout_at_ms: int
+    timeout_at: datetime
     remaining: int | None
 
 
@@ -102,7 +103,7 @@ class _StoreWritesBase(_StoreKeys):
         recipient: str | None,
         sender_identity: str | None,
         to: AskTo,
-        timeout_at_ms: int,
+        timeout_at: datetime,
         end: SettlementEnd,
         now_ms: int,
     ) -> None:
@@ -112,11 +113,12 @@ class _StoreWritesBase(_StoreKeys):
         its deadline; past the deadline every hold the channel kept has lapsed. The record lapses at
         the deadline and joins the settle-due index due now.
         """
-        if channel is None or to != "user" or now_ms >= timeout_at_ms:
+        deadline_ms = ttl._instant_ms(timeout_at)
+        if channel is None or to != "user" or now_ms >= deadline_ms:
             return
         key = self.settle_due_key(interaction_id)
-        pipe.hset(key, mapping=records._settle_due_mapping(channel, recipient, sender_identity, end, timeout_at_ms))
-        pipe.pexpireat(key, timeout_at_ms)
+        pipe.hset(key, mapping=records._settle_due_mapping(channel, recipient, sender_identity, end, timeout_at))
+        pipe.pexpireat(key, deadline_ms)
         pipe.zadd(self.settle_due_index_key, {interaction_id: now_ms})
 
     @staticmethod
@@ -141,8 +143,8 @@ class _StoreWritesBase(_StoreKeys):
                 # (pending) state ALWAYS has a live count: a missing count is a torn index.
                 raise RuntimeError(f"pending count missing for group {group_id!r} with a live state at {state_key!r}")
             remaining = int(count) - 1
-        timeout_at_ms = state["timeout_at_ms"]
-        if timeout_at_ms is None:
+        timeout_at = state["timeout_at"]
+        if timeout_at is None:
             raise RuntimeError(f"pending state at {state_key!r} carries no denormalized deadline")
         media_ids = state["media_ids"]
         return _PruneFields(
@@ -155,7 +157,7 @@ class _StoreWritesBase(_StoreKeys):
             channel=state["channel"],
             recipient=state["recipient"],
             sender_identity=state["sender_identity"],
-            timeout_at_ms=int(timeout_at_ms),
+            timeout_at=datetime.fromisoformat(timeout_at),
             remaining=remaining,
         )
 
@@ -202,7 +204,7 @@ class _StoreWritesBase(_StoreKeys):
             recipient=prune.recipient,
             sender_identity=prune.sender_identity,
             to=prune.to,
-            timeout_at_ms=prune.timeout_at_ms,
+            timeout_at=prune.timeout_at,
             end="withdrawn",
             now_ms=ttl._now_ms(),
         )

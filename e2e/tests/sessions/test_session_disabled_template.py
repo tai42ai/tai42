@@ -11,13 +11,14 @@ Over ``ownership_stack`` (the sessions family beside the administrator's acts):
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
 from tai42_e2e.session_driving import event, input_reply, opened, person, state, template
+from tai42_e2e.session_holds import move_written_behind_a_held_input, release_held_call
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
-from tai42_e2e_kinds.names import FAKE_KIND
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "kind:identity", "setting:agent-kind:e2e-fake-kind", "setting:seeded-access-control"
@@ -28,20 +29,15 @@ _AGENTS = "agents"
 
 
 async def test_a_move_onto_a_disabled_template_is_refused_at_the_route_and_at_the_holder(
-    ownership_stack: TaiStack, uniq: Callable[[str], str]
+    ownership_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
     stack = ownership_stack
-    root = stack.api()
-    api = person(stack, uniq)
-    agent = await template(api, uniq, kind_settings={"hold": True})
-    session = await opened(api, agent)
-    await api.post(f"/api/agents/{agent}/versions", json={"kind": FAKE_KIND, "instructions": "v2"})
-    await api.post(f"/api/sessions/{session}/input", json={"text": "hold"})
-    await event(api, session, "turn.started")
-    await api.post(f"/api/sessions/{session}/agent-version", json={})
+    api, session, sending = await move_written_behind_a_held_input(stack, uniq, tmp_path)
+    agent = (await api.get(f"/api/sessions/{session}"))["agent"]
 
-    await act_on_team_thing(root, _AGENTS, agent, "disable")
-    await api.post(f"/api/sessions/{session}/stop", json={})
+    await act_on_team_thing(stack.api(), _AGENTS, agent, "disable")
+    release_held_call(tmp_path)
+    await sending
 
     refused = await event(api, session, "error")
     assert refused["data"] == {"code": "agent_version_refused", "message": f"agent {agent} is disabled"}, refused

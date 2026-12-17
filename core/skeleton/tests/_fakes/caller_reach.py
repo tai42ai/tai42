@@ -45,7 +45,13 @@ def bound_caller(
     async def standing(_enforcer: object, user_id: str, **_kwargs: object) -> Standing:
         policy = AccessPolicy(policy_data={ROLE_POINTER_KEY: ROLE})
         return Standing(
-            principal=user_id, policy=policy, owner=None, owner_policy=None, effective_scopes=[], is_admin=False
+            principal=user_id,
+            policy=policy,
+            owner=None,
+            owner_policy=None,
+            effective_scopes=[],
+            is_admin=False,
+            principal_is_admin=False,
         )
 
     async def role_grants_of(role_name: str, _version: int) -> dict[str, str]:

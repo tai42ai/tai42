@@ -12,6 +12,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
+from tai42_e2e_fixtures.probe_record import count_probe_call
 from tai42_e2e_kinds.engine import ScriptedKind
 from tai42_e2e_kinds.names import (
     HOSTLESS_KIND,
@@ -70,31 +71,29 @@ class StatefulKind(ScriptedKind):
 
 
 class RemovingKind(ScriptedKind):
-    """A kind whose removal of a session raises at its first call for that session and succeeds after."""
+    """A kind whose removal of a session raises at its first call for that session and succeeds after, the calls
+    counted across every process of the deployment."""
 
     def __init__(self, name: str) -> None:
         super().__init__(name, credential_settings=[])
-        self._refused: set[str] = set()
         self.remove: Callable[[SessionRecord], Awaitable[None]] | None = self._remove
 
     async def _remove(self, record: SessionRecord) -> None:
-        if record.id not in self._refused:
-            self._refused.add(record.id)
+        if await count_probe_call(f"remove:{self.name}:{record.id}") == 1:
             raise RuntimeError(f"the engine kept its state of {record.id}")
 
 
 class OnceRemovingKind(ScriptedKind):
-    """A kind whose removal of a session succeeds at its first call for that session and raises at every later one."""
+    """A kind whose removal of a session succeeds at its first call for that session and raises at every later one,
+    the calls counted across every process of the deployment."""
 
     def __init__(self, name: str) -> None:
         super().__init__(name, credential_settings=[])
-        self._removed: set[str] = set()
         self.remove: Callable[[SessionRecord], Awaitable[None]] | None = self._remove
 
     async def _remove(self, record: SessionRecord) -> None:
-        if record.id in self._removed:
+        if await count_probe_call(f"remove:{self.name}:{record.id}") > 1:
             raise RuntimeError(f"the engine's state of {record.id} was removed already")
-        self._removed.add(record.id)
 
 
 tai42_app.agent_kinds.register(HostlessKind(HOSTLESS_KIND, credential_settings=[]))

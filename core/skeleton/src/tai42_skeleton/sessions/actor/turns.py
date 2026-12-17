@@ -355,7 +355,8 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
     """Go on with the input's turn another holder left open, on the kind in the turn's own task, on ``resolved``.
 
     A turn the kind reported its engine's end during by then ends as the stop ends it, and ``kind.turn`` is never
-    called; a turn a door stopped by then has its events read on to their end, as every stopped turn's.
+    called; a turn a door stopped by then has its events read on to their end, as every stopped turn's. The usage the
+    log already holds of the turn is the turn's until the kind reports a newer one.
     """
 
     async def resumed() -> ResolvedInput | None:
@@ -364,12 +365,21 @@ async def launch_turn(holder: Holder, turn: RunningTurn, resolved: ResolvedInput
             return None
         return resolved
 
-    await _launch(holder, turn, resumed)
+    await _launch(holder, turn, resumed, usage=await logged_usage(holder.held.session_id, turn.number))
 
 
-async def _launch(holder: Holder, turn: RunningTurn, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
-    """Run the turn on the kind in the turn's own task, on the input ``opened`` gives there; ``None`` runs none."""
-    turn.task = asyncio.create_task(_run_turn(holder, turn, opened))
+async def _launch(
+    holder: Holder,
+    turn: RunningTurn,
+    opened: Callable[[], Awaitable[ResolvedInput | None]],
+    *,
+    usage: TokenUsage | None = None,
+) -> None:
+    """Run the turn on the kind in the turn's own task, on the input ``opened`` gives there; ``None`` runs none.
+
+    ``usage`` is the turn's until the kind reports a newer one.
+    """
+    turn.task = asyncio.create_task(_run_turn(holder, turn, opened, usage))
 
 
 async def next_turn_number(write: SessionWrite, session_id: str) -> int:
@@ -407,13 +417,18 @@ async def open_turn_row(write: SessionWrite, session_id: str, turn: RunningTurn)
     )
 
 
-async def _run_turn(holder: Holder, turn: RunningTurn, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
+async def _run_turn(
+    holder: Holder,
+    turn: RunningTurn,
+    opened: Callable[[], Awaitable[ResolvedInput | None]],
+    usage: TokenUsage | None,
+) -> None:
     """Open the turn's input, read its events on to their end, then end the turn; a raise fails it (``fail_turn``).
 
-    ``opened`` gives ``None`` where it ended the turn before the kind runs.
+    ``opened`` gives ``None`` where it ended the turn before the kind runs; ``usage`` is the turn's until the kind
+    reports a newer one.
     """
     held = holder.held
-    usage: TokenUsage | None = None
     failed = False
     try:
         resolved = await opened()

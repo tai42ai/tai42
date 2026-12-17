@@ -67,7 +67,6 @@ from tai42_e2e.manifests import (
     build_monitoring_stack,
     build_off_stack,
     build_owned_keys_stack,
-    build_ownership_idle_stack,
     build_ownership_stack,
     build_postgres_mcp_stack,
     build_projection_authz_stack,
@@ -383,13 +382,6 @@ def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oaut
         resource_kwargs=resource_kwargs,
         seed_auth=True,
     )
-
-
-@pytest.fixture(scope="module")
-def ownership_idle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The ownership stack whose idle sessions sleep within seconds: a session's wake builds again over its sources,
-    which an administrator's act may have disabled. Seeded with a root key (``seed_auth=True``)."""
-    yield from _boot(infra, tmp_path_factory.mktemp("ownership-idle"), build_ownership_idle_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="module")

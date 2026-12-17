@@ -2,7 +2,8 @@
 with that cause, the session untouched.
 
 The account's own session is the one whose log reads the key's dropped input: a key's attach reads none of
-another binding's echoes. The key's input waits behind a turn of the account's held until it is stopped.
+another binding's echoes. The key's input waits behind a turn of the account's held until it is stopped; the
+account's next input then runs as the next turn, held as every turn of the template is, and is stopped in its turn.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ from tai42_e2e.session_driving import (
     close,
     event,
     event_names,
-    input_reply,
     opened,
     state,
     template,
@@ -48,5 +48,9 @@ async def test_an_input_whose_key_was_revoked_is_dropped_and_the_session_goes_on
     assert names.count("turn.started") == 1
     assert "session.failed" not in names
 
-    assert await input_reply(owner, session_id, "after") == "echo: after"
+    after = await owner.post(f"/api/sessions/{session_id}/input", json={"text": "after"})
+    started = await event(owner, session_id, "turn.started", count=2)
+    assert (started["turn"], started["data"]["input_id"]) == (2, after["input_id"])
+    assert await owner.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": 2}
+    await event(owner, session_id, "turn.ended", count=2)
     await close(owner, session_id)

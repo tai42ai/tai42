@@ -20,8 +20,8 @@ Each leg proves four facts about the resolution: it ran on a DIFFERENT worker th
 park (cross-worker resume), through the correct ANSWER/EXPIRY branch, EXACTLY ONCE, and
 under the STORED park identity — the identity-rebind the seam guarantees. That last
 assertion discriminates on each leg's own stack. The answer leg runs on an access-controlled
-stack of its own: a restricted key parks and the stack's root key answers, so a resume that
-dropped the rebind or fired under the answerer's identity would FAIL it. The expiry leg runs on
+stack of its own: another administrator's key parks and the stack's root key answers, so a
+resume that dropped the rebind or fired under the answerer's identity would FAIL it. The expiry leg runs on
 the access-control-off stack, where the reaper binds no identity, so a resume that dropped the
 rebind (``None``) would FAIL it.
 
@@ -42,8 +42,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.keys import SCOPE
 from tai42_e2e.probe_records import single_record
-from tai42_e2e.seeding import seed_editor_key
+from tai42_e2e.seeding import seed_owner_and_key
 from tai42_e2e.stack import TaiStack
 
 # The stack runs no backend, so the module is ``backendless`` — the async park
@@ -147,15 +148,18 @@ async def test_async_park_answer_resumes_across_workers(
     async_park_authz_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = async_park_authz_stack
-    # The restricted key that parks: an editor-role principal's owned key.
-    key_id = uniq("park-editor-key")
-    restricted_token = seed_editor_key(stack.infra, stack.resources, owner_id=uniq("park-editor"), key_id=key_id)
+    # The key that parks: another administrator's key, its own grants narrowed to the catch-all scope. Its ask is
+    # unaddressed, so the root key reads and answers it.
+    key_id = uniq("park-admin-key")
+    parking_token = seed_owner_and_key(
+        stack.infra, stack.resources, owner_id=uniq("park-admin"), key_id=key_id, scopes=[SCOPE]
+    )
     question = uniq("question")
-    # Park on A under the restricted key, with a far expiry so the reaper never races the answer.
-    frame = await _park(stack, question, expiry_seconds=3600, auth=restricted_token)
+    # Park on A under the parking key, with a far expiry so the reaper never races the answer.
+    frame = await _park(stack, question, expiry_seconds=3600, auth=parking_token)
     interaction_id = frame["interaction_id"]
     park_pid = frame["pid"]
-    # The park stored the identity its MCP door bound: the restricted key.
+    # The park stored the identity its MCP door bound: the parking key.
     assert frame["stored_identity"] == key_id, frame
 
     # Answer through replica B's door with the stack's root key: this door claims the answer and
@@ -182,7 +186,7 @@ async def test_async_park_answer_resumes_across_workers(
     # It fired in a DIFFERENT process than the park: the park ran on A, the answer door
     # (and thus the continuation) on B.
     assert record["pid"] != park_pid
-    # It ran REBOUND to the park's STORED identity, the restricted key — never the root key that
+    # It ran REBOUND to the park's STORED identity, the parking key — never the root key that
     # answered, so this fails loudly if the rebind is dropped or the continuation fires under the
     # answerer's identity.
     assert record["identity"] == key_id, record

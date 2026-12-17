@@ -5,7 +5,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import (
+    PUBLIC_BASE_URL,
+    STUB_CHANNEL_MODULE,
+    _base_env,
+    _memory_agent_state_env,
+)
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -204,7 +209,7 @@ def build_replicas_stack(res: StackResources, variants: Variants) -> StackConfig
         # advertises form delivery, so the interactions suite can drive a channel-delivered
         # ``form`` ask (per-send data/pages) and reach its callback form page without a real
         # medium plugin.
-        "channel_modules": ["tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [STUB_CHANNEL_MODULE],
         "routers_modules": _CORE_ROUTERS,
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,

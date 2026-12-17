@@ -34,6 +34,7 @@ from tai42_e2e.session_driving import (
     event_names,
     events,
     file_put,
+    logged_until,
     opened,
     person,
     session_compute,
@@ -42,7 +43,6 @@ from tai42_e2e.session_driving import (
     template,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -240,12 +240,20 @@ async def test_a_sleep_the_provider_fails_leaves_the_compute_up_under_sleep_fail
     api = person(sessions_clock_stack, uniq)
     image = switch_image(uniq, "sleep-failed")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    failed = await event(api, session_id, "error", deadline=SLEEP_DEADLINE)
+
+    # Each walk's sleep fails again, so the log is read up to the first failure: it never goes quiet.
+    def to_the_failure(logged: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        return list(logged) if logged[-1]["event"] == "error" else None
+
+    logged = await logged_until(
+        api, session_id, to_the_failure, deadline=SLEEP_DEADLINE, message="the failed sleep was never written"
+    )
+    failed = logged[-1]
     assert failed["data"]["code"] == "sleep_failed"
     assert _failed("sleep", image) in failed["data"]["message"]
     detail = await api.get(f"/api/sessions/{session_id}")
     assert (detail["state"], detail["compute"]) == ("idle", "running")
-    names = await event_names(api, session_id)
+    names = [frame["event"] for frame in logged]
     assert ("session.failed" in names, "session.asleep" in names) == (False, False)
     await close(api, session_id)
     await state(api, session_id, "closed")
@@ -271,12 +279,15 @@ async def test_an_expire_whose_sleep_the_provider_fails_is_written_again_at_ever
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
     await event(api, session_id, "turn.started")
 
-    async def retried() -> list[dict[str, Any]] | None:
-        logged = await events(api, session_id)
-        return logged if _codes(logged, "expire_failed").count("expire_failed") >= 2 else None
+    def retried(logged: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        return list(logged) if _codes(logged, "expire_failed").count("expire_failed") >= 2 else None
 
-    logged = await wait_for_async(
-        retried, deadline=EXPIRY_DEADLINE + SESSION_DEADLINE, message="the failed expire was never written again"
+    logged = await logged_until(
+        api,
+        session_id,
+        retried,
+        deadline=EXPIRY_DEADLINE + SESSION_DEADLINE,
+        message="the failed expire was never written again",
     )
     codes = _codes(logged, "expire_failed")
     # Each walk's expire calls the shutdown again and writes its failure before its own ``expire_failed``.

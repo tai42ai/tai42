@@ -61,7 +61,11 @@ class StandingDenied(Exception):  # noqa: N818 (a refusal outcome each door maps
 
 @dataclass(frozen=True)
 class Standing:
-    """A principal resolved for a decision: its policy, the owner its stored policy names, and what both grant."""
+    """A principal resolved for a decision: its policy, the owner its stored policy names, and what both grant.
+
+    ``is_admin`` is the verdict on the principal's own owner-capped grants; ``principal_is_admin`` the role of the
+    account it acts as — its owner's own verdict, or ``is_admin`` where it names no owner.
+    """
 
     principal: str
     policy: AccessPolicy
@@ -69,6 +73,7 @@ class Standing:
     owner_policy: AccessPolicy | None
     effective_scopes: list[str]
     is_admin: bool
+    principal_is_admin: bool
 
 
 def _fingerprint_matches(policy: AccessPolicy, bound_fingerprint: str) -> bool:
@@ -142,13 +147,15 @@ async def resolve_standing(
             raise StandingDenied(StandingDenyReason.OWNER_NO_POLICY, principal=user_id, subject=owner)
         scopes = effective_scopes(policy.scopes, owner_policy.scopes)
 
+    is_admin = is_admin_policy(policy, owner_policy)
     return Standing(
         principal=user_id,
         policy=policy,
         owner=owner,
         owner_policy=owner_policy,
         effective_scopes=scopes,
-        is_admin=is_admin_policy(policy, owner_policy),
+        is_admin=is_admin,
+        principal_is_admin=is_admin if owner_policy is None else is_admin_policy(owner_policy, None),
     )
 
 

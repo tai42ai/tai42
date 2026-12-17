@@ -23,7 +23,7 @@ ADDRESSED_TO_ANOTHER_IDENTITY = "interaction is addressed to another identity"
 
 @dataclass(frozen=True, slots=True)
 class AskReader:
-    """The caller of an ask door: its principal, its restricted key where it is one, and its administrator verdict."""
+    """The caller of an ask door: its principal, its restricted key where it is one, and its principal's role."""
 
     principal: str | None
     restricted_key: str | None
@@ -48,7 +48,9 @@ def current_reader() -> AskReader:
     identity = bound_identity()
     if identity is None:
         return AskReader(principal=None, restricted_key=None, is_admin=False)
-    return AskReader(principal=identity.principal, restricted_key=restricted_identity(), is_admin=identity.is_admin)
+    return AskReader(
+        principal=identity.principal, restricted_key=restricted_identity(), is_admin=identity.principal_is_admin
+    )
 
 
 __all__ = [

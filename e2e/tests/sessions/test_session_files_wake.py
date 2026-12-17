@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -26,6 +27,7 @@ from tai42_e2e.session_driving import (
     event_names,
     file_put,
     final_text,
+    logged_until,
     opened,
     person,
     session_compute,
@@ -117,16 +119,31 @@ async def test_a_transfer_longer_than_the_idle_limit_is_never_slept_under(
     image = switch_image(uniq, "get-held")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
-    before = await event_names(api, session_id)
 
     assert await session_file(api, session_id, HELD_TRANSFER_FILE) == b"held"
-    after = await event_names(api, session_id)
-    # The compute the read was served from stayed up through it: no sleep and no wake since the read began.
-    asleep = before.count("session.asleep")
-    assert (after.count("session.asleep"), after.count("session.woke")) == (asleep, before.count("session.woke"))
     assert await session_compute(api, session_id) == "running"
-    await event(api, session_id, "session.asleep", count=asleep + 1, deadline=SLEEP_DEADLINE)
+    # The compute the read was served from stayed up through it: the first sleep comes after the read, never a wake
+    # before it.
+    logged = await logged_until(
+        api, session_id, _to_the_first_sleep, deadline=SLEEP_DEADLINE, message=f"{session_id} never slept"
+    )
+    assert [frame["event"] for frame in logged].count("session.woke") == 0
+    assert _seconds_between(_first(logged, "session.opened"), logged[-1]) >= HELD_TRANSFER_SECONDS
     await close(api, session_id)
+
+
+def _to_the_first_sleep(logged: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """The log up to its first ``session.asleep``, once it holds one."""
+    return list(logged) if logged[-1]["event"] == "session.asleep" else None
+
+
+def _first(logged: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    return next(frame for frame in logged if frame["event"] == name)
+
+
+def _seconds_between(earlier: dict[str, Any], later: dict[str, Any]) -> float:
+    """The seconds between two logged events, by the times the log wrote them at."""
+    return (datetime.fromisoformat(later["at"]) - datetime.fromisoformat(earlier["at"])).total_seconds()
 
 
 def _put(api: ApiClient, session_id: str, name: str, data: bytes) -> asyncio.Future[Any]:
@@ -167,7 +184,7 @@ async def test_a_put_on_a_compute_a_wake_is_creating_is_served_when_that_wake_la
     await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
     # The input route waits on the holder for its answer, so it is sent beside the hold and read after it.
     sending = asyncio.ensure_future(api.post(f"/api/sessions/{session_id}/input", json={"text": "waking"}))
-    wait_for_held_act(sessions_clock_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     putting = _put(api, session_id, "creating.txt", b"creating")
     await wakes_written(sessions_clock_stack, session_id, 1)
     assert not putting.done()
@@ -195,7 +212,7 @@ async def test_a_put_on_a_session_woken_and_slept_before_is_not_served_on_the_ol
     assert first.status_code == 200, first.text
     await event(api, session_id, "session.asleep", count=2, deadline=SLEEP_DEADLINE)
     putting = _put(api, session_id, "second.txt", b"second")
-    wait_for_held_act(sessions_clock_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     # The second put's wake is held at its create: the woke before it does not serve it.
     assert not putting.done()
     release_held_act(sessions_clock_stack, tag)
@@ -217,13 +234,24 @@ async def test_a_transfer_starting_right_after_its_wake_is_never_slept_under(
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
     await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
-    asleep = (await event_names(api, session_id)).count("session.asleep")
 
     assert await session_file(api, session_id, HELD_TRANSFER_FILE) == b"held"
-    names = await event_names(api, session_id)
-    # The wake and the transfer behind it: one woke, and no sleep since it.
-    assert (names.count("session.woke"), names.count("session.asleep")) == (1, asleep)
     assert await session_compute(api, session_id) == "running"
+
+    # The wake and the transfer behind it: one woke, and the next sleep no sooner than the transfer's length after it.
+    def to_the_sleep_after_the_wake(logged: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+        names = [frame["event"] for frame in logged]
+        return list(logged) if "session.woke" in names and names[-1] == "session.asleep" else None
+
+    logged = await logged_until(
+        api,
+        session_id,
+        to_the_sleep_after_the_wake,
+        deadline=SLEEP_DEADLINE,
+        message=f"{session_id} never slept after its wake",
+    )
+    assert [frame["event"] for frame in logged].count("session.woke") == 1
+    assert _seconds_between(_first(logged, "session.woke"), logged[-1]) >= HELD_TRANSFER_SECONDS
     await close(api, session_id)
 
 

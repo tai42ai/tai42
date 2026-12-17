@@ -70,7 +70,7 @@ async def test_delete_preview_lists_a_bound_route(bridge: BridgeHarness, uniq: C
         "tag": "conversations",
         "name": route,
         "locator": {},
-        "summary": f"conversation route {route!r}",
+        "summary": f"conversation route {route!r} targets {preset!r}",
         "owned_kind": "routes",
     }
     assert await api.get(f"/api/presets/{preset}/referees?action=delete") == {"action": "delete", "holders": [holder]}
@@ -78,7 +78,8 @@ async def test_delete_preview_lists_a_bound_route(bridge: BridgeHarness, uniq: C
     refused = await api.request_raw("DELETE", f"/api/presets/{preset}")
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"] == (
-        f"preset {preset!r} cannot be deleted — held by:\n- conversation route {route!r}\nremove those references first"
+        f"preset {preset!r} cannot be deleted — held by:\n- conversation route {route!r} targets {preset!r}\n"
+        "remove those references first"
     )
     assert refused.json()["holders"] == [holder]
 

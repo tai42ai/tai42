@@ -1,7 +1,7 @@
 """A note a schedule's fire writes with no ``audience``, read through the feed per principal.
 
 Over ``access_controlled_doors_stack`` (access control on, backend + scheduler): an editor account's
-key schedules ``run_tool`` dispatching ``notify_user`` with no ``audience``, running as that key. Each
+key schedules ``notify_user`` with no ``audience``, running as that key. Each
 fire's note is addressed to the account's principal and carries the key, so the key — a restricted
 key — reads its schedule's fires' records; another member's key and the administrator read none.
 """
@@ -39,8 +39,8 @@ async def test_a_schedule_fire_s_unaddressed_note_is_addressed_to_its_principal_
     await key.post(
         "/api/schedules",
         json={
-            "tool_name": "run_tool",
-            "tool_kwargs": {"tool_name": "notify_user", "arguments": {"message": message}},
+            "tool_name": "notify_user",
+            "tool_kwargs": {"message": message},
             "cadence": FIRING_CADENCE,
             "schedule_name": name,
             "runs_as": member.key_id,

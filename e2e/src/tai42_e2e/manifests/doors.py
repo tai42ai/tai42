@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.auth import build_accounts_stack
 from tai42_e2e.manifests.channels import _web_channel_env
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env, _memory_agent_state_env
 from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
     _INTERACTIONS_ENTRY,
@@ -32,17 +32,16 @@ def build_doors_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     ``default_routers="all"`` mounts every router module the skeleton ships, so every core door
     is declared; the deliver-only stub channel module declares its channels' doors. The probe
-    tools carry a ``schedule_task`` branch on ``e2e_door_context`` and ``e2e_door_context_model_call``, and
-    the state tools one on
-    ``state_merge``, so a schedule fires either; the conversations backend serves the channel and
-    the API conversation doors. The fixture plugin's owned kinds ride along, so every owned kind
-    a create reaches — the core's and a plugin's — is served."""
+    tools carry a ``schedule_task`` branch on ``e2e_door_context`` and ``e2e_door_context_model_call``, the
+    state tools one on ``state_merge`` and the projected ``notify_user`` one, so a schedule fires each; the
+    conversations backend serves the channel and the API conversation doors. The fixture plugin's owned kinds
+    ride along, so every owned kind a create reaches — the core's and a plugin's — is served."""
     probe_tools = _probe_tools_entry(with_backend_branches=True, with_schedule_branch=True)
     probe_tools["extensions"]["e2e_door_context"] = [["schedule_task"]]
     probe_tools["extensions"]["e2e_door_context_model_call"] = [["schedule_task"]]
     manifest = {
         "default_routers": "all",
-        "channel_modules": ["tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [STUB_CHANNEL_MODULE],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
@@ -52,7 +51,7 @@ def build_doors_stack(res: StackResources, variants: Variants) -> StackConfig:
             {**_STATES_TOOLS_ENTRY, "extensions": {"state_merge": [["schedule_task"]]}},
             _OWNED_KINDS_ENTRY,
         ],
-        "api_tools": _PROJECTED_API_TOOLS,
+        "api_tools": {**_PROJECTED_API_TOOLS, "extensions": {"notify_user": [["schedule_task"]]}},
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)

@@ -14,6 +14,7 @@ from tai42_contract.sandbox import SESSION_MARKER_NAME
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_driving import (
+    WORKSPACE_ROOT,
     close,
     event,
     event_names,
@@ -120,7 +121,10 @@ async def test_a_version_move_sleeps_the_compute_creates_it_again_and_rebuilds_w
     moved = await event(api, session_id, "session.agent_version")
     assert moved["data"] == {"from": 1, "to": 2}
     detail = await api.get(f"/api/sessions/{session_id}")
-    assert (detail["compute"], detail["sandbox_session_id"] != before) == ("running", True)
+    # The compute is created again over the same ledger row: its id is the platform's and stays.
+    assert (detail["compute"], detail["sandbox_session_id"]) == ("running", before)
+    names = await event_names(api, session_id)
+    assert names.index("session.woke") < names.index("session.agent_version")
     assert await session_file(api, session_id, "notes/kept.txt") == b"kept"
     assert await session_file(api, session_id, "AGENTS.md") == b"v2"
     assert await session_file(api, session_id, ".previous-build") == b"1"
@@ -178,9 +182,12 @@ async def test_a_workspace_holding_a_link_to_the_marker_takes_its_own_directory_
     os.symlink(SESSION_MARKER_NAME, os.path.join(disk, "m"))
     with open(os.path.join(disk, SESSION_MARKER_NAME), "rb") as marker:
         kept = marker.read()
-    workspace = await session_file(api, session_id, ".")
+    workspace = await session_file(api, session_id, WORKSPACE_ROOT)
     back = await api.request_raw(
-        "PUT", f"/api/sessions/{session_id}/files/.", content=workspace, headers={"Content-Type": "application/x-tar"}
+        "PUT",
+        f"/api/sessions/{session_id}/files/{WORKSPACE_ROOT}",
+        content=workspace,
+        headers={"Content-Type": "application/x-tar"},
     )
     assert back.status_code == 200, back.text
     assert os.readlink(os.path.join(disk, "m")) == SESSION_MARKER_NAME
@@ -207,7 +214,7 @@ async def test_a_tar_put_whose_symbolic_link_entry_names_the_marker_with_a_trail
     assert await refusal_of(
         api,
         "PUT",
-        f"/api/sessions/{session_id}/files/.",
+        f"/api/sessions/{session_id}/files/{WORKSPACE_ROOT}",
         content=stream.getvalue(),
         headers={"Content-Type": "application/x-tar"},
     ) == (400, "path . is the platform's")

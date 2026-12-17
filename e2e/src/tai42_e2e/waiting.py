@@ -2,7 +2,8 @@
 
 Every ``wait_for`` poll a condition on a fixed interval until a deadline; on
 timeout it raises with the caller's message plus the last detail the predicate
-produced, so a failure says exactly what never became true. Ad-hoc
+produced, so a failure says exactly what never became true. Its stream twin,
+:func:`wait_for_each_async`, judges each item a source pushes instead of polling. Ad-hoc
 ``time.sleep`` / ``asyncio.sleep`` are banned by the ruff config: a race is
 either bounded by a deadline here or it is a bug.
 
@@ -22,7 +23,7 @@ import contextlib
 import math
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass
 
 
@@ -135,6 +136,33 @@ async def wait_for_async[T](
             if time.monotonic() - wait.started >= deadline:
                 raise WaitTimeoutError(_said(_text(message), deadline, repr(last)))
             await asyncio.sleep(interval)  # noqa: TID251 — the sanctioned poll interval; every other sleep is banned
+
+
+async def wait_for_each_async[I, T](
+    source: AsyncGenerator[I],
+    judge: Callable[[I], T | None],
+    *,
+    deadline: float,
+    message: str | Callable[[], str] = "condition never became true",
+) -> T:
+    """Judge each item ``source`` yields as it arrives until ``judge`` returns something other than ``None``, and
+    return that; the stream twin of :func:`wait_for_async`, for a condition an event stream pushes.
+
+    Raises :class:`WaitTimeoutError` naming the last item once ``deadline`` seconds elapse, and
+    :class:`AssertionError` naming it where the source ends first. The source is closed on every way out."""
+    with _polling(message) as wait:
+        try:
+            async with contextlib.aclosing(source), asyncio.timeout(deadline):
+                async for item in source:
+                    wait.last = item
+                    judged = judge(item)
+                    if judged is not None:
+                        return judged
+        except TimeoutError as exc:
+            raise WaitTimeoutError(_said(_text(message), deadline, repr(wait.last))) from exc
+        raise AssertionError(
+            _said(f"{_text(message)}: its source ended", time.monotonic() - wait.started, repr(wait.last))
+        )
 
 
 async def wait_absent_async[T](

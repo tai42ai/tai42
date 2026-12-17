@@ -228,11 +228,12 @@ def _app_shutdown_bounds(env: dict[str, str]) -> float:
     """The app's lifespan-shutdown bounds under ``env``, which run after a worker's runtime stop phase.
 
     The hook-run attempts twice their shutdown grace, the credential refreshes' close wait, the
-    states outbox grace, the tool-run supervisors' drain.
+    states outbox grace, the tool-run supervisors' drain, the session holders' stop bound.
     """
     from tai42_skeleton.connectors.runtime.refresh_owner import ACLOSE_TIMEOUT_SECONDS
     from tai42_skeleton.hooks.settings import HooksSettings
     from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+    from tai42_skeleton.sessions.settings import SessionsSettings
     from tai42_skeleton.states.db import StatesSettings
 
     hook_runs = 2 * _env_seconds(
@@ -246,7 +247,10 @@ def _app_shutdown_bounds(env: dict[str, str]) -> float:
     tool_runs = _env_seconds(
         env, "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", ToolRunsSettings.model_fields["shutdown_drain_seconds"].default
     )
-    return hook_runs + ACLOSE_TIMEOUT_SECONDS + states_outbox + tool_runs
+    session_holders = _env_seconds(
+        env, "TAI_SESSIONS_STOP_SECONDS", SessionsSettings.model_fields["stop_seconds"].default
+    )
+    return hook_runs + ACLOSE_TIMEOUT_SECONDS + states_outbox + tool_runs + session_holders
 
 
 def _announced_backend_drain(stack: TaiStack) -> float:

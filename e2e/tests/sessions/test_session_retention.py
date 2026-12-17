@@ -111,7 +111,9 @@ async def test_an_expired_session_nobody_closed_is_removed_with_one_remove(
 ) -> None:
     api = person(sessions_retention_stack, uniq)
     session_id = await opened(api, await template(api, uniq, kind=ONCE_REMOVING_KIND))
-    detail = await state(api, session_id, "expired", deadline=EXPIRY_DEADLINE)
+    # ``removal_at`` is written with ``session.expired``; the deadline alone reads the session expired before it.
+    await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
+    detail = await api.get(f"/api/sessions/{session_id}")
     assert _retained(detail["expires_at"], detail["removal_at"]) == timedelta(seconds=SESSIONS_SHORT_RETENTION_SECONDS)
     assert "error" not in await event_names(api, session_id)
     await _removed(api, session_id)
@@ -152,7 +154,8 @@ async def test_an_expired_session_is_not_removed_under_a_files_act_in_flight_and
     image = switch_image(uniq, "get-held")
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
     await file_put(api, session_id, HELD_TRANSFER_FILE, b"held")
-    expired = await state(api, session_id, "expired", deadline=EXPIRY_DEADLINE)
+    await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
+    expired = await api.get(f"/api/sessions/{session_id}")
 
     # The read is held open past ``removal_at``: the walks' ``remove`` waits for it.
     assert await session_file(api, session_id, HELD_TRANSFER_FILE) == b"held"
@@ -172,7 +175,7 @@ async def test_a_remove_written_behind_a_files_act_s_wake_is_executed_after_it(
     await event(api, session_id, "session.expired", deadline=EXPIRY_DEADLINE)
     # The get's wake is held at its create while the walk writes the remove behind it.
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md"))
-    wait_for_held_act(sessions_retention_stack, tag)
+    await asyncio.to_thread(wait_for_held_act, sessions_retention_stack, tag)
 
     async def remove_written() -> bool:
         return "remove" in written_commands(sessions_retention_stack, session_id)

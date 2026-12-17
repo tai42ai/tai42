@@ -292,8 +292,8 @@ async def test_a_resume_deposits_continuation_bound_as_the_park(
     acting = _seed_acting_key(stack, uniq)
     park = await _park(stack, acting, uniq)
 
-    # The stack's root key answers; the resume runs as the identity the park captured.
-    answered = await stack.api().post(
+    # The park's ask is the acting key's to answer; the resume runs as the identity the park captured.
+    answered = await _as(stack, acting).post(
         f"/api/interactions/{park['interaction_id']}/answer", json={"answer": uniq("door-answer")}
     )
     assert answered["status"] == "answered", answered
@@ -345,13 +345,14 @@ async def test_a_resume_whose_key_was_minted_again_ends_the_park_failed(
     (park,) = await wait_decoded_records(stack, f"door_context_park:{record_key}")
     _assert_acted_as(park, "api:tools", acting)
     interaction_id = park["interaction_id"]
-    remint_key(stack.infra, stack.resources, acting)
+    reminted = _as(stack, remint_key(stack.infra, stack.resources, acting))
 
-    answered = await stack.api().post(f"/api/interactions/{interaction_id}/answer", json={"answer": uniq("late")})
+    # The ask is read by its key's id, which the mint again keeps.
+    answered = await reminted.post(f"/api/interactions/{interaction_id}/answer", json={"answer": uniq("late")})
     assert answered["status"] == "answered", answered
 
     async def left_the_inbox() -> bool:
-        pending = await stack.api().get("/api/interactions/pending")
+        pending = await reminted.get("/api/interactions/pending")
         return interaction_id not in {item["interaction_id"] for item in pending["items"]}
 
     await wait_for_async(left_the_inbox, deadline=30.0, message=f"park {interaction_id!r} never left the inbox")

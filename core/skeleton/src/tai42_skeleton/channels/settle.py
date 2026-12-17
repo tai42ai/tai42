@@ -41,7 +41,7 @@ async def complete_owed_settle(r: Redis, store: InteractionStore, interaction_id
     if owed is None:
         return False
     over = await store.delivery_over(r, interaction_id)
-    if int(datetime.now(UTC).timestamp() * 1000) >= owed.deadline_ms:
+    if datetime.now(UTC) >= owed.timeout_at:
         await store.clear_settle_due(r, interaction_id)
         if over:
             logger.info(
@@ -86,7 +86,7 @@ async def _call_settle(owed: SettleDue) -> None:
             interaction_id=owed.interaction_id,
             recipient=owed.recipient,
             sender_identity=owed.sender_identity,
-            timeout_at=datetime.fromtimestamp(owed.deadline_ms / 1000, UTC),
+            timeout_at=owed.timeout_at,
             end=owed.end,
         )
     )

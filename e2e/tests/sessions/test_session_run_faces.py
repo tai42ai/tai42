@@ -24,7 +24,7 @@ from tai42_e2e.session_driving import (
     turn_tool_call,
 )
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_now
+from tai42_e2e.tool_runs import await_result, submit
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import FAKE_KIND
 
@@ -42,14 +42,15 @@ async def test_open_session_from_a_run_at_api_tools_opens_the_run_s_principal_s_
 ) -> None:
     user_id, owner = await account(sessions_stack, uniq)
     agent = await template(owner, uniq)
-    view = await run_now(owner, "open_session", agent=agent)
+    # A member and their key run at ``api:tools`` through detached runs: the one-shot run is administrators' alone.
+    view = await await_result(owner, await submit(owner, "open_session", {"agent": agent}))
     assert (view["owner"], view["key"], view["state"]) == (user_id, None, "opening")
     await event(owner, view["id"], "session.opened")
     await close(owner, view["id"])
 
     _, raw = await mint_owned(owner, uniq)
     keyed = sessions_stack.api().with_token(raw)
-    from_the_key = await run_now(keyed, "open_session", agent=agent)
+    from_the_key = await await_result(keyed, await submit(keyed, "open_session", {"agent": agent}))
     through_the_route = await keyed.post("/api/sessions", json={"agent": agent})
     assert from_the_key["owner"] == user_id
     assert from_the_key["key"] is not None
@@ -118,7 +119,7 @@ async def test_stop_session_from_a_run_ends_the_one_turn_it_names(
     session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "running"})
     await event(api, session_id, "turn.started")
-    assert await run_now(api, "stop_session", session_id=session_id) == {"turn": 1}
+    assert await await_result(api, await submit(api, "stop_session", {"session_id": session_id})) == {"turn": 1}
     ended = await event(api, session_id, "turn.ended")
     assert (ended["turn"], ended["data"]["stopped"]) == (1, True)
     await close(api, session_id)

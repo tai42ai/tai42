@@ -1,5 +1,5 @@
 """The harness probe store a fixture records to for a test to read back: one JSON value pushed onto its lists, and
-a list read back whole.
+a list read back whole; and a count of a fixture's calls kept across every process of the deployment.
 
 Side-effect free on import: a stub channel records through it without importing the probe tools package, whose tool
 registrations a stack that loads the channel may not carry.
@@ -35,4 +35,10 @@ async def read_probe_records(key: str) -> list[dict[str, Any]]:
     return [json.loads(item) for item in raw]
 
 
-__all__ = ["ProbeRedisSettings", "push_probe_record", "read_probe_records"]
+async def count_probe_call(key: str) -> int:
+    """Count one call under ``key`` in the probe store; its number, from 1, across every process of the deployment."""
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
+        return int(await cast(Awaitable[int], client.incr(f"e2e:calls:{key}")))
+
+
+__all__ = ["ProbeRedisSettings", "count_probe_call", "push_probe_record", "read_probe_records"]

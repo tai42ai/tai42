@@ -33,7 +33,7 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 
 from .._ask_delivery import delivery_frame, delivery_window
 from .._fakes.addressing_channels import AddressingChannel
-from .._fakes.settling_channel import record_settles, settle_deadline
+from .._fakes.settling_channel import record_settles
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import make_wired as _make_wired
 
@@ -127,7 +127,7 @@ def _settled(window: DeadlineWindow, end: str) -> tuple[str, ChannelSettlement]:
     settlement = ChannelSettlement(
         interaction_id=_IID,
         recipient="r1",
-        timeout_at=settle_deadline(window.timeout_at),
+        timeout_at=window.timeout_at,
         end=end,  # type: ignore[arg-type]
     )
     return ("neutral", settlement)

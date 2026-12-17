@@ -384,8 +384,16 @@ def test_tai_user_exposes_identity():
 # -- restricted_identity / request_identity seam -----------------------------
 
 
-def _identity(user_id: str | None, principal: str | None, *, is_admin: bool = False) -> CallerIdentity:
-    return CallerIdentity(user_id=user_id, principal=principal, is_admin=is_admin, key_fingerprint="fp")
+def _identity(
+    user_id: str | None, principal: str | None, *, is_admin: bool = False, principal_is_admin: bool = False
+) -> CallerIdentity:
+    return CallerIdentity(
+        user_id=user_id,
+        principal=principal,
+        is_admin=is_admin,
+        principal_is_admin=principal_is_admin,
+        key_fingerprint="fp",
+    )
 
 
 def test_acting_principal_is_the_bound_identitys_principal_never_its_key():
@@ -415,6 +423,13 @@ def test_restricted_identity_none_for_admin_owned_key():
     with execution_identity_scope(_identity("k-admin", "root", is_admin=True)):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
+
+
+def test_restricted_identity_none_for_an_administrator_s_key_narrowed_below_admin():
+    # The role is the principal's: a key whose own grants are narrower than its administrator's is never restricted.
+    with execution_identity_scope(_identity("k-narrow", "root", principal_is_admin=True)):
+        assert restricted_identity() is None
+        assert request_identity() == ("k-narrow", None)
 
 
 @pytest.mark.parametrize("own_id", ["key-2", "alice"], ids=["ownerless-key", "account"])

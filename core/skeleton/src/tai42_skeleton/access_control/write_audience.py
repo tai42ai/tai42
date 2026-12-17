@@ -73,7 +73,7 @@ async def clamp_write_audience(audience: str | None) -> Addressee | None:
     :class:`UnknownAudienceError` whatever the writer's role.
     """
     identity = bound_identity()
-    confined_to = None if identity is None or identity.is_admin else identity.principal
+    confined_to = None if identity is None or identity.principal_is_admin else identity.principal
     if audience is None:
         return None if confined_to is None else await _resolve(confined_to)
     addressee = await _resolve(audience)

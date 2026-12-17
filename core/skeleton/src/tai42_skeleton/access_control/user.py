@@ -186,16 +186,17 @@ def restricted_identity() -> str | None:
     """The key a RESTRICTED caller is isolated to, or ``None`` when unrestricted.
 
     A restricted caller is a non-administrator's owned key: the bound identity's key acting as
-    a principal other than itself, its admin verdict (:func:`is_admin_policy` on the
-    owner-attenuated effective policy, carried on the identity) false. It sees and touches ONLY
-    the slice its OWN key's acts wrote — never its owner's, never a sibling owned key's.
+    a principal other than itself, that principal's role (``principal_is_admin`` on the identity)
+    not an administrator's; an administrator's key is never restricted, whatever its own grants.
+    It sees and touches ONLY the slice its OWN key's acts wrote — never its owner's, never a
+    sibling owned key's.
 
     ``None`` therefore covers an administrator, an account acting as itself, the deployment's
     own identity, the internal principal and no bound identity. This helper is the one
     definition of "restricted" the whole codebase shares.
     """
     identity = bound_identity()
-    if identity is None or identity.is_admin:
+    if identity is None or identity.principal_is_admin:
         return None
     return acting_key()
 

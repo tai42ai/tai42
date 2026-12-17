@@ -105,6 +105,7 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
         principal=standing.owner if standing.owner is not None else key,
         claims=claims,
         is_admin=standing.is_admin,
+        principal_is_admin=standing.principal_is_admin,
         key_fingerprint=bound_fingerprint,
     )
 

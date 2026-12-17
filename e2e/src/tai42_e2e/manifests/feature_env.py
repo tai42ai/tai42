@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 # callback URLs or advertises the MCP door; the host is never dialled.
 PUBLIC_BASE_URL = "https://e2e.local"
 
+# The deliver-only stub channel: its startup refuses a deployment with no ``TAI_PUBLIC_BASE_URL``.
+STUB_CHANNEL_MODULE = "tai42_e2e_fixtures.stub_channel"
+
 
 #: The parent of every stack's fake sandbox disks: one with no home among its own parents. A program a session
 #: runs reads its working directory's parents, as Claude Code reads each parent's ``CLAUDE.md`` and ``.claude``,

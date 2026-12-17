@@ -285,7 +285,7 @@ async def list_notifications() -> dict:
     restricted = restricted_identity()
     if restricted is not None:
         return {"notifications": await read_notifications(restricted, deployment_wide=False)}
-    return {"notifications": await read_notifications(identity.principal, deployment_wide=identity.is_admin)}
+    return {"notifications": await read_notifications(identity.principal, deployment_wide=identity.principal_is_admin)}
 
 
 @operation(

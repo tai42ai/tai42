@@ -38,7 +38,7 @@ def _settle_fields(request: InteractionRequest) -> dict[str, str]:
     Denormalized so an end before the deadline writes the settle it owes from the claim's own read;
     a value the request names none of is absent.
     """
-    fields = {"timeout_at_ms": str(ttl._timeout_ms(request))}
+    fields = {"timeout_at": request.timeout_at.isoformat()}
     delivery = {
         "channel": request.channel,
         "recipient": request.recipient,
@@ -232,7 +232,7 @@ class _StoreWrites(_StoreWritesBase):
     ) -> dict[str, str]:
         """Shape the durable state hash.
 
-        Folds in the ``sensitive``/``audience``/``timeout_at_ms``/``channel``/``recipient``/
+        Folds in the ``sensitive``/``audience``/``timeout_at``/``channel``/``recipient``/
         ``sender_identity``/``continuation_*``/``thread_id``/``media_ids`` denormalizations a terminal claim reads from
         one read without deserializing the request.
         """

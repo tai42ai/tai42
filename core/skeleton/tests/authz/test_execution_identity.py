@@ -352,6 +352,26 @@ def test_an_owned_key_of_an_admin_owner_fire_is_admin_capable(ac_env, bound_app)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(("owner_scopes", "role"), [(["*"], True), (["hooks"], False)], ids=["admin", "member"])
+def test_an_owned_key_carries_its_owner_s_role_beside_its_own_narrowed_verdict(
+    ac_env, bound_app, owner_scopes: list[str], role: bool
+) -> None:
+    ac_env.add_policy(
+        "k-owned",
+        scopes=["hooks"],
+        policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-k-owned"},
+    )
+    ac_env.add_policy("alice", scopes=owner_scopes)
+
+    identity = asyncio.run(build_execution_identity("k-owned", bound_fingerprint="fp-k-owned"))
+
+    assert (identity.is_admin, identity.principal_is_admin) == (False, role)
+
+
+def test_an_identity_s_admin_verdict_makes_its_principal_an_administrator() -> None:
+    assert CallerIdentity(user_id="k", principal="root", is_admin=True).principal_is_admin is True
+
+
 def test_a_fire_resets_the_secret_capability_even_when_the_body_raises(ac_env, bound_app) -> None:
     ac_env.add_policy("k-fire", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-fire"})
 

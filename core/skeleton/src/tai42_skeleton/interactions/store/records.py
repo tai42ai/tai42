@@ -11,6 +11,7 @@ from __future__ import annotations
 import enum
 import json
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from tai42_contract.channels import SettlementEnd, is_settlement_end
@@ -368,8 +369,8 @@ class SettleDue:
 
     Written in the MULTI that ends a channel-delivered question before its deadline: the
     delivering ``channel``, the ``recipient`` and ``sender_identity`` its delivery carried, the
-    ``end`` and the question's deadline ``deadline_ms``, past which nothing is owed. ``attempts``
-    counts the reaper's claims.
+    ``end`` and the question's deadline ``timeout_at`` as its delivery carried it, past which nothing is owed.
+    ``attempts`` counts the reaper's claims.
     """
 
     interaction_id: str
@@ -378,14 +379,14 @@ class SettleDue:
     sender_identity: str | None
     end: SettlementEnd
     attempts: int
-    deadline_ms: int
+    timeout_at: datetime
 
 
 def _settle_due_mapping(
-    channel: str, recipient: str | None, sender_identity: str | None, end: SettlementEnd, deadline_ms: int
+    channel: str, recipient: str | None, sender_identity: str | None, end: SettlementEnd, timeout_at: datetime
 ) -> dict[str, str]:
     """The settle-due record fields: a zeroed attempt count; an address field the delivery named none of is absent."""
-    mapping = {"channel": channel, "end": end, "attempts": "0", "deadline_ms": str(deadline_ms)}
+    mapping = {"channel": channel, "end": end, "attempts": "0", "timeout_at": timeout_at.isoformat()}
     if recipient is not None:
         mapping["recipient"] = recipient
     if sender_identity is not None:
@@ -405,7 +406,7 @@ def decode_settle_due(interaction_id: str, fields: dict[str, str]) -> SettleDue:
         sender_identity=fields.get("sender_identity"),
         end=end,
         attempts=int(fields["attempts"]),
-        deadline_ms=int(fields["deadline_ms"]),
+        timeout_at=datetime.fromisoformat(fields["timeout_at"]),
     )
 
 

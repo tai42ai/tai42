@@ -16,14 +16,13 @@ import pytest
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
     TWILIO_INBOUND_PATH,
     BridgeHarness,
     default_twilio_identity,
     post_inbound,
-    wait_failed_records,
-    wait_record_status,
 )
 
 # FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
@@ -98,11 +97,18 @@ async def test_terminal_record_survives_a_serve_restart_and_is_not_re_driven(
     )
 
     # The session's reply goes to the unreachable callback, which exhausts the shortened attempt
-    # ladder → terminal failed.
-    (failed,) = await wait_failed_records(bridge, route_name, deadline=30.0)
-    message_id = failed["message_id"]
-    record = await wait_record_status(bridge, route_name, message_id, {"failed"})
-    assert answer in record["answer"]
+    # ladder → terminal failed. It is a record of its own: the message's intake record carries no answer.
+    async def reply_failed() -> dict | None:
+        failed = (await bridge.list_failed())["items"]
+        for item in failed:
+            if item["route_name"] == route_name:
+                record = await bridge.get_record(route_name, item["message_id"])
+                if answer in (record["answer"] or ""):
+                    return record
+        return None
+
+    record = await wait_for_async(reply_failed, deadline=30.0, message=f"the reply on {route_name!r} never failed")
+    message_id = record["message_id"]
     attempts_before = record["attempts"]
 
     # Restart the serve worker that ran the turn; its boot re-drive re-reads the record store.

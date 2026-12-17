@@ -1,8 +1,8 @@
 """The people, keys and runs the runs-index scope cases are made of.
 
-A person is an editor-role account signed in through the accounts provider — acting as itself,
-its runs account-bound — with keys minted from below by its own session: each key acts as the
-person, restricted to its own slice. A run is one dispatch of ``e2e_usage_probe``, which reports a
+A person is an account signed in through the accounts provider — an editor unless the case names
+another role — acting as itself, its runs account-bound, with keys minted from below by its own
+session: each key acts as the person. A run is one dispatch of ``e2e_usage_probe``, which reports a
 fixed usage and answers the runs-index row it ran in. Named ``_runs_scope_support`` so its basename
 never collides with another suite's helper module.
 """
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.keys import mint_owned, provision_owner
+from tai42_e2e.keys import mint_owned, provision_human
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_succeeded, submit
 
@@ -50,14 +50,22 @@ def root_api(stack: TaiStack) -> ApiClient:
     return stack.api(port=stack.port_a)
 
 
-async def provision_person(stack: TaiStack, uniq: Callable[[str], str], *, keys: int = 0) -> Person:
-    """A fresh signed-in account holding ``keys`` keys it minted itself."""
+async def provision_person(
+    stack: TaiStack,
+    uniq: Callable[[str], str],
+    *,
+    keys: int = 0,
+    role: str = "editor",
+    key_scopes: list[str] | None = None,
+) -> Person:
+    """A fresh signed-in account of ``role`` holding ``keys`` keys it minted itself, each granted ``key_scopes``
+    (the catch-all scope where none are given)."""
     root = root_api(stack)
-    principal, session = await provision_owner(stack, root, uniq)
+    principal, session = await provision_human(stack, root, uniq, role=role)
     account = root.with_token(session)
     minted: list[Key] = []
     for _ in range(keys):
-        key_id, token = await mint_owned(account, uniq)
+        key_id, token = await mint_owned(account, uniq, scopes=key_scopes)
         minted.append(Key(key_id=key_id, token=token, api=root.with_token(token)))
     return Person(principal=principal, session=session, account=account, keys=tuple(minted))
 

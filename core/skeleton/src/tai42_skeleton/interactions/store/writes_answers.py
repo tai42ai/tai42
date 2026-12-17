@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
@@ -46,7 +47,7 @@ _ANSWER_CLAIM_FIELDS = (
     "channel",
     "recipient",
     "sender_identity",
-    "timeout_at_ms",
+    "timeout_at",
 )
 
 
@@ -81,7 +82,7 @@ class _AnswerClaim:
     channel: str | None
     recipient: str | None
     sender_identity: str | None
-    timeout_at_ms: int
+    timeout_at: datetime
     remaining: int
 
 
@@ -357,8 +358,8 @@ class _StoreAnswerWrites(_StoreWritesBase):
         continuation_fingerprint: str | None = None
         continuation_state_context: str | None = None
         caller_ask_landing: str | None = None
-        timeout_at_ms = state["timeout_at_ms"]
-        if timeout_at_ms is None:
+        timeout_at = state["timeout_at"]
+        if timeout_at is None:
             raise RuntimeError(f"pending state {interaction_id!r} carries no denormalized deadline")
         if continuation_tool is not None:
             continuation_identity = state["continuation_identity"]
@@ -396,7 +397,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             channel=state["channel"],
             recipient=state["recipient"],
             sender_identity=state["sender_identity"],
-            timeout_at_ms=int(timeout_at_ms),
+            timeout_at=datetime.fromisoformat(timeout_at),
             remaining=int(current) - 1,
         )
 
@@ -494,7 +495,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             recipient=claim.recipient,
             sender_identity=claim.sender_identity,
             to=claim.to,
-            timeout_at_ms=claim.timeout_at_ms,
+            timeout_at=claim.timeout_at,
             end="answered" if mapping["status"] == "answered" else "withdrawn",
             now_ms=ttl._now_ms(),
         )

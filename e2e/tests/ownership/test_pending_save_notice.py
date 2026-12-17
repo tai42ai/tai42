@@ -1,7 +1,7 @@
 """The platform's notices of a failed and a discarded pending save, read through the feed per principal.
 
 Over ``runs_scope_stack`` (access control on, the Postgres accounts provider, the runs index, a
-recording monitoring backend): a signed-in editor's key runs ``e2e_defer_after_reply``, which
+recording monitoring backend): a signed-in editor's key runs ``e2e_defer_after_reply`` detached, which
 defers ``e2e_fail`` with no arguments in a states unit; the call after the reply fails and the
 save is held as failed. Its notice is the platform's — no ``owner``, no ``key`` — ``about`` the
 runs-index row of the key's dispatch, so the row's principal and key read it, through the account
@@ -20,6 +20,7 @@ from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_succeeded, submit
 
 from ._ownership_support import SignedInPerson, sign_in_person
 
@@ -84,10 +85,8 @@ async def test_a_failed_and_a_discarded_save_s_notices_are_about_its_run_and_rea
     stack = runs_scope_stack
     person = await sign_in_person(stack, uniq, role="editor")
     other = await sign_in_person(stack, uniq, role="editor")
-    answer = await person.key.post(
-        "/api/run-tool", json={"tool_name": "e2e_defer_after_reply", "arguments": {"target": "e2e_fail"}}
-    )
-    assert answer["kind"] == "result", answer
+    submitted = await submit(person.key, "e2e_defer_after_reply", {"target": "e2e_fail"})
+    await await_succeeded(person.key, submitted, deadline=60.0)
     run_id = await _dispatch_row(person)
 
     failed = await _read_by_its_run_and_administrators(stack, person, other, run_id, _FAILED)

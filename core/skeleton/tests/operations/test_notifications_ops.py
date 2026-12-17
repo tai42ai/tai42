@@ -650,6 +650,11 @@ async def test_each_caller_reads_only_what_the_one_check_lets_them(sink_redis) -
     # principal's record among it — and never another person's records.
     assert await _read_as(user_id="root", is_admin=True) == ["for-robot", "for-alice", "admin-broadcast"]
     assert await _read_as(user_id="other-admin", is_admin=True) == ["for-robot", "admin-broadcast"]
+    # An administrator's key whose own grants are narrower reads as its administrator does.
+    assert await _read_as(user_id="k-narrow", owner="other-admin", principal_is_admin=True) == [
+        "for-robot",
+        "admin-broadcast",
+    ]
 
 
 async def test_the_read_needs_a_bound_principal(sink_redis) -> None:
