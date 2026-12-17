@@ -1,7 +1,7 @@
 """The served-media ingestion chokepoint — ``ingest_media`` and the two-phase ``bind_media``.
 
 ONE seam every byte-ingest door flows through (the channel adapters, the web upload door, the
-authenticated media door's ``ingest_principal_media``, whose pending media an input binds). It
+authenticated media door's ``ingest_principal_media``, whose pending media a write claims). It
 caps the read, sniffs the real type and requires its top-level type to agree with the declared one,
 enforces the per-kind allowlist against the authoritative sniffed type, sanitises the display
 filename, writes the metadata record FIRST and then the blob (record-first,
@@ -44,7 +44,8 @@ from tai42_kit.net.media_faults import media_rejection_reason
 
 from tai42_skeleton.channels.inbound_events import emit_inbound_media_ingested, emit_inbound_media_rejected
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.conversations.media_meta import InboundMediaMeta, inbound_media_blob_path
+from tai42_skeleton.conversations.media_meta import inbound_media_blob_path
+from tai42_skeleton.interactions.media_claims import settle_written_claims
 from tai42_skeleton.settings.media_ingest import MediaIngestSettings, media_ingest_settings
 
 # The signature window ``filetype`` reads (``filetype/utils.py:10`` ``_NUM_SIGNATURE_BYTES``); the
@@ -422,7 +423,8 @@ async def ingest_principal_media(
 ) -> IngestedMedia:
     """Ingest an authenticated caller's upload through the same chokepoint as a PENDING media ``principal`` owns.
 
-    An input of the principal binds it (:func:`bind_media_to_input`); unbound, it lives the pending life.
+    A write of the principal claims it (:mod:`~tai42_skeleton.interactions.media_claims`); unowned, it lives the
+    pending life.
     """
     return await _ingest(
         source=source,
@@ -434,55 +436,37 @@ async def ingest_principal_media(
     )
 
 
-async def bind_media_to_input(media_id: str, *, principal: str, input_id: str) -> InboundMediaMeta:
-    """Bind ``principal``'s pending media to the input ``input_id``; its life is then the input's record's.
-
-    Idempotent on a re-bind to the same input. Raises :class:`MediaNotFoundError` — one uniform
-    error — for a media unknown, expired, another's, or bound to another record.
-    """
-    meta_store = get_conversations_manager().media_meta
-    code = await meta_store.bind_to_input(media_id, input_id=input_id, principal=principal, now=time.time())
-    meta = await meta_store.get(media_id) if code >= 0 else None
-    if meta is None:
-        raise MediaNotFoundError(f"no pending media {media_id!r} of this principal to bind")
-    return meta
-
-
-async def unbind_media_from_input(media_id: str, *, input_id: str) -> None:
-    """Return the media ``input_id`` holds to its principal's pending life from now; another record's is left."""
-    meta_store = get_conversations_manager().media_meta
-    expiry_at = time.time() + media_ingest_settings().pending_ttl_seconds
-    await meta_store.unbind_from_input(media_id, input_id=input_id, expiry_at=expiry_at)
-
-
-async def release_media_of_input(media_id: str, *, input_id: str) -> None:
-    """Make the media ``input_id`` owns due for the retention reaper, its one deleter; another record's is left."""
-    meta_store = get_conversations_manager().media_meta
-    meta = await meta_store.get(media_id)
-    if meta is not None and meta.owner_principal is not None and meta.bound_record_id == input_id:
-        await meta_store.make_due(media_id, now=time.time())
-
-
 async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
     """Promote a PENDING ingested media to the owning record's retention horizon (the two-phase attach).
 
     ``origin.message_id`` is REQUIRED. Idempotent on a re-bind to the same message. Raises
     :class:`MediaNotFoundError` (unknown / expired / not-owned — one uniform error) or
-    :class:`MediaAlreadyBoundError` (bound to a different message).
+    :class:`MediaAlreadyBoundError` (bound to a different message). A pending media a written record
+    claims is first settled to that record (:func:`settle_written_claims`).
     """
     if origin.message_id is None:
         raise ValueError("bind_media requires origin.message_id")
     manager = get_conversations_manager()
     meta_store = manager.media_meta
-    now = time.time()
-    code = await meta_store.bind(
-        media_id,
-        message_id=origin.message_id,
-        channel_id=origin.channel_id,
-        participant_identity=origin.participant_identity,
-        now=now,
-        expiry_at=now + manager.settings.answer_retention_ttl_seconds,
-    )
+
+    async def bind(*, resolved: bool) -> int:
+        now = time.time()
+        return await meta_store.bind(
+            media_id,
+            message_id=str(origin.message_id),
+            channel_id=origin.channel_id,
+            participant_identity=origin.participant_identity,
+            now=now,
+            expiry_at=now + manager.settings.answer_retention_ttl_seconds,
+            resolved=resolved,
+        )
+
+    code = await bind(resolved=False)
+    if code == -3:
+        claimed = await meta_store.get(media_id)
+        if claimed is not None:
+            await settle_written_claims(claimed)
+        code = await bind(resolved=True)
     if code == -1:
         raise MediaNotFoundError(f"no pending media {media_id!r} to bind")
     if code == -2:

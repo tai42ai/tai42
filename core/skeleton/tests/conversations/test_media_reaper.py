@@ -157,6 +157,7 @@ async def test_media_reaper_bound_rescored_survives_pending_horizon(store, lua_r
         participant_identity="sess-1",
         now=1500.0,
         expiry_at=5000.0,
+        resolved=False,
     )
     assert code == 1
 

@@ -31,7 +31,7 @@ from tai42_skeleton.sessions.input_admission import admit_input
 from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
-from tai42_skeleton.sessions.media_binding import bind_input_media
+from tai42_skeleton.sessions.media_binding import claimed_input_media
 from tai42_skeleton.sessions.queue import queued_input_messages
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening, route_turn_hooks
 
@@ -56,10 +56,11 @@ class TurnShaping:
     no_input: bool = False
 
     async def bind_added_media(self, record: SessionRecord) -> None:
-        """Bind to the input the pending media its turn's input adds to the written one; a refusal raises."""
+        """Take for the written input the media its turn's input adds, a pending one owned by it; a refusal raises."""
         added = [media_id for media_id in self.input.attachments if media_id not in self.written.attachments]
         if added:
-            await bind_input_media(record, self.input_id, added, principal=self.principal, route_delivered=True)
+            async with claimed_input_media(record, self.input_id, added, principal=self.principal):
+                pass
 
     @property
     def input(self) -> ShapedInput:
@@ -86,7 +87,7 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
     session_id = held.session_id
 
     async def admit(body: SessionInput, admitted: Collection[str]) -> None:
-        await admit_input(held.record, body, principal=principal, route_delivered=True, admitted=admitted)
+        await admit_input(held.record, body, principal=principal, admitted=admitted)
 
     opening = RouteTurnOpening(
         session_id=session_id,

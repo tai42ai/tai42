@@ -25,6 +25,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.interactions.media import read_media
+from tai42_skeleton.interactions.media_claims import settle_written_claims
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -59,9 +60,9 @@ async def load_served_media(media_id: str, *, max_bytes: int | None) -> ServedMe
 
     ``max_bytes`` bounds the size the caller accepts (``None``: no bound); an inbound item is
     measured from its record before its bytes are loaded. Raises ``MediaNotFoundError`` — one
-    uniform error for a malformed, unknown or still-pending id, an id whose media is removed, an
-    inbound record whose blob is absent, and an unconfigured store, so the absence of a store is
-    never told apart —
+    uniform error for a malformed, unknown or still-pending id (one no written record claims), an
+    id whose media is removed, an inbound record whose blob is absent, and an unconfigured store,
+    so the absence of a store is never told apart —
     ``MediaStoreUnavailableError`` when an inbound record exists and no blob provider is
     registered, and ``MediaTooLargeError`` over ``max_bytes``. Store faults propagate unchanged.
     """
@@ -76,7 +77,8 @@ async def load_served_media(media_id: str, *, max_bytes: int | None) -> ServedMe
 async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord | None:
     # A present record answers here; only the absence of a record (or an unconfigured
     # conversations store) falls through to the outbound store. A pending item is not found: a
-    # capability id must not leak bytes before the owning message binds it.
+    # capability id must not leak bytes before a record owns it. A pending item a written record
+    # claims is first settled to that record.
     manager = get_conversations_manager()
     if not manager.durable:
         return None
@@ -84,6 +86,10 @@ async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaR
     meta = await store.get(media_id)
     if meta is None:
         return None
+    if meta.pending and await settle_written_claims(meta):
+        meta = await store.get(media_id)
+        if meta is None:
+            raise MediaNotFoundError(_NOT_FOUND)
     if meta.pending:
         raise MediaNotFoundError(_NOT_FOUND)
     _require_within(meta.size, max_bytes)

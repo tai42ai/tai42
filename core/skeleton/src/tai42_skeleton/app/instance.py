@@ -390,6 +390,12 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_owned_kinds)
     app.lifecycle.on_reload(register_platform_owned_kinds)
+    # The platform's own media claiming record kinds register their readers with the ingest's claim rule,
+    # keyed by kind, so a reload's registration replaces the one before.
+    from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+
+    app.lifecycle.on_startup(register_platform_claiming_kinds)
+    app.lifecycle.on_reload(register_platform_claiming_kinds)
     _register_platform_state_seams(app)
 
 

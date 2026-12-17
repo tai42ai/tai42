@@ -203,7 +203,7 @@ _SESSION_RECORD = SessionRecord.model_construct(id=SESSION, owner="alice", kind=
 
 async def admitted_by_the_act(body: SessionInput, admitted: Collection[str]) -> None:
     """The input act's admission of ``body`` as a route-delivered input of :data:`SESSION`, acting as alice."""
-    await admit_input(_SESSION_RECORD, body, principal="alice", route_delivered=True, admitted=admitted)
+    await admit_input(_SESSION_RECORD, body, principal="alice", admitted=admitted)
 
 
 class _HoldsNoMedia:

@@ -1,0 +1,137 @@
+"""The one rule every write naming a media takes each id by: a claim per record, settled once its record is written.
+
+A write claims the caller's pending media for its record before the record's write, settles its claims once the
+record is written — the first settle makes its record the owner, a later one leaves its record holding the id — and
+drops them where it is refused or fails. A media a record owns stays that record's, the writing record holding its
+id. Where the ingest meets a pending media holding claims (a read, a claim, a bind, the reaper) it asks each claiming
+record's kind, first claim first, whether that record names the media, and settles it to the first that does, so a
+written record's media is never read as pending.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.media_meta import InboundMediaMeta
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.settings.media_ingest import media_ingest_settings
+
+logger = logging.getLogger(__name__)
+
+_CLAIMED = (0, 1)
+_HELD = 2
+_REFUSED = -1
+_ASK_READERS = -3
+_REMOVED = -1
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimingKind:
+    """A kind of record that claims media: its reader and the life a media it owns takes.
+
+    ``names_media(record_id, media_id)`` answers whether the written record names the media; ``retention_seconds``
+    is the horizon a settled media takes from its settle, ``None`` where it lives as long as its record.
+    """
+
+    name: str
+    names_media: Callable[[str, str], Awaitable[bool]]
+    retention_seconds: float | None
+
+
+_KINDS: dict[str, ClaimingKind] = {}
+
+
+def register_claiming_kind(kind: ClaimingKind) -> None:
+    """Register ``kind``'s reader with the ingest, replacing one registered under its name."""
+    _KINDS[kind.name] = kind
+
+
+def _claiming_kind(name: str) -> ClaimingKind:
+    try:
+        return _KINDS[name]
+    except KeyError:
+        raise LookupError(f"a media claim of kind {name!r}, for which no reader is registered") from None
+
+
+def media_refusal(media_id: str) -> BadRequestError:
+    """The refusal of a write naming a media it cannot take."""
+    return BadRequestError(f"media {media_id} is unknown, expired or not yours")
+
+
+async def claim_media(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+    """Claim ``principal``'s pending media for the record before its write; ``False`` where a record owns it.
+
+    A media owned by a record stays that record's, the writing record holding its id. Raises the write's refusal
+    (:func:`media_refusal`) for an id that is unknown, expired or pending under another owner.
+    """
+    store = get_conversations_manager().media_meta
+    now = time.time()
+    horizon = now + media_ingest_settings().pending_ttl_seconds
+    args = {"kind": kind, "record_id": record_id, "principal": principal, "now": now, "horizon": horizon}
+    code = await store.claim(media_id, **args, resolved=False)
+    if code == _ASK_READERS:
+        meta = await store.get(media_id)
+        if meta is not None:
+            await settle_written_claims(meta)
+        code = await store.claim(media_id, **args, resolved=True)
+    if code == _REFUSED:
+        raise media_refusal(media_id)
+    if code not in (*_CLAIMED, _HELD):
+        raise RuntimeError(f"media claim script answered {code}")
+    return code != _HELD
+
+
+async def settle_media_claim(media_id: str, *, kind: str, record_id: str) -> None:
+    """Settle the written record's claim: the first settle owns the media, a later one leaves the record its id.
+
+    A media already removed leaves the record as written, holding an id the platform no longer holds; logged.
+    """
+    retention = _claiming_kind(kind).retention_seconds
+    horizon = None if retention is None else time.time() + retention
+    code = await get_conversations_manager().media_meta.settle(
+        media_id, kind=kind, record_id=record_id, horizon=horizon
+    )
+    if code == _REMOVED:
+        logger.warning(
+            "media: the %s %s is written naming media %s, which the platform no longer holds", kind, record_id, media_id
+        )
+
+
+async def drop_media_claim(media_id: str, *, kind: str, record_id: str) -> None:
+    """Drop the record's claim, its write refused or failed; the media stays its uploader's pending upload."""
+    await get_conversations_manager().media_meta.drop(media_id, kind=kind, record_id=record_id)
+
+
+async def settle_written_claims(meta: InboundMediaMeta) -> bool:
+    """Settle a pending media to the first claiming record that names it; whether one did."""
+    if not meta.pending or meta.retiring:
+        return False
+    for claim in meta.claims:
+        if await _claiming_kind(claim.kind).names_media(claim.record_id, meta.media_id):
+            await settle_media_claim(meta.media_id, kind=claim.kind, record_id=claim.record_id)
+            return True
+    return False
+
+
+async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> None:
+    """Make the media the record owns due for the retention reaper, its one deleter; another record's is left."""
+    store = get_conversations_manager().media_meta
+    meta = await store.get(media_id)
+    if meta is not None and (meta.bound_record_kind, meta.bound_record_id) == (kind, record_id):
+        await store.make_due(media_id, now=time.time())
+
+
+__all__ = [
+    "ClaimingKind",
+    "claim_media",
+    "drop_media_claim",
+    "media_refusal",
+    "register_claiming_kind",
+    "release_owned_media",
+    "settle_media_claim",
+    "settle_written_claims",
+]

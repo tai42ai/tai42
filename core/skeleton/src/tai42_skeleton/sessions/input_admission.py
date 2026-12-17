@@ -21,7 +21,6 @@ async def admit_input(
     body: SessionInput,
     *,
     principal: str,
-    route_delivered: bool,
     admitted: Collection[str] = (),
 ) -> None:
     """Admit ``body`` as an input of ``record``'s session, binding no media; a refusal raises ``BadRequestError``.
@@ -31,7 +30,7 @@ async def admit_input(
     refuse_empty_input(body)
     media_ids = [media_id for media_id in body.attachments if media_id not in admitted]
     if media_ids:
-        await admit_input_media(record, media_ids, principal=principal, route_delivered=route_delivered)
+        await admit_input_media(record, media_ids, principal=principal)
 
 
 __all__ = ["admit_input", "refuse_empty_input"]

@@ -805,7 +805,7 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
     assert await meta.get(result.media_id) is None
 
 
-# -- a principal's pending media and an input's bind ---------------------------
+# -- a principal's pending media ------------------------------------------------
 
 
 async def _principal_png(principal: str = "alice") -> str:
@@ -823,54 +823,6 @@ async def test_a_principal_s_media_is_pending_and_owned_by_the_principal(provide
     assert stored.pending is True
     assert stored.owner_principal == "alice"
     assert events == {"ingested": [], "rejected": []}
-
-
-async def test_an_input_binds_its_principal_s_media_with_no_horizon(provider, meta):
-    media_id = await _principal_png()
-    bound = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
-    assert bound.pending is False
-    assert bound.bound_record_id == "in-1"
-    assert await meta.score(media_id) is None
-    again = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
-    assert again.bound_record_id == "in-1"
-    with pytest.raises(MediaNotFoundError):
-        await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-2")
-
-
-async def test_another_principal_s_media_is_not_bound(provider, meta):
-    media_id = await _principal_png()
-    with pytest.raises(MediaNotFoundError):
-        await media_ingest.bind_media_to_input(media_id, principal="bob", input_id="in-1")
-
-
-async def test_an_input_s_release_makes_its_media_due_for_the_reaper(provider, meta):
-    media_id = await _principal_png()
-    await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
-    await media_ingest.release_media_of_input(media_id, input_id="in-other")
-    assert await meta.score(media_id) is None
-    await media_ingest.release_media_of_input(media_id, input_id="in-1")
-    score = await meta.score(media_id)
-    assert score is not None
-    assert score <= time.time()
-
-
-async def test_an_input_s_unbind_returns_its_media_to_the_principal_s_pending_life(provider, meta):
-    media_id = await _principal_png()
-    await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-1")
-    before = time.time()
-    await media_ingest.unbind_media_from_input(media_id, input_id="in-1")
-    stored = await meta.get(media_id)
-    assert stored is not None
-    assert (stored.pending, stored.bound_record_id, stored.owner_principal) == (True, None, "alice")
-    score = await meta.score(media_id)
-    assert score is not None
-    assert (
-        before + media_ingest_settings().pending_ttl_seconds
-        <= score
-        <= time.time() + media_ingest_settings().pending_ttl_seconds
-    )
-    rebound = await media_ingest.bind_media_to_input(media_id, principal="alice", input_id="in-2")
-    assert rebound.bound_record_id == "in-2"
 
 
 async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):

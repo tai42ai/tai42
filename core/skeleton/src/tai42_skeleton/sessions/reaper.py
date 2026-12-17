@@ -1,12 +1,13 @@
 """The sessions' walk: once per interval, every session not yet removed, acted on by a command its holder executes.
 
-A tick walks only while a sandbox provider and the skeleton store back sessions, read at the tick. One walk
-runs at a time (a Redis ``SET NX PX`` of the interval's length). Per session, in order: past
-its deadline, the ``expire``; idle with its compute up, the ``sleep``; held by nobody with something
-to hold, its take-over by this worker; past its ``removal_at``, ``closed`` or ``expired``, the
-``remove``. A walk that wrote a command is a sender: it tries the hold after the write, as every sender does. A
-failure on one session is that session's, logged, and the walk goes on; a failure outside a session's command raises
-and the loop restarts at the next tick.
+A tick walks only while a sandbox provider and the skeleton store back sessions, read at the tick. Its lock, a Redis
+``SET NX PX`` of the interval's length, spares a second worker's loop a walk inside one interval and holds nothing once
+a walk outlasts it: the session's hold, its fence and each command's precondition read at execution keep two walks
+from both acting on one session. Per session, in order: past its deadline, the ``expire``; idle with its compute up,
+the ``sleep``; held by nobody with something to hold, its take-over by this worker; past its ``removal_at``,
+``closed`` or ``expired``, the ``remove``. A walk that wrote a command is a sender: it tries the hold after the write,
+as every sender does. A failure on one session is that session's, logged, and the walk goes on; a failure outside a
+session's command raises and the loop restarts at the next tick.
 """
 
 from __future__ import annotations

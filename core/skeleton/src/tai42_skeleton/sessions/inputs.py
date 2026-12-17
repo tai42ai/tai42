@@ -1,9 +1,8 @@
 """The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
 
-``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. A media its
-attachments or its shaped input name that is bound to the input is released with it, and one its attachments name
-returns to pending where the input is never written; a media a channel's ingest bound to its message stays the
-message's.
+``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. An input is a
+record kind that claims media (``INPUT_MEDIA_KIND``), naming those its own ``attachments`` name. A media its
+attachments or its shaped input name that the input owns is released with it; another record's stays that record's.
 """
 
 from __future__ import annotations
@@ -15,11 +14,14 @@ from typing import Any, Final
 
 from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.interactions.media_ingest import release_media_of_input, unbind_media_from_input
+from tai42_skeleton.interactions.media_claims import release_owned_media
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.store import sessions_read
 from tai42_skeleton.sessions.writes import SessionWrite
+
+#: The media claiming record kind an input is.
+INPUT_MEDIA_KIND: Final = "input"
 
 _COLUMNS: Final = "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding"
 
@@ -31,6 +33,8 @@ _INSERT_SQL: Final = (
 _GET_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE input_id = %s"  # noqa: S608 -- constant fragment
 
 _OF_TURN_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE session_id = %s AND turn = %s"  # noqa: S608 -- constant fragment
+
+_NAMES_MEDIA_SQL: Final = "SELECT 1 FROM session_inputs WHERE input_id = %s AND attachments ? %s"
 
 # The media an input's record names: those its sender sent, then those of the input its turn was handed.
 _ATTACHED_SQL: Final = (
@@ -160,25 +164,27 @@ async def inputs_with_attachments(session_id: str) -> list[tuple[str, list[str]]
         return [(str(input_id), list(dict.fromkeys(media))) for input_id, media in await cursor.fetchall()]
 
 
+async def input_names_media(input_id: str, media_id: str) -> bool:
+    """Whether the written input ``input_id`` names ``media_id`` in its own ``attachments``."""
+    async with sessions_read() as conn:
+        cursor = await conn.execute(_NAMES_MEDIA_SQL, (input_id, media_id))
+        return await cursor.fetchone() is not None
+
+
 async def release_input_media(input_id: str, media_ids: Sequence[str]) -> None:
     """Make every media the input ``input_id`` owns due for the media retention reaper."""
     for media_id in media_ids:
-        await release_media_of_input(media_id, input_id=input_id)
-
-
-async def unbind_input_media(input_id: str, media_ids: Sequence[str]) -> None:
-    """Return every media bound to the input ``input_id`` to pending; a media not bound to it is left as it is."""
-    for media_id in media_ids:
-        await unbind_media_from_input(media_id, input_id=input_id)
+        await release_owned_media(media_id, kind=INPUT_MEDIA_KIND, record_id=input_id)
 
 
 __all__ = [
+    "INPUT_MEDIA_KIND",
     "InputRecord",
     "find_input",
+    "input_names_media",
     "inputs_with_attachments",
     "insert_input",
     "read_input",
     "read_input_in",
     "release_input_media",
-    "unbind_input_media",
 ]

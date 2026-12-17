@@ -224,7 +224,7 @@ async def test_a_tar_put_whose_symbolic_link_entry_names_the_marker_with_a_trail
     await close(api, session_id)
 
 
-async def test_a_document_reaches_the_turn_s_inbox_and_an_image_is_refused_by_the_kind(
+async def test_a_document_reaches_the_turn_s_inbox_a_later_input_holds_it_by_its_id_and_an_image_is_refused(
     sessions_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_stack, uniq)
@@ -235,12 +235,9 @@ async def test_a_document_reaches_the_turn_s_inbox_and_an_image_is_refused_by_th
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "read", "attachments": [uploaded["media_id"]]})
     await state(api, session_id, "idle")
     assert "[.inbox/1/notes.txt text/plain]" in await final_text(api, session_id, 1)
-    assert await refusal_of(
-        api, "POST", f"/api/sessions/{session_id}/input", json={"attachments": [uploaded["media_id"]]}
-    ) == (
-        400,
-        f"media {uploaded['media_id']} is unknown, expired or not yours",
-    )
+    await api.post(f"/api/sessions/{session_id}/input", json={"attachments": [uploaded["media_id"]]})
+    await state(api, session_id, "idle")
+    assert "[.inbox/2/notes.txt text/plain]" in await final_text(api, session_id, 2)
     png = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + b"\x00" * 64
     body, headers = media_upload("shot.png", "image/png", png)
     image = (await api.request_raw("POST", "/api/media", content=body, headers=headers)).json()["data"]

@@ -98,7 +98,8 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     ``connection_request`` load. The connections
     and marketplace routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
     through the stack's stub sign-in service where it has one; the fake connect-ask step is registered, and the
-    platform's lookups answer the sign-in kind's way-host names."""
+    platform's lookups answer the sign-in kind's way-host names. The conversations store, the media door's metadata
+    among it, is on the stack's Redis."""
     base = build_agent_templates_stack(res, variants)
     manifest = {
         **base.manifest,
@@ -170,9 +171,9 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
 
 
 def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The take-over stack with the conversation routes mounted over the stack's Redis, the recording channels loaded
-    with their split caps and the fake channel item's ``many`` connector installed: a route-opened session's home, its
-    holder lost within a case."""
+    """The take-over stack with the conversation routes mounted over its conversations store, the recording channels
+    loaded with their split caps and the fake channel item's ``many`` connector installed: a route-opened session's
+    home, its holder lost within a case."""
     base = build_sessions_takeover_stack(res, variants)
     manifest = {
         **base.manifest,

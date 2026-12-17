@@ -1,6 +1,6 @@
 """The media a route's start program adds to a session's input, on a REAL Postgres and Redis.
 
-A media the program adds is bound to the input once its turn's ``turn.started`` holds the shaped input: the session's
+A media the program adds is owned by the input once its turn's ``turn.started`` holds the shaped input: the session's
 removal makes it due for the retention reaper as it does the input's sent ones. One the turn does not start on — the
 opening failed, the binding dropped it, or the input was dropped before its ``turn.started`` — stays its principal's
 pending file; one lost between its admission and that write fails the turn before its kind.
@@ -22,6 +22,7 @@ from tai42_contract.states import StateAttach, StateBinding, StateContext, Subje
 from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta, InboundMediaMetaStore
@@ -63,8 +64,10 @@ _SHAPING = InputBinding(
 
 @pytest.fixture
 def media_store(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> InboundMediaMetaStore:
-    """The media door's metadata store on the live Redis of these tests; every media's bytes served from memory."""
+    """The media door's metadata store on the live Redis of these tests, the input kind's reader registered; every
+    media's bytes served from memory."""
     conversations_on_the_real_redis(monkeypatch)
+    register_platform_claiming_kinds()
 
     async def served(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
         return ServedMediaRecord(

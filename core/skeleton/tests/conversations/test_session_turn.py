@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -258,8 +260,9 @@ def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> 
     async def reached(session_id: str, *, delivering: bool = False) -> Any:
         return None
 
-    async def bound(record: Any, input_id: str, media: Any, *, principal: str, route_delivered: bool) -> None:
-        return None
+    @asynccontextmanager
+    async def claimed(record: Any, input_id: str, media: Any, *, principal: str) -> AsyncIterator[None]:
+        yield
 
     async def written(
         session_id: str, input_id: str, body: SessionInput, door: str, reply_to: dict[str, Any] | None
@@ -273,7 +276,7 @@ def _committed_then(monkeypatch: pytest.MonkeyPatch, failure: BaseException) -> 
     monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
     monkeypatch.setattr(input_seam, "reached_session", reached)
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
-    monkeypatch.setattr(input_seam, "bind_input_media", bound)
+    monkeypatch.setattr(input_seam, "claimed_input_media", claimed)
     monkeypatch.setattr(input_seam, "_write_input", written)
     monkeypatch.setattr(input_seam, "hold_and_serve", hold_tried)
     return held

@@ -34,6 +34,23 @@ def test_rehydrate_presets_wired_as_startup_and_reload():
     assert instance.rehydrate_versioned_presets_if_store_in_use in instance.app._reload_handlers.values()
 
 
+def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
+    # A read, a claim and the reaper ask a claim's kind through its registered reader, so every epoch registers them.
+    from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+    from tai42_skeleton.interactions import media_claims
+    from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media
+
+    assert register_platform_claiming_kinds in instance.app._startup_handlers.values()
+    assert register_platform_claiming_kinds in instance.app._reload_handlers.values()
+    monkeypatch.setattr(media_claims, "_KINDS", {})
+    register_platform_claiming_kinds()
+    assert {
+        INPUT_MEDIA_KIND: media_claims.ClaimingKind(
+            name=INPUT_MEDIA_KIND, names_media=input_names_media, retention_seconds=None
+        )
+    } == media_claims._KINDS
+
+
 def _unwrapped(handlers) -> list:
     """The handlers as registered, each access-control handler seen through its gate."""
     return [getattr(handler, "__wrapped__", handler) for handler in handlers]

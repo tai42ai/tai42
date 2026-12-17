@@ -50,68 +50,64 @@ async def test_an_empty_input_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.fixture
-def media_world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, str]]]:
-    """An input seam whose attachments ``m1`` and ``m2`` are alice's pending media; ``m2`` refuses its bind."""
+def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """An input seam whose attachments ``m1`` and ``m3`` the claim takes and ``m2`` it refuses."""
     from types import SimpleNamespace
 
-    from tai42_contract.interactions import MediaNotFoundError
+    from tai42_skeleton.interactions.media_claims import media_refusal
+    from tai42_skeleton.sessions import media_binding
 
-    from tai42_skeleton.sessions import inputs, media_binding
-
-    calls: dict[str, list[tuple[str, str]]] = {"bound": [], "unbound": [], "released": []}
-    metas = {
-        media_id: SimpleNamespace(media_id=media_id, pending=True, owner_principal="alice", kind=None)
-        for media_id in ("m1", "m2", "m3")
-    }
+    calls: list[tuple[str, str, str]] = []
 
     async def reached(session_id: str, *, delivering: bool = False) -> object:
         return SimpleNamespace(id=session_id, kind="scripted")
 
-    async def get(media_id: str) -> object:
-        return metas[media_id]
-
-    async def bind(media_id: str, *, principal: str, input_id: str) -> object:
+    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+        calls.append(("claim", media_id, record_id))
         if media_id == "m2":
-            raise MediaNotFoundError(media_id)
-        calls["bound"].append((media_id, input_id))
-        return metas[media_id]
+            raise media_refusal(media_id)
+        return True
 
-    async def unbind(media_id: str, *, input_id: str) -> None:
-        calls["unbound"].append((media_id, input_id))
+    async def drop(media_id: str, *, kind: str, record_id: str) -> None:
+        calls.append(("drop", media_id, record_id))
 
-    async def release(media_id: str, *, input_id: str) -> None:
-        calls["released"].append((media_id, input_id))
+    async def settle(media_id: str, *, kind: str, record_id: str) -> None:
+        calls.append(("settle", media_id, record_id))
 
     monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
     monkeypatch.setattr(input_seam, "reached_session", reached)
     monkeypatch.setattr(input_seam, "ended_detail", lambda record, now: None)
     monkeypatch.setattr(input_seam, "caller", lambda: "alice")
-    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
-    monkeypatch.setattr(
-        media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
-    )
-    monkeypatch.setattr(media_binding, "bind_media_to_input", bind)
-    monkeypatch.setattr(inputs, "unbind_media_from_input", unbind)
-    monkeypatch.setattr(inputs, "release_media_of_input", release)
+    monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: True)
+    monkeypatch.setattr(media_binding, "claim_media", claim)
+    monkeypatch.setattr(media_binding, "drop_media_claim", drop)
+    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
     return calls
 
 
-async def test_an_input_whose_later_attachment_fails_to_bind_unbinds_the_earlier_one(
-    media_world: dict[str, list[tuple[str, str]]],
+async def test_an_input_whose_later_attachment_is_refused_drops_the_earlier_claim_and_is_never_written(
+    media_world: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def never_written(*args: object) -> object:
+        raise AssertionError("the input was written past its attachment's refusal")
+
+    monkeypatch.setattr(input_seam, "_write_input", never_written)
     with (
         state_context(SESSIONS_DOOR),
         pytest.raises(BadRequestError, match=r"^media m2 is unknown, expired or not yours$"),
     ):
         await deliver_input(_ID, SessionInput(text="hi", attachments=["m1", "m2"]))
-    (input_id,) = {input_id for _, input_id in media_world["bound"]}
-    assert media_world["bound"] == [("m1", input_id)]
-    assert media_world["unbound"] == [("m1", input_id), ("m2", input_id)]
-    assert media_world["released"] == []
+    (input_id,) = {input_id for _, _, input_id in media_world}
+    assert media_world == [
+        ("claim", "m1", input_id),
+        ("claim", "m2", input_id),
+        ("drop", "m1", input_id),
+        ("drop", "m2", input_id),
+    ]
 
 
-async def test_an_input_whose_write_fails_after_every_bind_unbinds_every_one(
-    media_world: dict[str, list[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+async def test_an_input_whose_write_fails_after_every_claim_drops_every_one_and_settles_none(
+    media_world: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def write_fails(*args: object) -> object:
         raise ConnectionError("the database is gone")
@@ -122,7 +118,10 @@ async def test_an_input_whose_write_fails_after_every_bind_unbinds_every_one(
         pytest.raises(ConnectionError, match=r"^the database is gone$"),
     ):
         await deliver_input(_ID, SessionInput(text="hi", attachments=["m1", "m3"]))
-    (input_id,) = {input_id for _, input_id in media_world["bound"]}
-    assert media_world["bound"] == [("m1", input_id), ("m3", input_id)]
-    assert media_world["unbound"] == media_world["bound"]
-    assert media_world["released"] == []
+    (input_id,) = {input_id for _, _, input_id in media_world}
+    assert media_world == [
+        ("claim", "m1", input_id),
+        ("claim", "m3", input_id),
+        ("drop", "m1", input_id),
+        ("drop", "m3", input_id),
+    ]

@@ -52,7 +52,13 @@ async def test_put_get_bind_delete_and_expiry_index(store: InboundMediaMetaStore
 
     # bind flips pending and re-scores the expiry member to the record horizon.
     code = await store.bind(
-        "m1", message_id="msg-A", channel_id="web", participant_identity="sess-1", now=now, expiry_at=now + 5000
+        "m1",
+        message_id="msg-A",
+        channel_id="web",
+        participant_identity="sess-1",
+        now=now,
+        expiry_at=now + 5000,
+        resolved=False,
     )
     assert code == 1
     rebound = await store.get("m1")
@@ -108,14 +114,26 @@ async def test_bind_rescores_expiry_on_idempotent_same_message(store: InboundMed
     await put_media_meta(store, "m3", pending=True, bound_record_id=None, expiry_at=now + 900)
     assert (
         await store.bind(
-            "m3", message_id="A", channel_id="web", participant_identity="sess-1", now=now, expiry_at=now + 100
+            "m3",
+            message_id="A",
+            channel_id="web",
+            participant_identity="sess-1",
+            now=now,
+            expiry_at=now + 100,
+            resolved=False,
         )
         == 1
     )
     # A re-bind to the SAME message returns 0 AND re-scores (not a no-op).
     assert (
         await store.bind(
-            "m3", message_id="A", channel_id="web", participant_identity="sess-1", now=now, expiry_at=now + 999
+            "m3",
+            message_id="A",
+            channel_id="web",
+            participant_identity="sess-1",
+            now=now,
+            expiry_at=now + 999,
+            resolved=False,
         )
         == 0
     )
@@ -123,7 +141,13 @@ async def test_bind_rescores_expiry_on_idempotent_same_message(store: InboundMed
     # A bind to a DIFFERENT message conflicts, member unchanged.
     assert (
         await store.bind(
-            "m3", message_id="B", channel_id="web", participant_identity="sess-1", now=now, expiry_at=now + 5
+            "m3",
+            message_id="B",
+            channel_id="web",
+            participant_identity="sess-1",
+            now=now,
+            expiry_at=now + 5,
+            resolved=False,
         )
         == -2
     )
@@ -134,14 +158,28 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
     now = 3000.0
     # Absent id.
     assert (
-        await store.bind("nope", message_id="A", channel_id="web", participant_identity="s", now=now, expiry_at=now + 5)
+        await store.bind(
+            "nope",
+            message_id="A",
+            channel_id="web",
+            participant_identity="s",
+            now=now,
+            expiry_at=now + 5,
+            resolved=False,
+        )
         == -1
     )
     # Expired pending (score in the past).
     await put_media_meta(store, "old", pending=True, bound_record_id=None, expiry_at=now - 1)
     assert (
         await store.bind(
-            "old", message_id="A", channel_id="web", participant_identity="sess-1", now=now, expiry_at=now + 5
+            "old",
+            message_id="A",
+            channel_id="web",
+            participant_identity="sess-1",
+            now=now,
+            expiry_at=now + 5,
+            resolved=False,
         )
         == -1
     )
@@ -149,42 +187,13 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
     await put_media_meta(store, "owned", pending=True, bound_record_id=None, expiry_at=now + 900)
     assert (
         await store.bind(
-            "owned", message_id="A", channel_id="web", participant_identity="other", now=now, expiry_at=now + 5
+            "owned",
+            message_id="A",
+            channel_id="web",
+            participant_identity="other",
+            now=now,
+            expiry_at=now + 5,
+            resolved=False,
         )
         == -1
     )
-
-
-async def test_an_input_s_unbind_returns_its_media_to_pending_at_the_horizon_given(store: InboundMediaMetaStore):
-    now = 4000.0
-    await store.put(
-        "p1",
-        mime="image/png",
-        size=42,
-        sha256="abc",
-        filename="pic.png",
-        kind=MediaKind.IMAGE,
-        storage_path="inbound-media/p1",
-        pending=True,
-        owner_channel_id="",
-        owner_participant_identity="",
-        bound_record_id=None,
-        expiry_at=now + 900,
-        owner_principal="alice",
-    )
-    assert await store.bind_to_input("p1", input_id="in-1", principal="alice", now=now) == 1
-
-    await store.unbind_from_input("p1", input_id="in-other", expiry_at=now + 50)
-    bound = await store.get("p1")
-    assert bound is not None
-    assert (bound.pending, bound.bound_record_id, await store.score("p1")) == (False, "in-1", None)
-
-    await store.unbind_from_input("p1", input_id="in-1", expiry_at=now + 600)
-    pending = await store.get("p1")
-    assert pending is not None
-    assert (pending.pending, pending.bound_record_id, pending.owner_principal) == (True, None, "alice")
-    assert await store.score("p1") == now + 600
-
-    await store.unbind_from_input("p1", input_id="in-1", expiry_at=now + 5)
-    assert await store.score("p1") == now + 600
-    assert await store.bind_to_input("p1", input_id="in-2", principal="alice", now=now) == 1

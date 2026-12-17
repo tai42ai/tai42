@@ -42,22 +42,25 @@ class _AddingRoute:
 
 @pytest.fixture
 def bound(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """The input act's media binds: ``own-1`` alice's pending file, ``gone-1`` a media the platform does not hold."""
+    """The input act's media taken for the input: ``own-1`` alice's pending file, ``gone-1`` one it does not hold."""
     calls: list[tuple[str, str]] = []
     metas = {"own-1": SimpleNamespace(media_id="own-1", pending=True, owner_principal="alice", kind=None)}
 
     async def get(media_id: str) -> object | None:
         return metas.get(media_id)
 
-    async def bind(media_id: str, *, principal: str, input_id: str) -> object:
-        calls.append((media_id, input_id))
-        return metas[media_id]
+    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+        return True
+
+    async def settle(media_id: str, *, kind: str, record_id: str) -> None:
+        calls.append((media_id, record_id))
 
     monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
-    monkeypatch.setattr(media_binding, "bind_media_to_input", bind)
+    monkeypatch.setattr(media_binding, "claim_media", claim)
+    monkeypatch.setattr(media_binding, "settle_media_claim", settle)
     return calls
 
 
@@ -147,15 +150,15 @@ async def test_a_cancel_during_the_shaping_binds_nothing_and_the_next_execution_
     async def get(media_id: str) -> object | None:
         return meta if media_id == "own-1" else None
 
-    async def bind(media_id: str, *, principal: str, input_id: str) -> object:
-        meta.pending, meta.bound_record_id = False, input_id
-        return meta
+    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+        meta.pending, meta.bound_record_id = False, record_id
+        return True
 
     monkeypatch.setattr(media_binding, "kind_reads_images", lambda name: False)
     monkeypatch.setattr(
         media_binding, "get_conversations_manager", lambda: SimpleNamespace(media_meta=SimpleNamespace(get=get))
     )
-    monkeypatch.setattr(media_binding, "bind_media_to_input", bind)
+    monkeypatch.setattr(media_binding, "claim_media", claim)
     monkeypatch.setattr(route_turn, "_hooks", _CancelledRoute())
 
     with pytest.raises(asyncio.CancelledError):
