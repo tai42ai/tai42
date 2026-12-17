@@ -33,6 +33,7 @@ import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.seeding import BRIDGE_OWNER
 
 from ._bridge_support import (
     BridgeHarness,
@@ -95,7 +96,11 @@ async def test_tool_target_park_delivers_its_resumed_reply_back_to_the_conversat
     async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
         again = await mcp.call_tool(
             "e2e_tool_target_deliver",
-            {"interaction_id": interaction_id, "ask_result": {"answer": answer, "reply_to": None, "params": None}},
+            {
+                "interaction_id": interaction_id,
+                "ask_result": {"answer": answer, "reply_to": None, "params": None},
+                "answered_by": BRIDGE_OWNER,
+            },
         )
     assert again.data["result"]["answer"] == answer
 

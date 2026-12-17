@@ -5,8 +5,8 @@ current grants:
 
 * Automatic revocation: a bound key that runs, then is de-scoped (deleted), makes the next
   fire refused with the client-safe ``unavailable`` line, not a crash.
-* A non-admin caller may bind only a key it owns; binding a key it does not own is rejected
-  at create, before any write.
+* A route's runs_as names only a key of the route's owner; a key the owner does not hold is
+  refused at create.
 """
 
 from __future__ import annotations
@@ -14,7 +14,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
+from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM_B
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
@@ -81,24 +83,26 @@ async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callab
 
 
 async def test_bind_a_key_you_do_not_own_is_rejected(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
-    # A non-admin owner key (e2e-all reaches the route door but is not the ``*`` admin scope).
-    owner_id = uniq("l4-owner")
-    owner_token = await bridge.mint_key(user_id=owner_id, scopes=["e2e-all"])
+    # An owner other than the root's principal, acting through a key of its own.
+    root = bridge.api()
+    owner = await create_service_owner(root, uniq)
+    _owner_key, owner_token = await mint_key_for(root, uniq, owner)
     agent = await template(bridge.api(token=owner_token), uniq)
 
-    # A key the owner does NOT own (minted by root, self-owned by root/admin context).
+    # A key the owner does NOT hold: the root mints it, so it is the root's principal's.
     foreign_key = uniq("l4-foreign")
     await bridge.mint_key(user_id=foreign_key, scopes=["e2e-all"])
 
-    # Binding a key it does not own is a pass-role denial at create — a 403, no row written.
-    # A second identity (not the headline leg's) so the pass-role check is what refuses it,
+    # Binding a key the owner does not hold is refused at create, naming the runs_as member.
+    # A second identity (not the headline leg's) so the runs_as rule is what refuses it,
     # never the already-routed-identity guard the shared stack would raise first.
-    await bridge.create_channel_route(
+    refused = await bridge.create_channel_route(
         route_name=uniq("l4-badroute").replace("_", "-"),
         agent=agent,
         runs_as=foreign_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         token=owner_token,
-        expect=403,
+        expect=400,
     )
+    assert refused == {"error": RUNS_AS_NOT_HELD, "field": "runs_as"}, refused

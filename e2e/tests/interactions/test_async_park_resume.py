@@ -138,8 +138,8 @@ async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiSta
     assert results["0"]["value"] == "expired"  # slot 0 resolved by the expiry reaper
     assert results["1"]["value"] == json.dumps("answer-1")
     assert results["2"]["value"] == json.dumps("answer-2")
-    # Every slot fired REBOUND to the STORED park identity — never the answerer's or reaper's
-    # default (``None`` when the rebind is dropped).
+    # Every slot fired REBOUND to the STORED park identity, the one the driver's door bound —
+    # never the reaper's, which binds none (``None`` when the rebind is dropped).
     assert all(slot["identity"] == stored_identity for slot in results.values())
 
 

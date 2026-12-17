@@ -253,7 +253,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
     platform stored through a backup export: the ``versioned_documents`` section a preset save
-    leaves (exported and restored), and the ``storage`` section the media ingest writes. The agents and
+    leaves (exported and restored), and the ``storage`` section the media ingest writes. The principals
+    door is mounted so a suite on this stack makes an owner other than the root's. The agents and
     sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
     ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
     its input's text back."""
@@ -271,6 +272,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.channels",
             "tai42_skeleton.routers.checkpoints",
             "tai42_skeleton.routers.api_keys",
+            "tai42_skeleton.routers.principals",
             "tai42_skeleton.routers.notifications",
             "tai42_skeleton.routers.backup",
             "tai42_skeleton.routers.agents",

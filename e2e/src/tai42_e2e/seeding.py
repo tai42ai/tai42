@@ -24,6 +24,9 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.topology import Infra, StackResources
 
+#: The principal the bridge stack's seeded root key belongs to.
+BRIDGE_OWNER = "bridge-owner"
+
 
 def seed_owner_and_key(
     infra: Infra,
@@ -278,7 +281,7 @@ def seed_bridge_authz(infra: Infra, resources: StackResources) -> str:
     authed route the operator opens) is pinned public, and the readiness probes are public by
     their own declaration so boot's readiness wait is not itself denied. Returns the raw root
     token."""
-    raw = seed_owner_and_key(infra, resources, owner_id="bridge-owner", key_id="bridge-root", scopes=["*"])
+    raw = seed_owner_and_key(infra, resources, owner_id=BRIDGE_OWNER, key_id="bridge-root", scopes=["*"])
     seed_route_rows(
         resources,
         [
