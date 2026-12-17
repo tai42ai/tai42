@@ -136,6 +136,82 @@ def test_every_attempt_the_rail_judges_runs_on_a_model_that_streams_no_tokens() 
     assert model.tags == ["caller"]
 
 
+class _ModelsSeen(AgentMiddleware):
+    """Keeps the model object each request it passes on carries."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.models: list[Any] = []
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelResponse:
+        self.models.append(request.model)
+        return await handler(request)
+
+
+class _SubstitutedFromStepTwo(AgentMiddleware):
+    """Hands every model step after the first ``substitute`` in the request's model's place."""
+
+    def __init__(self, substitute: ScriptedChatModel) -> None:
+        super().__init__()
+        self.substitute = substitute
+        self.steps = 0
+
+    async def awrap_model_call(
+        self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]
+    ) -> ModelResponse:
+        self.steps += 1
+        return await handler(request if self.steps == 1 else request.override(model=self.substitute))
+
+
+def test_every_step_on_one_model_runs_on_one_tagged_copy_of_it() -> None:
+    model = _model(
+        _TOOL_TIER,
+        answer(tool_calls=[_call("lookup", {"q": "x"}, "c1")]),
+        answer(tool_calls=[_call("lookup", {"q": "y"}, "c2")]),
+        answer(tool_calls=[_call("Answer", {"value": 7}, "c3")]),
+    )
+    rail = _rail(model, _SCHEMA)
+    seen = _ModelsSeen()
+    agent = create_agent(model, tools=[lookup], middleware=[rail, seen], response_format=rail.strategy)
+
+    asyncio.run(agent.ainvoke({"messages": [{"role": "user", "content": "q"}]}))
+
+    assert len(seen.models) == 3
+    assert seen.models[0] is seen.models[1] is seen.models[2]
+    assert seen.models[0] is not model
+    assert seen.models[0].tags == [TAG_NOSTREAM]
+
+
+def test_a_substituted_model_runs_on_one_tagged_copy_of_its_own() -> None:
+    model = _model(_TOOL_TIER, answer(tool_calls=[_call("lookup", {"q": "x"}, "c1")]))
+    substitute = _model(
+        _TOOL_TIER,
+        answer(tool_calls=[_call("lookup", {"q": "y"}, "c2")]),
+        answer(tool_calls=[_call("Answer", {"value": 7}, "c3")]),
+    )
+    substitute.tags = ["substitute"]
+    rail = _rail(model, _SCHEMA)
+    seen = _ModelsSeen()
+    agent = create_agent(
+        model,
+        tools=[lookup],
+        middleware=[_SubstitutedFromStepTwo(substitute), rail, seen],
+        response_format=rail.strategy,
+    )
+
+    asyncio.run(agent.ainvoke({"messages": [{"role": "user", "content": "q"}]}))
+
+    first, second, third = seen.models
+    assert first.tags == [TAG_NOSTREAM]
+    assert second is third
+    assert second is not first
+    assert second is not substitute
+    assert second.tags == ["substitute", TAG_NOSTREAM]
+    assert substitute.tags == ["substitute"]
+
+
 def test_a_pydantic_answer_that_does_not_parse_is_re_asked_and_the_next_validated() -> None:
     model = _model(
         _TOOL_TIER,

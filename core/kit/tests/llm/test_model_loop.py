@@ -20,7 +20,7 @@ from tai42_contract.tools import ClientToolError
 
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
-from tai42_kit.llm.stream_projection import LoopEvent
+from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.usage import UsageFiguresMissingError
@@ -509,6 +509,12 @@ async def test_a_run_whose_history_is_trimmed_streams_its_own_tool_calls_once(mo
 
 
 # --- the recording -------------------------------------------------------------------------------
+
+
+async def test_the_loops_graph_names_its_steps_as_the_projection_reads_them() -> None:
+    loop = await _loop(_model(answer("It is x.")), _RecordingCall(lookup="found x"))
+
+    assert {MODEL_NODE, TOOLS_NODE} <= set(loop.graph.nodes)
 
 
 async def test_a_run_records_each_model_request_under_the_lineage_in_grouping_steps(

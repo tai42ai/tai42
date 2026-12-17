@@ -1,4 +1,4 @@
-"""``response_format_title``: a JSON-Schema ``response_format`` names its structured output by its titles."""
+"""The title rule: a JSON-Schema ``response_format``, its ``$ref``s resolved, names its output by its titles."""
 
 from __future__ import annotations
 
@@ -8,9 +8,18 @@ import pytest
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel
 
-from tai42_kit.llm.structured import UntitledResponseFormatError, plan_structured_output, response_format_title
+from tai42_kit.llm.structured import (
+    InvalidResponseFormatError,
+    plan_structured_output,
+    resolved_response_format,
+    response_format_title,
+)
 
 _TOP = r"^response_format needs a top-level title$"
+
+
+def _title(schema: dict[str, Any]) -> str:
+    return response_format_title(resolved_response_format(schema))
 
 
 def _object(title: str | None = None, **properties: Any) -> dict[str, Any]:
@@ -21,7 +30,7 @@ def _object(title: str | None = None, **properties: Any) -> dict[str, Any]:
 
 
 def test_the_top_level_title_is_the_name() -> None:
-    assert response_format_title(_object("Answer")) == "Answer"
+    assert _title(_object("Answer")) == "Answer"
 
 
 @pytest.mark.parametrize("title", [None, "", "   ", 7])
@@ -29,69 +38,75 @@ def test_a_missing_or_blank_top_level_title_is_refused(title: Any) -> None:
     schema = _object()
     if title is not None:
         schema["title"] = title
-    with pytest.raises(UntitledResponseFormatError, match=_TOP):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=_TOP):
+        _title(schema)
 
 
 def test_a_root_ref_takes_the_title_of_what_it_points_at() -> None:
     schema = {"$ref": "#/$defs/Node", "$defs": {"Node": _object("Node")}}
-    assert response_format_title(schema) == "Node"
+    assert _title(schema) == "Node"
 
 
 def test_an_authored_title_beside_a_root_ref_wins() -> None:
     schema = {"title": "Either", "$ref": "#/$defs/Node", "$defs": {"Node": _object("Node")}}
-    assert response_format_title(schema) == "Either"
+    assert _title(schema) == "Either"
 
 
-_NOT_A_FRAGMENT = "ref paths are expected to be URI fragments, meaning they should start with #."
+_MISSING = "response_format: Reference '#/$defs/Missing' not found."
+_EXTERNAL = "response_format: ref paths are expected to be URI fragments, meaning they should start with #."
 
 
 @pytest.mark.parametrize(
-    ("schema", "error", "message"),
+    ("schema", "message", "cause"),
     [
-        ({"$ref": "#/$defs/Missing", "$defs": {}}, KeyError, "Reference '#/$defs/Missing' not found."),
-        (
-            _object("T", x={"$ref": "#/$defs/Missing"}) | {"$defs": {}},
-            KeyError,
-            "Reference '#/$defs/Missing' not found.",
-        ),
-        ({"$ref": "https://example.test/schema"}, ValueError, _NOT_A_FRAGMENT),
-        (_object("T", x={"$ref": "https://example.test/schema"}), ValueError, _NOT_A_FRAGMENT),
+        ({"$ref": "#/$defs/Missing", "$defs": {}}, _MISSING, KeyError),
+        (_object("T", x={"$ref": "#/$defs/Missing"}) | {"$defs": {}}, _MISSING, KeyError),
+        ({"$ref": "https://example.test/schema"}, _EXTERNAL, ValueError),
+        (_object("T", x={"$ref": "https://example.test/schema"}), _EXTERNAL, ValueError),
     ],
     ids=["missing at the root", "missing under properties", "external at the root", "external under properties"],
 )
-def test_a_ref_the_resolver_cannot_follow_raises_its_error(
-    schema: dict[str, Any], error: type[Exception], message: str
+def test_a_ref_the_resolver_cannot_follow_is_refused_with_the_resolvers_message(
+    schema: dict[str, Any], message: str, cause: type[Exception]
 ) -> None:
-    with pytest.raises(error) as raised:
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        resolved_response_format(schema)
 
-    assert type(raised.value) is error
     assert raised.value.args == (message,)
+    assert type(raised.value.__cause__) is cause
+
+
+def test_the_resolved_shape_inlines_every_ref_and_leaves_the_authored_dict_as_it_is() -> None:
+    schema = {"title": "T", "type": "object", "properties": {"x": {"$ref": "#/$defs/X"}}, "$defs": {"X": _object("X")}}
+
+    resolved = resolved_response_format(schema)
+
+    assert resolved["properties"]["x"] == _object("X")
+    assert schema["properties"]["x"] == {"$ref": "#/$defs/X"}
 
 
 def test_a_root_ref_that_comes_back_round_is_refused_as_untitled() -> None:
     schema = {"$ref": "#/$defs/A", "$defs": {"A": {"$ref": "#/$defs/A"}}}
-    with pytest.raises(UntitledResponseFormatError, match=_TOP):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=_TOP):
+        _title(schema)
 
 
 def test_every_one_of_variant_titled_passes() -> None:
     schema = {"title": "Pick", "oneOf": [_object("A"), _object("B")]}
-    assert response_format_title(schema) == "Pick"
+    assert _title(schema) == "Pick"
 
 
 @pytest.mark.parametrize("variant", [_object(), _object(""), "not a schema"])
 def test_an_untitled_one_of_variant_is_refused_by_its_place(variant: Any) -> None:
     schema = {"title": "Pick", "oneOf": [_object("A"), variant]}
-    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 1 needs a non-empty title$"):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=r"^response_format oneOf variant 1 needs a non-empty title$"):
+        _title(schema)
 
 
 def test_a_nested_one_of_counts_its_leaves() -> None:
     schema = {"title": "Pick", "oneOf": [_object("A"), {"title": "Group", "oneOf": [_object("B"), _object()]}]}
-    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 2 needs a non-empty title$"):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=r"^response_format oneOf variant 2 needs a non-empty title$"):
+        _title(schema)
 
 
 def test_a_ref_variant_takes_the_title_of_what_it_points_at() -> None:
@@ -100,24 +115,24 @@ def test_a_ref_variant_takes_the_title_of_what_it_points_at() -> None:
         "oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/Both"}],
         "$defs": {"A": _object("A"), "Both": {"oneOf": [_object("B"), _object("C")]}},
     }
-    assert response_format_title(schema) == "Pick"
+    assert _title(schema) == "Pick"
 
 
 def test_a_ref_variant_pointing_at_an_untitled_schema_is_refused() -> None:
     schema = {"title": "Pick", "oneOf": [{"$ref": "#/$defs/A"}], "$defs": {"A": _object()}}
-    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 0 needs a non-empty title$"):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=r"^response_format oneOf variant 0 needs a non-empty title$"):
+        _title(schema)
 
 
 def test_a_root_ref_to_a_one_of_has_its_variants_checked() -> None:
     schema = {"title": "Pick", "$ref": "#/$defs/U", "$defs": {"U": {"oneOf": [_object("A"), _object()]}}}
-    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 1 needs a non-empty title$"):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=r"^response_format oneOf variant 1 needs a non-empty title$"):
+        _title(schema)
 
 
 def test_a_ref_into_an_array_index_resolves() -> None:
     schema = {"title": "Pick", "oneOf": [_object("A"), {"$ref": "#/oneOf/0"}]}
-    assert response_format_title(schema) == "Pick"
+    assert _title(schema) == "Pick"
 
 
 @pytest.mark.parametrize(
@@ -129,8 +144,8 @@ def test_a_ref_into_an_array_index_resolves() -> None:
     ids=["root", "defs"],
 )
 def test_a_one_of_that_refers_back_into_itself_is_refused_as_untitled(schema: dict[str, Any]) -> None:
-    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 0 needs a non-empty title$"):
-        response_format_title(schema)
+    with pytest.raises(InvalidResponseFormatError, match=r"^response_format oneOf variant 0 needs a non-empty title$"):
+        _title(schema)
 
 
 class _Fake:
@@ -140,7 +155,7 @@ class _Fake:
 
 
 def test_the_plan_refuses_an_untitled_dict_schema() -> None:
-    with pytest.raises(UntitledResponseFormatError, match=_TOP):
+    with pytest.raises(InvalidResponseFormatError, match=_TOP):
         plan_structured_output(cast(BaseChatModel, _Fake()), "openai", _object())
 
 

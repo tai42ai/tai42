@@ -24,12 +24,13 @@ from typing import Any, Literal
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Overwrite
 
-__all__ = ["LoopEvent", "LoopEventName", "project_loop_stream"]
+__all__ = ["MODEL_NODE", "TOOLS_NODE", "LoopEvent", "LoopEventName", "project_loop_stream"]
 
 LoopEventName = Literal["reasoning.delta", "message.delta", "tool.call", "tool.result", "message.final"]
 
-_MODEL_NODE = "model"
-_TOOLS_NODE = "tools"
+#: The names the library's agent graph gives its model step and its tool step.
+MODEL_NODE = "model"
+TOOLS_NODE = "tools"
 _INTERRUPT_KEY = "__interrupt__"
 
 
@@ -52,7 +53,7 @@ def _chunk_events(chunk: Any) -> Iterator[LoopEvent]:
     if not (isinstance(chunk, tuple) and len(chunk) == 2 and isinstance(chunk[1], dict)):
         raise ValueError(f"a messages stream item is not a (message, metadata) pair: {chunk!r}")
     message, metadata = chunk
-    if metadata.get("langgraph_node") != _MODEL_NODE or not isinstance(message, AIMessage):
+    if metadata.get("langgraph_node") != MODEL_NODE or not isinstance(message, AIMessage):
         return
     for block in message.content_blocks:
         if block["type"] == "reasoning" and (reasoning := block.get("reasoning")):
@@ -95,14 +96,14 @@ class _Projection:
         messages = write.get("messages") or []
         if isinstance(messages, Overwrite):
             messages = messages.value
-        if node == _MODEL_NODE:
+        if node == MODEL_NODE:
             if write.get("structured_response") is not None:
                 self.structured = write["structured_response"]
             answer = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
             if answer is not None:
                 self.last_answer = answer
                 yield from self._call_events(answer)
-        elif node == _TOOLS_NODE:
+        elif node == TOOLS_NODE:
             for message in messages:
                 if isinstance(message, ToolMessage):
                     yield _result_event(message)

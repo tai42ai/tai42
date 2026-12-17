@@ -15,10 +15,13 @@ from typing import Any, cast
 import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from langchain_core.utils.json_schema import dereference_refs
 from pydantic import BaseModel
 
+from tai42_kit.llm import structured
 from tai42_kit.llm.models import native_structured_output_kwargs, supports_native_structured_output
 from tai42_kit.llm.structured import (
+    InvalidResponseFormatError,
     StructuredOutputPlan,
     StructuredOutputUnsupportedError,
     plan_structured_output,
@@ -221,29 +224,74 @@ def test_anthropic_unsupported_construct_names_its_reason_when_refused(schema: d
     assert excinfo.value.provider == "anthropic"
 
 
-@pytest.mark.parametrize(
-    ("provider", "profile"),
-    [
-        ("openai", {}),
-        ("anthropic", {"structured_output": True}),
-        ("anthropic", {"structured_output": True, "tool_choice": False}),
-    ],
-    ids=["tool-capable", "native with tool choice", "native, tool choice refused"],
-)
-def test_an_external_ref_raises_the_resolvers_error_on_every_tier(provider: str, profile: dict[str, Any]) -> None:
-    schema = {
-        "title": "Ext",
-        "type": "object",
-        "properties": {"x": {"$ref": "https://example.test/s"}},
-        "required": ["x"],
-        "additionalProperties": False,
-    }
-    with pytest.raises(
-        ValueError, match=r"^ref paths are expected to be URI fragments, meaning they should start with #\.$"
-    ) as raised:
+_MISSING = r"^response_format: Reference '#/\$defs/Missing' not found\.$"
+_EXTERNAL = r"^response_format: ref paths are expected to be URI fragments, meaning they should start with #\.$"
+_TIERS = [
+    ("openai", {}),
+    ("anthropic", {"structured_output": True}),
+    ("anthropic", {"structured_output": True, "tool_choice": False}),
+]
+_TIER_IDS = ["tool-capable", "native with tool choice", "native, tool choice refused"]
+_UNFOLLOWABLE_REFS = [
+    ({"$ref": "#/$defs/Missing", "$defs": {}}, _MISSING),
+    (
+        {
+            "title": "Nested",
+            "type": "object",
+            "properties": {"x": {"$ref": "#/$defs/Missing"}},
+            "required": ["x"],
+            "additionalProperties": False,
+            "$defs": {},
+        },
+        _MISSING,
+    ),
+    ({"$ref": "https://example.test/s"}, _EXTERNAL),
+    (
+        {
+            "title": "Ext",
+            "type": "object",
+            "properties": {"x": {"$ref": "https://example.test/s"}},
+            "required": ["x"],
+            "additionalProperties": False,
+        },
+        _EXTERNAL,
+    ),
+]
+_UNFOLLOWABLE_IDS = ["missing at the root", "missing nested", "external at the root", "external nested"]
+
+
+@pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
+@pytest.mark.parametrize(("schema", "message"), _UNFOLLOWABLE_REFS, ids=_UNFOLLOWABLE_IDS)
+def test_a_ref_the_resolver_cannot_follow_is_the_kits_refusal_on_every_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(InvalidResponseFormatError, match=message):
         plan_structured_output(_llm(profile), provider, schema)
 
-    assert type(raised.value) is ValueError
+
+@pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
+def test_a_dict_schema_is_resolved_once_per_plan(
+    monkeypatch: pytest.MonkeyPatch, provider: str, profile: dict[str, Any]
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def counting(schema: dict[str, Any]) -> dict[str, Any]:
+        calls.append(schema)
+        return dereference_refs(schema)
+
+    monkeypatch.setattr(structured, "dereference_refs", counting)
+    schema = {
+        "title": "Once",
+        "type": "object",
+        "properties": {"x": {"$ref": "#/$defs/X"}},
+        "required": ["x"],
+        "additionalProperties": False,
+        "$defs": {"X": {"type": "string"}},
+    }
+
+    plan_structured_output(_llm(profile), provider, schema)
+
+    assert calls == [schema]
 
 
 @pytest.mark.parametrize("key", _ANTHROPIC_TOOL_BINDABLE)

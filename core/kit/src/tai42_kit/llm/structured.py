@@ -18,7 +18,7 @@ provider over the shape :func:`~tai42_kit.llm.models.shape_native_schema` produc
   naming both missing capabilities, before any model call.
 
 This module owns the plan, the capability logic, the schema preparation and the rule that a
-JSON-Schema ``response_format`` carries the titles its structured-output names come from; it
+JSON-Schema ``response_format`` resolves and carries the titles its structured-output names come from; it
 builds no LangChain strategy object (:mod:`tai42_kit.llm.structured_rail` binds the plan), so it
 stays free of the agent framework.
 """
@@ -81,8 +81,12 @@ class StructuredOutputPlan:
     tool_schema: dict[str, Any] | type[BaseModel] | None = None
 
 
-class UntitledResponseFormatError(ValueError):
-    """A JSON-Schema ``response_format`` lacks a title a structured-output name is taken from."""
+class InvalidResponseFormatError(ValueError):
+    """A JSON-Schema ``response_format`` the kit refuses.
+
+    It lacks a title a structured-output name is taken from, or holds a ``$ref`` the resolver
+    cannot follow.
+    """
 
 
 def _is_title(value: Any) -> TypeGuard[str]:
@@ -100,65 +104,79 @@ def _one_of_leaves(node: dict[str, Any]) -> list[Any]:
     return leaves
 
 
-def response_format_title(response_format: dict[str, Any]) -> str:
-    """The structured-output name of a JSON-Schema ``response_format``: its top-level ``title``.
+def resolved_response_format(response_format: dict[str, Any]) -> dict[str, Any]:
+    """A JSON-Schema ``response_format`` with every ``$ref`` resolved by the library's resolver.
 
-    The title is read with every ``$ref`` resolved by the library's resolver, the shape the tool
-    tier binds; a ``$ref`` the resolver cannot follow raises the resolver's error. Each ``oneOf``
-    leaf variant names the tool the tool tier binds for it, so each needs its own title too. A
-    missing or blank one raises :class:`UntitledResponseFormatError`, a variant named by its 0-based
-    place among the leaves.
+    This is the shape the tool tier binds and the title rule reads. A ``$ref`` the resolver cannot
+    follow raises :class:`InvalidResponseFormatError` with ``response_format: `` and the
+    resolver's message.
     """
-    resolved = dereference_refs(response_format)
+    try:
+        return dereference_refs(response_format)
+    except (KeyError, ValueError) as failure:
+        raise InvalidResponseFormatError(f"response_format: {failure.args[0]}") from failure
+
+
+def response_format_title(resolved: dict[str, Any]) -> str:
+    """The structured-output name of a resolved JSON-Schema ``response_format``: its top-level ``title``.
+
+    ``resolved`` is :func:`resolved_response_format`'s result. Each ``oneOf`` leaf variant names
+    the tool the tool tier binds for it, so each needs its own title too. A missing or blank one
+    raises :class:`InvalidResponseFormatError`, a variant named by its 0-based place among the
+    leaves.
+    """
     title = resolved.get("title")
     if not _is_title(title):
-        raise UntitledResponseFormatError("response_format needs a top-level title")
+        raise InvalidResponseFormatError("response_format needs a top-level title")
     for index, variant in enumerate(_one_of_leaves(resolved)):
         if not (isinstance(variant, dict) and _is_title(variant.get("title"))):
-            raise UntitledResponseFormatError(f"response_format oneOf variant {index} needs a non-empty title")
+            raise InvalidResponseFormatError(f"response_format oneOf variant {index} needs a non-empty title")
     return title
 
 
-def _schema_dict_and_name(response_format: Any) -> tuple[dict[str, Any], str, Any]:
-    """The authored ``(json_schema_dict, name, validation_schema)`` for a dict or pydantic class.
+def _read_response_format(
+    response_format: Any,
+) -> tuple[dict[str, Any], str, Any, dict[str, Any] | type[BaseModel]]:
+    """``(json_schema_dict, name, validation_schema, tool_source)`` for a dict or pydantic class.
 
-    A JSON-Schema dict validates against itself; a pydantic ``BaseModel`` class
-    validates against the class (``validate_structured_output`` re-inflates the parsed
-    dict) while its JSON schema drives the native representability check.
+    A JSON-Schema dict validates against itself and is resolved once: the title rule reads the
+    resolved shape and the tool tier binds it. A pydantic ``BaseModel`` class validates against
+    the class (``validate_structured_output`` re-inflates the parsed dict) and binds itself, while
+    its JSON schema drives the native representability check.
     """
     if isinstance(response_format, dict):
-        return response_format, response_format_title(response_format), response_format
+        resolved = resolved_response_format(response_format)
+        return response_format, response_format_title(resolved), response_format, resolved
     if isinstance(response_format, type) and issubclass(response_format, BaseModel):
-        return response_format.model_json_schema(), response_format.__name__, response_format
+        return response_format.model_json_schema(), response_format.__name__, response_format, response_format
     raise TypeError(
         f"response_format must be a JSON-Schema dict or a pydantic BaseModel class, got {type(response_format)!r}"
     )
 
 
-def _tool_schema(response_format: dict[str, Any] | type[BaseModel], name: str) -> dict[str, Any] | type[BaseModel]:
-    """What the tool tier binds for the authored ``response_format`` named ``name``.
+def _tool_schema(tool_source: dict[str, Any] | type[BaseModel], name: str) -> dict[str, Any] | type[BaseModel]:
+    """What the tool tier binds for ``tool_source`` named ``name``.
 
-    A pydantic class binds itself. A dict binds dereferenced (the shape the graph door sends
-    anyway), and its top level is judged after dereferencing, so a root ``$ref`` into
+    A pydantic class binds itself. A dict arrives with its ``$ref``s resolved (the shape the graph
+    door sends anyway), so a root ``$ref`` into
     ``$defs`` (what a self-referencing pydantic model's JSON schema carries) is judged by the
     schema it names: a top-level object as authored, a top-level ``oneOf`` of objects as
     authored (one tool per variant), a top-level ``anyOf`` presented as a ``oneOf`` fan-out
     whose untitled variants are named ``<name>_any<i>`` (presentation only: validation stays
     against the authored ``anyOf``). Any other top level is refused with ``ValueError``.
     """
-    if not isinstance(response_format, dict):
-        return response_format
-    resolved = dereference_refs(response_format)
-    if resolved.get("type") == "object" or "properties" in resolved or "oneOf" in resolved:
-        return resolved
-    if "anyOf" in resolved:
+    if not isinstance(tool_source, dict):
+        return tool_source
+    if tool_source.get("type") == "object" or "properties" in tool_source or "oneOf" in tool_source:
+        return tool_source
+    if "anyOf" in tool_source:
         variants = [
             {**variant, "title": variant.get("title") or f"{name}_any{index}"}
-            for index, variant in enumerate(resolved["anyOf"])
+            for index, variant in enumerate(tool_source["anyOf"])
         ]
-        fan_out = {key: value for key, value in resolved.items() if key != "anyOf"}
+        fan_out = {key: value for key, value in tool_source.items() if key != "anyOf"}
         return {**fan_out, "title": name, "oneOf": variants}
-    kind = resolved.get("type", "schema without a type")
+    kind = tool_source.get("type", "schema without a type")
     raise ValueError(
         f"response_format {name!r}: the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
         f"got a top-level {kind}"
@@ -173,7 +191,7 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
     used. Otherwise the tool tier is taken when the model allows forced tool choice.
     A model with neither capability raises :class:`StructuredOutputUnsupportedError`.
     """
-    schema_dict, name, validation_schema = _schema_dict_and_name(response_format)
+    schema_dict, name, validation_schema, tool_source = _read_response_format(response_format)
 
     profile = getattr(llm, "profile", None) or {}
     native_declared = profile.get("structured_output") is True
@@ -204,7 +222,7 @@ def plan_structured_output(llm: BaseChatModel, provider: str, response_format: A
             name=name,
             provider=provider,
             validation_schema=validation_schema,
-            tool_schema=_tool_schema(validation_schema, name),
+            tool_schema=_tool_schema(tool_source, name),
         )
 
     if not native_declared:

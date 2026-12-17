@@ -137,6 +137,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         self._plan = plan
         self._retries = retries
         self._failures = 0
+        self._held: tuple[BaseChatModel, BaseChatModel] | None = None
         self.strategy = _strategy(plan)
 
     @property
@@ -145,6 +146,16 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         if isinstance(self.strategy, ToolStrategy):
             return [spec.name for spec in self.strategy.schema_specs]
         return []
+
+    def _held_model(self, model: BaseChatModel) -> BaseChatModel:
+        """``model`` tagged to stream no tokens: one copy, reused while the steps carry that same model object.
+
+        The steps then share the copy's client.
+        """
+        held = self._held
+        if held is None or held[0] is not model:
+            held = self._held = (model, _tokens_held(model))
+        return held[1]
 
     def _judge(self, response: ModelResponse) -> tuple[AIMessage | None, Exception | None]:
         """``(answer, failure)`` for ``response``: no failure where it passes, its structured answer then validated."""
@@ -171,7 +182,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
         Raises :class:`StructuredOutputRetriesSpentError` from the last failure once a failure
         comes with no re-prompt left.
         """
-        current = request.override(model=_tokens_held(request.model))
+        current = request.override(model=self._held_model(request.model))
         while True:
             try:
                 response = await handler(current)

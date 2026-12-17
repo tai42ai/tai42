@@ -30,7 +30,7 @@ from tai42_kit.llm.middleware.context_overflow import context_overflow_middlewar
 from tai42_kit.llm.platform_tools import on_error
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.runtime import build_system_message
-from tai42_kit.llm.stream_projection import LoopEvent, project_loop_stream
+from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent, project_loop_stream
 from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.usage import RunUsageCallbackHandler
@@ -40,7 +40,7 @@ __all__ = ["INTERRUPTED_TOOL_RESULT", "LoopThread", "ModelLoop", "build_model_lo
 #: The tool message that answers a tool call a run left without one.
 INTERRUPTED_TOOL_RESULT = "the run was interrupted before this tool produced a result"
 
-_GROUPING_NODES = frozenset({"model", "tools"})
+_GROUPING_NODES = frozenset({MODEL_NODE, TOOLS_NODE})
 
 
 @dataclass(frozen=True)
