@@ -18,7 +18,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from starlette.routing import Route
 from tai42_contract.app import tai42_app
 from tai42_contract.plugins import RouteDecl
 
@@ -28,8 +27,6 @@ from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.marketplace.compat import CompatVerdict
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
-
-from ._fixtures.route_table import route_table
 
 _PLUGIN_DIST_ROOT = Path(__file__).parent / "_fixtures" / "_plugin_dist"
 
@@ -315,40 +312,15 @@ def test_dual_route_leaf_and_sibling_both_survive_a_rebuild(plugin_dist: RouteRe
     assert _regprobe.exec_count[_DUAL_SIBLING] == 1
 
 
-def test_channel_walk_under_a_bound_leaf_is_unchanged_by_the_mount_map(plugin_dist: RouteRegistry) -> None:
-    # The channel shape driven exactly as ``_import_manifest_module`` does — an OUTER
-    # ``bind_module`` for the manifest leaf PLUS the mount map — must be unchanged by the
-    # per-submodule resolution: the leaf's own binding equals the active one, so it is not
-    # re-bound, and the route-carrying sibling (absent from the map) keeps the leaf's
+def test_channel_walk_under_a_bound_leaf_keeps_the_leaf_binding_for_its_sibling(plugin_dist: RouteRegistry) -> None:
+    # The channel shape driven exactly as ``_import_manifest_module`` does — the caller binds
+    # the manifest leaf, the importer imports: the route-carrying sibling keeps the leaf's
     # binding and registers the plugin's route.
     registry = plugin_dist
-    mount_map = {_SIBLING_LEAF: _SIBLING_BINDING}
     with bind_module(_SIBLING_BINDING):
-        import_or_reload_package(_SIBLING_LEAF, mount_map=mount_map)
+        import_or_reload_package(_SIBLING_LEAF)
     assert registry.match(_SIBLING_PATH, "POST") is not None
     assert registry.owner_route_modules(_SIBLING_OWNER) == frozenset({_SIBLING_MODULE})
-
-
-def test_multi_router_package_walk_binds_each_submodule_under_its_own_binding(plugin_dist: RouteRegistry) -> None:
-    # The accounts-postgres shape wired under a NON-route role: the manifest names the ROOT
-    # package, whose walk carries NO outer binding. Each route submodule the map binds must
-    # register under ITS OWN binding — never bare (which raises) and never under a sibling's
-    # binding — with each module executed exactly once.
-    import _regprobe  # pyright: ignore[reportMissingImports]  (on sys.path via the plugin_dist fixture)
-
-    registry = plugin_dist
-    mount_map = {_LOGIN_LEAF: _LOGIN_BINDING, _USERS_LEAF: _USERS_BINDING}
-    _regprobe.exec_count.clear()
-
-    reloaded = import_or_reload_package("multi_router_plugin", mount_map=mount_map)
-
-    assert "multi_router_plugin" in reloaded
-    assert registry.match(_LOGIN_PATH, "POST") is not None
-    assert registry.match(_USERS_PATH, "GET") is not None
-    # Neither submodule ran under the other's binding (that would record /api/login/me).
-    assert registry.match("/api/login/me", "GET") is None
-    assert _regprobe.exec_count[_LOGIN_LEAF] == 1
-    assert _regprobe.exec_count[_USERS_LEAF] == 1
 
 
 _FOREIGN_ROUTES_LEAF = "foreign_role_plugin.routes"
@@ -361,13 +333,17 @@ _FOREIGN_ROUTES_BINDING = MountBinding(
 )
 _FOREIGN_ROUTES_PATH = "/api/login/session"
 
+_NOTHING_INSTALLED = InstalledPackages(top_levels={}, editable_sources={}, distributions={})
+
 
 @pytest.fixture
 def foreign_role_dist(monkeypatch: pytest.MonkeyPatch) -> Iterator[RouteRegistry]:
     """Put the foreign-role fixture distribution on ``sys.path``, route its ``custom_route``
-    registrations into a FRESH registry, and forget its modules before and after."""
+    registrations into a FRESH registry, take every module as of no distribution, and forget
+    its modules before and after."""
     registry = RouteRegistry()
     monkeypatch.setattr("tai42_skeleton.app.http.route_registry", registry)
+    monkeypatch.setattr("tai42_skeleton.marketplace.compat.module_compat", lambda module, installed: _UNKNOWN_VERDICT)
     monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))
     _forget(("foreign_role_plugin",))
     try:
@@ -376,116 +352,75 @@ def foreign_role_dist(monkeypatch: pytest.MonkeyPatch) -> Iterator[RouteRegistry
         _forget(("foreign_role_plugin",))
 
 
-def test_package_walk_under_foreign_role_binds_a_mapped_route_submodule(foreign_role_dist: RouteRegistry) -> None:
-    # A package listed under a NON-route role: importing it runs the ``provider`` side-effect
-    # AND the walk sweeps in ``routes`` — a mapped route submodule that captures
-    # ``mount_base()`` and registers its route at import. The walk carries no binding, so
-    # ``routes`` is bound from the mount map by its OWN name: the import succeeds, its
-    # ``mount_base()`` resolves to its declared base, and its route registers under its
-    # own binding.
+def test_a_package_walk_leaves_its_unmounted_router_item_module_out(foreign_role_dist: RouteRegistry) -> None:
+    # The ROOT package under a non-route role, its router item mounted by no entry: the walk
+    # imports the package and its ``provider`` and never imports ``routes``, whose
+    # import-time ``mount_base()`` would raise with no binding — so nothing raises and the
+    # route is not registered.
     registry = foreign_role_dist
-    app = TaiMCP(name="foreign-role-walk")
-    mount_map = {_FOREIGN_ROUTES_LEAF: _FOREIGN_ROUTES_BINDING}
+    app = TaiMCP(name="foreign-role-unmounted")
+    app._mount_map = {}
 
     with tai42_app.bound(app):
-        reloaded = import_or_reload_package("foreign_role_plugin", mount_map=mount_map)
+        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED)
 
-    provider = sys.modules["foreign_role_plugin.provider"]
-    routes = sys.modules["foreign_role_plugin.routes"]
-    assert provider.REGISTERED is True
-    assert set(reloaded) >= {"foreign_role_plugin", "foreign_role_plugin.provider", _FOREIGN_ROUTES_LEAF}
-    # ``mount_base()`` captured at import resolved to the submodule's own declared base.
-    assert routes.MOUNT_BASE == "/api/login"
+    assert sys.modules["foreign_role_plugin.provider"].REGISTERED is True
+    assert _FOREIGN_ROUTES_LEAF not in sys.modules
+    assert registry.match(_FOREIGN_ROUTES_PATH, "POST") is None
+
+
+def test_a_mounted_router_item_module_imports_under_its_own_binding(foreign_role_dist: RouteRegistry) -> None:
+    # The router role's own entry imports the router item's module under its binding: its
+    # ``mount_base()`` captured at import resolves to its declared base and its route
+    # registers under its own owner.
+    registry = foreign_role_dist
+    app = TaiMCP(name="foreign-role-mounted")
+    app._mount_map = {_FOREIGN_ROUTES_LEAF: _FOREIGN_ROUTES_BINDING}
+
+    with tai42_app.bound(app):
+        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED)
+        app._import_manifest_module(_FOREIGN_ROUTES_LEAF, "router", _NOTHING_INSTALLED)
+
+    assert sys.modules[_FOREIGN_ROUTES_LEAF].MOUNT_BASE == "/api/login"
     meta = registry.match(_FOREIGN_ROUTES_PATH, "POST")
     assert meta is not None
     assert meta.owner == _FOREIGN_OWNER
     assert meta.public is True
 
 
-def test_unmapped_route_submodule_in_a_foreign_walk_still_raises(foreign_role_dist: RouteRegistry) -> None:
-    # The loud-failure floor: a route submodule the walk reaches with NEITHER its own
-    # binding in the map NOR any active binding calls ``mount_base()`` at import and must
-    # still raise, aborting boot rather than serving a
-    # silently mis-mounted route.
-    app = TaiMCP(name="foreign-role-unmapped")
-    with tai42_app.bound(app), pytest.raises(MountRegistrationError, match="no mount binding present"):
-        import_or_reload_package("foreign_role_plugin", mount_map={})
-
-
-def _fastmcp_route_paths(app: TaiMCP) -> list[str]:
-    return [route.path for route in route_table(app) if isinstance(route, Route)]
-
-
-def test_accounts_shape_runs_each_route_module_body_exactly_once_per_pass(
-    plugin_dist: RouteRegistry, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("router_entries", "expected_runs"),
+    [
+        ((_LOGIN_LEAF, _USERS_LEAF), {_LOGIN_LEAF: 1, _USERS_LEAF: 1}),
+        ((_LOGIN_LEAF,), {_LOGIN_LEAF: 1, _USERS_LEAF: 0}),
+    ],
+    ids=["both-mounted", "users-unmounted"],
+)
+def test_accounts_shape_runs_each_mounted_route_module_once_per_pass(
+    plugin_dist: RouteRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    router_entries: tuple[str, ...],
+    expected_runs: dict[str, int],
 ) -> None:
-    # The accounts-postgres shape: the ROOT package is a lifecycle entry AND its two route
-    # submodules are their own router entries. Driven through the REAL role-loop dedup
-    # (``_import_manifest_module`` with the pass's run-once ledger), the lifecycle walk runs
-    # each route module body once under its own binding, and the router-role import — reaching
-    # already-executed modules — does NOT re-run them. Exactly one execution per module per
-    # pass, all routes registered, completeness green (no MountRegistrationError). A second
-    # pass with a FRESH ledger re-executes cleanly, proving the ledger is per-pass.
+    # The accounts-postgres shape through the real role loop: the ROOT package is a lifecycle
+    # entry and its route modules are router entries. Each mounted route module's body runs
+    # exactly once per pass, under its own binding; a route module no entry mounts runs zero
+    # times and its route is absent. A second pass re-runs the same.
     import _regprobe  # pyright: ignore[reportMissingImports]  (on sys.path via the plugin_dist fixture)
 
     registry = plugin_dist
     monkeypatch.setattr("tai42_skeleton.marketplace.compat.module_compat", lambda module, installed: _UNKNOWN_VERDICT)
     app = TaiMCP(name="accounts-shape")
-    app._mount_map = {_LOGIN_LEAF: _LOGIN_BINDING, _USERS_LEAF: _USERS_BINDING}
+    bindings = {_LOGIN_LEAF: _LOGIN_BINDING, _USERS_LEAF: _USERS_BINDING}
+    app._mount_map = {module: bindings[module] for module in router_entries}
+    paths = {_LOGIN_LEAF: (_LOGIN_PATH, "POST"), _USERS_LEAF: (_USERS_PATH, "GET")}
 
-    def _one_pass() -> None:
+    for _ in range(2):
         _regprobe.exec_count.clear()
         registry.reset_generation()
-        executed: set[str] = set()
-        nothing_installed = InstalledPackages(top_levels={}, editable_sources={}, distributions={})
-        # Lifecycle loop: the root package sweeps in both route submodules under their bindings.
-        app._import_manifest_module("multi_router_plugin", "lifecycle", nothing_installed, executed)
-        # Router role: each route submodule is its own entry — already executed by the walk.
-        app._import_manifest_module(_LOGIN_LEAF, "router", nothing_installed, executed)
-        app._import_manifest_module(_USERS_LEAF, "router", nothing_installed, executed)
-        # The walk executed the submodules and the ledger recorded them, so the router-role import skipped.
-        assert {_LOGIN_LEAF, _USERS_LEAF} <= executed
-        assert _regprobe.exec_count[_LOGIN_LEAF] == 1
-        assert _regprobe.exec_count[_USERS_LEAF] == 1
-        assert registry.match(_LOGIN_PATH, "POST") is not None
-        assert registry.match(_USERS_PATH, "GET") is not None
-
-    _one_pass()
-    # A second reload pass re-executes cleanly with a fresh ledger — no leak across passes.
-    _one_pass()
-
-
-def test_foreign_walk_submodule_failure_rolls_back_symmetrically(foreign_role_dist: RouteRegistry) -> None:
-    # A route submodule swept in by a foreign-role walk whose binding declares a route it
-    # never registers fails the bind-time completeness check. Because the walk newly binds
-    # it, the importer guards it with the same savepoint/rollback the own-role import uses:
-    # the row it DID commit is rolled back before the fault propagates, so a failed foreign
-    # walk leaves NO half-registered state — symmetric with a first-import failure.
-    registry = foreign_role_dist
-    app = TaiMCP(name="foreign-role-rollback")
-    binding = MountBinding(
-        owner_ref="fixture/accounts",
-        item_name="login",
-        base="login",
-        declared_routes=(
-            RouteDecl(path="/session", methods=["POST"], public=True),
-            RouteDecl(path="/never", methods=["GET"], public=True),
-        ),
-    )
-    mount_map = {_FOREIGN_ROUTES_LEAF: binding}
-
-    with (
-        tai42_app.bound(app),
-        pytest.raises(MountRegistrationError, match="never registered"),
-    ):
-        import_or_reload_package(
-            "foreign_role_plugin",
-            mount_map=mount_map,
-            route_savepoint=app._http_surface.route_table_savepoint,
-            route_rollback=app._http_surface.rollback_module_routes,
-        )
-
-    # The /session row the module committed before the completeness fault is gone from BOTH
-    # the metadata registry and the served FastMCP route table.
-    assert registry.match(_FOREIGN_ROUTES_PATH, "POST") is None
-    assert _FOREIGN_ROUTES_PATH not in _fastmcp_route_paths(app)
+        app._import_manifest_module("multi_router_plugin", "lifecycle", _NOTHING_INSTALLED)
+        for module in router_entries:
+            app._import_manifest_module(module, "router", _NOTHING_INSTALLED)
+        assert {module: _regprobe.exec_count[module] for module in expected_runs} == expected_runs
+        for module, runs in expected_runs.items():
+            assert (registry.match(*paths[module]) is not None) is (runs == 1)

@@ -35,9 +35,7 @@ import logging
 import os
 import pkgutil
 import sys
-from collections.abc import Callable, Iterable, Mapping
-
-from tai42_skeleton.app.mount_map import MountBinding, bind_module, current_mount_binding
+from collections.abc import Collection, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -73,66 +71,35 @@ def _stable_cycle_fallback(nodes: set[str]) -> list[str]:
     return sorted(nodes, key=lambda n: (n.count("."), n))
 
 
-def _import_module_under_binding(
-    name: str,
-    mount_map: Mapping[str, MountBinding],
-    route_savepoint: Callable[[], int] | None,
-    route_rollback: Callable[[MountBinding, int], None] | None,
-) -> None:
-    """Import module ``name`` under its own mount binding, else under the walk's current context.
-
-    Bound to ITS OWN mount binding when the map declares one and it is not already the active
-    binding, else run under whatever context the walk already carries. A route submodule reached
-    through a foreign role's package walk thus resolves ``mount_base()`` and registers its declared
-    rows against ITS item's binding; a sibling with no binding keeps the leaf's, and a module whose
-    own binding is already active is not re-bound (its rows must land in the live context so its
-    completeness check still sees them).
-
-    A submodule the walk newly binds is savepoint-guarded when ``route_savepoint``/
-    ``route_rollback`` are supplied: a mid-import ``custom_route`` fault or a bind-time
-    completeness fault rolls the submodule's committed rows back before the fault
-    propagates, so a failed foreign-walk import leaves no half-registered state — the
-    same guarantee the own-role import gives itself.
-    """
-    binding = mount_map.get(name)
-    if binding is not None and binding != current_mount_binding():
-        savepoint = route_savepoint() if route_savepoint is not None else None
-        try:
-            with bind_module(binding):
-                importlib.import_module(name)
-        except BaseException:
-            if route_rollback is not None and savepoint is not None:
-                route_rollback(binding, savepoint)
-            raise
-    else:
-        importlib.import_module(name)
+def _within(name: str, modules: Collection[str]) -> bool:
+    return any(name == module or name.startswith(f"{module}.") for module in modules)
 
 
 def import_or_reload_package(
     root_pkg_name: str | None,
     extra_modules: Iterable[str] = (),
     *,
-    mount_map: Mapping[str, MountBinding] | None = None,
-    route_savepoint: Callable[[], int] | None = None,
-    route_rollback: Callable[[MountBinding, int], None] | None = None,
+    modules_left_out: Collection[str] = (),
 ) -> list[str]:
     """Import (or force-reload) the ``root_pkg_name`` package tree plus ``extra_modules``.
 
     The managed package and its route-registering sibling modules are dropped from ``sys.modules``
-    and re-imported in a stable dependency order, each under its declared ``mount_map`` binding.
+    and re-imported in a stable dependency order, under the caller's active mount binding.
+    Each of ``modules_left_out`` that does not hold ``root_pkg_name``, with its submodules, is
+    neither dropped nor imported by the walk.
     Returns the names re-imported. A manifest-named module that cannot be found or imported aborts
     loudly; a stale ``extra_modules`` entry that no longer resolves is dropped with a log line.
     """
     if not root_pkg_name:
         return []
-    module_bindings: Mapping[str, MountBinding] = mount_map or {}
 
     importlib.invalidate_caches()
+    left_out = [module for module in modules_left_out if not _within(root_pkg_name, (module,))]
 
     # A manifest-named package that cannot be found is corrupt configuration:
     # the discovery failure propagates and aborts startup loudly rather than
     # booting a server silently missing its modules.
-    managed = _discover_all_modules(root_pkg_name)
+    managed = {name for name in _discover_all_modules(root_pkg_name) if not _within(name, left_out)}
 
     # ``extra_modules`` are the route-registering SIBLING module(s) of a bound plugin:
     # its manifest leaf imports them for the ``@custom_route`` side-effect, so re-importing
@@ -169,7 +136,7 @@ def import_or_reload_package(
     reloaded = []
     for name in order:
         try:
-            _import_module_under_binding(name, module_bindings, route_savepoint, route_rollback)
+            importlib.import_module(name)
             reloaded.append(name)
         except ImportError as e:
             # A manifest-named module that fails to import is corrupt

@@ -1,10 +1,8 @@
-"""The route submodule the package walk sweeps in: captures its mount base and
-registers its declared route at import, exactly as a real login router does.
+"""The router item's module: captures its mount base and registers its declared route
+at import, exactly as a real login router does.
 
-Reached through the ROOT package's walk under a foreign (non-route) role, so its
-binding is resolved per-module from the mount map rather than inherited from the
-role's absent binding. ``MOUNT_BASE`` captures ``mount_base()`` at import — the line
-that raises when the walk carries no binding for this module.
+``MOUNT_BASE`` captures ``mount_base()`` at import — the line that raises when it is
+imported with no binding.
 """
 
 from __future__ import annotations

@@ -466,31 +466,6 @@ class RouteRegistry:
         target.shapes.clear()
         target.control_plane_mount = None
 
-    def rollback_owner(self, owner: RouteOwner) -> None:
-        """Deregister EVERY route this owner recorded — from the dedup map and the write-target route generation.
-
-        So a module whose import/bind/verify failed leaves no trace the match/collision surface or the
-        OpenAPI enumeration can see. Paired by the caller with the FastMCP route-table rollback so all
-        three surfaces drop the module together.
-
-        Keyed on the plugin owner identity, which is one-to-one with a bound module,
-        so it removes exactly that module's rows (including any stale prior-epoch
-        ``_routes`` entry the failed pass did not re-record). Refuses the core owner:
-        core routes share one owner and are not owner-isolable, so a core rollback
-        would nuke the whole native surface — a misuse.
-        """
-        if owner.kind != "plugin":
-            raise ValueError(f"rollback_owner refuses the {owner.kind} owner — only a plugin owner is rollable")
-        self._routes = {key: meta for key, meta in self._routes.items() if meta.owner != owner}
-        target = self._generation.write_target()
-        target.served = {key: meta for key, meta in target.served.items() if meta.owner != owner}
-        target.shapes[:] = [entry for entry in target.shapes if entry.meta.owner != owner]
-        # Drop the owner's recorded route module(s) too: a rolled-back owner registers
-        # nothing, so a later reload must not pop+reimport a module attributed to a run
-        # that left no route standing.
-        self._owner_route_modules.pop(owner, None)
-        self._version += 1
-
     def owner_route_modules(self, owner: RouteOwner) -> frozenset[str]:
         """The import module(s) that registered ``owner``'s routes on the live epoch.
 

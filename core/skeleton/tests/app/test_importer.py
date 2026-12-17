@@ -37,6 +37,28 @@ def test_single_module_reload_has_no_submodules():
     assert sys.modules["tests.app._fixtures.neutral.sibling"].VALUE == 2
 
 
+def test_a_module_left_out_is_neither_dropped_nor_imported():
+    import_or_reload_package("tests.app._fixtures.neutral")
+    leaf = sys.modules["tests.app._fixtures.neutral.leaf"]
+    del sys.modules["tests.app._fixtures.neutral.sibling"]
+
+    reloaded = import_or_reload_package(
+        "tests.app._fixtures.neutral",
+        modules_left_out=("tests.app._fixtures.neutral.leaf", "tests.app._fixtures.neutral.sibling"),
+    )
+
+    assert reloaded == ["tests.app._fixtures.neutral"]
+    assert sys.modules["tests.app._fixtures.neutral.leaf"] is leaf
+    assert "tests.app._fixtures.neutral.sibling" not in sys.modules
+
+
+def test_the_walked_module_itself_is_never_left_out():
+    reloaded = import_or_reload_package(
+        "tests.app._fixtures.neutral.sibling", modules_left_out=("tests.app._fixtures.neutral.sibling",)
+    )
+    assert reloaded == ["tests.app._fixtures.neutral.sibling"]
+
+
 def test_missing_top_level_package_raises():
     # A manifest-named package that cannot be found is corrupt configuration
     # and must abort loudly, naming the package.

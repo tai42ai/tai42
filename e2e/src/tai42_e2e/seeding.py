@@ -11,6 +11,7 @@ standalone ``tai42-e2e-studio-stack`` console runner drive one implementation.
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import uuid
 from collections.abc import Sequence
@@ -241,21 +242,24 @@ ROOT_OWNER_ID = "e2e-owner"
 ROOT_KEY_ID = "e2e-root"
 
 
-def seed_bootstrap_key(infra: Infra, resources: StackResources) -> str:
+def seed_bootstrap_key(infra: Infra, resources: StackResources, *, uncovered: Sequence[str] = ()) -> str:
     """Seed the ``e2e-owner`` principal and its root ``e2e-root`` ``*``-scope key plus a
     catch-all route→scope table so every route resolves to a scope the root satisfies
     (enforcement denies any route with no scope mapping) and the ``e2e-all`` scope is
-    mintable for keys the tests provision. Returns the raw root token."""
+    mintable for keys the tests provision. Returns the raw root token.
+
+    Each path of ``uncovered`` is left out of the catch-all, mapped by no row until a test maps it."""
     raw = seed_owner_and_key(infra, resources, owner_id=ROOT_OWNER_ID, key_id=ROOT_KEY_ID, scopes=["*"])
     # Enforcement denies any route with no scope mapping, so seed the route table: pin
     # ``/metrics`` (an authed route the operator opens) public, and map every other path to
     # "e2e-all" via a negative-lookahead pattern that never captures it (deny-wins would
     # otherwise re-protect it). ``/health`` is public by its own declaration and needs no row.
+    left_out = "|".join(re.escape(path.removeprefix("/")) + "$" for path in ("/metrics", *uncovered))
     seed_route_rows(
         resources,
         [
             ("/metrics", "public", None),
-            ("/e2e-all-routes", "e2e-all", r"^/(?!metrics$).*$"),
+            ("/e2e-all-routes", "e2e-all", rf"^/(?!{left_out}).*$"),
         ],
     )
     return raw

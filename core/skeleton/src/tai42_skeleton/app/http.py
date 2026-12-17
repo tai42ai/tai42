@@ -38,7 +38,7 @@ def _fastmcp_route_table(fast_mcp: object) -> list[BaseRoute] | None:
 
     FastMCP affords no public accessor for that list: its ``custom_route`` appends to it and its
     route reader returns a copy, so the in-place edits this surface owns (raw-path upgrade, SPA
-    fallback, module savepoint and rollback) read it here and only here. An offline stand-in
+    fallback) read it here and only here. An offline stand-in
     (metadata capture, route discovery) keeps no table and yields ``None``.
     """
     return getattr(fast_mcp, "_additional_http_routes", None)
@@ -48,8 +48,8 @@ def plugin_owner(binding: MountBinding) -> RouteOwner:
     """The route owner identity a declared plugin route records under — one per bound module.
 
     The SINGLE source of that identity, shared by ``custom_route`` (which stamps it on each recorded row),
-    the rollback (which deregisters by it), and the reload's route-preservation audit (which resolves
-    expected owners through it), so they never drift.
+    the reload's sibling pop (which reads the owner's route modules by it), and the reload's
+    route-preservation audit (which resolves expected owners through it), so they never drift.
     """
     return RouteOwner(kind="plugin", owner_ref=binding.owner_ref, item_name=binding.item_name)
 
@@ -281,9 +281,8 @@ class HttpSurface:
         decoded once after the match. Called AFTER the routes are registered, over their shared prefix,
         so a family of doors (the plain record doors and their sub-actions) is covered at one seam.
 
-        This surface owns every write into the FastMCP additional-route table (see
-        ``route_table_savepoint``), so it owns the in-place upgrade too; each upgrade keeps
-        the row's position, so a bound-module savepoint/rollback is unaffected.
+        This surface owns every write into the FastMCP additional-route table, so it owns the
+        in-place upgrade too; each upgrade keeps the row's position.
 
         The route-registry metadata is marked raw-path-matched at the same seam (so the
         access-control resolver reasons on the same form the router matches, and fails
@@ -327,9 +326,8 @@ class HttpSurface:
         registered and idempotent: a route
         already a :class:`SpaFallbackRoute` is left as it is.
 
-        This surface owns every write into the FastMCP additional-route table (see
-        ``route_table_savepoint``), so it owns the in-place upgrade too; the upgrade keeps the
-        row's position, so a bound-module savepoint/rollback is unaffected. An OFFLINE stand-in
+        This surface owns every write into the FastMCP additional-route table, so it owns the
+        in-place upgrade too; the upgrade keeps the row's position. An OFFLINE stand-in
         serves no request and keeps no route table, so the upgrade is skipped there. A REAL served
         ``FastMCP`` that exposes no route table is a torn surface: raise rather than silently leave
         the catch-all matching ``/api``/``/mcp``.
@@ -376,13 +374,6 @@ class HttpSurface:
             )
         return binding.resolved_path("")
 
-    def _served_route_table(self) -> list[BaseRoute]:
-        """The served FastMCP's live route table; a server keeping none is a torn surface and raises."""
-        routes = _fastmcp_route_table(self._app._fast_mcp)
-        if routes is None:
-            raise RuntimeError("the served FastMCP exposes no additional-route table")
-        return routes
-
     def public_base_url(self) -> str | None:
         """The deployment's public address (``TAI_PUBLIC_BASE_URL``), normalised; ``None`` while unset."""
         return public_base_url_settings().base_url
@@ -390,37 +381,6 @@ class HttpSurface:
     def hosted_ui(self) -> HostedUiPaths:
         """The page addresses of the hosted UI, as the deployment declares them (``HOSTED_UI_*``)."""
         return hosted_ui_settings().paths()
-
-    def route_table_savepoint(self) -> int:
-        """The current length of the FastMCP additional-route table — a plugin-import savepoint.
-
-        Captured BEFORE a bound module imports. A module import
-        only ever APPENDS routes (one per ``custom_route``), so truncating back to this
-        length drops exactly the routes that module registered and nothing earlier.
-
-        Reads the route list through :func:`_fastmcp_route_table` because FastMCP affords no
-        route-removal API; this surface already owns every write into that list, so it owns
-        the savepoint too.
-        """
-        return len(self._served_route_table())
-
-    def rollback_module_routes(self, binding: MountBinding, savepoint: int) -> None:
-        """Undo every route a failed bound module registered, across all three surfaces.
-
-        So ``RouteRegistry.match()``, the cross-owner collision math, and the OpenAPI enumeration all
-        see nothing from it: truncate the FastMCP route table back to ``savepoint`` and deregister every
-        ``route_registry`` row owned by the module.
-
-        Fires for BOTH failure shapes — a ``custom_route`` that raised mid-import
-        (undeclared row / explicit ``authed=`` / route-less item) and a post-import
-        ``_verify_all_registered`` raise — since both leave the rows committed before
-        the fault standing. A misused savepoint (outside the current table) raises.
-        """
-        routes = self._served_route_table()
-        if not 0 <= savepoint <= len(routes):
-            raise ValueError(f"route-table savepoint {savepoint} is outside the current table of {len(routes)} routes")
-        del routes[savepoint:]
-        route_registry.rollback_owner(plugin_owner(binding))
 
     def finalize(self, app):
         """Mount the sub-MCP router and wrap the registered middleware stack.

@@ -81,18 +81,6 @@ def test_the_control_plane_transport_is_the_committed_generation_s() -> None:
     assert registry.control_plane_prefixes() == ("/api",)
 
 
-def test_a_rollback_drops_the_owner_from_the_generation_under_construction() -> None:
-    registry = RouteRegistry()
-    registry.begin_staging()
-    record_route(registry, ProbeRoute("/core-route"))
-    record_route(registry, ProbeRoute("/plugin-route", owner=_PLUGIN))
-
-    registry.rollback_owner(_PLUGIN)
-
-    assert [meta.path for meta in registry.pending_routes()] == ["/core-route"]
-    assert [entry.meta.path for entry in registry._generation.write_target().shapes] == ["/core-route"]
-
-
 def test_an_aborted_build_leaves_the_committed_generation_and_a_commit_bumps_the_version() -> None:
     registry = RouteRegistry()
     record_route(registry, ProbeRoute("/live"))

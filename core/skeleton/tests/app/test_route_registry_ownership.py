@@ -249,49 +249,6 @@ def test_shape_staging_abort_keeps_the_committed_surface() -> None:
     assert registry.match("/api/live/two", "GET") is None
 
 
-def test_rollback_owner_removes_only_that_owners_routes_and_shapes() -> None:
-    registry = RouteRegistry()
-    _record(registry, "/api/acme/one/ping", ["GET"], _PLUGIN_A, public=True, authed=False)
-    _record(registry, "/api/acme/two/relay", ["GET"], _PLUGIN_B, public=True, authed=False)
-    registry.rollback_owner(_PLUGIN_A)
-    # A gone from the match/collision shape index and the _routes dedup map; B intact.
-    assert registry.match("/api/acme/one/ping", "GET") is None
-    assert registry.match("/api/acme/two/relay", "GET") is not None
-    paths = {meta.path for meta in registry.routes()}
-    assert "/api/acme/one/ping" not in paths
-    assert "/api/acme/two/relay" in paths
-    # A's recorded route module is pruned too (cleanup symmetry): a rolled-back owner
-    # registers nothing, so its reload extras drop with its routes. B's stay.
-    assert registry.owner_route_modules(_PLUGIN_A) == frozenset()
-    assert registry.owner_route_modules(_PLUGIN_B) == frozenset({_handler.__module__})
-
-
-def test_rollback_owner_refuses_the_core_owner() -> None:
-    registry = RouteRegistry()
-    _record(registry, "/api/thing", ["GET"], CORE_OWNER, authed=True)
-    # Core routes share one owner and are not owner-isolable — a core rollback would
-    # nuke the whole native surface, so it is refused rather than performed.
-    with pytest.raises(ValueError, match="core"):
-        registry.rollback_owner(CORE_OWNER)
-    assert registry.match("/api/thing", "GET") is not None
-
-
-def test_rollback_owner_targets_the_staged_generation_during_a_build() -> None:
-    registry = RouteRegistry()
-    _record(registry, "/api/live/one", ["GET"], _PLUGIN_A, public=True, authed=False)
-    registry.begin_staging()
-    registry.reset_generation()
-    _record(registry, "/api/staged/a", ["GET"], _PLUGIN_A, public=True, authed=False)
-    _record(registry, "/api/staged/b", ["GET"], _PLUGIN_B, public=True, authed=False)
-    # A rollback during a build strips A from the STAGED target; the committed live
-    # surface keeps serving until the swap.
-    registry.rollback_owner(_PLUGIN_A)
-    assert registry.match("/api/live/one", "GET") is not None
-    registry.commit_staging()
-    assert registry.match("/api/staged/a", "GET") is None
-    assert registry.match("/api/staged/b", "GET") is not None
-
-
 def test_owner_route_modules_tracks_only_plugin_owners() -> None:
     registry = RouteRegistry()
     # A plugin route's registering module (where its handler is defined) is remembered

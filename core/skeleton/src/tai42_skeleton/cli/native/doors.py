@@ -41,15 +41,9 @@ def _unlocatable_refusal(items: list[UnlocatablePackages]) -> str:
 
 
 def _route_carrying_modules(specs: list[LocatedSpec]) -> list[str]:
-    from tai42_skeleton.app.mount_map import ROUTE_CARRYING_KINDS
+    from tai42_skeleton.app.mount_map import spec_route_item_modules
 
-    # A route-carrying kind is a module-payload kind, which the item model requires a module of.
-    return [
-        item.module
-        for spec, _root in specs
-        for item in spec.provides
-        if item.kind in ROUTE_CARRYING_KINDS and item.module is not None
-    ]
+    return [module for spec, _root in specs for module in spec_route_item_modules(spec)]
 
 
 async def _declare_every_door(modules: list[str]) -> None:
@@ -57,7 +51,7 @@ async def _declare_every_door(modules: list[str]) -> None:
     from tai42_skeleton.access_control.settings import access_control_settings
     from tai42_skeleton.app.core_doors import declare_core_doors
     from tai42_skeleton.app.importer import import_or_reload_package
-    from tai42_skeleton.app.mount_map import build_mount_map
+    from tai42_skeleton.app.mount_map import bind_module, build_mount_map
     from tai42_skeleton.app.route_registry import _import_all_router_modules
 
     async def _no_overrides() -> dict[str, dict[str, str]]:
@@ -67,7 +61,8 @@ async def _declare_every_door(modules: list[str]) -> None:
     _import_all_router_modules()
     mount_map = await build_mount_map(modules, access_control_settings().reserved_public_pin_prefixes, _no_overrides)
     for module in modules:
-        import_or_reload_package(module, mount_map=mount_map)
+        with bind_module(mount_map.get(module)):
+            import_or_reload_package(module)
 
 
 async def _export() -> str:

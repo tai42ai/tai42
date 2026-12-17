@@ -35,10 +35,10 @@ class RouterModulesMixin(LifecycleState):
         """The module → :class:`MountBinding` map for this registration pass.
 
         Built from the manifest's channel/router modules' packaged ``tai-plugin.yml``
-        with persisted route-mount overrides applied. Reading a module's spec imports its
-        top-level package, so a contract-incompatible module is refused on its verdict
-        from ``installed`` (the pass's package→dist snapshot) before its spec is read,
-        with the refusal its import would raise. The install store is read ONLY
+        with persisted route-mount overrides applied. A contract-incompatible module may
+        package a spec this contract cannot parse, so it is refused on its verdict from
+        ``installed`` (the pass's package→dist snapshot) before its spec is read, with the
+        refusal its import would raise. The install store is read ONLY
         when a real plugin route module is present. A resolved public route under a
         reserved never-public prefix fails the build.
         """
