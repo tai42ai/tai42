@@ -205,6 +205,28 @@ def test_start_imports_lifecycle_router_and_middleware_modules():
     asyncio.run(run())
 
 
+_NESTED_PACKAGE_ROW = {"title": "nested", "module": "tests.app._fixtures.nested_tools"}
+_NESTED_SUBMODULE_ROW = {"title": "nested-inner", "module": "tests.app._fixtures.nested_tools.inner"}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [(_NESTED_PACKAGE_ROW, _NESTED_SUBMODULE_ROW), (_NESTED_SUBMODULE_ROW, _NESTED_PACKAGE_ROW)],
+    ids=["package-first", "submodule-first"],
+)
+def test_a_package_row_and_its_submodules_row_import_the_submodule_once_per_pass(rows):
+    # A second import of the submodule would register ``nested_greet`` twice and abort boot.
+    manifest = Manifest.model_validate({"tools": list(rows)})
+
+    async def run():
+        async with app.app_context(manifest):
+            assert "nested_greet" in await app.tools.get_tools()
+            await reload_with(app, manifest)
+            assert "nested_greet" in await app.tools.get_tools()
+
+    asyncio.run(run())
+
+
 def test_start_aborts_on_broken_additive_module():
     # An additive manifest module that fails to import aborts boot through the shared
     # abort seam, naming the module, its kind and the reason — the operator declared

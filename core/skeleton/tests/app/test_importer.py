@@ -52,6 +52,20 @@ def test_a_module_left_out_is_neither_dropped_nor_imported():
     assert "tests.app._fixtures.neutral.sibling" not in sys.modules
 
 
+def test_an_extra_module_left_out_is_neither_dropped_nor_imported():
+    import_or_reload_package("tests.app._fixtures.neutral.leaf")
+    sibling = importlib.import_module("tests.app._fixtures.neutral.sibling")
+
+    reloaded = import_or_reload_package(
+        "tests.app._fixtures.neutral.leaf",
+        ("tests.app._fixtures.neutral.sibling",),
+        modules_left_out=("tests.app._fixtures.neutral.sibling",),
+    )
+
+    assert reloaded == ["tests.app._fixtures.neutral.leaf"]
+    assert sys.modules["tests.app._fixtures.neutral.sibling"] is sibling
+
+
 def test_the_walked_module_itself_is_never_left_out():
     reloaded = import_or_reload_package(
         "tests.app._fixtures.neutral.sibling", modules_left_out=("tests.app._fixtures.neutral.sibling",)

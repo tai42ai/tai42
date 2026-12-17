@@ -110,7 +110,7 @@ def import_or_reload_package(
     # module, and the epoch-build audit fails loudly if a route still went missing.
     extras: set[str] = set()
     for name in extra_modules:
-        if name in managed:
+        if name in managed or _within(name, left_out):
             continue
         # ``find_spec`` short-circuits to ``sys.modules[name].__spec__`` when the module
         # is still cached, so a sibling whose file the update removed resolves against its

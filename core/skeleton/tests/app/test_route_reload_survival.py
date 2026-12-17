@@ -362,7 +362,7 @@ def test_a_package_walk_leaves_its_unmounted_router_item_module_out(foreign_role
     app._mount_map = {}
 
     with tai42_app.bound(app):
-        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED)
+        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED, set())
 
     assert sys.modules["foreign_role_plugin.provider"].REGISTERED is True
     assert _FOREIGN_ROUTES_LEAF not in sys.modules
@@ -377,9 +377,10 @@ def test_a_mounted_router_item_module_imports_under_its_own_binding(foreign_role
     app = TaiMCP(name="foreign-role-mounted")
     app._mount_map = {_FOREIGN_ROUTES_LEAF: _FOREIGN_ROUTES_BINDING}
 
+    executed: set[str] = set()
     with tai42_app.bound(app):
-        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED)
-        app._import_manifest_module(_FOREIGN_ROUTES_LEAF, "router", _NOTHING_INSTALLED)
+        app._import_manifest_module("foreign_role_plugin", "lifecycle", _NOTHING_INSTALLED, executed)
+        app._import_manifest_module(_FOREIGN_ROUTES_LEAF, "router", _NOTHING_INSTALLED, executed)
 
     assert sys.modules[_FOREIGN_ROUTES_LEAF].MOUNT_BASE == "/api/login"
     meta = registry.match(_FOREIGN_ROUTES_PATH, "POST")
@@ -418,9 +419,10 @@ def test_accounts_shape_runs_each_mounted_route_module_once_per_pass(
     for _ in range(2):
         _regprobe.exec_count.clear()
         registry.reset_generation()
-        app._import_manifest_module("multi_router_plugin", "lifecycle", _NOTHING_INSTALLED)
+        executed: set[str] = set()
+        app._import_manifest_module("multi_router_plugin", "lifecycle", _NOTHING_INSTALLED, executed)
         for module in router_entries:
-            app._import_manifest_module(module, "router", _NOTHING_INSTALLED)
+            app._import_manifest_module(module, "router", _NOTHING_INSTALLED, executed)
         assert {module: _regprobe.exec_count[module] for module in expected_runs} == expected_runs
         for module, runs in expected_runs.items():
             assert (registry.match(*paths[module]) is not None) is (runs == 1)
