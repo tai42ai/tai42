@@ -25,6 +25,9 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.store import InstallRecord
 
+#: The source an install from an MCP server's address records; such a row has no registry listing.
+ADDRESS_SOURCE = "address"
+
 
 def prepare_resolved(resolved: dict[str, Any]) -> tuple[PluginSpec, str]:
     """Validate and vet a resolve response, returning ``(spec, source)``.
@@ -106,6 +109,19 @@ def parse_ref(ref: str) -> tuple[str, str]:
     if namespace != namespace.lower() or name != name.lower():
         raise MalformedRefError(f"ref must be lowercase 'namespace/name', got {ref!r}")
     return namespace, name
+
+
+def registry_listing(row: InstallRecord) -> tuple[str, str] | None:
+    """The ``(namespace, name)`` of ``row``'s registry listing; ``None`` for an install from an address.
+
+    A stored ref that does not parse is corrupt local state (:class:`LocalStateError`, a 500).
+    """
+    if row.source == ADDRESS_SOURCE:
+        return None
+    try:
+        return parse_ref(row.ref)
+    except MalformedRefError as exc:
+        raise LocalStateError(f"the stored ref {row.ref!r} is corrupt") from exc
 
 
 def spec_from_row(row: InstallRecord) -> PluginSpec:

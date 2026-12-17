@@ -24,6 +24,7 @@ import tai42_skeleton.operations.marketplace as mkt_ops
 import tai42_skeleton.routers.marketplace as router
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
+from tai42_skeleton.marketplace.address_items import ADDRESS_NAMESPACE, ADDRESS_VERSION
 from tai42_skeleton.marketplace.advisories import AdvisoryState
 from tai42_skeleton.marketplace.compat import declared_compat
 from tai42_skeleton.marketplace.errors import (
@@ -52,6 +53,7 @@ from tai42_skeleton.marketplace.errors import (
     UndeclaredServerCommandError,
     VersionRefusedError,
 )
+from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError
@@ -327,6 +329,40 @@ async def test_installed_corrupt_stored_ref_is_500_naming_the_ref(monkeypatch: p
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 500
     assert "the stored ref 'Tai42/Toolbox' is corrupt" in json.dumps(response_json(resp))
+
+
+async def test_installed_lists_an_address_install_under_its_name_asking_no_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An install from an address has no registry listing: its row is served under its name with
+    # no update picture, and the registry is asked only about the rows installed from it.
+    address_row = InstallRecord(
+        ref="srv",
+        version=ADDRESS_VERSION,
+        source=ADDRESS_SOURCE,
+        spec=_descriptor_spec(f"{ADDRESS_NAMESPACE}/srv"),
+        installed_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    asked: list[tuple[str, str]] = []
+
+    def _versions(ns, name):
+        asked.append((ns, name))
+        return [_published("2.0.0")]
+
+    _use_store(monkeypatch, [address_row, _record("tai42/toolbox", "1.0.0")])
+    _use_registry(monkeypatch, _FakeRegistry(versions=_versions))
+    resp = await router.marketplace_installed(_get())
+    rows = {r["ref"]: r for r in response_data(resp)["installed"]}
+    assert asked == [("tai42", "toolbox")]
+    assert {key: rows["srv"][key] for key in ("version", "source", "latest", "update_available")} == {
+        "version": ADDRESS_VERSION,
+        "source": ADDRESS_SOURCE,
+        "latest": None,
+        "update_available": False,
+    }
+    assert (rows["srv"]["incompatible_newer"], rows["srv"]["missing_upstream"]) == (None, False)
+    assert rows["srv"]["items"] == [{"kind": "mcp-server", "name": "srv"}]
+    assert rows["tai42/toolbox"]["latest"] == "2.0.0"
 
 
 async def test_installed_exposes_stored_route_mounts(monkeypatch: pytest.MonkeyPatch) -> None:

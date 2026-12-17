@@ -42,11 +42,10 @@ from tai42_skeleton.marketplace.compat import (
 from tai42_skeleton.marketplace.errors import (
     ListingNotFoundError,
     LocalStateError,
-    MalformedRefError,
     MarketplaceError,
 )
 from tai42_skeleton.marketplace.installer import Installer
-from tai42_skeleton.marketplace.resolve import parse_ref, spec_from_row
+from tai42_skeleton.marketplace.resolve import registry_listing, spec_from_row
 from tai42_skeleton.marketplace.settings import marketplace_settings
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 from tai42_skeleton.operations import (
@@ -318,7 +317,9 @@ async def marketplace_installed() -> dict[str, Any]:
     upstream listing vanished or was suspended — is row STATE, not a route
     failure: that row answers ``latest: null``, ``update_available: false``,
     ``missing_upstream: true``, so one dead listing never fails the whole
-    inventory. A transport/garbled-upstream failure still surfaces as a 502,
+    inventory. A row installed from an MCP server's address has no listing to ask: it is
+    listed under its name with ``latest: null``, ``update_available: false``,
+    ``missing_upstream: false``. A transport/garbled-upstream failure still surfaces as a 502,
     and a garbled LOCAL row (a stored spec that no longer validates, a malformed
     stored ref, an unparsable stored version) as a 500 naming the row — serving
     rows without their update picture would be a silent degrade of the spec'd
@@ -346,21 +347,19 @@ async def marketplace_installed() -> dict[str, Any]:
     for record in await MarketplaceInstallStore().list_installed():
         try:
             spec = spec_from_row(record)
-            try:
-                ns, name = parse_ref(record.ref)
-            except MalformedRefError as exc:
-                raise LocalStateError(f"the stored ref {record.ref!r} is corrupt") from exc
+            listing = registry_listing(record)
         except LocalStateError as exc:
             raise to_operation_error(exc) from exc
         missing_upstream = False
         targets: UpdateTargets | None = None
-        try:
-            versions = await registry.versions(ns, name)
-            targets = update_targets(versions, installed_version=record.version, contract_version=contract)
-        except ListingNotFoundError:
-            missing_upstream = True
-        except MarketplaceError as exc:
-            raise to_operation_error(exc) from exc
+        if listing is not None:
+            try:
+                versions = await registry.versions(*listing)
+                targets = update_targets(versions, installed_version=record.version, contract_version=contract)
+            except ListingNotFoundError:
+                missing_upstream = True
+            except MarketplaceError as exc:
+                raise to_operation_error(exc) from exc
         if spec.package is not None:
             compat = declared_compat(spec.package, spec.contract)
         else:

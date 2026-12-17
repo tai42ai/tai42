@@ -386,10 +386,14 @@ class _UpdateFlow(_InstallerBase):
         exactly what that listing advertises); the move itself is the ordinary update flow against
         the picked pin.
         """
-        ns, name = resolve.parse_ref(row.ref)
+        listing = resolve.registry_listing(row)
+        if listing is None:
+            return _upgrade_row(
+                row.ref, "up-to-date", f"{row.ref} was installed from an address and has no registry listing"
+            )
         landed_release_errors: list[str | None] = []
         try:
-            versions = await self._registry.versions(ns, name)
+            versions = await self._registry.versions(*listing)
             targets = update_targets(versions, installed_version=row.version, contract_version=contract)
             blocked = (
                 f" ({targets.incompatible_newer} exists but does not support tai42-contract {contract})"

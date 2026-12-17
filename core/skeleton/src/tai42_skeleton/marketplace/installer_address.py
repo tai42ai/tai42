@@ -19,9 +19,7 @@ from tai42_skeleton.marketplace.errors import InstallStateError, ManifestCollisi
 from tai42_skeleton.marketplace.installer_install import _InstallFlow
 from tai42_skeleton.marketplace.manifest_patch import collisions
 from tai42_skeleton.marketplace.operation_roll import guarded_operation
-
-#: The source an install from an address records.
-ADDRESS_SOURCE = "address"
+from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 
 
 class _AddressInstallFlow(_InstallFlow):

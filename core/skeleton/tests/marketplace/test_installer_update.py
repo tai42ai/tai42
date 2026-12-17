@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -21,7 +22,9 @@ from tai42_skeleton.marketplace.errors import (
     PluginDependencyConflictError,
     RegistryResponseError,
 )
+from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
+from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
@@ -397,6 +400,29 @@ async def test_upgrade_all_reports_every_outcome(monkeypatch: pytest.MonkeyPatch
     # The upgraded ref's attribution row was re-stamped with the running cores.
     assert h.store.record_calls[-1][0] == "tai42/up"
     assert h.store.record_calls[-1][8:10] == ("0.1.0", "0.1.0")
+
+
+async def test_upgrade_all_reports_an_address_install_up_to_date_asking_no_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An install from an address has no registry listing to upgrade from; the batch goes on past it.
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.store.rows["srv"] = InstallRecord(
+        ref="srv", version="0", source=ADDRESS_SOURCE, spec={}, installed_at=datetime.now(UTC)
+    )
+    current = make_spec(name="current", package="pkg-current", provides=tool_provides("pkg.current"))
+    h.store.preload(current, version="1.0.0")
+    h.registry.versions_map = {"tai42/current": [_published_row("1.0.0")]}
+
+    report = (await h.installer().upgrade_all()).results
+
+    assert [(entry["ref"], entry["outcome"]) for entry in report] == [
+        ("srv", "up-to-date"),
+        ("tai42/current", "up-to-date"),
+    ]
+    assert report[0]["detail"] == "srv was installed from an address and has no registry listing"
+    assert h.events.count("registry:versions") == 1
 
 
 async def test_upgrade_all_holds_one_lock_across_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
