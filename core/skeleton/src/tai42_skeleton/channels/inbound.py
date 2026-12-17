@@ -124,6 +124,13 @@ INBOUND_UNROUTED_EVENT_TOPIC = "conversations_inbound_unrouted"
 _REASON_MAX_CHARS = 300
 
 
+def _bounded_reason(reason: str) -> str:
+    """``reason`` within :data:`_REASON_MAX_CHARS`; a cut one ends with "…" inside the bound."""
+    if len(reason) <= _REASON_MAX_CHARS:
+        return reason
+    return f"{reason[: _REASON_MAX_CHARS - 1]}…"
+
+
 def _callback_pin_failure(callback_url: str, *, channel_id: str, interaction_id: str) -> str | None:
     """The reason a stored ``callback_url`` must NOT receive the forwarded answer.
 
@@ -606,7 +613,7 @@ def _parse_rejection(response: httpx.Response) -> tuple[str, str | None, bool]:
     # Bound the reason before it rides into the participant notice and the persisted event
     # payload — a pathological door body must not blow up a participant message or a frame.
     return (
-        error[:_REASON_MAX_CHARS] if isinstance(error, str) else "",
+        _bounded_reason(error) if isinstance(error, str) else "",
         field if isinstance(field, str) else None,
         bool(retry_in_place),
     )

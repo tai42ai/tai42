@@ -679,27 +679,32 @@ async def test_unrouted_reply_emits_platform_event(wired, monkeypatch):
 # -- security carry-in (b): rejection-reason truncation --------------------------
 
 
-async def test_400_reason_is_truncated_in_notice_and_event(wired, monkeypatch):
+@pytest.mark.parametrize(
+    ("reason", "carried"),
+    [
+        ("x" * 1000, "x" * 299 + "…"),
+        ("x" * 300, "x" * 300),
+    ],
+)
+async def test_400_reason_is_truncated_in_notice_and_event(wired, monkeypatch, reason, carried):
     # A pathological door reason must not blow up the participant notice or the persisted
-    # event: the reason is bounded to 300 chars before either use.
-    long_reason = "x" * 1000
+    # event: the reason is bounded to 300 chars before either use, a cut one ending with "…".
     store = FakeStore(_entry())
-    _stub_forward(monkeypatch, httpx.Response(400, json={"error": long_reason, "retry_in_place": True}))
+    _stub_forward(monkeypatch, httpx.Response(400, json={"error": reason, "retry_in_place": True}))
 
     result = await handle_inbound_answer(
         channel_id="fakechan", correlation_key="k", answer="maybe", store=store, bridge=_bridge()
     )
 
     assert result.outcome is InboundAnswerOutcome.RETRY_KEPT
-    truncated = "x" * 300
-    # The result carries the SAME truncated reason the notice/event use.
-    assert result.retry_reason == truncated
+    # The result carries the SAME bounded reason the notice/event use.
+    assert result.retry_reason == carried
     assert len(wired.events) == 1
-    assert wired.events[0].payload["reason"] == truncated
+    assert wired.events[0].payload["reason"] == carried
     assert len(wired.events[0].payload["reason"]) == 300
     assert len(wired.channel.notifications) == 1
-    # The notice carries the truncated reason and nothing of the 1000-char original.
-    assert truncated in wired.channel.notifications[0].message
+    # The notice carries the bounded reason and nothing more of the original.
+    assert carried in wired.channel.notifications[0].message
     assert "x" * 301 not in wired.channel.notifications[0].message
 
 
