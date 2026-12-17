@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env, _llm_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env, _memory_agent_state_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -371,8 +371,7 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     The tool doors of an env write beyond MCP ride here too: ``run_tool_async_task`` queues the
     projected ``write_env`` or ``apply_profile`` as a backend job and ``run_tool_sync_task`` runs
-    ``write_env`` as one, and ``tools_agent`` on the scripted LLM stub (``res.llm_base_url``) calls
-    ``write_env`` from an agent run. A backend job runs under its job budget, so its change hands
+    ``write_env`` as one. A backend job runs under its job budget, so its change hands
     the roll to the backend worker that ran it, which rolls the serve worker and the queue
     worker ``b`` — a backend sibling whose drain the job could not wait out — and then restarts
     itself."""
@@ -393,7 +392,6 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
     }
     env = _base_env(res, variants)
     env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
     # A recycled worker's replacement must boot + rejoin the census within the recycle
     # orchestrator's per-step budget (``shutdown_drain_seconds``); a fresh process boot is far
     # slower than the 10s default, so widen it for this leg. The step stays the replacement's

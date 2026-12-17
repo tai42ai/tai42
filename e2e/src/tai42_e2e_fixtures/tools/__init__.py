@@ -12,6 +12,7 @@ from __future__ import annotations
 from tai42_e2e_fixtures.tools import (
     ask_results,
     basic,
+    bind_refusal,
     caller,
     channel_connection,
     connection_probes,
@@ -33,12 +34,14 @@ from tai42_e2e_fixtures.tools import (
     sandbox,
     sibling_asks,
     span_probe,
+    template_slot,
     tool_target,
 )
 
 __all__ = [
     "ask_results",
     "basic",
+    "bind_refusal",
     "caller",
     "channel_connection",
     "connection_probes",
@@ -60,5 +63,6 @@ __all__ = [
     "sandbox",
     "sibling_asks",
     "span_probe",
+    "template_slot",
     "tool_target",
 ]

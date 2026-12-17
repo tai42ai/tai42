@@ -21,7 +21,10 @@ from tai42_contract.plugins.routes import RoutesDecl
 
 
 class ItemSetting(BaseModel):
-    """One setting an item declares: its ``key`` (an ``!ENV`` marker's var or a settings field's name).
+    """One setting an item declares: its ``key``, the environment variable its value is read from.
+
+    The ``key`` is an ``!ENV`` marker's variable, or a settings field's environment name: its
+    prefix and field, or its alias.
 
     ``secret`` marks a value masked in views and never logged; a secret setting states what it
     stands for — ``stands_for: deployment``, a value that describes the deployment itself. An
@@ -188,13 +191,15 @@ class PluginItem(BaseModel):
             raise ValueError(f"kind {self.kind.value!r} 'mcp' must declare a transport (url/uds/command)")
 
     def _check_connector_forms(self) -> None:
-        # One connector, in one of two forms, on a capability kind alone; its ways sound.
+        # One connector, in one of two forms, on no infrastructure kind; its ways sound.
         if self.connector is not None and self.uses_connector is not None:
             raise ValueError(f"plugin item {self.name}: ships a connector and uses one; an item declares one connector")
         if (self.connector is not None or self.uses_connector is not None) and KIND_MARKS[
             self.kind
-        ] is not KindMark.CAPABILITY:
-            raise ValueError(f"plugin item {self.name}: kind {self.kind.value!r} carries no connector")
+        ] is KindMark.INFRASTRUCTURE:
+            raise ValueError(
+                f"plugin item {self.name}: kind {self.kind.value!r} is infrastructure and carries no connector"
+            )
         if self.connector is not None:
             refusal = connector_ways_refusal(self.name, self.connector)
             if refusal is not None:

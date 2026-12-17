@@ -6,8 +6,9 @@ a hook, a preset or a setting names cannot be deleted through either delete door
 directory, until that holder lets go.
 
 Over ``bridge_stack``: access control ON with the seeded root, the presets, hooks,
-schedules, conversations, api-keys, config, storage and templates doors, and the
-``tools_agent`` agent.
+schedules, conversations, api-keys, config, storage and templates doors, and the probe
+tools, ``e2e_system_prompt_probe`` among them, whose input carries the stored-template slot
+``system_prompt``.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ pytestmark = pytest.mark.needs(
 _ROOT_KEY_ID = "bridge-root"
 _SUMMARY_PROMPT_ENV = "SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
+# The probe tool whose input carries the stored-template slot ``system_prompt``.
+_PROMPT_PROBE = "e2e_system_prompt_probe"
 
 
 def _root_api(bridge_stack: tuple[TaiStack, str]) -> ApiClient:
@@ -112,16 +115,16 @@ async def test_a_preset_naming_a_missing_output_schema_is_refused_until_it_is_st
         await api.delete(f"/api/storage/resources/{schema_id}")
 
 
-async def test_an_agent_prompt_id_is_read_at_the_preset_and_hook_doors(
+async def test_a_prompt_slot_id_is_read_at_the_preset_and_hook_doors(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     api = _root_api(bridge_stack)
     prompt_id = f"{uniq('prompts')}/missing"
-    name = uniq("agent-preset")
+    name = uniq("prompt-preset")
     prompt = {"system_prompt": {"id": prompt_id}}
-    body = {"name": name, "base_tool": "tools_agent", "description": "agent", "fixed_kwargs": prompt}
+    body = {"name": name, "base_tool": _PROMPT_PROBE, "description": "prompt slot", "fixed_kwargs": prompt}
     assert await _refused(api, "POST", "/api/presets", body) == _missing(prompt_id, "system_prompt")
-    hook = _hook(uniq("agent-hook"), "tools_agent", uniq, tool_kwargs=prompt)
+    hook = _hook(uniq("prompt-hook"), _PROMPT_PROBE, uniq, tool_kwargs=prompt)
     assert await _refused(api, "POST", "/api/hooks", hook) == _missing(prompt_id, "tool_kwargs > system_prompt")
     # A locale variant alone does not satisfy the bare id.
     await _upload(api, f"{prompt_id}@he", "shalom")
@@ -213,8 +216,8 @@ async def test_a_template_a_preset_prompt_names_is_held_until_the_preset_is_dele
     await _upload(api, prompt_id, "You answer briefly.")
     body = {
         "name": name,
-        "base_tool": "tools_agent",
-        "description": "agent",
+        "base_tool": _PROMPT_PROBE,
+        "description": "prompt slot",
         "fixed_kwargs": {"system_prompt": {"id": prompt_id}},
     }
     await api.post("/api/presets", json=body)

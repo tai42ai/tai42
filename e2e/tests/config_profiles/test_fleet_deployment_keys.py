@@ -43,7 +43,6 @@ import redis
 from tai42_e2e import child_env, wait_for_async
 from tai42_e2e.binaries import spawn_expect_refusal, tai_bin
 from tai42_e2e.httpapi import WorkerLeavingError
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.readiness import expected_fleet_present
 from tai42_e2e.stack import TaiStack
@@ -63,11 +62,10 @@ _IGNORED_WARNING = f"stored env keys ignored, the deployment sets them and its v
 pytestmark = pytest.mark.needs("process", "mutable", "files")
 
 
-def _backend_owned_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def _backend_owned_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """The recycle stack whose backend process alone is started with ``_KEY``."""
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_KEY: _BACKEND_VALUE}},
     )
     assert stack.process("backend").env.get(_KEY) == _BACKEND_VALUE
@@ -77,9 +75,9 @@ def _backend_owned_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
 
 
 async def test_a_key_only_the_backend_starts_with_is_refused_and_reported_on_serve(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
-    stack = _backend_owned_stack(fresh_stack, llm_stub)
+    stack = _backend_owned_stack(fresh_stack)
     api = stack.api()
 
     field = await schema_field(stack, _KEY)
@@ -95,9 +93,9 @@ async def test_a_key_only_the_backend_starts_with_is_refused_and_reported_on_ser
 
 
 async def test_no_process_applies_a_stored_copy_of_a_key_only_the_backend_starts_with(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
-    stack = _backend_owned_stack(fresh_stack, llm_stub)
+    stack = _backend_owned_stack(fresh_stack)
     api = stack.api()
     backend_log = stack.process("backend").log_path
     offset = len(backend_log.read_text(encoding="utf-8", errors="replace"))
@@ -135,11 +133,10 @@ _DOCKET_OTHER_NAMES = ("FASTMCP_DOCKET__URL", "FASTMCP_DOCKET")
 
 @pytest.mark.parametrize("name", _DOCKET_OTHER_NAMES)
 async def test_a_fastmcp_setting_only_the_backend_starts_with_is_refused_on_serve_under_every_name_fastmcp_reads(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, name: str
+    fresh_stack: Callable[..., TaiStack], name: str
 ) -> None:
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_DOCKET_KEY: "memory://"}},
     )
     assert not any(key.upper().startswith("FASTMCP_DOCKET") for key in stack.process("serve").env), (
@@ -268,11 +265,10 @@ async def _assert_serve_runs_the_field_default(stack: TaiStack) -> None:
 @pytest.mark.timeout(400)
 @_RECYCLE_NEEDS
 async def test_no_process_runs_a_recycle_class_stored_copy_of_a_key_only_the_backend_starts_with(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _recycle_stack_storing({_RECYCLE_KEY: _RECYCLE_STORED}),
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_RECYCLE_KEY: _RECYCLE_DEPLOYED}},
     )
     assert _RECYCLE_KEY not in stack.process("serve").env, "the serve worker must start without the key"
@@ -285,11 +281,10 @@ async def test_no_process_runs_a_recycle_class_stored_copy_of_a_key_only_the_bac
 @pytest.mark.timeout(500)
 @_RECYCLE_NEEDS
 async def test_a_worker_that_ran_a_stored_copy_is_recycled_when_a_deployment_starts_setting_the_key(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _recycle_stack_storing({_RECYCLE_KEY: _RECYCLE_STORED}),
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
     )
     # No deployment sets the key: every worker runs the stored value, and none awaits a respawn.
     report = await _fleet_reload(stack)
@@ -342,11 +337,10 @@ def _bus_url_stored_stack(*args: Any) -> StackConfig:
 @pytest.mark.timeout(500)
 @_RECYCLE_NEEDS
 async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_stays_settled(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _bus_url_stored_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_HEARTBEAT_KEY: _HEARTBEAT_DEPLOYED}},
     )
     for name in ("serve", "backend"):
@@ -440,9 +434,9 @@ def _recycle_stack_storing_the_bus_url(res: Any, variants: Any) -> StackConfig:
 @pytest.mark.timeout(300)
 @_RECYCLE_NEEDS
 async def test_a_process_that_reaches_the_bus_only_through_a_stored_url_another_worker_is_started_with_refuses_to_boot(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, tmp_path: Path
+    fresh_stack: Callable[..., TaiStack], tmp_path: Path
 ) -> None:
-    stack = fresh_stack(_recycle_stack_storing_the_bus_url, resource_kwargs={"llm_base_url": llm_stub.base_url})
+    stack = fresh_stack(_recycle_stack_storing_the_bus_url)
     before = census_lives(stack)
 
     # Another serve process of the same deployment, started without the bus URL.
@@ -492,11 +486,10 @@ def _rows_whose_reader_body_dies_first(stack: TaiStack) -> dict[str, tuple[str, 
 
 
 async def test_a_reader_description_outlives_every_row_naming_it_whatever_each_worker_s_heartbeat(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_HEARTBEAT_KEY: _SHORT_HEARTBEAT}},
     )
     assert _HEARTBEAT_KEY not in stack.process("serve").env, "the serve worker must start without the heartbeat"

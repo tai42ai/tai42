@@ -73,8 +73,6 @@ from tai42_e2e.manifests import (
     build_recycle_stack,
     build_replicas_stack,
     build_runs_scope_stack,
-    build_sandbox_local_claude_stack,
-    build_sandbox_local_deep_stack,
     build_sandbox_local_stack,
     build_sandbox_stack,
     build_schedule_stack,
@@ -270,9 +268,8 @@ def replicas_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> It
 
 
 @pytest.fixture(scope="module")
-def recycle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(infra, tmp_path_factory.mktemp("recycle"), build_recycle_stack, resource_kwargs=resource_kwargs)
+def recycle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    yield from _boot(infra, tmp_path_factory.mktemp("recycle"), build_recycle_stack)
 
 
 @pytest.fixture(scope="module")
@@ -762,8 +759,9 @@ def access_controlled_doors_stack(infra: Infra, tmp_path_factory: pytest.TempPat
 @pytest.fixture(scope="session")
 def seams_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """MULTIWORKER(1) + backend stack carrying the seams fixture (preset seed + rename
-    referee + invocation probe) plus the ``schedule_task`` probe branch — the home of the
-    rename-integrity referee legs and the invocation-seam legs. Session-scoped so the two
+    referee + invocation probe) plus the ``schedule_task`` probe branch and the undeclared
+    parking probe's ``chain`` branch — the home of the rename-integrity referee legs, the
+    invocation-seam legs and the undeclared-park refusal legs. Session-scoped so the two
     read-only referee/invocation suites share ONE boot (each creates uniquely-named
     resources); the seed-lifecycle legs boot their own store-backed / store-off stacks
     through ``fresh_stack``."""
@@ -953,24 +951,20 @@ def memory_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 
 @pytest.fixture(scope="module")
-def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    # The compose monitoring profile's coordinates, plus the scripted LLM stub the
-    # reference agent's run drives.
-    resource_kwargs = {**compose_monitoring_resources(os.environ), "llm_base_url": llm_stub.base_url}
+def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    # The compose monitoring profile's coordinates.
+    resource_kwargs = compose_monitoring_resources(os.environ)
     yield from _boot(
         infra, tmp_path_factory.mktemp("monitoring"), build_monitoring_stack, resource_kwargs=resource_kwargs
     )
 
 
 @pytest.fixture(scope="module")
-def dead_collector_monitoring_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
+def dead_collector_monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The monitoring stack exporting to an address nothing listens on: every export fails."""
     resource_kwargs = {
         **compose_monitoring_resources(os.environ),
         "otel_traces_endpoint": "http://127.0.0.1:9/v1/traces",
-        "llm_base_url": llm_stub.base_url,
     }
     yield from _boot(
         infra,
@@ -1041,36 +1035,6 @@ def sandbox_local_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) 
     """MULTIWORKER(1), no backend — the REAL ``sandbox-local`` provider (a namespace per session on
     the host over host-directory disks, no docker). The sandbox-kind doors against the real provider."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox-local"), build_sandbox_local_stack)
-
-
-@pytest.fixture(scope="module")
-def sandbox_local_deep_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the local provider on the scripted LLM stub (deterministic)."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("sandbox-local-deep"),
-        build_sandbox_local_deep_stack,
-        resource_kwargs=resource_kwargs,
-    )
-
-
-@pytest.fixture(scope="module")
-def sandbox_local_claude_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``claude_code`` entry — the local claude leg,
-    which runs its one real turn only under TAI_E2E_REAL (gated on ``ANTHROPIC_API_KEY``)."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("sandbox-local-claude"),
-        build_sandbox_local_claude_stack,
-        resource_kwargs=resource_kwargs,
-    )
 
 
 @pytest.fixture(scope="module")

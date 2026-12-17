@@ -2,9 +2,9 @@
 preflight, the dry-run validate door (create + version modes), and the
 version-tags annotation door.
 
-Runs against the agents stack: it carries both a plain tool (``e2e_echo``) and a
-registered agent (``tools_agent``), so a preset can compose another preset as a
-tool — the reference a referee lookup and a rename preflight are about.
+Runs against the agents stack: it carries the probe tools, a plain tool (``e2e_echo``)
+and ``e2e_bind_refusal_probe``, whose input names a composed call, so a preset over it can
+compose another preset — the reference a referee lookup and a rename preflight are about.
 
 Inducing a live quarantine (to drive ``conflicted_reason`` non-null) needs a base
 tool to vanish across a reload — manifest surgery the harness cannot do cleanly —
@@ -45,7 +45,7 @@ async def test_create_reports_healthy_conflicted_shape(agents_stack: TaiStack, u
     assert row["conflicted_reason"] is None
 
 
-@pytest.mark.needs("kind:versioning", "probe-tools", "setting:tools_agent")
+@pytest.mark.needs("kind:versioning", "probe-tools")
 async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = agents_stack.api()
     base = uniq("base")
@@ -55,15 +55,15 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
     preview = await api.get(f"/api/presets/{base}/referees?action=rename")
     assert preview == {"action": "rename", "holders": []}
 
-    # An authored-agent preset that names ``base`` in its tool_names is a referee.
+    # A preset over the bind-refusal probe whose composed call names ``base`` is a referee.
     composer = uniq("composer")
     await api.post(
         "/api/presets",
         json={
             "name": composer,
-            "base_tool": "tools_agent",
-            "description": "agent composing the base preset",
-            "fixed_kwargs": {"tool_names": [base]},
+            "base_tool": "e2e_bind_refusal_probe",
+            "description": "probe preset composing the base preset",
+            "fixed_kwargs": {"tool": base, "tool_kwargs": {}},
         },
     )
     preview = await api.get(f"/api/presets/{base}/referees?action=rename")

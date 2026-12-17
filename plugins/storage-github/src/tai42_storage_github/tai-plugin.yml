@@ -28,3 +28,7 @@ provides:
     tags:
       - storage
       - github
+    settings:
+      - key: STORAGE_GITHUB_TOKEN
+        secret: true
+        stands_for: deployment

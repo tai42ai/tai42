@@ -13,7 +13,6 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
@@ -99,29 +98,6 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     # The backend's declaration is its metrics measures and dimensions alone.
     capabilities = await api.get("/api/observability/capabilities")
     assert set(capabilities) == {"metrics"}
-
-
-@pytest.mark.needs("setting:tools_agent", "helper:llm")
-async def test_agent_run_trace_reaches_langfuse_and_serves_back(
-    monitoring_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    marker = uniq("agentrun")
-    since = _run_window_start()
-    llm_stub.reset()
-    # One content frame ends the agent's LLM->tool->LLM loop immediately (no tool
-    # call); the whole run is traced natively by the agents plugin's monitoring
-    # callbacks, so the marker carried in the user message rides into the trace input.
-    llm_stub.script([{"content": f"done {marker}"}])
-
-    async with monitoring_stack.mcp() as mcp:
-        await mcp.call_tool("tools_agent", {"user_message": {"content": f"trace the marker {marker}"}})
-
-    api = monitoring_stack.api()
-
-    # READ side: the run's trace input carries the marker, served back through the run's
-    # runs-index row: its presence proves THIS agent run's trace reached Langfuse and is
-    # served back through the platform read path only.
-    await _marked_run(api, marker, since)
 
 
 async def _create_preset(api, name: str, base_tool: str, fixed_kwargs: dict) -> None:

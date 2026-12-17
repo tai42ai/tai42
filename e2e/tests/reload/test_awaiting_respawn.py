@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from tai42_e2e import child_env, wait_for_async
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.worker_lives import census_lives
@@ -65,9 +64,9 @@ async def _reload(stack: TaiStack) -> dict[str, Any]:
 
 @pytest.mark.timeout(420)
 async def test_a_reload_after_a_hand_edit_restarts_every_worker_reporting_the_recycle_class_key(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, uniq: Callable[[str], str]
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    stack = fresh_stack(build_recycle_stack, resource_kwargs={"llm_base_url": llm_stub.base_url})
+    stack = fresh_stack(build_recycle_stack)
     before = census_lives(stack)
 
     # The out-of-band edit: the stored .env gains a new value for a recycle-class key.

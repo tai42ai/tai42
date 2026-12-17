@@ -40,11 +40,9 @@ from tai42_kit.signals import STOP_SIGNALS
 from tai42_e2e import wait_for_async
 from tai42_e2e.binaries import tai_bin
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.probe_records import decoded_records, record_values
 from tai42_e2e.readiness import expected_backend_processes
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import result_map
 from tai42_e2e.tool_runs import submit
@@ -62,13 +60,13 @@ _RECYCLE_VAR = "BACKEND_MANIFEST_KEY"
 
 
 @pytest.fixture
-def own_recycle_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def own_recycle_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """A recycle stack of the test's own, for a test that rolls the fleet.
 
     Each worker a roll restarts runs its deployment-keys join in its new life, and that join may
     roll the fleet again after the test has ended, so a stack a test rolled is never handed on.
     """
-    return fresh_stack(build_recycle_stack, resource_kwargs={"llm_base_url": llm_stub.base_url})
+    return fresh_stack(build_recycle_stack)
 
 
 # The hook-run attempts' shutdown grace of :func:`long_hook_grace_recycle_stack`: longer than the
@@ -78,12 +76,11 @@ _LONG_HOOK_GRACE_SECONDS = "120"
 
 
 @pytest.fixture
-def long_hook_grace_recycle_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def long_hook_grace_recycle_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """A recycle stack of the test's own whose hook-run attempts get a shutdown grace past the roll's step."""
     return fresh_stack(
         build_recycle_stack,
         env_overrides={"HOOKS_RUN_SHUTDOWN_GRACE_SECONDS": _LONG_HOOK_GRACE_SECONDS},
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
     )
 
 
@@ -1357,33 +1354,20 @@ async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_not
 
 
 @pytest.mark.timeout(480)
-@pytest.mark.skipif(
-    HarnessSettings().is_real("llm"),
-    reason="scripted llm_stub is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-)
-@pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "helper:llm", "setting:agent:tools_agent", "kind:tool_runs")
-async def test_an_env_write_by_an_agent_rolls_the_fleet_and_the_writer_recycles_itself_after_the_run(
-    own_recycle_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+@pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "probe-tools", "kind:tool_runs")
+async def test_an_env_write_by_a_background_run_rolls_the_fleet_and_the_writer_recycles_itself_after_the_run(
+    own_recycle_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """An agent run whose tool call is ``write_env`` of a recycle-class key rolls the backend, the
-    tool result the model reads carries the serve writer ``self-deferred`` and nobody awaiting a
-    respawn, the run ends ``succeeded`` with the model's final answer, and the serve worker then
-    exits and its supervisor respawns it."""
+    """A background run of the probe dispatch ``run_tool`` that calls ``write_env`` of a recycle-class key
+    rolls the backend, its result carries the serve writer ``self-deferred`` and nobody awaiting a respawn,
+    the run ends ``succeeded``, and the serve worker then exits and its supervisor respawns it."""
     before_backend = worker_generations(own_recycle_stack, "backend")
     before_serve = worker_generations(own_recycle_stack, "serve")
     offsets = _log_offsets(own_recycle_stack)
-    final = f"written {uniq('run')}"
-    llm_stub.reset()
-    llm_stub.script(
-        [
-            {"tool_call": {"name": "write_env", "arguments": {"env": {_RECYCLE_VAR: uniq("mkey").upper()}}}},
-            {"content": final},
-        ]
-    )
 
     api = own_recycle_stack.api()
     run_id = await submit(
-        api, "tools_agent", {"user_message": {"content": "write the setting"}, "tool_names": ["write_env"]}
+        api, "run_tool", {"tool_name": "write_env", "arguments": {"env": {_RECYCLE_VAR: uniq("mkey").upper()}}}
     )
 
     # The serve worker exits once the run it drains has ended, and comes back at its next life.
@@ -1393,15 +1377,9 @@ async def test_an_env_write_by_an_agent_rolls_the_fleet_and_the_writer_recycles_
         view = await own_recycle_stack.api().get(f"/api/tool-runs/{run_id}")
         return view if view["status"] not in ("pending", "running") else None
 
-    view = await wait_for_async(_terminal, deadline=60.0, message=f"agent run {run_id} never ended")
-    assert view["status"] == "succeeded", f"the agent run did not complete: {view}"
-    assert final in json.dumps(view["result"]), f"the run did not return the model's final answer: {view}"
-
-    requests = llm_stub.requests
-    assert len(requests) == 2, f"expected 2 LLM round-trips, saw {len(requests)}"
-    tool_messages = [m for m in requests[1]["messages"] if m.get("role") == "tool"]
-    assert len(tool_messages) == 1, f"the second completion carried no single tool result: {requests[1]['messages']}"
-    written = json.loads(tool_messages[0]["content"])
+    view = await wait_for_async(_terminal, deadline=60.0, message=f"background run {run_id} never ended")
+    assert view["status"] == "succeeded", f"the background run did not complete: {view}"
+    written = view["result"]
     assert written["awaiting_respawn"] == [], written
     await _assert_roll_converged_and_writer_respawns(
         own_recycle_stack, written["recycle"], before_backend, before_serve

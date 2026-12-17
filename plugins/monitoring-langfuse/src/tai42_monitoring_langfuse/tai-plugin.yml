@@ -30,3 +30,7 @@ provides:
       read surface.
     tags:
       - langfuse
+    settings:
+      - key: LANGFUSE_SECRET_KEY
+        secret: true
+        stands_for: deployment

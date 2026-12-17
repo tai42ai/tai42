@@ -285,17 +285,6 @@ def test_an_mcp_server_item_with_a_skill_block_is_refused():
         PluginItem(**_mcp_item(skill={"path": "skills/x"}))
 
 
-def test_a_skill_item_carries_no_connector(connector_block: Callable[..., dict[str, Any]]):
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    with pytest.raises(ValidationError, match="plugin item release_notes: kind 'skill' carries no connector"):
-        PluginItem(**_skill_item(connector=connector_block()))
-    with pytest.raises(ValidationError, match="plugin item release_notes: kind 'skill' carries no connector"):
-        PluginItem(**_skill_item(uses_connector="acme"))
-
-
 @pytest.mark.parametrize("path", ["skills", "skills/release_notes", "data/skills.d/notes"])
 def test_a_skill_path_is_a_package_relative_directory(path: str):
     from tai42_contract.plugins import PluginItem
@@ -468,13 +457,57 @@ def test_an_item_declares_one_connector(connector_block: Callable[..., dict[str,
         )
 
 
-def test_an_infrastructure_kind_carries_no_connector():
+_INFRASTRUCTURE_KINDS = (
+    "sandbox",
+    "backend",
+    "storage",
+    "identity",
+    "monitoring",
+    "webhook-verifier",
+    "config",
+    "router",
+    "middleware",
+    "extension",
+    "studio-plugin",
+    "skill",
+)
+
+
+def _infrastructure_item(kind: str, **overrides: Any) -> dict[str, Any]:
+    item: dict[str, Any] = {"kind": kind, "name": "x", "description": "d"}
+    if kind == "skill":
+        item["skill"] = {"path": "skills/x"}
+    else:
+        item["module"] = "a.b"
+    if kind == "router":
+        item["routes"] = {"base": "relay", "paths": [{"path": "/x", "methods": ["GET"], "public": True}]}
+    item.update(overrides)
+    return item
+
+
+@pytest.mark.parametrize("kind", _INFRASTRUCTURE_KINDS)
+def test_an_infrastructure_kind_carries_no_connector_in_either_form(
+    kind: str, connector_block: Callable[..., dict[str, Any]]
+):
     from pydantic import ValidationError
 
+    from tai42_contract.plugins import PluginItem
+
+    refusal = f"plugin item x: kind '{kind}' is infrastructure and carries no connector"
+    with pytest.raises(ValidationError, match=refusal):
+        PluginItem.model_validate(_infrastructure_item(kind, connector=connector_block()))
+    with pytest.raises(ValidationError, match=refusal):
+        PluginItem.model_validate(_infrastructure_item(kind, uses_connector="acme"))
+
+
+def test_a_capability_kind_ships_a_connector(connector_block: Callable[..., dict[str, Any]]):
     from tai42_contract.plugins import PluginItem, PluginItemKind
 
-    with pytest.raises(ValidationError, match="plugin item x: kind 'backend' carries no connector"):
-        PluginItem(kind=PluginItemKind.BACKEND, name="x", module="a.b", uses_connector="acme", description="d")
+    item = PluginItem.model_validate(
+        {"kind": "tool", "name": "x", "module": "a.b", "connector": connector_block(), "description": "d"}
+    )
+    assert item.kind is PluginItemKind.TOOL
+    assert item.connector is not None
 
 
 def test_uses_connector_is_a_slug():

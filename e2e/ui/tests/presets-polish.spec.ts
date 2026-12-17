@@ -35,16 +35,16 @@ test('rename preflight lists holders and disables submit', async ({ page, reques
   await seedCredential(page);
   await createEchoPreset(page, base, uniq('payload'));
 
-  // Seed the referee: a preset over `tools_agent` whose fixed kwargs name `base` as a
-  // tool. The referee is only the fixture the rename PREFLIGHT is about, so it is
+  // Seed the referee: a preset over `e2e_bind_refusal_probe` whose composed call names
+  // `base`. The referee is only the fixture the rename PREFLIGHT is about, so it is
   // created through the presets create door — a deterministic setup.
   const created = await request.post('/api/presets', {
     headers: apiHeaders(),
     data: {
       name: composer,
-      base_tool: 'tools_agent',
-      description: 'agent composing the base preset',
-      fixed_kwargs: { tool_names: [base] },
+      base_tool: 'e2e_bind_refusal_probe',
+      description: 'probe preset composing the base preset',
+      fixed_kwargs: { tool: base, tool_kwargs: {} },
     },
   });
   expect(created.status(), await created.text()).toBe(200);

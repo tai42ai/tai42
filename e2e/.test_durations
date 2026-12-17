@@ -443,8 +443,6 @@
   "tests/migrations/test_upgrade_path.py::test_compose_bundle_migrates_before_serve": 0.000785287469625473,
   "tests/migrations/test_upgrade_path.py::test_compose_local_overlay_keeps_migrate_service": 0.0007587969303131104,
   "tests/migrations/test_upgrade_path.py::test_upgrade_replays_previous_framework_release[None]": 0.0003317035734653473,
-  "tests/monitoring/test_run_attribution.py::test_attribution_stamps_the_runs_own_span": 4.32629831880331,
-  "tests/monitoring/test_run_attribution.py::test_cost_is_groupable_by_attribution": 4.143504794687033,
   "tests/off/test_off_doctrine.py::test_boot_log_names_the_off_state": 0.18195533379912376,
   "tests/off/test_off_doctrine.py::test_collection_reads_answer_200_empty": 3.4715411216020584,
   "tests/off/test_off_doctrine.py::test_interactions_callback_doors_are_uniform_404": 0.04001083970069885,
@@ -569,8 +567,6 @@
   "tests/sandbox/test_sandbox_sessions.py::test_info_round_trips_durability_for_a_persistent_session": 0.11411798745393753,
   "tests/sandbox/test_sandbox_sessions.py::test_persistent_workspace_survives_a_reap": 1.091526821255684,
   "tests/sandbox/test_sandbox_sessions.py::test_session_lifecycle_round_trips": 4.143866643309593,
-  "tests/sandbox_local/test_claude_agent_local.py::test_claude_agent_smoke_over_the_local_provider": 0.0004291236400604248,
-  "tests/sandbox_local/test_deep_agent_local.py::test_deep_agent_scratch_round_trips_through_the_local_provider": 7.115237567573786,
   "tests/sandbox_local/test_sandbox_local_conformance.py::test_local_sandbox_conformance": 201.59,
   "tests/sandbox_local/test_sandbox_local_doors.py::test_sandbox_door_reports_local_provider_and_resolved_policy": 9.543,
   "tests/sandbox_local/test_sandbox_local_doors.py::test_sandbox_probe_drives_a_real_session_lifecycle": 1.205,
@@ -661,5 +657,7 @@
   "tests/webhooks/test_stripe_verifier.py::test_stripe_verifier_locks_topic": 5.8742463029921055,
   "tests/webhooks/test_universal_webhook.py::test_github_verifier_locks_topic": 0.20236380025744438,
   "tests/webhooks/test_universal_webhook.py::test_hook_bound_on_a_fires_tool_from_webhook_on_b": 5.114033956080675,
-  "tests/webhooks/test_universal_webhook.py::test_shared_secret_verifier_locks_topic": 3.5480336099863052
+  "tests/webhooks/test_universal_webhook.py::test_shared_secret_verifier_locks_topic": 3.5480336099863052,
+  "tests/tool_runs/test_run_attribution.py::test_attribution_stamps_the_runs_own_span": 4.32629831880331,
+  "tests/tool_runs/test_run_attribution.py::test_cost_is_groupable_by_attribution": 4.143504794687033
 }

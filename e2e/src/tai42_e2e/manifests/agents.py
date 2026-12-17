@@ -105,8 +105,7 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
     """The bridge profile on a DURABLE agent state, its web route doors parking caller asks in-process.
 
     The one difference from ``build_bridge_stack`` the stack carries: the langgraph checkpoint and store
-    on the production ``redis`` provider on the module-capable checkpoint Redis, with the agents
-    plugin's durable park index (``TAI_AGENTS_REDIS_URL``).
+    on the production ``redis`` provider on the module-capable checkpoint Redis.
 
     Only the ``web`` channel is carried: its public chat page + SSE stream ARE the medium a route's
     notice is read back on. Access control stays ON, as on the bridge profile, so the turn runs AS the
@@ -135,9 +134,6 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
             _probe_tools_entry(with_backend_branches=False),
             *_builtin_entries(),
         ],
-        "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
-        ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
@@ -149,9 +145,6 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
     env.update(_redis_agent_state_env(res))
     env.update(_llm_env(res))
     env.update(_web_channel_env(res))
-    # The agents plugin's durable park index (reverses a parked interaction id to its parked
-    # run) rides the plain feature Redis; the async ask refuses loudly without it.
-    env["TAI_AGENTS_REDIS_URL"] = res.redis_url
     # Pin the expiry reaper cadence low so a park killed on expiry resolves in seconds rather than
     # on the 30s default; a live park with a far deadline is unaffected.
     env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"

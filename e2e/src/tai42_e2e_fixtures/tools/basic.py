@@ -462,7 +462,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object]) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_sandbox_attribution_probe(
+async def e2e_run_under_attribution(
     tags: list[str], metadata: dict, *, inner_tool: str = "e2e_echo", inner_arguments: dict | None = None
 ) -> dict:
     """Deposit a ``RunAttribution`` on the ambient ContextVar, then run a tool through the

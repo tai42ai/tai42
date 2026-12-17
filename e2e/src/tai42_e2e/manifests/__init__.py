@@ -188,8 +188,6 @@ from tai42_e2e.manifests.sandbox import (
     _STUB_SESSION_IMAGE,
     build_claude_agent_stack,
     build_deep_agent_durable_stack,
-    build_sandbox_local_claude_stack,
-    build_sandbox_local_deep_stack,
     build_sandbox_local_stack,
     build_sandbox_stack,
 )
@@ -382,8 +380,6 @@ __all__ = [
     "build_resilience_mcp_stack",
     "build_router_merge_stack",
     "build_runs_scope_stack",
-    "build_sandbox_local_claude_stack",
-    "build_sandbox_local_deep_stack",
     "build_sandbox_local_stack",
     "build_sandbox_stack",
     "build_schedule_stack",
