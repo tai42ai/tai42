@@ -80,7 +80,12 @@ class _TakeUp:
             self.loaded.append(media_id)
             return await load(media_id)
 
-        async def run_turn(holder: Holder, turn: Any, opened: Callable[[], Awaitable[ResolvedInput | None]]) -> None:
+        async def no_logged_usage(session_id: str, number: int) -> None:
+            return None
+
+        async def run_turn(
+            holder: Holder, turn: Any, opened: Callable[[], Awaitable[ResolvedInput | None]], usage: Any
+        ) -> None:
             resolved = await opened()
             assert resolved is not None
             async for _ in holder.held.kind.turn(holder.runtime, resolved):
@@ -96,6 +101,7 @@ class _TakeUp:
         monkeypatch.setattr(turns, "_taken_command_of", taken_command)
         monkeypatch.setattr(turns, "resend_resumed_finals", nothing_to_resend)
         monkeypatch.setattr(inbox, "load_served_media", load_served_media)
+        monkeypatch.setattr(turns, "logged_usage", no_logged_usage)
         monkeypatch.setattr(turns, "_run_turn", run_turn)
         monkeypatch.setattr(turns, "write_error", write_error)
         monkeypatch.setattr(turns, "end_turn", end_turn)
