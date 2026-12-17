@@ -43,12 +43,6 @@ DETERMINISTIC_MARKS = [
 # over ``/mcp`` and its SSE run route serves at ``/api/agents/langchain_deep_agent/runs``.
 AGENT = "langchain_deep_agent"
 
-# The synthetic execution identity ``e2e_agent_async_ask`` binds and the park stores as its
-# ``continuation_identity`` — kept in step with ``_ASYNC_PARK_IDENTITY`` in the probe tools. A
-# value the auth-off default execution identity (``None``) never produces, so a resume firing
-# under it proves the stored-identity rebind.
-STORED_PARK_IDENTITY = "e2e-async-driver"
-
 
 async def run_sse(stack: TaiStack, port: int, path: str, body: dict[str, Any]) -> httpx.Response:
     """POST an agent run over the SSE run door on ``port`` and return the RAW response.

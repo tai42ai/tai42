@@ -14,10 +14,10 @@ Two legs, mirroring the consumer-driver ``interactions/test_async_park_resume`` 
   expiry reaper fires ``agent_resume``.
 
 Each leg proves the parked tool's ``ask`` ran EXACTLY ONCE (a resume substitutes the
-answer, never re-runs the tool) and that the resumed drive ran REBOUND to the STORED park
-identity — a synthetic value (``e2e-async-driver``) the auth-off default execution identity
-(``None``) never produces — recorded by the ``e2e_record_identity`` tool the scripted model
-calls on the resumed turn.
+answer, never re-runs the tool) and that the resumed drive ran under the STORED park
+identity, the one the parking door bound, recorded by the ``e2e_record_identity`` tool the
+scripted model calls on the resumed turn. On this access-control-off stack the answer door
+binds that same identity, so only the expiry leg, whose reaper binds none, proves the rebind.
 
 The ``tools_agent`` is the real consumer here: its OWN park machinery binds the
 ``agent_resume`` continuation around the drive. The probe tools stand in only for the
@@ -42,10 +42,6 @@ from tai42_e2e import wait_for_async
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-
-# The synthetic identity ``e2e_agent_async_ask`` binds and stores as the park's
-# ``continuation_identity`` — kept in step with ``_ASYNC_PARK_IDENTITY`` in the probe tools.
-_STORED_PARK_IDENTITY = "e2e-async-driver"
 
 # The agents stack runs no backend worker; skip on non-default backend legs (they exercise
 # no backend seam). The scripted llm_stub is the LLM MOCK leg — the real-provider leg runs
@@ -101,10 +97,10 @@ async def _await_resume_drive_finished(llm_stub: LlmStub, scripted_turns: int) -
     )
 
 
-async def _park_agent_run(stack: TaiStack, thread_id: str, question: str) -> str:
+async def _park_agent_run(stack: TaiStack, thread_id: str, question: str) -> tuple[str, str]:
     """Drive a ``tools_agent`` run on replica A that parks on ``e2e_agent_async_ask`` and
-    return the single parked ``interaction_id``. The submit can race the boot-time
-    self-resync gate, so poll past a retriable ``reloading``."""
+    return the single parked ``interaction_id`` and the identity the park stored. The submit can
+    race the boot-time self-resync gate, so poll past a retriable ``reloading``."""
     async with stack.mcp(port=stack.port_a) as mcp:
         result = await mcp.call_tool(
             "tools_agent",
@@ -123,7 +119,7 @@ async def _park_agent_run(stack: TaiStack, thread_id: str, question: str) -> str
     # The parked tool's ask ran exactly once at park time.
     ask_records = stack.records(f"agent_async_ask:{interaction_id}")
     assert len(ask_records) == 1, f"e2e_agent_async_ask did not run exactly once: {ask_records}"
-    return interaction_id
+    return interaction_id, json.loads(ask_records[0])["stored_identity"]
 
 
 async def test_agent_park_answer_resumes_across_workers(
@@ -143,7 +139,7 @@ async def test_agent_park_answer_resumes_across_workers(
         ]
     )
 
-    interaction_id = await _park_agent_run(agent_async_park_stack, thread_id, question)
+    interaction_id, stored_identity = await _park_agent_run(agent_async_park_stack, thread_id, question)
 
     # Answer through replica B's door: this fires agent_resume on B — a different worker than
     # the one that parked on A — rebuilding the graph from the shared redis checkpoint.
@@ -156,10 +152,8 @@ async def test_agent_park_answer_resumes_across_workers(
         deadline=20.0,
         message="the answered agent park never resumed its drive",
     )
-    # The resumed drive ran REBOUND to the park's STORED identity — not the answer door's
-    # default caller identity (auth-off default is ``None``, so this fails loudly if the
-    # rebind is dropped or the resume fires under the answerer's identity).
-    assert record["identity"] == _STORED_PARK_IDENTITY
+    # The resumed drive ran under the park's STORED identity.
+    assert record["identity"] == stored_identity
     # The parked tool's ask still ran exactly once — the resume substituted the answer, never
     # re-ran the tool.
     assert len(agent_async_park_stack.records(f"agent_async_ask:{interaction_id}")) == 1
@@ -192,7 +186,7 @@ async def test_agent_park_expiry_resumes(
         ]
     )
 
-    interaction_id = await _park_agent_run(agent_async_park_stack, thread_id, question)
+    interaction_id, stored_identity = await _park_agent_run(agent_async_park_stack, thread_id, question)
 
     # Bring the durably-parked run to its deadline deterministically — a short park window would
     # race the submit latency — then never answer: the 1s expiry reaper claims the now-due park
@@ -205,9 +199,9 @@ async def test_agent_park_expiry_resumes(
         deadline=25.0,
         message="the expired agent park never resumed its drive",
     )
-    # The reaper-fired resume ran REBOUND to the park's STORED identity — not the reaper's
-    # default caller identity (auth-off default is ``None``).
-    assert record["identity"] == _STORED_PARK_IDENTITY
+    # The reaper-fired resume ran REBOUND to the park's STORED identity — the reaper binds
+    # none, so this fails when the rebind is dropped.
+    assert record["identity"] == stored_identity
     # The parked tool's ask ran exactly once — the reaper resume substituted the expiry
     # marker, never re-ran the tool.
     assert len(agent_async_park_stack.records(f"agent_async_ask:{interaction_id}")) == 1

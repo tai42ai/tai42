@@ -94,8 +94,6 @@ async def test_bind_a_key_you_do_not_own_is_rejected(bridge: BridgeHarness, uniq
     await bridge.mint_key(user_id=foreign_key, scopes=["e2e-all"])
 
     # Binding a key the owner does not hold is refused at create, naming the runs_as member.
-    # A second identity (not the headline leg's) so the runs_as rule is what refuses it,
-    # never the already-routed-identity guard the shared stack would raise first.
     refused = await bridge.create_channel_route(
         route_name=uniq("l4-badroute").replace("_", "-"),
         agent=agent,

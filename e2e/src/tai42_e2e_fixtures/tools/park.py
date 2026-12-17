@@ -211,8 +211,8 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
     Recovers its ``{super_step_id, slot, n}`` from the interaction-id route, then applies
     its result to the barrier hash with HSETNX — idempotent, so an at-least-once redelivery
     (including one racing the original slow fire) fills its slot EXACTLY ONCE. It records the
-    identity it is bound under (proving the STORED park-identity rebind, never the answerer's
-    or reaper's default). The filler that completes all N slots wins a single ``SET ... NX``
+    identity it is bound under, so a slot the expiry reaper resolves proves the STORED
+    park-identity rebind (the reaper binds none). The filler that completes all N slots wins a single ``SET ... NX``
     mint guard and RPUSHes ONE completion carrying every slot's result onto
     ``e2e:rec:multipark:{super_step_id}`` — so a duplicate fire can neither double-apply a
     slot nor double-mint the completion."""
@@ -272,17 +272,22 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
     ``continuation_identity``, and the resolution door rebinds exactly that identity to fire
     the resume.
 
-    RPUSHes ``{pid}`` onto ``e2e:rec:agent_async_ask:{interaction_id}`` so a spec reads that
-    the ask ran EXACTLY ONCE (a resume substitutes the answer, never re-runs this tool).
-    Returns the ``SuspendedInteraction`` so the tool seam converts it to the reserved park
-    marker."""
+    RPUSHes ``{pid, stored_identity}`` onto ``e2e:rec:agent_async_ask:{interaction_id}`` so a
+    spec reads that the ask ran EXACTLY ONCE (a resume substitutes the answer, never re-runs
+    this tool) and which identity the park stored. Returns the ``SuspendedInteraction`` so the
+    tool seam converts it to the reserved park marker."""
     from datetime import UTC, datetime, timedelta
 
+    from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.interactions import ask
 
+    bound = get_execution_identity()
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry)))
-    await push_probe_record(f"agent_async_ask:{suspended.interaction_id}", {"pid": os.getpid()})
+    assert bound is not None  # the async park refuses a run with no bound identity
+    await push_probe_record(
+        f"agent_async_ask:{suspended.interaction_id}", {"pid": os.getpid(), "stored_identity": bound.user_id}
+    )
     return suspended
 
 
@@ -330,9 +335,8 @@ async def e2e_record_identity(thread_id: str) -> dict:
     """Record the execution identity this call runs under onto
     ``e2e:rec:agent_resume:{thread_id}``.
 
-    The agent's scripted model calls it on the RESUMED turn, so the record proves the
-    resume drove REBOUND to the STORED park identity (never the answerer's or reaper's)
-    and that the run advanced past the park. The resuming pid is recorded
+    The agent's scripted model calls it on the RESUMED turn, so the record shows the identity
+    the resume drove under and that the run advanced past the park. The resuming pid is recorded
     too, for the cross-worker read."""
 
     from tai42_skeleton.authz.execution_identity import get_execution_identity
