@@ -157,11 +157,6 @@ _STATES_TOOLS_ENTRY = {"title": "builtin-states", "module": "tai42_skeleton.tool
 _OWNED_KINDS_ENTRY = {"title": "e2e-owned-kinds", "module": "tai42_e2e_fixtures.owned_kinds"}
 
 
-# The reference ``tools_agent`` as an ``agents`` row, on the scripted LLM stub: its input's
-# ``system_prompt`` is a stored-template slot a preset or hook over it may name.
-_TOOLS_AGENT_ENTRY = {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]}
-
-
 # Projects the management operations onto the MCP tool surface with the default curation:
 # destructive ops exposed, the tier-1 ``run_tool`` blocked, tier-2 ``/api/auth/*`` ops
 # default-excluded. Which ops project is scoped by the profile's mounted routers.

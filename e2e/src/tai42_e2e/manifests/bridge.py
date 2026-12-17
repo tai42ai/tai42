@@ -24,7 +24,6 @@ from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
-    _TOOLS_AGENT_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
 )
@@ -252,8 +251,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     leaves (exported and restored), and the ``storage`` section the media ingest writes. The agents and
     sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
     ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
-    its input's text back. The ``tools_agent`` agent is loaded on the scripted LLM stub, a base tool a
-    preset or hook over it may name a stored template at."""
+    its input's text back."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
@@ -273,7 +271,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.agents",
             "tai42_skeleton.routers.sessions",
         ],
-        "agents": [agent_kind_row(FAKE_KIND_MODULE), _TOOLS_AGENT_ENTRY],
+        "agents": [agent_kind_row(FAKE_KIND_MODULE)],
         "sandbox_module": SANDBOX_FAKE_MODULE,
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
