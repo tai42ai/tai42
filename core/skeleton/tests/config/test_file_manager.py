@@ -522,6 +522,74 @@ def test_a_config_file_in_a_directory_the_process_cannot_search_raises_permissio
     assert child.stderr.splitlines()[-1] == f"PermissionError: [Errno 13] Permission denied: '{refused_path}'"
 
 
+_CONFIG_STORE_CALL_UNDER_ASCII_LOCALE = """
+import sys
+
+from tai42_skeleton.config.file_manager import FileConfigManager
+
+manager = FileConfigManager(config_dir_path=sys.argv[1])
+calls = {
+    "read_env": manager.read_env,
+    "read_manifest": manager.read_manifest,
+    "read_manifest_preserved": manager.read_manifest_preserved,
+    "read_defaults_manifest": manager.read_defaults_manifest,
+    "write_env": lambda: manager.write_env({"WRITTEN": "caf\\u00e9"}),
+    "replace_env": lambda: manager.replace_env({"WRITTEN": "caf\\u00e9"}),
+    "mutate_manifest": lambda: manager.mutate_manifest(lambda document: document.update(written="caf\\u00e9")),
+    "replace_manifest": lambda: manager.replace_manifest({"written": "caf\\u00e9"}),
+}
+print(ascii(calls[sys.argv[2]]()))
+"""
+
+
+def _config_store_call_under_ascii_locale(config_dir: Path, call: str) -> str:
+    """Run one config-store call in a child whose locale encoding is ASCII; return its stdout."""
+    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONIOENCODING", "LANG", "LC_CTYPE"}}
+    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    child = subprocess.run(
+        [sys.executable, "-c", _CONFIG_STORE_CALL_UNDER_ASCII_LOCALE, str(config_dir), call],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=WAIT_TIMEOUT_S,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    return child.stdout
+
+
+@pytest.mark.parametrize("call", ["read_env", "read_manifest", "read_manifest_preserved", "read_defaults_manifest"])
+def test_a_config_store_read_decodes_utf8_whatever_the_locale(tmp_path: Path, call: str) -> None:
+    config_dir = tmp_path / "config"
+    (config_dir / "templates").mkdir(parents=True)
+    (config_dir / ".env").write_bytes(b'STORED="caf\xc3\xa9"\n')
+    (config_dir / "manifest.yml").write_bytes(b"stored: caf\xc3\xa9\n")
+    (config_dir / "templates" / "manifest.yml").write_bytes(b"stored: caf\xc3\xa9\n")
+
+    assert "'caf\\xe9'" in _config_store_call_under_ascii_locale(config_dir, call)
+
+
+@pytest.mark.parametrize(
+    ("call", "written", "stored"),
+    [
+        ("write_env", ".env", b'WRITTEN="caf\xc3\xa9"\n'),
+        ("replace_env", ".env", b'WRITTEN="caf\xc3\xa9"\n'),
+        ("mutate_manifest", "manifest.yml", b"written: caf\xc3\xa9\n"),
+        ("replace_manifest", "manifest.yml", b"written: caf\xc3\xa9\n"),
+    ],
+)
+def test_a_config_store_write_encodes_utf8_whatever_the_locale(
+    tmp_path: Path, call: str, written: str, stored: bytes
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+
+    _config_store_call_under_ascii_locale(config_dir, call)
+
+    assert (config_dir / written).read_bytes() == stored
+
+
 def _count_manifest_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the text of every manifest parse the preserved read makes."""
     import tai42_kit.utils.data.yaml_util as yaml_util

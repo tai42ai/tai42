@@ -9,6 +9,7 @@ settings resolve. No client, database, or Redis is touched.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -17,6 +18,8 @@ import pytest
 import typer
 from click.testing import CliRunner
 from tai42_cli import app as app_module
+from tai42_kit.capability_testing import argv_without_capabilities
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..db import _chain_plugin as probe
 from ..db import _hook_editable
@@ -143,6 +146,51 @@ def test_config_lint_missing_file_is_usage_error(tmp_path) -> None:
     result = CliRunner().invoke(app_module.app, ["config", "lint", str(missing)])
     assert result.exit_code != 0
     assert "not found" in result.output
+
+
+def test_config_lint_names_the_read_error_of_a_manifest_in_a_directory_it_cannot_search(tmp_path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    path = locked / "manifest.yml"
+    path.write_text(_VALID_MANIFEST, encoding="utf-8")
+    locked.chmod(0o600)
+    try:
+        result = subprocess.run(
+            argv_without_capabilities(
+                [sys.executable, "-c", "from tai42_cli.app import app; app()", "config", "lint", str(path)]
+            ),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "COLUMNS": "500"},
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o700)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"could not read manifest YAML: [Errno 13] Permission denied: '{path}'" in result.stderr
+    assert "not found" not in result.stderr
+
+
+def test_config_lint_reads_a_utf8_manifest_whatever_the_locale(tmp_path) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_bytes(b"# caf\xc3\xa9\n" + _VALID_MANIFEST.encode("utf-8"))
+    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONIOENCODING", "LANG", "LC_CTYPE"}}
+    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    result = subprocess.run(
+        [sys.executable, "-c", "from tai42_cli.app import app; app()", "config", "lint", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=WAIT_TIMEOUT_S,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "is valid" in result.stderr
 
 
 def test_config_lint_without_manifest_still_checks_settings(monkeypatch: pytest.MonkeyPatch) -> None:

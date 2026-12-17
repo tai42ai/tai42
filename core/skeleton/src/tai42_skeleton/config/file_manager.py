@@ -114,6 +114,9 @@ if sys.platform != "win32":
 # assignment or corrupt the parse, so it is rejected loudly.
 ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+# Every config-store file is read and written in this encoding, never the locale's.
+_STORE_ENCODING = "utf-8"
+
 
 def _dotenv_serialize_value(value: str) -> str:
     """Serialize *value* as a double-quoted ``.env`` literal that ``dotenv_values`` parses back to the exact string.
@@ -129,7 +132,7 @@ def _dotenv_serialize_value(value: str) -> str:
 def _read_text_if_present(path: str) -> str | None:
     """The text of the file at ``path``, or ``None`` where there is none; a file there that cannot be read raises."""
     try:
-        with open(path) as fh:
+        with open(path, encoding=_STORE_ENCODING) as fh:
             return fh.read()
     except FileNotFoundError:
         return None
@@ -139,6 +142,35 @@ def _parse_env_text(text: str) -> dict[str, str]:
     """The ``{key: value}`` map of ``.env`` text; a valueless key (``KEY=`` with nothing after) is dropped."""
     parsed = dotenv_values(stream=io.StringIO(text), interpolate=False)
     return {k: v for k, v in parsed.items() if v is not None}
+
+
+def _refuse_invalid_env_keys(config: dict[str, str]) -> None:
+    """Raise :class:`ValueError` on the first key of *config* that is not a shell identifier."""
+    for key in config:
+        if not ENV_KEY_RE.fullmatch(key):
+            raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+
+
+def _serialize_env(config: dict[str, str]) -> str:
+    """The ``.env`` text of *config*, empty and ``None`` values dropped, proven to parse back to every written value.
+
+    The text is re-parsed by :func:`_parse_env_text` with a trailing sentinel binding appended, so a value serialized
+    last is also proven in a non-final position. A value that does not parse back would drop that key and every key
+    after it on the next read, so it raises :class:`ValueError` naming the key. The sentinel key is grown with ``_``
+    until no written key is named so, since the parse is last-wins.
+    """
+    written = {k: v for k, v in config.items() if v is not None and v != ""}
+    lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
+    content = "\n".join(lines) + ("\n" if lines else "")
+    probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
+    while probe_key in written:
+        probe_key += "_"
+    reparsed = _parse_env_text(f'{content}{probe_key}="0"\n')
+    corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
+    if corrupted:
+        names = ", ".join(repr(key) for key in corrupted)
+        raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+    return content
 
 
 class FileConfigManager(ConfigManager):
@@ -281,15 +313,12 @@ class FileConfigManager(ConfigManager):
         present in *config* are preserved; empty / ``None`` values are dropped.
 
         Before the file is written, the serialized content is re-parsed with the
-        same parser as :meth:`read_env` (``dotenv_values`` with
-        ``interpolate=False`` over a ``StringIO`` stream) and every written value is compared to its parsed result; a
+        same parser as :meth:`read_env` and every written value is compared to its parsed result; a
         value the parser cannot round-trip (which would silently drop that key and
         every key after it on the next reload) raises :class:`ValueError` naming the
         offending key, and no write happens.
         """
-        for key in config:
-            if not ENV_KEY_RE.fullmatch(key):
-                raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole read-modify-write (re-read existing → merge → atomic write) runs
         # under the env sidecar lock so a concurrent worker's write cannot merge
@@ -297,32 +326,7 @@ class FileConfigManager(ConfigManager):
         with self._file_lock(path):
             text = self._read_env_text_if_present()
             existing = {} if text is None else _parse_env_text(text)
-            merged = {**existing, **config}
-            written = {k: v for k, v in merged.items() if v is not None and v != ""}
-            lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
-            content = "\n".join(lines) + ("\n" if lines else "")
-            # Defensive round-trip check: re-parse the serialized content through the
-            # same parser as read_env (``dotenv_values`` with ``interpolate=False``,
-            # over a StringIO stream) and confirm every written key parses back to the
-            # exact value written. A value that did not read back identically would
-            # silently drop that key AND every key after it on the next reload, so it
-            # is caught here and raised loudly instead. A value serialized last could
-            # hide such a fault until a later write appends a key after it, so the
-            # content is probed with a trailing sentinel binding to exercise that last
-            # position now.
-            # The sentinel key is grown with ``_`` until it collides with no written
-            # key, so a caller that legitimately writes a key literally named
-            # ``_TAI_ENV_ROUNDTRIP_PROBE`` is not shadowed by the probe (dotenv is
-            # last-wins) and thereby falsely flagged.
-            probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
-            while probe_key in written:
-                probe_key += "_"
-            probe = f'{content}{probe_key}="0"\n'
-            reparsed = dotenv_values(stream=io.StringIO(probe), interpolate=False)
-            corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
-            if corrupted:
-                names = ", ".join(repr(key) for key in corrupted)
-                raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+            content = _serialize_env({**existing, **config})
             try:
                 self._atomic_write(path, content)
             except OSError:
@@ -338,30 +342,14 @@ class FileConfigManager(ConfigManager):
         preserved), so nothing survives uninvited. Empty / ``None`` values are still
         dropped.
         """
-        for key in config:
-            if not ENV_KEY_RE.fullmatch(key):
-                raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole write runs under the env sidecar lock so a concurrent worker's
         # write cannot interleave with this replace; unlike write_env there is no
         # read-of-existing to serialize against, but the atomic write still must not
         # race another writer's replace.
         with self._file_lock(path):
-            written = {k: v for k, v in config.items() if v is not None and v != ""}
-            lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
-            content = "\n".join(lines) + ("\n" if lines else "")
-            # Same trailing-sentinel round-trip probe as write_env: a value the parser
-            # cannot round-trip would silently drop that key and every key after it on
-            # the next reload, so it is caught here rather than corrupting the store.
-            probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
-            while probe_key in written:
-                probe_key += "_"
-            probe = f'{content}{probe_key}="0"\n'
-            reparsed = dotenv_values(stream=io.StringIO(probe), interpolate=False)
-            corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
-            if corrupted:
-                names = ", ".join(repr(key) for key in corrupted)
-                raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+            content = _serialize_env(config)
             try:
                 self._atomic_write(path, content)
             except OSError:
@@ -500,7 +488,7 @@ class FileConfigManager(ConfigManager):
         directory = os.path.dirname(path) or "."
         fd, tmp = tempfile.mkstemp(dir=directory)
         try:
-            with os.fdopen(fd, "w") as fh:
+            with os.fdopen(fd, "w", encoding=_STORE_ENCODING) as fh:
                 fh.write(content)
                 fh.flush()
                 os.fsync(fh.fileno())

@@ -40,9 +40,11 @@ def validate_manifest_file(path: str | Path) -> None:
     from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             text = fh.read()
         raw = parse_config(data=text) or {}
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"manifest file not found: {path}", param_hint="FILE") from exc
     except Exception as exc:
         raise typer.BadParameter(f"could not read manifest YAML: {exc}", param_hint="FILE") from exc
     if not isinstance(raw, dict):
@@ -124,8 +126,6 @@ def config_lint(
 
     manifest_path = file or CoreSettings().manifest_path
     if manifest_path is not None:
-        if not os.path.isfile(manifest_path):
-            raise typer.BadParameter(f"manifest file not found: {manifest_path}", param_hint="FILE")
         validate_manifest_file(manifest_path)
         typer.echo(f"Manifest {manifest_path} is valid.", err=True)
     else:
