@@ -62,11 +62,11 @@ async def _schedule_referee(names: frozenset[str]) -> dict[str, list[ReferenceHo
     # reference and counts exactly like a running one.
     return _by_name(
         (
-            record.tool,
+            record.target_name,
             holder_kinds.SCHEDULE.holder(name=record.name, summary=f"schedule {record.name!r}"),
         )
         for record in records
-        if record.tool in names
+        if record.target_kind == "tool" and record.target_name in names
     )
 
 
@@ -75,9 +75,9 @@ async def _hook_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder
 
     hooks = await get_hooks_manager().list_hooks()
     return _by_name(
-        (params.tool, holder_kinds.HOOK.holder(name=params.name, summary=f"hook {params.name!r}"))
+        (params.target_name, holder_kinds.HOOK.holder(name=params.name, summary=f"hook {params.name!r}"))
         for params in hooks.values()
-        if params.tool in names
+        if params.target_kind == "tool" and params.target_name in names
     )
 
 

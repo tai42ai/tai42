@@ -193,6 +193,15 @@ async def stop_session(session_id: str) -> dict[str, Any]:
     return {"turn": turn}
 
 
+async def stop_input(session_id: str, input_id: str, superseded_by: str) -> None:
+    """Stop the input a route delivered, for its newer message ``superseded_by``: its turn ended, or it dropped.
+
+    The stop names the input, so it ends the turn that input started where it runs or waits, drops the input where it
+    is still queued, and does nothing where its turn has ended.
+    """
+    await _command(session_id, "stop", {"input_id": input_id, "superseded_by": superseded_by})
+
+
 @operation(
     summary="Close a session",
     tags=["sessions"],
@@ -266,5 +275,6 @@ __all__ = [
     "rewind_session",
     "running_turn",
     "send_session_input",
+    "stop_input",
     "stop_session",
 ]

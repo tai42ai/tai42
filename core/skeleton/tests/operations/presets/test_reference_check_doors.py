@@ -71,7 +71,12 @@ _MANIFEST = {
         {
             "title": "sched",
             "module": "tests.app._fixtures.schedule_tools",
-            "include": ["backend_list_schedules", "backend_delete_schedule", "backend_export_schedules"],
+            "include": [
+                "backend_list_schedules",
+                "backend_get_schedule",
+                "backend_delete_schedule",
+                "backend_export_schedules",
+            ],
         },
     ],
     "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": [_AGENT]}],
@@ -83,7 +88,9 @@ def _manifest() -> Manifest:
 
 
 async def _register_hook(tool: str, tool_kwargs: dict[str, Any]) -> dict[str, Any]:
-    return await hooks_ops.register_hook(name="h", topic="events", tool=tool, tool_kwargs=tool_kwargs)
+    return await hooks_ops.register_hook(
+        name="h", topic="events", target_kind="tool", target_name=tool, tool_kwargs=tool_kwargs
+    )
 
 
 async def _hook_names(mgr: InMemoryHooksManager) -> list[str]:
@@ -442,7 +449,7 @@ def test_a_schedule_on_an_agent_target_refuses_an_unresolved_name(
         async with instance.app.app_context(_manifest()):
             await _agent_preset()
             with pytest.raises(BadRequestError) as caught:
-                await schedules_ops.create_schedule(target, tool_kwargs)
+                await schedules_ops.create_schedule("tool", target, tool_kwargs)
             assert caught.value.message == error
             assert scheduled == []
 
@@ -459,7 +466,7 @@ def test_the_hook_and_schedule_doors_read_an_extractor_target(
                 await _register_hook("plan_tool", tool_kwargs)
             assert caught.value.message == error
             with pytest.raises(BadRequestError) as caught:
-                await schedules_ops.create_schedule("plan_tool", tool_kwargs)
+                await schedules_ops.create_schedule("tool", "plan_tool", tool_kwargs)
             assert caught.value.message == error
             assert await _hook_names(hooks_manager) == []
             assert scheduled == []
@@ -473,9 +480,9 @@ def test_the_hook_and_schedule_doors_refuse_an_unknown_tool(versioning_pg, hooks
             with pytest.raises(BadRequestError, match=r"^hook tool 'ghost' is not a registered tool$"):
                 await _register_hook("ghost", {})
             with pytest.raises(BadRequestError, match=r"^scheduled tool 'ghost' is not a registered tool$"):
-                await schedules_ops.create_schedule("ghost", {})
+                await schedules_ops.create_schedule("tool", "ghost", {})
             with pytest.raises(BadRequestError) as caught:
-                await schedules_ops.create_schedule(_AGENT, {"presets": [{"name": "x"}]})
+                await schedules_ops.create_schedule("tool", _AGENT, {"presets": [{"name": "x"}]})
             assert caught.value.message.startswith("tool_kwargs.presets[0] is not a valid preset spec:")
             assert await _hook_names(hooks_manager) == []
             assert scheduled == []
@@ -488,7 +495,7 @@ def test_a_plain_tool_target_reads_no_kwargs(versioning_pg, hooks_manager, sched
         async with instance.app.app_context(_manifest()):
             blob = {"tool_names": ["ghost"], "presets": [{"base_tool": "ghost"}]}
             assert (await _register_hook("echo", blob))["registered"] is True
-            await schedules_ops.create_schedule("echo", blob)
+            await schedules_ops.create_schedule("tool", "echo", blob)
             assert scheduled == ["echo"]
 
     asyncio.run(run())
@@ -507,7 +514,7 @@ def test_an_authored_input_preset_reads_no_kwargs(versioning_pg, hooks_manager, 
                 input_schema={"type": "object", "properties": {"plan": {"type": "string"}}},
             )
             assert (await _register_hook("plan_inp", {"plan": "x"}))["registered"] is True
-            await schedules_ops.create_schedule("plan_inp", {"plan": "x"})
+            await schedules_ops.create_schedule("tool", "plan_inp", {"plan": "x"})
             assert scheduled == ["plan_inp"]
 
     asyncio.run(run())

@@ -51,7 +51,8 @@ async def test_scheduled_job_with_subject_writes_record_via_the_schedule_door(
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "state_merge",
+            "target_kind": "tool",
+            "target_name": "state_merge",
             "tool_kwargs": {"state": state, "patch": {"last": marker}},
             "subject": _SUBJECT,
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
@@ -88,7 +89,8 @@ async def test_malformed_schedule_subject_is_refused_at_create(
         "POST",
         "/api/schedules",
         json={
-            "tool_name": "state_merge",
+            "target_kind": "tool",
+            "target_name": "state_merge",
             "tool_kwargs": {"state": state, "patch": {"last": "x"}},
             "subject": {"kind": "job", "key": "j1"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},

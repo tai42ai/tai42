@@ -33,6 +33,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateUpdate, SubjectCandidates
+from tai42_kit.interactions.start_program import StartProgramError
 from tai42_kit.sessions.credentials import CredentialUnresolvedError
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
@@ -47,7 +48,7 @@ from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding, Inpu
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.inputs import input_of_turn
 from tai42_skeleton.sessions.log import LoggedEvent
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 
 from .conftest import (
     SESSIONS_DOOR,
@@ -136,7 +137,7 @@ async def test_the_kind_runs_on_the_input_the_route_left_with_the_lines_it_was_h
     assert (row.text, row.attachments, row.shaped, row.binding) == ("hi", [], opened.input, _HELD)
     (final,) = await world.events_named(session_id, "message.final")
     bound = BoundInput(_HELD, opened.input)
-    assert world.route_turns.applied == [(bound, "echo: hi, with the status", row.input_id)]
+    assert world.route_turns.applied == [(bound, "echo: hi, with the status", row.input_id, True)]
     assert world.route_turns.ends == [("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"])]
     assert [(reply.session_id, reply.turn_message_id) for reply in replies.sent] == [(session_id, _MESSAGE)]
 
@@ -171,7 +172,7 @@ async def test_a_turn_s_structured_answer_is_its_value(world: SessionWorld, repl
     await _turn_ended(world, session_id)
 
     first, second = await world.events_named(session_id, "message.final")
-    assert [value for _, value, _ in world.route_turns.applied] == [{"status": "open"}]
+    assert [value for _, value, _, _ in world.route_turns.applied] == [{"status": "open"}]
     assert world.route_turns.ends == [
         ("settle", _MESSAGE, [f"session-{session_id}-{first.seq}", f"session-{session_id}-{second.seq}"])
     ]
@@ -449,7 +450,7 @@ async def test_a_turn_another_holder_takes_up_mid_turn_is_handed_the_stored_inpu
     assert row is not None
     (final,) = await world.events_named(session_id, "message.final")
     stored = BoundInput(_HELD, ShapedInput(text="hi, with the status", unseen=list(_LINES)))
-    assert world.route_turns.applied == [(stored, "the answer", row.input_id)]
+    assert world.route_turns.applied == [(stored, "the answer", row.input_id, True)]
     assert world.route_turns.ends == [("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"])]
     assert len(world.route_turns.opened) == 1
 

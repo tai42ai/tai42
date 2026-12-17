@@ -25,7 +25,7 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.session_driving import template
+from tai42_e2e.session_driving import opened_by, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
@@ -233,7 +233,7 @@ class BridgeHarness:
     async def route_sessions(self, route_name: str) -> list[dict[str, Any]]:
         """The sessions ``route_name`` opened, as the seeded root's list reads them: a key the root mints is its."""
         rows = (await self.api().get("/api/sessions"))["items"]
-        return [row for row in rows if (row.get("origin") or {}).get("route") == route_name]
+        return [row for row in rows if opened_by(row, "route", route_name)]
 
     async def set_key_scopes(self, user_id: str, scopes: list[str]) -> None:
         """Rewrite a key's scopes in place (the de-scope arm of the auto-revocation leg)."""

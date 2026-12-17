@@ -16,8 +16,10 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
 from typing import Any
 
+from celery.schedules import ParseException
 from pydantic_core import to_jsonable_python
 from redbeat import RedBeatSchedulerEntry
 from tai42_contract.app import tai42_app
@@ -118,10 +120,16 @@ def _paused(key: str, definition: dict[str, Any]) -> bool:
 class CeleryScheduleStore:
     """The RedBeat store of Celery's schedules."""
 
-    @property
-    def relative_intervals(self) -> bool:
-        """``True``: RedBeat honours an interval's ``relative`` flag (``redbeat_mapping.to_celery_schedule``)."""
-        return True
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        """Raise ``ValueError`` for a cadence Beat cannot fire: one Celery cannot build or with no next run.
+
+        Celery raises ``ParseException`` for a field it cannot parse and ``RuntimeError`` for a crontab
+        matching no time; both are raised again as ``ValueError``.
+        """
+        try:
+            to_celery_schedule(cadence).remaining_estimate(datetime.now(UTC))
+        except (ParseException, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
 
     @property
     def holds_paused(self) -> bool:

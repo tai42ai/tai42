@@ -48,7 +48,8 @@ def test_every_platform_event_topic_is_hook_subscribable():
         hook = HookRegister(
             name="watchdog",
             topic=topic,
-            tool="notify_user",
+            target_kind="tool",
+            target_name="notify_user",
             tool_kwargs={"message": "x"},
             runs_as="usr-watchdog",
         )

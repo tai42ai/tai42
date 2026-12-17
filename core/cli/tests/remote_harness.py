@@ -46,6 +46,15 @@ def visible(text: str) -> str:
     return " ".join(_BOX_CHARS.sub(" ", strip_ansi(text)).split())
 
 
+def table_cell(output: str, column: str) -> str:
+    """The cell of ``column`` in a rendered table's first record, read by the separator
+    line's dash runs so an empty cell keeps every later column in place."""
+    header, separator, first, *_ = output.splitlines()
+    spans = {header[m.start() : m.end()].strip(): m.span() for m in re.finditer(r"-+", separator)}
+    start, end = spans[column]
+    return first[start:end].strip()
+
+
 def data_response(payload: Any, status_code: int = 200) -> httpx.Response:
     """A ``{"data": ...}`` success envelope response."""
     return httpx.Response(status_code, json={"data": payload})

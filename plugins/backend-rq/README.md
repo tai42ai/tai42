@@ -156,7 +156,12 @@ works anywhere.
   `TAI_DEFAULT_REDIS_URL`) unless `-u/--url` overrides it. The scheduler loop
   has no reconnect of its own, so the beat rides a Redis outage only within
   `RQ_RETRY_ATTEMPTS`; a longer one ends it. An unknown option is refused
-  before anything connects. Every job it moves onto the queue lands on
+  before anything connects. Each fire of a schedule is a job of its own, its
+  id the schedule's name, `-fire-` and a fresh hex, while the schedule's job
+  stays in the scheduler for the next run; a fire's job requeued after a
+  failure runs under the same id again. A fire's job that succeeds is kept for
+  the worker's result TTL; one that fails is kept, with its result, for the
+  time from its fire to the schedule's next run. Every job it moves onto the queue lands on
   `tai42_backend_rq.queue.TaskBudgetQueue`, so it is stored with
   `RQ_TASK_TIMEOUT`; the worker runs every job under its own current
   `RQ_TASK_TIMEOUT`.
@@ -269,7 +274,8 @@ Task/worker tools: `backend_task_status`, `backend_task_result` (raises the
 task's stored failure — the persisted traceback text — when the task FAILED; an
 unfinished task replies `Task <id> is not ready (status: <status>)`),
 `backend_cancel_task` (RQ's own `Job.cancel` for a job no worker has claimed; a
-recurring job is first taken off the scheduler. `terminate=True` also stops a
+recurring job is first taken off the scheduler, and its latest fire's job then
+follows the same rules. `terminate=True` also stops a
 running job with RQ's stop-job command; without `terminate` a job that has not
 started is kept from running, and a job a worker has claimed or is running is
 left to finish, its record untouched. A job that ends on the stop is marked
@@ -313,8 +319,8 @@ schedule as it is — RQ has no paused-schedule state),
 `backend_run_schedule_now`, `backend_update_schedule`,
 `backend_export_schedules`, `backend_import_schedules` (the contract's
 `ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
-`{"index", "name", "error"}`, never swallowed; a relative interval or a
-paused row is a per-row error; the export entered by the platform's own export
+`{"index", "name", "error"}`, never swallowed; a cadence RQ cannot fire (a
+relative interval among them) or a paused row is a per-row error; the export entered by the platform's own export
 alone, the import by its backup restore alone, a direct call refused). A status reply is `{"status", "name"}`; an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`

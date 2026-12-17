@@ -73,7 +73,7 @@ async def test_an_engine_turn_s_ask_and_final_reach_the_route_opened_session_s_o
         sent = await wait_channel_acts(stack, sender, "notify", count=2)
 
         origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
-        assert origin == {"route": route, "address": sender}
+        assert origin == {"record": {"kind": "route", "name": route}, "key": sender}
         assert "engine: scheduled-wakeup" in [act["message"] for act in sent]
         await close(api, session_id)
 

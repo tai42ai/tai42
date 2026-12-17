@@ -6,12 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
-from tai42_contract.conversations import (
-    NON_TOOL_TARGET_NOUNS,
-    ConversationEventSubmission,
-    ConversationRoute,
-    conversation_door_kind,
-)
+from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute, conversation_door_kind
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
@@ -23,7 +18,6 @@ from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reload
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult, _api_wait_or_callback
 from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
@@ -36,19 +30,13 @@ from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_in
 
 
 async def _get_event_route(route_name: str) -> ConversationRoute:
-    """The route the event door runs on — door-agnostic (channel or api), tool-target only.
+    """The route the event door runs on, whatever its door (channel or api) and its target kind.
 
-    A missing route is refused as unresolved (404); an agent or a session target is refused with
-    :class:`EventTargetNotToolError` (409), its text naming the target: a structured event is no input of a session.
+    A missing route is refused as unresolved (404).
     """
     route = await cache.get_conversations_manager().get_route(route_name)
     if route is None:
         raise ConversationRouteResolutionError(f"no conversation route named {route_name!r}")
-    if route.target_kind != "tool":
-        raise EventTargetNotToolError(
-            f"conversation route {route_name} targets {NON_TOOL_TARGET_NOUNS[route.target_kind]}; "
-            "an event can only run a tool target"
-        )
     return route
 
 
@@ -76,7 +64,7 @@ async def _resolve_event_thread(
     invariant: ``None`` for a channel target, the qualifying principal for an api target.
 
     The multichannel context of the sending address is resolved and returned so the turn can
-    read (never write) the linked person whose fields it carries into the tool payload.
+    read (never write) the linked person whose fields it carries into the turn's payload.
     """
     if submission.thread_id is not None:
         thread_id = submission.thread_id.strip()
@@ -130,12 +118,13 @@ async def submit_event(
     """Run a structured event as a turn ON an existing thread of ``route_name``.
 
     The event enters the thread's FIFO exactly like an inbound message — reserve the thread
-    slot, persist a durable event record, run the tool target AS the route's runs_as key —
+    slot, persist a durable event record, run the route's target AS the route's runs_as key —
     and its answer is delivered by the TARGET route's door: a channel route texts the
     thread's address, an api route POSTs the route's signed callback (or returns the answer
     inline within ``wait_seconds`` while ``client_connected`` reports the caller still
     connected — a hung-up caller's answer falls to the callback or its terminal poll record).
-    It never mints a thread and never runs an agent target.
+    On an agent or a session target the event is an input of the thread's session, as a message
+    of the thread is, the session answering at the thread's address. It never mints a thread.
 
     While a config reload holds the reload gate it refuses first with
     :class:`~tai42_contract.errors.ServerReloadingError` (retriable), before any read or write.
@@ -218,7 +207,7 @@ async def submit_event(
         return ApiSubmitResult(message_id=claimed_owner, thread_id=thread_id, answer=None)
 
     deliver_on_completion = conversation_door_kind(route.door) == "channel"
-    task = await _schedule_turn(
+    completed = await _schedule_turn(
         caps,
         route=route,
         intake=intake,
@@ -232,4 +221,4 @@ async def submit_event(
         # the channel door does; the caller gets the accepted id back.
         return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=None)
     wait_seconds = caps.clamp_sync_wait(submission.wait_seconds)
-    return await _api_wait_or_callback(task, message_id, thread_id, wait_seconds, client_connected)
+    return await _api_wait_or_callback(completed, message_id, thread_id, wait_seconds, client_connected)

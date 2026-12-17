@@ -36,6 +36,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotFoundError, OperationFailedError
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
+from tai42_skeleton.operations.schedule_creation import derived_schedule_name
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.mcp_surface import clean_server
@@ -70,6 +71,7 @@ def _manifest() -> Manifest:
                         "demo_report",
                         "plain_task",
                         "backend_list_schedules",
+                        "backend_get_schedule",
                         "backend_delete_schedule",
                         "backend_export_schedules",
                         "backend_import_schedules",
@@ -86,7 +88,7 @@ _CRON = CrontabCadence(minute="0", hour="9")
 
 async def test_a_typed_crontab_dispatches_the_vehicle_with_the_cadence_key():
     async with app.app_context(_manifest()):
-        result = await schedules_ops.create_schedule("demo_report", {"payload": "x"}, cadence=_CRON)
+        result = await schedules_ops.create_schedule("tool", "demo_report", {"payload": "x"}, cadence=_CRON)
         captured = list(_captured())
         calls = list(_demo_calls())
         rows = await schedules_ops.list_schedules()
@@ -96,14 +98,14 @@ async def test_a_typed_crontab_dispatches_the_vehicle_with_the_cadence_key():
     assert captured[0]["kwargs"] == {"payload": "x"}
     assert result == {"scheduled": captured[0]["name"]}
     assert calls == []
-    assert [(row["name"], row["tool"], row["cadence"]) for row in rows] == [
+    assert [(row["name"], row["target_name"], row["cadence"]) for row in rows] == [
         (captured[0]["name"], "demo_report", _CRON.model_dump(mode="json"))
     ]
 
 
 async def test_a_typed_interval_dispatches_the_vehicle():
     async with app.app_context(_manifest()):
-        await schedules_ops.create_schedule("demo_report", {}, cadence=IntervalCadence(every=30))
+        await schedules_ops.create_schedule("tool", "demo_report", {}, cadence=IntervalCadence(every=30))
         captured = list(_captured())
     assert captured[0]["cadence"] == IntervalCadence(every=30.0)
 
@@ -117,17 +119,17 @@ async def test_the_branch_receives_the_dumped_cadence_under_the_contract_key():
 
 async def test_explicit_schedule_name_is_honored():
     async with app.app_context(_manifest()):
-        await schedules_ops.create_schedule("demo_report", {}, cadence=_CRON, schedule_name="morning")
+        await schedules_ops.create_schedule("tool", "demo_report", {}, cadence=_CRON, schedule_name="morning")
         captured = list(_captured())
     assert captured[0]["name"] == "morning"
 
 
 async def test_the_derived_name_fingerprints_the_cadence():
-    a = schedules_ops._derive_schedule_name("demo_report", {}, _CRON)
-    b = schedules_ops._derive_schedule_name("demo_report", {}, CrontabCadence(minute="5", hour="9"))
+    a = derived_schedule_name("demo_report", {}, _CRON)
+    b = derived_schedule_name("demo_report", {}, CrontabCadence(minute="5", hour="9"))
     assert a.startswith("demo_report_")
     assert a != b
-    assert a == schedules_ops._derive_schedule_name("demo_report", {}, CrontabCadence(minute="0", hour="9"))
+    assert a == derived_schedule_name("demo_report", {}, CrontabCadence(minute="0", hour="9"))
 
 
 async def test_missing_branch_raises_the_extension_error():
@@ -135,7 +137,7 @@ async def test_missing_branch_raises_the_extension_error():
     # the extension, and never runs the tool.
     async with app.app_context(_manifest()):
         with pytest.raises(NotFoundError) as caught:
-            await schedules_ops.create_schedule("plain_task", {}, cadence=_CRON)
+            await schedules_ops.create_schedule("tool", "plain_task", {}, cadence=_CRON)
         captured = list(_captured())
     assert caught.value.message == (
         "tool 'plain_task' cannot be scheduled: its schedule vehicle is not registered — "
@@ -148,7 +150,7 @@ async def test_no_cadence_dispatches_the_named_tool_once():
     # No cadence on a base tool dispatches the named tool once, unchanged, and registers
     # no schedule.
     async with app.app_context(_manifest()):
-        result = await schedules_ops.create_schedule("demo_report", {"payload": "y"})
+        result = await schedules_ops.create_schedule("tool", "demo_report", {"payload": "y"})
         calls = list(_demo_calls())
         captured = list(_captured())
     assert result == "y"
@@ -161,7 +163,8 @@ async def test_list_refuses_rows_that_are_not_schedule_list_rows():
         _backend().list_rows_override = [
             {
                 "name": "n",
-                "tool": "t",
+                "target_kind": "tool",
+                "target_name": "t",
                 "cadence": {"kind": "interval", "every": 5},
                 "paused": False,
                 "enabled": True,
@@ -184,13 +187,14 @@ async def test_list_refuses_rows_that_are_not_schedule_list_rows():
 
 async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
     async with app.app_context(_manifest()):
-        await schedules_ops.create_schedule("demo_report", {"payload": "x"}, cadence=_CRON, schedule_name="m")
+        await schedules_ops.create_schedule("tool", "demo_report", {"payload": "x"}, cadence=_CRON, schedule_name="m")
         records = await schedules_ops.export_schedules_raw()
         holders = await tool_referees._schedule_referee(frozenset({"demo_report", "plain_task"}))
     assert records == [
         ScheduleRecord(
             name="m",
-            tool="demo_report",
+            target_kind="tool",
+            target_name="demo_report",
             kwargs={"payload": "x"},
             cadence=_CRON,
             paused=False,
@@ -202,13 +206,13 @@ async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
 
 async def test_the_backup_section_round_trips_through_the_fake_backend():
     async with app.app_context(_manifest()):
-        await schedules_ops.create_schedule("demo_report", {}, cadence=_CRON, schedule_name="m")
+        await schedules_ops.create_schedule("tool", "demo_report", {}, cadence=_CRON, schedule_name="m")
         exported = await _export_schedules()
         _backend().store.clear()
         report = await _import_schedules(exported)
         again = await _import_schedules(exported)
         listed = await schedules_ops.list_schedules()
-    assert exported[0]["tool"] == "demo_report"
+    assert exported[0]["target_name"] == "demo_report"
     assert (report.created, report.updated, report.skipped) == (1, 0, 0)
     assert again.details == {"skipped_existing": 1}
     assert [row["name"] for row in listed] == ["m"]
@@ -230,7 +234,7 @@ async def test_a_subject_inside_tool_kwargs_fails_for_a_tool_without_a_subject_p
     # argument; ``demo_report`` has no ``subject`` parameter, so the real binding refuses the create.
     async with app.app_context(_manifest()):
         with pytest.raises(OperationFailedError):
-            await schedules_ops.create_schedule("demo_report", {"subject": _SUBJECT}, cadence=_CRON)
+            await schedules_ops.create_schedule("tool", "demo_report", {"subject": _SUBJECT}, cadence=_CRON)
         captured = list(_captured())
     assert captured == []
 
@@ -241,7 +245,7 @@ async def test_a_top_level_subject_is_stamped_and_never_reaches_the_tool_argumen
 
     async with app.app_context(_manifest()):
         await schedules_ops.create_schedule(
-            "demo_report", {"payload": "x"}, cadence=_CRON, subject=StateSubject.model_validate(_SUBJECT)
+            "tool", "demo_report", {"payload": "x"}, cadence=_CRON, subject=StateSubject.model_validate(_SUBJECT)
         )
         captured = list(_captured())
     assert captured[0]["kwargs"] == {"payload": "x", SCHEDULE_SUBJECT_ARG: _SUBJECT}

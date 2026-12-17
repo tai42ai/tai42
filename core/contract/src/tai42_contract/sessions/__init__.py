@@ -8,9 +8,12 @@ from tai42_contract.sessions.record import (
     ExpiryCause,
     ForkedFrom,
     SessionOrigin,
+    SessionOriginKind,
+    SessionOriginRecord,
     SessionRecord,
     SessionState,
 )
+from tai42_contract.sessions.record_fire import HandedInput, RecordInputFire
 from tai42_contract.sessions.stored_folder import StoredFolder
 from tai42_contract.sessions.template import (
     AGENT_TEMPLATE_DOCUMENT_KIND,
@@ -33,9 +36,13 @@ __all__ = [
     "AgentTemplateOwnership",
     "ExpiryCause",
     "ForkedFrom",
+    "HandedInput",
     "MediaRef",
+    "RecordInputFire",
     "SessionInput",
     "SessionOrigin",
+    "SessionOriginKind",
+    "SessionOriginRecord",
     "SessionRecord",
     "SessionState",
     "StoredFolder",

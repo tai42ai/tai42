@@ -423,7 +423,7 @@ async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for
     async def _die(**kwargs):
         raise RuntimeError("the record store went away mid-turn")
 
-    monkeypatch.setattr(target_module, "_complete_turn", _die)
+    monkeypatch.setattr(target_module, "_resolve_turn_record", _die)
     store = _store()
 
     message_id = await turn_module.accept(

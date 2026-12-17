@@ -289,6 +289,20 @@ class Visit(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ToolHandOver:
+    """A record's fire at a ``tool`` target: the :class:`Visit` request the hand-over drives it through, as given."""
+
+    target_name: str
+    cancel: list[str]
+    resume: list[ResumeItem | TakeItem]
+    start: Callable[[Mapping[str, Any]], Awaitable[Any]] | None
+    extras: Mapping[str, Any]
+    state_binding: StateBinding | None = None
+    receives_outcome: bool = True
+    on_act: Callable[[VisitAct], Awaitable[None]] | None = None
+
+
 __all__ = [
     "NO_RUN_RESULT",
     "NoRunResult",
@@ -302,6 +316,7 @@ __all__ = [
     "RunParkedAnswer",
     "RunResultAnswer",
     "SettleVisitClaim",
+    "ToolHandOver",
     "UndeclaredExtrasKeyError",
     "Visit",
     "VisitAct",

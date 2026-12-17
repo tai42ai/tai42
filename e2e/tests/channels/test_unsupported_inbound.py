@@ -85,7 +85,8 @@ async def _register_reject_hook(
         json={
             "name": uniq("rej-hook").replace("_", "-"),
             "topic": _REJECTED_TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {
                 "content": f'if .client_address == "{client_address}" '
                 f'then {{key: "{probe}", value: .reason}} else null end'

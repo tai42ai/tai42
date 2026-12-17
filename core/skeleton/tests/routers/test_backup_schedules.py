@@ -64,7 +64,8 @@ _EMPTY_REPORT = {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [
 def _record(name: str, tool: str, kwargs: dict) -> dict:
     return {
         "name": name,
-        "tool": tool,
+        "target_kind": "tool",
+        "target_name": tool,
         "args": [],
         "kwargs": kwargs,
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},
@@ -167,7 +168,7 @@ async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch
 async def test_schedules_import_forwards_overwrite_mode(monkeypatch):
     backend_doc = [_record("nightly", "cleanup", {})]
     import_report = {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
-    tools = _FakeTools({"backend_import_schedules": import_report})
+    tools = _FakeTools({"backend_import_schedules": import_report, "backend_export_schedules": backend_doc})
     _install(monkeypatch, tools)
 
     document = {"version": 1, "sections": {"schedules": backend_doc}}

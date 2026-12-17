@@ -66,7 +66,8 @@ def _hook(name: str, tool: str, uniq: Callable[[str], str], **fields: Any) -> di
     return {
         "name": name,
         "topic": uniq("events").replace("_", "-"),
-        "tool": tool,
+        "target_kind": "tool",
+        "target_name": tool,
         "runs_as": _ROOT_KEY_ID,
         **fields,
     }
@@ -157,7 +158,8 @@ async def test_every_other_definition_door_reads_its_stored_ids(
         "reply_expr": {"id": jq_id},
     }
     schedule = {
-        "tool_name": "e2e_echo",
+        "target_kind": "tool",
+        "target_name": "e2e_echo",
         "tool_kwargs": {"payload": "once"},
         "runs_as": _ROOT_KEY_ID,
         "start_expr": {"id": jq_id},

@@ -57,7 +57,8 @@ async def _register_merge_hook(api: ApiClient, *, topic: str, state: str, mark: 
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": _MERGE,
+            "target_kind": "tool",
+            "target_name": _MERGE,
             "tool_kwargs": {"state": state, "patch": {"last": mark}},
             "subject": {
                 "target_kind": "agent",
@@ -92,7 +93,8 @@ async def test_a_schedule_fire_records_the_schedule_door(doors_stack: TaiStack, 
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": _MERGE,
+            "target_kind": "tool",
+            "target_name": _MERGE,
             "tool_kwargs": {"state": state, "patch": {"last": "tick"}},
             "subject": subject,
             "cadence": {"kind": "interval", "every": SCHEDULE_INTERVAL_SECONDS},

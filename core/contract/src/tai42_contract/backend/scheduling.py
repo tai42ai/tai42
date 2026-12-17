@@ -24,14 +24,20 @@ from typing import Annotated, Any, ClassVar, Final, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel, PrincipalId
+from tai42_contract.record_target import NON_TOOL_TARGET_NOUNS, refuse_another_targets_members
+from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 
 SCHEDULE_LIST_TOOL: Final = "backend_list_schedules"
+SCHEDULE_GET_TOOL: Final = "backend_get_schedule"
 SCHEDULE_DELETE_TOOL: Final = "backend_delete_schedule"
 SCHEDULE_EXPORT_TOOL: Final = "backend_export_schedules"
 SCHEDULE_IMPORT_TOOL: Final = "backend_import_schedules"
+#: The write of a recurring schedule whose target is a session or an agent: no tool, so no ``schedule_task`` branch.
+SCHEDULE_INPUT_WRITE_TOOL: Final = "backend_write_input_schedule"
 #: The share and unshare tools, the owner's two acts on a schedule's sharing.
 SCHEDULE_SHARE_TOOL: Final = "backend_share_schedule"
 SCHEDULE_UNSHARE_TOOL: Final = "backend_unshare_schedule"
@@ -146,7 +152,8 @@ class ScheduleRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1)
-    tool: str = Field(min_length=1, description="The name of the tool the schedule fires.")
+    target_kind: ConversationTargetKind
+    target_name: str = Field(min_length=1, description="The tool, session or agent template the schedule fires.")
     args: list[Any] = Field(default_factory=list)
     kwargs: dict[str, Any] = Field(
         default_factory=dict,
@@ -185,7 +192,8 @@ class ScheduleListRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    tool: str
+    target_kind: ConversationTargetKind
+    target_name: str
     cadence: ScheduleCadence
     paused: bool
     enabled: bool
@@ -251,27 +259,33 @@ class ScheduleImportReport(BaseModel):
 
 
 class ScheduleCreate(ParkableDoorMixin):
-    """Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.
+    """Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.
 
-    ``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded
-    untouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.
+    ``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a
+    ``session`` (by its id) or an ``agent`` (by its template's name) gets an input.
+
+    A ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's
+    alone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like
+    any argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's
+    kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``
+    builds the started run's extras), each evaluated over the fired tool's arguments with the run's
+    parked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the
+    input each fire delivers, required, and ``start_expr`` alone.
+
     ``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each
     fire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and
     parks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding
     the fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a
-    recurring schedule; without it the door derives one from the tool, its arguments and the cadence.
-
-    A schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs
-    (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's
-    parked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the
-    fired tool's arguments with the run's parked interactions bound as ``$parked``.
+    recurring schedule; without it the door derives one from the target, its arguments and the cadence.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_name: str = Field(min_length=1, description="The base tool to run.")
+    target_kind: ConversationTargetKind
+    target_name: str = Field(min_length=1, description="The base tool, the session's id or the agent template's name.")
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
-    cadence: ScheduleCadence | None = Field(default=None, description="The cadence; none runs the tool once now.")
+    input: SessionInput | None = Field(default=None, description="The input each fire delivers to a session or agent.")
+    cadence: ScheduleCadence | None = Field(default=None, description="The cadence; none fires the target once now.")
     schedule_name: str | None = Field(default=None, min_length=1)
     runs_as: str | None = Field(
         default=None,
@@ -291,6 +305,12 @@ class ScheduleCreate(ParkableDoorMixin):
             raise ValueError("schedule_name needs a cadence; a run-once schedule has no name")
         if self.runs_as is not None and self.cadence is None:
             raise ValueError("runs_as needs a cadence; a run-once schedule runs as its caller")
-        if self.tool_name.endswith(SCHEDULE_BRANCH_SUFFIX):
-            raise ValueError("tool_name names a schedule vehicle; pass the base tool and a cadence")
+        record = "schedule" if self.schedule_name is None else f"schedule {self.schedule_name}"
+        if self.target_kind == "tool" and self.target_name.endswith(SCHEDULE_BRANCH_SUFFIX):
+            raise ValueError("target_name names a schedule vehicle; pass the base tool and a cadence")
+        refuse_another_targets_members(
+            record, self, self.target_kind, shaped="run", tool_kwargs=self.tool_kwargs, session_input=self.input
+        )
+        if self.target_kind != "tool" and self.input is None:
+            raise ValueError(f"{record} targets {NON_TOOL_TARGET_NOUNS[self.target_kind]}; it needs an input")
         return self

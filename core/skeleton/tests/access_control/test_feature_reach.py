@@ -10,7 +10,7 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants_module
-from tai42_skeleton.access_control.feature_reach import readable_feature_tags
+from tai42_skeleton.access_control.feature_reach import principal_readable_feature_tags, readable_feature_tags
 from tai42_skeleton.access_control.role_surface import grantable_feature_tags
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
@@ -116,3 +116,27 @@ async def test_a_principal_with_no_policy_is_refused_with_the_standing_reason() 
 async def test_no_asked_tag_reads_none_without_resolving_the_caller() -> None:
     with _acting("stranger"):
         assert await readable_feature_tags(()) == frozenset()
+
+
+async def test_a_named_account_reads_the_tags_its_own_role_grants_whoever_acts(
+    role_grants: dict[str, dict[str, str]],
+) -> None:
+    role_grants["member-role"] = {"presets": "read", "schedules": "write", "hooks": "none"}
+    with _acting("unroled", admin=True):
+        assert await principal_readable_feature_tags("member", _ASKED) == {"presets", "schedules"}
+
+
+async def test_a_named_admin_account_reads_every_asked_tag(policies: FakeAccessControlPg) -> None:
+    policies.add_policy("root", scopes=["*"])
+    with _acting(None):
+        assert await principal_readable_feature_tags("root", _ASKED) == _ASKED
+
+
+async def test_a_named_account_with_no_policy_is_refused_with_the_standing_reason() -> None:
+    with pytest.raises(PermissionDeniedError, match=r"^access denied: principal has no policy$"):
+        await principal_readable_feature_tags("stranger", _ASKED)
+
+
+async def test_a_named_account_reads_every_asked_tag_with_access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(feature_reach, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    assert await principal_readable_feature_tags("stranger", _ASKED) == _ASKED

@@ -127,7 +127,8 @@ async def _record_turn_failed(bridge: BridgeHarness, uniq: Callable[[str], str],
         json={
             "name": uniq("turnfail-hook").replace("_", "-"),
             "topic": _TURN_FAILED_TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {
                 "content": f'if .route_name == "{route_name}" '
                 f'then {{key: "{probe}", value: (.inbound_kind + " " + .message_id)}} else null end'
@@ -242,7 +243,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
 
 
 @pytest.mark.needs("setting:agent-kind:e2e-fake-kind")
-async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
+async def test_event_door_refuses_an_unknown_thread_on_a_tool_and_an_agent_target(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     # An address that composes no existing thread is a 404 — an event never mints a thread.
@@ -256,8 +257,8 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
         expect=404,
     )
 
-    # An agent-target route is a 409 — an event can only run a tool target. The refusal precedes
-    # thread resolution, so it needs no composed thread.
+    # On an agent-target route the event is an input of the thread's session, so an address with no
+    # thread is the same 404.
     agent_route = uniq("evt-agent-route").replace("_", "-")
     agent_identity = uniq("evt-agent-site").replace("_", "-")
     agent_exec = uniq("evt-agent-exec")
@@ -275,7 +276,7 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
             "address": uniq("evt-any").replace("_", "-"),
             "event": {"event_id": uniq("evt-agent"), "kind": "provider.update", "payload": {}},
         },
-        expect=409,
+        expect=404,
     )
 
 

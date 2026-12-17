@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli
+from .remote_harness import data_response, error_response, run_cli, table_cell
 
 
 def test_schedules_list_501_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -21,13 +21,16 @@ def test_schedules_list_501_surfaces(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _ROW = {
     "name": "nightly",
-    "tool": "report",
+    "target_kind": "tool",
+    "target_name": "report",
     "cadence": {"kind": "interval", "every": 60.0, "relative": False},
     "paused": False,
     "next_run_at_ts": 1783501200.0,
     "next_run_at_iso": "2026-07-08T09:00:00+00:00",
     "error": None,
 }
+
+_SESSION_ROW = {**_ROW, "name": "digest", "target_kind": "session", "target_name": "sess-7"}
 
 
 def test_schedules_list_renders_the_typed_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,10 +41,20 @@ def test_schedules_list_renders_the_typed_rows(monkeypatch: pytest.MonkeyPatch) 
     result = run_cli(monkeypatch, handler, ["schedules", "list"])
     assert result.exit_code == 0, result.output
     header = result.output.splitlines()[0].split()
-    assert header[:4] == ["name", "tool", "cadence", "paused"]
+    assert header[:5] == ["name", "target_kind", "target_name", "cadence", "paused"]
     assert "nightly" in result.output
     assert "report" in result.output
     assert "2026-07-08T09:00:00+00:00" in result.output
+
+
+def test_schedules_list_shows_a_session_targeted_schedules_kind_and_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response([_SESSION_ROW])
+
+    result = run_cli(monkeypatch, handler, ["schedules", "list"])
+    assert result.exit_code == 0, result.output
+    assert table_cell(result.output, "target_kind") == "session"
+    assert table_cell(result.output, "target_name") == "sess-7"
 
 
 def test_schedules_server_datetime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,7 +87,8 @@ def test_schedules_add_sends_the_base_tool_and_a_cron_cadence(monkeypatch: pytes
     assert result.exit_code == 0, result.output
     assert bodies == [
         {
-            "tool_name": "report",
+            "target_kind": "tool",
+            "target_name": "report",
             "tool_kwargs": {"n": 5},
             "cadence": {
                 "kind": "crontab",
@@ -119,7 +133,71 @@ def test_schedules_add_without_a_cadence_runs_once(monkeypatch: pytest.MonkeyPat
     bodies: list[dict] = []
     result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report"])
     assert result.exit_code == 0, result.output
-    assert bodies == [{"tool_name": "report", "tool_kwargs": {}}]
+    assert bodies == [{"target_kind": "tool", "target_name": "report", "tool_kwargs": {}}]
+
+
+@pytest.mark.parametrize("kind", ["agent", "session"])
+def test_schedules_add_names_a_target_of_its_kind_with_its_input(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    bodies: list[dict] = []
+    result = run_cli(
+        monkeypatch,
+        _capture(bodies),
+        ["schedules", "add", "relay", "--target-kind", kind, "--input", '{"text": "daily summary"}', "--every", "60"],
+    )
+    assert result.exit_code == 0, result.output
+    assert bodies == [
+        {
+            "target_kind": kind,
+            "target_name": "relay",
+            "tool_kwargs": {},
+            "input": {"text": "daily summary", "attachments": []},
+            "cadence": {"kind": "interval", "every": 60.0, "relative": False},
+        }
+    ]
+
+
+def test_schedules_add_target_kind_defaults_to_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+    result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "report", "--tool-kw", "n=5"])
+    assert result.exit_code == 0, result.output
+    assert bodies[0]["target_kind"] == "tool"
+    assert "input" not in bodies[0]
+
+
+def test_schedules_add_refuses_an_unknown_target_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+    result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "relay", "--target-kind", "person"])
+    assert result.exit_code != 0
+    assert "--target-kind" in result.output
+    assert bodies == []
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        (["--input", '{"text": "hi"}'], "targets a tool; input can only be a session's"),
+        (["--target-kind", "agent"], "targets an agent; it needs an input"),
+        (["--target-kind", "session", "--input", '{"text": "hi"}', "--tool-kw", "n=5"], "tool_kwargs can only shape"),
+    ],
+)
+def test_schedules_add_refuses_a_member_of_another_kind_of_target(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], refusal: str
+) -> None:
+    bodies: list[dict] = []
+    result = run_cli(monkeypatch, _capture(bodies), ["schedules", "add", "relay", *options])
+    assert result.exit_code != 0
+    assert refusal in " ".join(result.output.split())
+    assert bodies == []
+
+
+def test_schedules_add_refuses_an_input_that_is_not_a_json_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+    result = run_cli(
+        monkeypatch, _capture(bodies), ["schedules", "add", "relay", "--target-kind", "agent", "--input", "[1]"]
+    )
+    assert result.exit_code != 0
+    assert "--input" in result.output
+    assert bodies == []
 
 
 @pytest.mark.parametrize(

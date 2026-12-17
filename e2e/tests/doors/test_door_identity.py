@@ -152,7 +152,8 @@ async def test_a_schedule_fire_binds_its_runs_as_key(
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": _PROBE,
+            "target_kind": "tool",
+            "target_name": _PROBE,
             "tool_kwargs": {"record_key": record_key},
             "cadence": {"kind": "interval", "every": SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -172,7 +173,8 @@ async def _register_hook(api: ApiClient, topic: str, tool: str, record_key: str,
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": tool,
+            "target_kind": "tool",
+            "target_name": tool,
             "tool_kwargs": {"record_key": record_key},
             "runs_as": runs_as,
         },

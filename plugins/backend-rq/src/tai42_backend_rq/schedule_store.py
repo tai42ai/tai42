@@ -32,7 +32,13 @@ from tai42_kit.clients.impl.redis import SyncRedisClient
 from tai42_kit.utils.runtime.schedule_util import normalize_schedule
 
 from tai42_backend_rq.backend import RqBackend
-from tai42_backend_rq.schedules import apply_normalized_schedule, interval_seconds, scheduler_for
+from tai42_backend_rq.schedules import (
+    ScheduleEntry,
+    apply_normalized_schedule,
+    schedule_entry_for,
+    scheduler_for,
+    write_schedule_entry,
+)
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 from tai42_backend_rq.tasks import tool_execution
 
@@ -90,10 +96,12 @@ def _fetch(scheduler: Any, r: Any, name: str) -> Any | None:
 class RqScheduleStore:
     """The rq-scheduler store of RQ's schedules."""
 
-    @property
-    def relative_intervals(self) -> bool:
-        """``False``: the rq scheduler re-arms an interval on its own clock only."""
-        return False
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        """Raise ``ValueError`` for a cadence the rq scheduler cannot fire: one with no scheduler entry.
+
+        :func:`~tai42_backend_rq.schedules.schedule_entry_for` is the one place that decides it.
+        """
+        schedule_entry_for(cadence)
 
     @property
     def holds_paused(self) -> bool:
@@ -211,7 +219,7 @@ class RqScheduleStore:
             return await asyncio.to_thread(_set)
 
     async def run_now(self, name: str) -> bool:
-        """Enqueue the scheduled job at once; ``Scheduler.enqueue_job`` re-arms its recurrence itself."""
+        """Fire the scheduled job at once, as a job of its own; the scheduler's ``enqueue_job`` re-arms it."""
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
@@ -236,7 +244,7 @@ class RqScheduleStore:
         A new cadence cancels the job and re-creates it under the same id with its args, kwargs
         and custom meta; the replaced kind's meta key is dropped, so it reads back as one kind. A
         new interval runs first at ``next_run_at_ts``, or now when none is given; a new crontab
-        runs first at its next matching time, then ``next_run_at_ts`` moves that run. A next run
+        runs first at ``next_run_at_ts``, or its next matching time when none is given. A next run
         alone moves the job's next execution in place (for a crontab, only that one run).
         """
         explicit = None if next_run_at_ts is None else datetime.fromtimestamp(next_run_at_ts, tz=UTC)
@@ -255,28 +263,25 @@ class RqScheduleStore:
 
                 return await asyncio.to_thread(_move)
 
-            def _cancel() -> Any | None:
-                """The cancelled job, or ``None`` when the scheduler holds none."""
+            first_run_at = explicit or (datetime.now(UTC) if isinstance(cadence, IntervalCadence) else None)
+
+            def _cancel() -> tuple[Any, ScheduleEntry] | None:
+                """The cancelled job and its new entry, or ``None`` when the scheduler holds no job."""
                 job = _fetch(scheduler, r, name)
                 if job is None:
                     return None
-                # An interval RQ cannot represent raises here, while the prior schedule is still intact.
-                if isinstance(cadence, IntervalCadence):
-                    interval_seconds(cadence)
+                # A cadence RQ cannot represent raises here, while the prior schedule is still intact.
+                entry = schedule_entry_for(
+                    cadence,
+                    extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
+                    first_run_at=first_run_at,
+                )
                 scheduler.cancel(name)
-                return job
+                return job, entry
 
-            job = await asyncio.to_thread(_cancel)
-            if job is None:
+            cancelled = await asyncio.to_thread(_cancel)
+            if cancelled is None:
                 return False
-            await apply_normalized_schedule(
-                scheduler,
-                cadence,
-                tool_execution,
-                job.args,
-                job.kwargs,
-                name,
-                extra_meta={k: v for k, v in dict(job.meta or {}).items() if k not in ("interval", "cron_string")},
-                first_run_at=explicit or (datetime.now(UTC) if isinstance(cadence, IntervalCadence) else None),
-            )
+            job, entry = cancelled
+            await write_schedule_entry(scheduler, entry, tool_execution, job.args, job.kwargs, name)
             return True

@@ -8,18 +8,31 @@ import httpx
 import pytest
 
 from .ascii_locale import run_cli_under_ascii_locale
-from .remote_harness import data_response, error_response, run_cli, visible
+from .remote_harness import data_response, error_response, run_cli, table_cell, visible
 
 
-def test_hooks_register_body(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify"},
+        {
+            "name": "h1",
+            "topic": "gh",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "input": {"text": "an event arrived"},
+            "start_expr": {"content": "{text: .body.title}"},
+        },
+        {"name": "h1", "topic": "gh", "target_kind": "session", "target_name": "sess-1"},
+    ],
+)
+def test_hooks_register_sends_the_whole_body(monkeypatch: pytest.MonkeyPatch, body: dict) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/hooks"
-        assert json.loads(request.content) == {"name": "h1", "topic": "gh", "tool": "notify"}
+        assert json.loads(request.content) == body
         return data_response({"registered": True, "name": "h1"})
 
-    result = run_cli(
-        monkeypatch, handler, ["hooks", "register", "--params", '{"name":"h1","topic":"gh","tool":"notify"}']
-    )
+    result = run_cli(monkeypatch, handler, ["hooks", "register", "--params", json.dumps(body)])
     assert result.exit_code == 0, result.output
 
 
@@ -183,11 +196,26 @@ def test_hooks_list_filters_by_topic(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/hooks"
         assert request.url.params.get("topic") == "github"
-        return data_response({"items": [{"name": "h1", "topic": "github", "tool": "notify"}]})
+        return data_response(
+            {"items": [{"name": "h1", "topic": "github", "target_kind": "tool", "target_name": "notify"}]}
+        )
 
     result = run_cli(monkeypatch, handler, ["hooks", "list", "--topic", "github"])
     assert result.exit_code == 0, result.output
     assert "h1" in result.output
+
+
+def test_hooks_list_shows_a_session_targeted_hooks_kind_and_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/hooks"
+        return data_response(
+            {"items": [{"name": "h1", "topic": "github", "target_kind": "session", "target_name": "sess-7"}]}
+        )
+
+    result = run_cli(monkeypatch, handler, ["hooks", "list"])
+    assert result.exit_code == 0, result.output
+    assert table_cell(result.output, "target_kind") == "session"
+    assert table_cell(result.output, "target_name") == "sess-7"
 
 
 def test_hooks_delete(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,7 +265,7 @@ def _capture_hook_register(seen: dict):
 
 def test_hooks_register_reads_params_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     params_file = tmp_path / "params.json"
-    params_file.write_text('{"name":"h1","topic":"gh","tool":"notify","runs_as":"svc"}')
+    params_file.write_text('{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify","runs_as":"svc"}')
     seen: dict = {}
     result = run_cli(
         monkeypatch, _capture_hook_register(seen), ["hooks", "register", "--params-file", str(params_file)]
@@ -252,7 +280,7 @@ def test_hooks_register_reads_params_from_stdin(monkeypatch: pytest.MonkeyPatch)
         monkeypatch,
         _capture_hook_register(seen),
         ["hooks", "register", "--params-file", "-"],
-        stdin='{"name":"h1","topic":"gh","tool":"notify","runs_as":"svc"}',
+        stdin='{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify","runs_as":"svc"}',
     )
     assert result.exit_code == 0, result.output
     assert seen["topic"] == "gh"
@@ -260,7 +288,7 @@ def test_hooks_register_reads_params_from_stdin(monkeypatch: pytest.MonkeyPatch)
 
 @pytest.mark.parametrize("params_file", ["file", "-"])
 def test_hooks_register_reads_params_as_utf8_whatever_the_locale(tmp_path, params_file: str) -> None:
-    params = '{"name":"h1","topic":"caf\u00e9","tool":"notify","runs_as":"svc"}'.encode()
+    params = '{"name":"h1","topic":"caf\u00e9","target_kind":"tool","target_name":"notify","runs_as":"svc"}'.encode()
     (tmp_path / "file").write_bytes(params)
     source = str(tmp_path / "file") if params_file == "file" else "-"
 
@@ -293,10 +321,17 @@ def test_hooks_register_runs_as_lands_in_the_body(monkeypatch: pytest.MonkeyPatc
     result = run_cli(
         monkeypatch,
         _capture_hook_register(seen),
-        ["hooks", "register", "--params", '{"name":"h1","topic":"gh","tool":"notify"}', "--runs-as", "svc"],
+        [
+            "hooks",
+            "register",
+            "--params",
+            '{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify"}',
+            "--runs-as",
+            "svc",
+        ],
     )
     assert result.exit_code == 0, result.output
-    assert seen == {"name": "h1", "topic": "gh", "tool": "notify", "runs_as": "svc"}
+    assert seen == {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", "runs_as": "svc"}
 
 
 def test_hooks_register_rejects_runs_as_in_both_the_flag_and_the_body(monkeypatch: pytest.MonkeyPatch) -> None:

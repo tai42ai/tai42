@@ -117,8 +117,8 @@ extensions every backend offers: `<tool>_sync_task` queues the call and waits fo
 its result, `<tool>_async_task` queues it and replies with the job's id, and
 `<tool>_schedule_task` writes a recurring schedule firing the tool. A backend
 supplies only its seams: the contract's `TaskDoor`, which queues a job and waits on
-it, and its `ScheduleWriter`, which stores a schedule and says whether it honours a
-relative interval. The task options every backend takes are
+it, and its `ScheduleWriter`, which stores a schedule and refuses a cadence its
+scheduler cannot fire. The task options every backend takes are
 `tai42_kit.backend.BACKEND_TASK_OPTS` (`countdown`, `eta`, `expires`, `queue`,
 `callback_kwargs`); a door adds its own through `task_opts`. A `queue` value is a
 label (`tai42_kit.backend.check_queue_label`: letters, digits, `_` and `-`), and the

@@ -86,7 +86,8 @@ async def test_schedule_fires_across_reload_then_unschedules_cross_worker(
     await api_a.post(
         "/api/schedules",
         json={
-            "tool_name": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": key, "value": "tick"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -144,7 +145,7 @@ async def test_schedule_fires_across_reload_then_unschedules_cross_worker(
     listing = await api_b.get("/api/schedules")
     (row,) = [row for row in listing if row.get("name") == schedule_name]
     # A typed ``ScheduleListRow`` on every backend: the fired tool and the cadence.
-    assert row["tool"] == "e2e_record", row
+    assert (row["target_kind"], row["target_name"]) == ("tool", "e2e_record"), row
     assert row["cadence"] == {"kind": "interval", "every": float(_INTERVAL_SECONDS), "relative": False}, row
 
     # Unschedule THROUGH replica B — the schedule B never created, proving the

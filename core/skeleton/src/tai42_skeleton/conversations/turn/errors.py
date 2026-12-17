@@ -34,14 +34,6 @@ class ThreadAddressUnknownError(ValueError):
     """
 
 
-class EventTargetNotToolError(NotSupportedError):
-    """The event door named a route whose target is an agent or a session.
-
-    A structured event is no input of a session: only a tool target (which maps the payload through its
-    ``start_expr``) may run an event.
-    """
-
-
 class CompletionDeliveryError(RuntimeError):
     """The resumed answer of an async-parked tool turn could not be delivered.
 

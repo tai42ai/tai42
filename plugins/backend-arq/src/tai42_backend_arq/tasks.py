@@ -55,13 +55,13 @@ async def callback_job(
 
 
 async def tool_execution(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-    """Run the tool named by the ``tool_name_arg`` kwarg.
+    """Run the tool named by the ``tool_name_arg`` kwarg, as the job ``ctx["job_id"]`` names.
 
     When ``callback_kwargs`` rode along and the tool succeeded, chain a callback job keyed to
     this job's id; a tool that raised chains nothing.
     """
     callback = kwargs.pop(CALLBACK_OPTION, None)
-    result = await run_dispatched_tool(kwargs, settings=arq_settings())
+    result = await run_dispatched_tool(kwargs, job_id=ctx["job_id"], settings=arq_settings())
     if callback is not None:
         # The worker pool's default queue is this worker's queue: the job's own.
         await ctx["redis"].enqueue_job("callback_job", ctx["job_id"], callback)

@@ -7,12 +7,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from croniter import CroniterBadCronError, CroniterBadDateError
+from tai42_kit.utils.schedule_subject import SCHEDULE_TARGET_KIND_ARG
 
 from tai42_backend_rq import schedule_store
+from tai42_backend_rq.schedules import ScheduleEntry
 from tai42_backend_rq.settings import rq_settings
 
 from .conftest import (
-    _FAKE_CRON_NEXT_TS,
     SCHEDULE_OWNERSHIP_JSON,
     SCHEDULE_OWNERSHIP_ROW,
     FakeScheduledJob,
@@ -46,7 +48,7 @@ async def test_delete_schedule(monkeypatch):
         zsets={settings.rq_scheduler_zset: {"sched-1": 1.0}},
     )
     _patch_redis(monkeypatch, redis)
-    stored = {"sched-1": FakeScheduledJob(kwargs={_TOOL_ARG: "t"})}
+    stored = {"sched-1": FakeScheduledJob(kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "t"})}
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(stored)))
 
     assert await tools.backend_delete_schedule("sched-1") == {"status": "deleted", "name": "sched-1"}
@@ -59,7 +61,7 @@ async def test_schedule_exists(monkeypatch):
     settings = rq_settings()
     redis = FakeSyncRedis(zsets={settings.rq_scheduler_zset: {"sched-1": 1.0}})
     _patch_redis(monkeypatch, redis)
-    stored = {"sched-1": FakeScheduledJob(kwargs={_TOOL_ARG: "t"})}
+    stored = {"sched-1": FakeScheduledJob(kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "t"})}
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(stored)))
 
     assert await tools.backend_schedule_exists("sched-1") is True
@@ -88,7 +90,7 @@ async def test_list_schedules_reports_next_run(monkeypatch):
                         FakeScheduledJob(
                             "sched-1",
                             meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
-                            kwargs={rq_settings().tool_name_arg: "echo", "x": 1},
+                            kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", rq_settings().tool_name_arg: "echo", "x": 1},
                         ),
                         next_run,
                     )
@@ -103,11 +105,18 @@ async def test_list_schedules_reports_next_run(monkeypatch):
     # RQ has no paused-schedule state, so a listed schedule is never paused.
     assert row["paused"] is False
     # A typed ``ScheduleListRow``: the fired tool and the cadence, never the job's kwargs or meta.
-    assert row["tool"] == "echo"
+    assert (row["target_kind"], row["target_name"]) == ("tool", "echo")
     assert row["cadence"] == {"kind": "interval", "every": 60.0, "relative": False}
-    assert set(row) == {"name", "tool", "cadence", "paused", "next_run_at_ts", "next_run_at_iso", "error"} | set(
-        SCHEDULE_OWNERSHIP_ROW
-    )
+    assert set(row) == {
+        "name",
+        "target_kind",
+        "target_name",
+        "cadence",
+        "paused",
+        "next_run_at_ts",
+        "next_run_at_iso",
+        "error",
+    } | set(SCHEDULE_OWNERSHIP_ROW)
     assert row["next_run_at_ts"] == next_run.replace(tzinfo=UTC).timestamp()
     assert row["next_run_at_iso"] == next_run.replace(tzinfo=UTC).isoformat()
 
@@ -145,13 +154,16 @@ async def test_get_schedule_propagates_real_fetch_failure(monkeypatch):
 
 async def test_get_schedule_returns_details_on_success(monkeypatch):
     settings = rq_settings()
-    stored = {"sched-1": FakeScheduledJob(args=[2], kwargs={_TOOL_ARG: "echo", "x": 1})}
+    stored = {
+        "sched-1": FakeScheduledJob(args=[2], kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo", "x": 1})
+    }
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(stored)))
     _patch_redis(monkeypatch, FakeSyncRedis(zsets={settings.rq_scheduler_zset: {"sched-1": 500.0}}))
 
     assert await tools.backend_get_schedule("sched-1") == {
         "name": "sched-1",
-        "tool": "echo",
+        "target_kind": "tool",
+        "target_name": "echo",
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},
         "paused": False,
         **SCHEDULE_OWNERSHIP_ROW,
@@ -168,7 +180,7 @@ async def test_get_schedule_cron_definition(monkeypatch):
         "sched-cron": FakeScheduledJob(
             "sched-cron",
             meta={"cron_string": "0 9 * * 1", "ownership": SCHEDULE_OWNERSHIP_JSON},
-            kwargs={_TOOL_ARG: "t"},
+            kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "t"},
         )
     }
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(_make_stateful_scheduler(stored)))
@@ -187,8 +199,8 @@ async def test_get_schedule_cron_definition(monkeypatch):
 
 
 async def test_run_schedule_now_enqueues_via_scheduler(monkeypatch):
-    """The fetched job is handed to ``Scheduler.enqueue_job`` (which runs it
-    now and re-arms the recurrence)."""
+    """The fetched job is handed to the scheduler's ``enqueue_job`` (which fires
+    it now and re-arms the recurrence)."""
     job = FakeScheduledJob()
     enqueued: list[FakeScheduledJob] = []
     monkeypatch.setattr(
@@ -241,7 +253,7 @@ async def test_update_schedule_new_interval(monkeypatch):
     assert result["status"] == "updated"
     assert result["new_schedule"] == {"kind": "interval", "every": 300.0, "relative": False}
     assert store["sched-1"].meta["interval"] == 300.0
-    assert store["sched-1"].kwargs == {_TOOL_ARG: "echo", "a": 1}
+    assert store["sched-1"].kwargs == {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo", "a": 1}
     # The reported next run is read back from the scheduler zset.
     assert result["next_run_at_ts"] == zset["sched-1"]
 
@@ -258,7 +270,10 @@ async def test_update_schedule_switch_to_cron_drops_stale_interval(monkeypatch):
     # schedule reads back as exactly one kind.
     assert "interval" not in store["sched-1"].meta
     assert store["sched-1"].meta["keep"] == 1
-    assert result["next_run_at_ts"] == _FAKE_CRON_NEXT_TS
+    # The re-created crontab runs first at its next matching time on the host's clock: a Monday, 09:00.
+    first_run = datetime.fromtimestamp(result["next_run_at_ts"])
+    assert (first_run.weekday(), first_run.hour, first_run.minute) == (0, 9, 0)
+    assert first_run > datetime.now()
 
 
 async def test_update_schedule_next_run_only_moves_time_in_place(monkeypatch):
@@ -308,9 +323,29 @@ async def test_update_schedule_refuses_a_relative_interval_keeping_the_old(monke
     store = {"sched-1": echo_schedule_job(meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     bind_stored_schedules(monkeypatch, store)
 
-    with pytest.raises(ValueError, match="the rq backend does not support relative interval schedules"):
+    with pytest.raises(ValueError, match="the rq backend cannot fire this cadence: relative interval schedules"):
         await tools.backend_update_schedule("sched-1", new_schedule={"kind": "interval", "every": 30, "relative": True})
     assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
+
+
+@pytest.mark.parametrize(
+    ("cron", "refusal"),
+    [("61 * * * *", CroniterBadCronError), ("0 0 31 2 *", CroniterBadDateError)],
+    ids=["invalid", "matches-no-time"],
+)
+@pytest.mark.parametrize("next_run_at_ts", [None, datetime(2031, 5, 1, tzinfo=UTC).timestamp()], ids=["now", "given"])
+async def test_update_schedule_refuses_an_unrepresentable_crontab_keeping_the_old(
+    monkeypatch, cron, refusal, next_run_at_ts
+):
+    store = {"sched-1": echo_schedule_job(meta={"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON})}
+    zset = bind_stored_schedules(monkeypatch, store)
+    before = dict(zset)
+
+    with pytest.raises(ValueError, match="the rq backend cannot fire this cadence") as refused:
+        await tools.backend_update_schedule("sched-1", new_schedule=cron, next_run_at_ts=next_run_at_ts)
+    assert isinstance(refused.value.__cause__, refusal)
+    assert store["sched-1"].meta == {"interval": 60, "ownership": SCHEDULE_OWNERSHIP_JSON}
+    assert zset == before
 
 
 async def test_list_schedules_job_without_the_tool_key_raises(monkeypatch):
@@ -326,23 +361,34 @@ async def test_list_schedules_job_without_the_tool_key_raises(monkeypatch):
     [(300, {"interval": 300}), ("0 9 * * 1", {"cron_string": "0 9 * * 1"})],
 )
 async def test_update_to_a_new_cadence_goes_through_the_one_schedule_writer(monkeypatch, new_schedule, kind_meta):
-    """A new cadence is written by ``apply_normalized_schedule``, carrying the job's custom meta and the
-    asked first run, whichever kind the new cadence is."""
+    """A new cadence's entry is built by ``schedule_entry_for``, carrying the job's custom meta and the
+    asked first run, and written by ``write_schedule_entry``, whichever kind the new cadence is."""
     store = {"sched-1": echo_schedule_job(meta={"interval": 60.0, "keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     zset = bind_stored_schedules(monkeypatch, store)
-    written: list[dict] = []
-    writer = schedule_store.apply_normalized_schedule
+    built: list[tuple[dict, ScheduleEntry]] = []
+    written: list[ScheduleEntry] = []
+    build, write = schedule_store.schedule_entry_for, schedule_store.write_schedule_entry
 
-    async def _spy(*args, **kwargs):
-        written.append(kwargs)
-        await writer(*args, **kwargs)
+    def _build_spy(cadence, **kwargs):
+        entry = build(cadence, **kwargs)
+        built.append((kwargs, entry))
+        return entry
 
-    monkeypatch.setattr(schedule_store, "apply_normalized_schedule", _spy)
+    async def _write_spy(scheduler, entry, *args):
+        written.append(entry)
+        await write(scheduler, entry, *args)
+
+    monkeypatch.setattr(schedule_store, "schedule_entry_for", _build_spy)
+    monkeypatch.setattr(schedule_store, "write_schedule_entry", _write_spy)
 
     at = datetime(2031, 5, 1, tzinfo=UTC)
     result = await tools.backend_update_schedule("sched-1", new_schedule=new_schedule, next_run_at_ts=at.timestamp())
     assert result["status"] == "updated"
-    assert written == [{"extra_meta": {"keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON}, "first_run_at": at}]
+    # The write door's cadence check builds an entry first, then the update builds the one it writes.
+    (check_kwargs, _), (kwargs, entry) = built
+    assert check_kwargs == {}
+    assert kwargs == {"extra_meta": {"keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON}, "first_run_at": at}
+    assert written == [entry]
     assert store["sched-1"].meta == {"keep": 1, "ownership": SCHEDULE_OWNERSHIP_JSON, **kind_meta}
     assert zset["sched-1"] == at.timestamp()
 
@@ -360,7 +406,7 @@ async def test_update_schedule_new_interval_with_explicit_next_run(monkeypatch):
 
 
 async def test_update_schedule_new_crontab_with_explicit_next_run(monkeypatch):
-    """A new crontab is re-created at its next matching time, then moved to the requested run."""
+    """A new crontab is re-created with the requested run as its first."""
     store = {"sched-1": echo_schedule_job(meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON})}
     zset = bind_stored_schedules(monkeypatch, store)
 

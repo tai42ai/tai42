@@ -10,7 +10,7 @@ from celery import Celery
 from celery.schedules import crontab, schedule
 from redbeat import RedBeatSchedulerEntry
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
 from tai42_backend_celery.core import schedule_store
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
@@ -41,7 +41,8 @@ def fake_entry(monkeypatch: pytest.MonkeyPatch, fake_redis: FakeRedis) -> type[_
 def _record(cadence: Any, *, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
         name="nightly",
-        tool="sample_tool",
+        target_kind="tool",
+        target_name="sample_tool",
         args=[1],
         kwargs={"b": "x"},
         cadence=cadence,
@@ -50,8 +51,31 @@ def _record(cadence: Any, *, paused: bool = False) -> ScheduleRecord:
     )
 
 
-def test_the_store_honours_a_relative_interval() -> None:
-    assert CeleryScheduleStore().relative_intervals is True
+@pytest.mark.parametrize(
+    ("expression", "reason"),
+    [
+        ("61 * * * *", "Invalid end range"),
+        ("-1 * * * *", "negative numbers not supported"),
+        ("0 0 31 2 *", "unable to rollover"),
+    ],
+    ids=["invalid", "unparsable", "matches-no-time"],
+)
+def test_the_store_refuses_a_crontab_beat_cannot_fire(expression: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        CeleryScheduleStore().check_cadence(CrontabCadence.model_validate({"expression": expression}))
+
+
+@pytest.mark.parametrize(
+    "cadence",
+    [
+        IntervalCadence(every=30),
+        IntervalCadence(every=30, relative=True),
+        CrontabCadence.model_validate({"expression": "0 9 * * 1"}),
+    ],
+    ids=["interval", "relative", "crontab"],
+)
+def test_the_store_takes_a_cadence_beat_fires(cadence: IntervalCadence | CrontabCadence) -> None:
+    CeleryScheduleStore().check_cadence(cadence)
 
 
 async def test_write_saves_an_interval_entry_naming_the_tool(fake_entry: type[_FakeEntry]) -> None:
@@ -64,7 +88,12 @@ async def test_write_saves_an_interval_entry_naming_the_tool(fake_entry: type[_F
     assert isinstance(entry.kwargs["schedule"], schedule)
     assert entry.kwargs["schedule"].run_every.total_seconds() == 30.0
     assert entry.kwargs["args"] == [1]
-    assert entry.kwargs["kwargs"] == {"b": "x", SCHEDULE_DOOR_ARG: "nightly", "backend_tool_name": "sample_tool"}
+    assert entry.kwargs["kwargs"] == {
+        "b": "x",
+        SCHEDULE_DOOR_ARG: "nightly",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        "backend_tool_name": "sample_tool",
+    }
     assert entry.kwargs["enabled"] is True
 
 

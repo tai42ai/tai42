@@ -378,7 +378,8 @@ async def test_a_hook_whose_store_fails_leaves_no_attachment(
     params = HookParams(
         name="h1",
         topic="events",
-        tool="notify",
+        target_kind="tool",
+        target_name="notify",
         owner="k-fire",
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",

@@ -11,6 +11,7 @@ from typing import Annotated, Any
 import typer
 from pydantic import ValidationError
 from tai42_contract.backend import ScheduleCreate
+from tai42_contract.conversations import ConversationTargetKind
 
 from tai42_cli.commands._common import (
     app_context,
@@ -41,7 +42,7 @@ _TOOL_KWARGS_FILE_HELP = (
 def list_schedules(ctx: typer.Context) -> None:
     """List the configured schedules.
 
-    Each row shows the schedule's name, tool and cadence, its ``paused`` and ``enabled`` flags,
+    Each row shows the schedule's name, target and cadence, its ``paused`` and ``enabled`` flags,
     its owner, visibility, sharing and last transfer, its next run and its last scheduling error.
 
     Example: ``tai schedules list``
@@ -69,7 +70,24 @@ def server_datetime(ctx: typer.Context) -> None:
 @covers(("POST", "/api/schedules"))
 def create_schedule(
     ctx: typer.Context,
-    tool_name: Annotated[str, typer.Argument(help="The tool to run on a schedule.")],
+    target_name: Annotated[
+        str,
+        typer.Argument(
+            help="What each fire reaches: the tool's name, the session's id or the agent template's name.",
+            metavar="TARGET",
+        ),
+    ],
+    target_kind: Annotated[
+        ConversationTargetKind,
+        typer.Option("--target-kind", help="The kind of TARGET: a tool gets a run, a session or an agent an input."),
+    ] = "tool",
+    session_input: Annotated[
+        str | None,
+        typer.Option(
+            "--input",
+            help='The input each fire delivers to a session or agent target, as a JSON object {"text", "attachments"}.',
+        ),
+    ] = None,
     tool_kwargs: Annotated[str | None, typer.Option("--tool-kwargs", help="Tool arguments as a JSON object.")] = None,
     tool_kwargs_file: Annotated[str | None, typer.Option("--tool-kwargs-file", help=_TOOL_KWARGS_FILE_HELP)] = None,
     tool_kw: Annotated[
@@ -105,7 +123,11 @@ def create_schedule(
     start_expr: Annotated[
         str | None,
         typer.Option(
-            "--start-expr", help="jq building the fired tool's kwargs over the tool arguments; null starts nothing."
+            "--start-expr",
+            help=(
+                "jq building what each fire starts: a tool target's kwargs over the tool arguments, a session "
+                "or agent target's input over --input; null starts nothing."
+            ),
         ),
     ] = None,
     cancel_expr: Annotated[
@@ -125,19 +147,25 @@ def create_schedule(
         str | None, typer.Option("--state-binding", help="The door-layer state binding as a JSON object.")
     ] = None,
 ) -> None:
-    """Create a schedule that runs a tool on a cadence, or once now with no cadence.
+    """Create a schedule that fires its target on a cadence, or once now with no cadence.
 
-    The cadence is one of ``--every`` / ``--cron`` / ``--cadence`` (at most one); with none
-    the tool runs once now. The four door-contract jqs (``--start-expr`` / ``--cancel-expr`` /
-    ``--resume-expr`` / ``--extras-expr``) make the schedule a parkable-driving door.
-    ``--runs-as`` names the key a recurring schedule runs as, required with access control
-    on and refused with it off.
+    ``--target-kind`` says what TARGET names: a ``tool`` (the default) gets a run, a ``session``
+    or an ``agent`` gets an input. A tool target takes the tool arguments (``--tool-kwargs`` and
+    its forms) and the four door-contract jqs (``--start-expr`` / ``--cancel-expr`` /
+    ``--resume-expr`` / ``--extras-expr``), which make the schedule a parkable-driving door. A
+    session or agent target takes ``--input``, required, and ``--start-expr`` alone. The cadence
+    is one of ``--every`` / ``--cron`` / ``--cadence`` (at most one); with none the target is
+    fired once now. ``--runs-as`` names the key a recurring schedule runs as, required with
+    access control on and refused with it off.
 
     Example: ``tai schedules add report --cron '0 9 * * *'``
+
+    Example: ``tai schedules add relay --target-kind agent --input '{"text": "summarise the day"}' --cron '0 18 * * *'``
     """
     ctx_obj = app_context(ctx)
     fields: dict[str, Any] = {
-        "tool_name": tool_name,
+        "target_kind": target_kind,
+        "target_name": target_name,
         "tool_kwargs": load_kwargs_arg(
             tool_kwargs,
             tool_kwargs_file,
@@ -158,6 +186,8 @@ def create_schedule(
     ):
         if value is not None:
             fields[field] = {"content": value}
+    if session_input is not None:
+        fields["input"] = parse_json_object(session_input, param_hint="--input")
     if subject is not None:
         fields["subject"] = parse_json_object(subject, param_hint="--subject")
     if state_binding is not None:

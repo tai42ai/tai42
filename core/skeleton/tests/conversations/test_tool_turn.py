@@ -23,6 +23,7 @@ from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.interactions import hand_over as hand_over_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
@@ -179,7 +180,7 @@ async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(conversat
     async def _asks(**kwargs):
         return VisitOutcome(action="started", kind="asks", asks=[ParkedEntry(id="i-1", status="asking", to="caller")])
 
-    monkeypatch.setattr(tool_turn_module, "visit", _asks)
+    monkeypatch.setattr(hand_over_module, "visit", _asks)
 
     record = _asks_record(route)
     outcome, _ = await tool_turn_module._run_tool_turn(
@@ -210,7 +211,7 @@ async def test_a_tool_caller_ask_with_reply_and_resume_lands(conversations_env, 
     async def _asks(**kwargs):
         return VisitOutcome(action="started", kind="asks", asks=[ParkedEntry(id="i-1", status="asking", to="caller")])
 
-    monkeypatch.setattr(tool_turn_module, "visit", _asks)
+    monkeypatch.setattr(hand_over_module, "visit", _asks)
 
     record = _asks_record(route)
     outcome, _ = await tool_turn_module._run_tool_turn(

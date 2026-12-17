@@ -19,7 +19,15 @@ from .conftest import _link_record, _wipe
 
 async def test_envelope_roundtrip_timed_and_permanent(store) -> None:
     await store.manager.register(
-        HookParams(owner="deployment", name="h1", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     timed = await create_trigger_link(
         topic="t",
@@ -207,7 +215,15 @@ async def test_live_name_collision_counts_updated(store) -> None:
 
 async def test_one_hash_two_names_whole_section_refusal_zero_written(store) -> None:
     await store.manager.register(
-        HookParams(owner="deployment", name="h", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     rec = {
         "name": "",
@@ -229,7 +245,8 @@ async def test_one_hash_two_names_whole_section_refusal_zero_written(store) -> N
                 "name": "new-hook",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -315,7 +332,15 @@ async def test_orphan_index_dup_hash_whole_section_refusal_zero_written(store) -
     orphan_hash = "c" * 64
     store.redis._set_str(store.settings.trigger_name_key("A"), orphan_hash)
     await store.manager.register(
-        HookParams(owner="deployment", name="h", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = {
         "hooks": [
@@ -323,7 +348,8 @@ async def test_orphan_index_dup_hash_whole_section_refusal_zero_written(store) -
                 "name": "new-hook",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -370,7 +396,13 @@ async def test_verifier_binding_round_trips_so_a_verified_topic_stays_verified(s
     )
     await store.manager.register(
         HookParams(
-            owner="deployment", name="n1", topic="notifications", tool="notify", runs_as=None, runs_as_fingerprint=None
+            owner="deployment",
+            name="n1",
+            topic="notifications",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
         )
     )
 
@@ -432,7 +464,8 @@ async def test_malformed_binding_per_topic_error_rest_restored(store, binding) -
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -485,7 +518,8 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
                 "name": "n1",
                 "topic": "notifications",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             },
@@ -493,7 +527,8 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
                 "name": "other",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             },
@@ -583,7 +618,15 @@ async def test_restore_into_verified_topic_created_but_resolves_404(store) -> No
 
 async def test_in_memory_export_truthfully_empty_hooks_unchanged(in_memory_store) -> None:
     await in_memory_store.manager.register(
-        HookParams(owner="deployment", name="h1", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = await webhooks_section._export_webhooks()
     assert [h["name"] for h in doc["hooks"]] == ["h1"]
@@ -598,7 +641,8 @@ async def test_in_memory_import_refuses_trigger_portion_hooks_restore(in_memory_
                 "name": "h1",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -641,7 +685,8 @@ def _bound_hook(name: str, state: str) -> dict:
         "name": name,
         "topic": "t",
         "owner": "deployment",
-        "tool": "notify",
+        "target_kind": "tool",
+        "target_name": "notify",
         "state_binding": {"states": [{"state": state, "subject_expr": {"content": ".x"}, "templates": ["t1"]}]},
     }
 

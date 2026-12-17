@@ -159,7 +159,8 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
         json={
             "name": f"{topic}-resume",
             "topic": topic,
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _HOOK_RESUME_EXPR},
             "runs_as": runs_as,

@@ -65,6 +65,7 @@ from tai42_skeleton.storage.stored_files import StoredFileClaimedError, create_s
 from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
 if TYPE_CHECKING:
+    from tai42_skeleton.backup.schedule_input_restore import ScheduleInputRestore
     from tai42_skeleton.config.service import ApplyResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
     from tai42_skeleton.tools.binding_save import BindingSave
@@ -446,16 +447,20 @@ async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
 # -- schedules ---------------------------------------------------------------
 
 
-async def _export_schedules() -> list[dict[str, Any]]:
-    """The backend's export validated as ``list[ScheduleRecord]``, dumped.
+async def _stored_schedules() -> list[ScheduleRecord]:
+    """The backend's export validated as ``list[ScheduleRecord]``.
 
     An unbound backend has no export tool, so ``run_tool`` raises the unknown-tool error and the
     router records it per-section; an export of another shape raises loudly the same way.
     """
     with platform_schedule_export():
         raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
-    records = _SCHEDULE_RECORDS.validate_python(raw)
-    return [record.model_dump(mode="json") for record in records]
+    return _SCHEDULE_RECORDS.validate_python(raw)
+
+
+async def _export_schedules() -> list[dict[str, Any]]:
+    """The stored schedules (:func:`_stored_schedules`), dumped."""
+    return [record.model_dump(mode="json") for record in await _stored_schedules()]
 
 
 async def _schedule_definition_refusal(
@@ -493,9 +498,9 @@ async def _schedule_definition_refusal(
 
 
 async def _check_schedule_rows(
-    payload: Any, scan: RunsAsScan, save: BindingSave | None
+    payload: Any, scan: RunsAsScan, save: BindingSave | None, inputs: ScheduleInputRestore
 ) -> tuple[Any, list[int], list[dict[str, Any]]]:
-    """Run the ``runs_as`` write rule and key scan, then the schedule definition check, over every row.
+    """Run the ``runs_as`` write rule and key scan, the schedule definition check, then ``inputs``' check, per row.
 
     Returns the rows to forward to the backend, each forwarded row's index in ``payload``, and
     one ``{"index", "name", "error"}`` record per refused row. A ``ScheduleRecord`` row carries
@@ -503,8 +508,8 @@ async def _check_schedule_rows(
     a row of any other shape carries none in a form the platform can read and is forwarded
     untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a
     per-row error). A refusal (a key the write rule refuses or no fire could run under, a malformed
-    contract or binding, a stored id the records lack, a binding the states store refuses) keeps
-    the row from the backend; any other error fails the section.
+    contract or binding, a stored id the records lack, a binding the states store refuses, a target or
+    stored input the create refuses) keeps the row from the backend; any other error fails the section.
     """
     if not isinstance(payload, list):
         return payload, [], []
@@ -524,6 +529,8 @@ async def _check_schedule_rows(
                 refused.append({"index": index, "name": row.get("name"), "error": str(exc)})
                 continue
         refusal = await _schedule_definition_refusal(row, kwargs, save) if isinstance(kwargs, dict) else None
+        if refusal is None:
+            refusal = await inputs.admit(row)
         if refusal is not None:
             refused.append({"index": index, "name": row.get("name"), "error": refusal})
             continue
@@ -544,39 +551,55 @@ async def _import_schedules(payload: Any) -> BackupSectionReport:
     Where a row carries a binding, one binding save region is held over the checks and the
     backend's write, so what the bindings were judged against stands until they are stored. The
     mode is forwarded explicitly across the tool boundary (a backend cannot read this process's
-    import-mode context); the backend validates each row as a ``ScheduleRecord``.
+    import-mode context); the backend validates each row as a ``ScheduleRecord``. Outside skip mode
+    the stored schedules are read first, a row written over one releasing the media it held; a check
+    or a backend write that raises returns every media the rows bound to pending.
     """
     from tai42_skeleton.app import instance
+    from tai42_skeleton.backup.schedule_input_restore import ScheduleInputRestore
 
+    mode = current_import_mode()
+    inputs = ScheduleInputRestore([] if mode == "skip" else await _stored_schedules())
     bound = isinstance(payload, list) and any(_row_binding(row) is not None for row in payload)
-    async with binding_save(instance.app) if bound else nullcontext(None) as save:
-        # One scan for the whole restore: each distinct key is read once.
-        forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan(), save)
-        with platform_schedule_write():
-            raw = await tai42_app.tools.run_tool(
-                SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": current_import_mode()}
-            )
-    report = _schedules_report(raw, positions)
+    try:
+        async with binding_save(instance.app) if bound else nullcontext(None) as save:
+            # One scan for the whole restore: each distinct key is read once.
+            forwarded, positions, refused = await _check_schedule_rows(payload, RunsAsScan(), save, inputs)
+            with platform_schedule_write():
+                raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": forwarded, "mode": mode})
+    except BaseException:
+        await inputs.abandon()
+        raise
+    imported = _import_report(raw)
+    await inputs.settle(imported)
+    report = _schedules_report(imported, positions)
     report.errors = [_schedule_error_text(entry) for entry in refused] + report.errors
     report.skipped += len(refused)
     return report
 
 
-def _schedules_report(raw: Any, positions: list[int]) -> BackupSectionReport:
-    """Map the scheduling backend's import result into the typed section report.
+def _import_report(raw: Any) -> ScheduleImportReport:
+    """The scheduling backend's import result, which must be a ``ScheduleImportReport``.
 
-    The result must be a ``ScheduleImportReport``: its counts fill the typed fields, its per-row
-    errors (each rendered as a string) fill ``errors``, and the count of its ``skipped_existing``
-    rows rides ``details``. Any other shape raises ``TypeError`` naming the violation, so the
-    section errors loudly rather than mis-reporting a restore. ``positions`` maps the backend's row
-    index (over the rows it was handed) back to the row's index in the restored document.
+    Any other shape raises ``TypeError`` naming the violation, so the section errors loudly rather
+    than mis-reporting a restore.
     """
     try:
-        report = ScheduleImportReport.model_validate(raw)
+        return ScheduleImportReport.model_validate(raw)
     except ValidationError as exc:
         raise TypeError(
             f"the scheduling backend's {SCHEDULE_IMPORT_TOOL} returned a report that is not ScheduleImportReport: {exc}"
         ) from exc
+
+
+def _schedules_report(report: ScheduleImportReport, positions: list[int]) -> BackupSectionReport:
+    """Map the scheduling backend's import report into the typed section report.
+
+    Its counts fill the typed fields, its per-row errors (each rendered as a string) fill
+    ``errors``, and the count of its ``skipped_existing`` rows rides ``details``. ``positions``
+    maps the backend's row index (over the rows it was handed) back to the row's index in the
+    restored document.
+    """
     return BackupSectionReport(
         created=report.created,
         updated=report.updated,

@@ -229,7 +229,8 @@ def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
         owner="svc-key",
         name="h",
         topic="t",
-        tool="probe_door",
+        target_kind="tool",
+        target_name="probe_door",
         runs_as="svc-key",
         runs_as_fingerprint="fp",
         subject=HookSubject(
@@ -373,7 +374,7 @@ def test_a_task_s_job_drains_only_a_carried_context_s_subject(monkeypatch: pytes
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
             _register_probe_tools(inner)
-            await backend_fire("probe_door", {}, pop_job_signals(carried))
+            await backend_fire("probe_door", {}, pop_job_signals(carried), job_id="job-1")
 
     asyncio.run(run())
     assert inner == ["inner"]
@@ -394,7 +395,7 @@ def test_a_task_s_job_carrying_no_context_is_refused_at_its_outermost_dispatch(m
             _register_probe_tools(inner)
             # The worker's job with no deposit is a code path that bypassed its door.
             with pytest.raises(MissingDoorContextError):
-                await backend_fire("probe_door", {}, pop_job_signals({}))
+                await backend_fire("probe_door", {}, pop_job_signals({}), job_id="job-1")
 
     asyncio.run(run())
     assert inner == []

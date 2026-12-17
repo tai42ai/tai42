@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
+from tai42_contract.errors import OperationError
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
 from tai42_contract.states.errors import StatesError
 
@@ -64,6 +65,38 @@ def _validate_webhooks_envelope(payload: dict[str, Any]) -> tuple[list, dict, li
     return payload["hooks"], payload["topic_verifiers"], payload["trigger_links"], payload["tombstones"]
 
 
+async def _stored_hook(manager: Any, params: HookParams, previous: HookParams | None) -> str | None:
+    """Store ``params`` over ``previous``, the hook stored under its name; why it was refused, else ``None``.
+
+    The create's check of a session or agent target and of the stored input, its media claimed by the hook, runs around
+    the hook write service's restore entry: each stored template id is a stored file the records hold, the inline jq
+    compiles, a carried binding is validated and its templates attached, then the hook is stored. A refused target or
+    stored input, a refused definition (a missing stored id, a non-compiling inline jq) and a binding the states store
+    refuses are the hook's own defects; any other states error and every other type (store/transport) propagates as
+    the section's failure.
+    """
+    from tai42_skeleton.operations.record_target import record_input_written
+
+    try:
+        async with record_input_written(
+            "hook",
+            params.name,
+            params.target_kind,
+            params.target_name,
+            params.input,
+            owner=params.owner,
+            held=[] if previous is None or previous.input is None else previous.input.attachments,
+        ):
+            await manager.restore(params)
+    except (OperationError, ValueError) as exc:
+        return str(exc)
+    except StatesError as exc:
+        if not is_binding_refusal(exc):
+            raise
+        return str(exc)
+    return None
+
+
 async def _restore_hooks(
     manager: Any,
     mode: str,
@@ -74,8 +107,8 @@ async def _restore_hooks(
 ) -> None:
     """Restore hook records, each rejection a per-hook error.
 
-    Per hook: validate / skip-existing / unlocked-topic refuse / runs_as assert / register. Never a hook
-    without a bounded identity nor an aborted restore.
+    Per hook: validate / skip-existing / unlocked-topic refuse / runs_as assert / target and stored input check, its
+    media claimed by the hook / register. Never a hook without a bounded identity nor an aborted restore.
     """
     existing = await manager.list_hooks()
     for item in hooks:
@@ -109,22 +142,9 @@ async def _restore_hooks(
             report.errors.append(f"hook {name!r}: {exc}")
             report.skipped += 1
             continue
-        try:
-            # The hook write service's restore entry: each stored template id is a stored file the
-            # records hold, the inline jq compiles, a carried binding is validated and its templates
-            # attached, then the hook is stored.
-            await manager.restore(params)
-        except ValueError as exc:
-            # A refused definition (a missing stored id, a non-compiling inline jq) is a per-hook rejection.
-            report.errors.append(f"hook {name!r}: {exc}")
-            report.skipped += 1
-            continue
-        except StatesError as exc:
-            # A binding the states store refuses is the hook's own defect; any other states
-            # error and every other type (store/transport) propagates as the section's failure.
-            if not is_binding_refusal(exc):
-                raise
-            report.errors.append(f"hook {name!r}: {exc}")
+        refusal = await _stored_hook(manager, params, existing.get(params.name))
+        if refusal is not None:
+            report.errors.append(f"hook {name!r}: {refusal}")
             report.skipped += 1
             continue
         if params.name in existing:

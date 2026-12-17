@@ -204,7 +204,8 @@ async def test_schedule_referee_blocks_on_binding_schedule(monkeypatch) -> None:
     def _record(name: str, kwargs: dict) -> ScheduleRecord:
         return ScheduleRecord(
             name=name,
-            tool="send",
+            target_kind="tool",
+            target_name="send",
             kwargs=kwargs,
             cadence=IntervalCadence(every=60),
             paused=False,

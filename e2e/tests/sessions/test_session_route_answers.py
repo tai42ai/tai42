@@ -65,7 +65,7 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
     dropped = await route_reply(api, route, f"session-{session_id}-input-{inputs['queued']}")
     assert (stopped["answer"], dropped["answer"]) == (ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT)
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
-    assert stopped["client_address"] == dropped["client_address"] == origin["address"]
+    assert stopped["client_address"] == dropped["client_address"] == origin["key"]
 
 
 async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: Callable[[str], str]) -> None:

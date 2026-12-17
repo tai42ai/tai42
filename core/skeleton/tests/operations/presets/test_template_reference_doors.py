@@ -59,7 +59,12 @@ _MANIFEST = {
         {
             "title": "sched",
             "module": "tests.app._fixtures.schedule_tools",
-            "include": ["backend_list_schedules", "backend_delete_schedule", "backend_export_schedules"],
+            "include": [
+                "backend_list_schedules",
+                "backend_get_schedule",
+                "backend_delete_schedule",
+                "backend_export_schedules",
+            ],
         },
     ],
     "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["tools_agent"]}],
@@ -179,11 +184,13 @@ def test_a_declared_extractor_names_its_ids_at_its_sites(versioning_pg, store) -
 
 def test_the_hook_and_schedule_doors_read_a_declared_extractor(versioning_pg, store, hooks_manager, scheduled) -> None:
     async def body() -> None:
-        hook = hooks_ops.register_hook(name="h", topic="events", tool="plan_tool", runs_as=None, tool_kwargs=_COMPOSED)
+        hook = hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="plan_tool", runs_as=None, tool_kwargs=_COMPOSED
+        )
         site = "tool_kwargs > step 'a' > tool_kwargs > item 'fetch' expr"
         chained = f"stored id 'jq/missing' at {site} is not a stored template"
         assert await _refused(hook) == chained
-        assert await _refused(schedules_ops.create_schedule("jq_refs_tool", {})) == (
+        assert await _refused(schedules_ops.create_schedule("tool", "jq_refs_tool", {})) == (
             "stored id 'jq/missing' at tool_kwargs > item 'fetch' expr is not a stored template"
         )
         assert await hooks_manager.list_hooks() == {}
@@ -279,10 +286,12 @@ def test_a_prompt_stored_only_as_a_locale_variant_is_refused(versioning_pg, stor
 def test_the_hook_and_schedule_doors_read_an_agents_prompt(versioning_pg, store, hooks_manager, scheduled) -> None:
     async def body() -> None:
         missing = {"system_prompt": {"id": "prompts/missing"}}
-        hook = hooks_ops.register_hook(name="h", topic="events", tool="tools_agent", runs_as=None, tool_kwargs=missing)
+        hook = hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="tools_agent", runs_as=None, tool_kwargs=missing
+        )
         line = "stored id 'prompts/missing' at tool_kwargs > system_prompt is not a stored template"
         assert await _refused(hook) == line
-        assert await _refused(schedules_ops.create_schedule("tools_agent", missing)) == line
+        assert await _refused(schedules_ops.create_schedule("tool", "tools_agent", missing)) == line
         assert await hooks_manager.list_hooks() == {}
         assert scheduled == []
 
@@ -297,10 +306,12 @@ def test_a_branch_tools_own_template_field_is_read_at_every_door(
 ) -> None:
     async def body() -> None:
         blob = {"jq_expression": {"id": "jq/missing"}}
-        hook = hooks_ops.register_hook(name="h", topic="events", tool="echo_jqpass", runs_as=None, tool_kwargs=blob)
+        hook = hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="echo_jqpass", runs_as=None, tool_kwargs=blob
+        )
         line = "stored id 'jq/missing' at tool_kwargs > jq_expression is not a stored template"
         assert await _refused(hook) == line
-        assert await _refused(schedules_ops.create_schedule("echo_jqpass", blob)) == line
+        assert await _refused(schedules_ops.create_schedule("tool", "echo_jqpass", blob)) == line
         assert await hooks_manager.list_hooks() == {}
         assert scheduled == []
         assert await _refused(_create("p", base_tool="echo_jqpass", fixed_kwargs=blob)) == _JQ_MISS
@@ -309,8 +320,10 @@ def test_a_branch_tools_own_template_field_is_read_at_every_door(
         )
         assert verdict == {"valid": False, "error": _JQ_MISS}
         store.put("jq/missing", b".")
-        await hooks_ops.register_hook(name="h", topic="events", tool="echo_jqpass", runs_as=None, tool_kwargs=blob)
-        await schedules_ops.create_schedule("echo_jqpass", blob)
+        await hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="echo_jqpass", runs_as=None, tool_kwargs=blob
+        )
+        await schedules_ops.create_schedule("tool", "echo_jqpass", blob)
         await _create("p", base_tool="echo_jqpass", fixed_kwargs=blob)
         assert scheduled != []
 
@@ -390,7 +403,8 @@ async def _hook_holders(
         owner="k",
         name="h",
         topic="events",
-        tool=tool,
+        target_kind="tool",
+        target_name=tool,
         runs_as="k",
         runs_as_fingerprint="fp",
         tool_kwargs=tool_kwargs,
@@ -475,9 +489,11 @@ def test_a_preset_with_an_authored_input_has_its_blob_unread(versioning_pg, stor
     async def body() -> None:
         await _agent_in(_AGENT_IN_SCHEMA, _AGENT_IN_MAP, [])
         blob = {"user_message": "hi", "tool_names": "a,b"}
-        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", runs_as=None, tool_kwargs=blob)
+        await hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="agent_in", runs_as=None, tool_kwargs=blob
+        )
         assert list(await hooks_manager.list_hooks()) == ["h"]
-        assert await schedules_ops.create_schedule("agent_in", blob) == "system="
+        assert await schedules_ops.create_schedule("tool", "agent_in", blob) == "system="
         assert await instance.app.tools.kwargs_template_refs("agent_in", blob) == []
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -492,8 +508,10 @@ def test_a_template_id_the_map_places_is_judged_at_run(
     async def body() -> None:
         await _agent_in(_PROMPT_SCHEMA, _PROMPT_MAP, [["schedule_task"]])
         blob = {"user_message": "hi", "prompt": "prompts/missing"}
-        await hooks_ops.register_hook(name="h", topic="events", tool="agent_in", runs_as=None, tool_kwargs=blob)
-        await schedules_ops.create_schedule("agent_in", blob, cadence=_CRON, schedule_name="s")
+        await hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="agent_in", runs_as=None, tool_kwargs=blob
+        )
+        await schedules_ops.create_schedule("tool", "agent_in", blob, cadence=_CRON, schedule_name="s")
         with caplog.at_level(logging.ERROR):
             [run_id] = (await hooks_manager.on_event("events", {})).run_ids
             await hook_runs.close()
@@ -512,7 +530,7 @@ def test_a_template_id_the_map_places_is_judged_at_run(
         with pytest.raises(TemplateNotFoundError, match=f"^{re.escape(_RUN_MISS)}$"):
             await instance.app.tools.run_tool("agent_in", fired)
         with pytest.raises(OperationFailedError) as caught:
-            await schedules_ops.create_schedule("agent_in", blob)
+            await schedules_ops.create_schedule("tool", "agent_in", blob)
         assert caught.value.message == "schedule creation failed (TemplateNotFoundError)"
 
     run_within(instance.app.app_context(_manifest()), body)

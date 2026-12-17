@@ -155,7 +155,8 @@ async def test_register_then_list_and_unregister(hooks_manager: InMemoryHooksMan
     assert await hooks_ops.register_hook(
         name="h1",
         topic="events",
-        tool="forward",
+        target_kind="tool",
+        target_name="forward",
         runs_as=None,
         condition=TemplatedText(content='.status == "ready"'),
     ) == {
@@ -170,7 +171,7 @@ async def test_register_then_list_and_unregister(hooks_manager: InMemoryHooksMan
     assert listed["topic_verifiers"] == {}
 
     by_topic = await hooks_ops.list_hooks(topic="events")
-    assert by_topic["items"][0]["tool"] == "forward"
+    assert by_topic["items"][0]["target_name"] == "forward"
     assert (await hooks_ops.list_hooks(topic="other"))["items"] == []
 
     # {"removed", "name"} out.
@@ -184,7 +185,8 @@ async def test_register_rejects_invalid_jq_condition(hooks_manager: InMemoryHook
         await hooks_ops.register_hook(
             name="bad",
             topic="t",
-            tool="noop",
+            target_kind="tool",
+            target_name="noop",
             runs_as=None,
             condition=TemplatedText(content="this is ( not jq"),
         )
@@ -194,7 +196,14 @@ async def test_register_rejects_invalid_flat_params(hooks_manager: InMemoryHooks
     # A flat-field break reaching the op from the MCP or direct edge (no HTTP extractor) is a
     # BadRequestError naming the declared field, never an escaped ValidationError.
     with pytest.raises(BadRequestError, match=r"^invalid hook params: condition: ") as excinfo:
-        await hooks_ops.register_hook(name="x", topic="t", tool="noop", runs_as=None, condition=5)  # type: ignore[arg-type]
+        await hooks_ops.register_hook(
+            name="x",
+            topic="t",
+            target_kind="tool",
+            target_name="noop",
+            runs_as=None,
+            condition=5,  # type: ignore[arg-type]
+        )
     assert "input_value" not in excinfo.value.message
     assert "errors.pydantic.dev" not in excinfo.value.message
 
@@ -203,7 +212,7 @@ async def test_register_rejects_a_topic_that_is_not_a_url_segment(hooks_manager:
     # The caller's fields are validated as the HTTP body is: the 400 names the declared field path
     # beside the rule, the same text on every door.
     with pytest.raises(BadRequestError, match=r"^invalid hook params: topic: Value error, ") as excinfo:
-        await hooks_ops.register_hook(name="x", topic="Bad Topic", tool="noop", runs_as=None)
+        await hooks_ops.register_hook(name="x", topic="Bad Topic", target_kind="tool", target_name="noop", runs_as=None)
     assert "input_value" not in excinfo.value.message
     assert "errors.pydantic.dev" not in excinfo.value.message
     assert await hooks_manager.list_hooks() == {}
@@ -218,7 +227,12 @@ async def test_register_with_a_binding_naming_an_undeclared_state_is_not_found(
     patch_saved_binding(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid hook params: state 'ghost' is not declared$"):
         await hooks_ops.register_hook(
-            name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
+            name="h1",
+            topic="events",
+            target_kind="tool",
+            target_name="forward",
+            runs_as=None,
+            state_binding=_STATE_BINDING,
         )
     assert await hooks_manager.list_hooks() == {}
 
@@ -231,7 +245,12 @@ async def test_register_with_a_store_fault_during_the_binding_check_propagates(
     patch_saved_binding(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await hooks_ops.register_hook(
-            name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING
+            name="h1",
+            topic="events",
+            target_kind="tool",
+            target_name="forward",
+            runs_as=None,
+            state_binding=_STATE_BINDING,
         )
     assert caught.value is fault
     assert await hooks_manager.list_hooks() == {}
@@ -241,7 +260,9 @@ async def test_register_saves_the_binding_for_the_hook_before_storing(
     hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = patch_saved_binding(monkeypatch)
-    await hooks_ops.register_hook(name="h1", topic="events", tool="forward", runs_as=None, state_binding=_STATE_BINDING)
+    await hooks_ops.register_hook(
+        name="h1", topic="events", target_kind="tool", target_name="forward", runs_as=None, state_binding=_STATE_BINDING
+    )
     assert calls == [(_STATE_BINDING, hook_holder("h1"))]
     assert set(await hooks_manager.list_hooks()) == {"h1"}
 
@@ -272,7 +293,7 @@ async def test_listed_trigger_auth_is_derived_from_the_live_verifier_bindings(
     # ``public`` until a verifier is bound, then ``verifier`` — derived at every read
     # from the bindings just fetched, never stored (the binding mutates independently).
     registry.register("prov", RecordingVerifier())
-    await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as=None)
+    await hooks_ops.register_hook(name="h", topic="events", target_kind="tool", target_name="forward", runs_as=None)
     assert (await hooks_ops.list_hooks())["trigger_auth"] == {"events": "public"}
 
     await hooks_ops.set_topic_verifier(topic="events", verifier="prov")
@@ -492,7 +513,9 @@ async def test_register_hook_non_admin_binding_an_owned_key_is_allowed(
         caller_id="alice",
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-fire": _owned_by("alice")},
     )
-    assert await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire") == {
+    assert await hooks_ops.register_hook(
+        name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire"
+    ) == {
         "registered": True,
         "name": "h",
     }
@@ -507,7 +530,7 @@ async def test_register_hook_non_admin_binding_a_key_it_does_not_own_is_forbidde
         policies={"alice": AccessPolicy(scopes=["hooks"]), "k-bob": _owned_by("bob")},
     )
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-bob")
     # Refused before the upsert: nothing was stored.
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -519,7 +542,7 @@ async def test_register_hook_non_admin_binding_an_unknown_key_is_the_same_refusa
     # door must not be an existence oracle for api keys.
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": AccessPolicy(scopes=["hooks"])})
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="ghost")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="ghost")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -539,7 +562,7 @@ async def test_register_hook_binding_an_account_is_a_400_and_stores_nothing(
         accounts=frozenset({"alice"}),
     )
     with pytest.raises(BadRequestError) as refused:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
     assert str(refused.value) == _ACCOUNT_LINE
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -571,7 +594,7 @@ async def test_register_hook_admin_binding_a_key_it_does_not_own_is_refused(
         policies={"root": _ADMIN_POLICY, "k-bob": _owned_by("bob"), "bob": AccessPolicy(scopes=["hooks"])},
     )
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-bob")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -581,7 +604,9 @@ async def test_register_hook_non_admin_binding_its_own_identity_is_allowed(
     # Self-bind is a branch of its own: a top-level key carries no owner claim pointing
     # at itself, so the ownership comparison never admits it.
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": AccessPolicy(scopes=["hooks"])})
-    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice"))["registered"]
+    assert (
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
+    )["registered"]
 
 
 async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
@@ -591,7 +616,7 @@ async def test_register_hook_binding_a_provisioned_but_empty_key_is_refused(
     # build; the bind door asks the same question and refuses rather than store it.
     _gate_on(monkeypatch, caller_id="root", policies={"root": _ADMIN_POLICY, "k-empty": AccessPolicy(scopes=[])})
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-empty")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-empty")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -601,7 +626,7 @@ async def test_register_hook_admin_binding_an_unknown_key_is_the_one_400(
     # Refused for an admin too, the same 400 as a key of another principal.
     _gate_on(monkeypatch, caller_id="root", policies={"root": _ADMIN_POLICY})
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="ghost")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="ghost")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -619,7 +644,7 @@ async def test_register_hook_binding_a_disabled_key_is_refused(
         },
     )
     with pytest.raises(BadRequestError, match="runs_as key 'k-off' is disabled"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-off")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-off")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -641,7 +666,7 @@ async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
 
     monkeypatch.setattr(hooks_ops, "resolve_caller", _admitted_caller)
     with pytest.raises(BadRequestError, match="the owner of runs_as key 'alice' has no policy") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
     assert "carol" not in str(raised.value)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -669,7 +694,7 @@ async def test_register_hook_refuses_a_key_whose_condition_needs_absent_claims(
         },
     )
     with pytest.raises(BadRequestError, match="unusable at a fire"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -690,7 +715,9 @@ async def test_register_hook_accepts_a_key_evaluable_without_a_token(
             ),
         },
     )
-    assert (await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire"))["registered"]
+    assert (
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
+    )["registered"]
 
 
 async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_claims(
@@ -710,7 +737,7 @@ async def test_register_hook_refuses_a_key_whose_OWNER_condition_needs_absent_cl
     with pytest.raises(
         RunsAsWriteError, match="the policy condition of 'alice' is not evaluable by a background"
     ) as refused:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
     assert refused.value.extra == {"field": "runs_as"}
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -731,7 +758,7 @@ async def test_register_hook_refuses_a_key_whose_condition_does_not_render(
         },
     )
     with pytest.raises(BadRequestError, match="does not render"):
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -759,7 +786,7 @@ async def test_register_hook_pass_role_is_decided_before_the_condition_scan(
         },
     )
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-bob")
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -797,7 +824,7 @@ async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_a
         },
     )
     with pytest.raises(RunsAsWriteError, match="policy condition of 'boss' is not evaluable") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="alice")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
     assert raised.value.extra == {"field": "runs_as"}
     assert not any(word in str(raised.value) for word in _SECRET_WORDS)
     assert "'alice' can be set as runs_as" in str(raised.value)
@@ -818,7 +845,7 @@ async def test_register_hook_carries_the_diagnostic_for_a_key_the_caller_owns(
         },
     )
     with pytest.raises(BadRequestError, match="'k-fire' is unusable at a fire") as raised:
-        await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-fire")
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
     assert all(word in str(raised.value) for word in _SECRET_WORDS)
     assert (await hooks_ops.list_hooks())["items"] == []
 
@@ -872,7 +899,9 @@ async def test_register_hook_under_a_fire_binds_a_key_the_runs_as_key_owns(
         },
     )
     async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp", door="schedule", owner=None):
-        registered = await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-owned")
+        registered = await hooks_ops.register_hook(
+            name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-owned"
+        )
     assert registered == {"registered": True, "name": "h"}
 
 
@@ -892,7 +921,7 @@ async def test_register_hook_under_a_fire_refuses_a_key_the_runs_as_key_does_not
     )
     with pytest.raises(RunsAsWriteError, match=r"^runs_as names a key the owner does not hold$"):
         async with execution.bind_execution_identity("k-exec", bound_fingerprint="fp", door="schedule", owner=None):
-            await hooks_ops.register_hook(name="h", topic="t", tool="noop", runs_as="k-bob")
+            await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-bob")
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -921,20 +950,22 @@ async def test_register_without_runs_as_with_access_control_on_is_refused(
 ) -> None:
     _gate_on(monkeypatch, caller_id="alice", policies={"alice": _ADMIN_POLICY})
     with pytest.raises(BadRequestError) as refused:
-        await hooks_ops.register_hook(name="h", topic="events", tool="forward")
+        await hooks_ops.register_hook(name="h", topic="events", target_kind="tool", target_name="forward")
     assert str(refused.value) == "a hook needs a key to run as: set runs_as"
     assert await hooks_manager.list_hooks() == {}
 
 
 async def test_register_naming_runs_as_with_access_control_off_is_refused(hooks_manager: InMemoryHooksManager) -> None:
     with pytest.raises(BadRequestError) as refused:
-        await hooks_ops.register_hook(name="h", topic="events", tool="forward", runs_as="k-fire")
+        await hooks_ops.register_hook(
+            name="h", topic="events", target_kind="tool", target_name="forward", runs_as="k-fire"
+        )
     assert str(refused.value) == "runs_as names a key the owner does not hold"
     assert await hooks_manager.list_hooks() == {}
 
 
 async def test_register_naming_no_key_with_access_control_off_stores_none(hooks_manager: InMemoryHooksManager) -> None:
-    await hooks_ops.register_hook(name="h", topic="events", tool="forward")
+    await hooks_ops.register_hook(name="h", topic="events", target_kind="tool", target_name="forward")
     stored = (await hooks_manager.list_hooks())["h"]
     assert stored.runs_as is None
     assert stored.runs_as_fingerprint is None

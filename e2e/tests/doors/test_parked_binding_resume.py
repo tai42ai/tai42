@@ -51,7 +51,8 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": "e2e_door_context_park",
+            "target_kind": "tool",
+            "target_name": "e2e_door_context_park",
             "tool_kwargs": {"record_key": key},
             "state_binding": {
                 "states": [

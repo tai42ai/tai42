@@ -11,7 +11,7 @@ import orjson
 import pytest
 from arq.jobs import JobStatus
 from tai42_kit.utils.schedule_export import platform_schedule_export
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_arq import pool, scheduler
 
@@ -80,8 +80,8 @@ CRONTAB_CADENCE = {
     "month_of_year": "*",
     "day_of_week": "1",
 }
-INTERVAL_KWARGS = {_TOOL_ARG: "send_report", "payload": "x"}
-CRONTAB_KWARGS = {_TOOL_ARG: "nightly_sync"}
+INTERVAL_KWARGS = {_TOOL_ARG: "send_report", SCHEDULE_TARGET_KIND_ARG: "tool", "payload": "x"}
+CRONTAB_KWARGS = {_TOOL_ARG: "nightly_sync", SCHEDULE_TARGET_KIND_ARG: "tool"}
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +98,8 @@ def _custom_tool_name_arg(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _record(name: str, tool: str = "send_report", **overrides: Any) -> dict[str, Any]:
     return {
         "name": name,
-        "tool": tool,
+        "target_kind": "tool",
+        "target_name": tool,
         "args": [],
         "kwargs": {"payload": "x"},
         "cadence": INTERVAL_CADENCE,
@@ -148,12 +149,12 @@ async def test_interval_schedule_round_trips(fake_redis) -> None:
     assert len(exported) == 1
     record = exported[0]
     assert record["name"] == "interval_one"
-    assert record["tool"] == "send_report"
+    assert record["target_name"] == "send_report"
     assert record["cadence"] == INTERVAL_CADENCE
     assert record["kwargs"] == {"payload": "x"}
     assert record["paused"] is False
     # Runtime-only fields must not leak into the portable record.
-    assert set(record) == {"name", "tool", "args", "kwargs", "cadence", "paused", "ownership"}
+    assert set(record) == {"name", "target_kind", "target_name", "args", "kwargs", "cadence", "paused", "ownership"}
     assert record["ownership"] == SCHEDULE_OWNERSHIP.model_dump(mode="json")
 
     dst = type(src)()
@@ -180,7 +181,7 @@ async def test_crontab_schedule_round_trips(fake_redis) -> None:
     exported = await _export(src)
     record = exported[0]
     assert record["cadence"] == CRONTAB_CADENCE
-    assert record["tool"] == "nightly_sync"
+    assert record["target_name"] == "nightly_sync"
     assert record["kwargs"] == {}
     assert record["paused"] is True
 
@@ -253,12 +254,17 @@ async def test_import_upsert_overwrites_existing_name(fake_redis) -> None:
     first = await _import(dst, [record])
     assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
-    changed = dict(record, tool="changed")
+    changed = dict(record, target_name="changed")
     second = await _import(dst, [changed], mode="overwrite")
     assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "dup")
-    assert orjson.loads(stored[b"kwargs"]) == {"payload": "x", SCHEDULE_DOOR_ARG: "dup", _TOOL_ARG: "changed"}
+    assert orjson.loads(stored[b"kwargs"]) == {
+        "payload": "x",
+        SCHEDULE_DOOR_ARG: "dup",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        _TOOL_ARG: "changed",
+    }
 
 
 async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
@@ -273,7 +279,7 @@ async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
     assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     original_job_id = _read_hash(dst, "dup")[b"job_id"]
 
-    changed = dict(record, tool="changed")
+    changed = dict(record, target_name="changed")
     second = await _import(dst, [changed], mode="skip")
     assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
 
@@ -345,5 +351,5 @@ async def test_import_refuses_a_relative_interval_per_row(fake_redis) -> None:
     assert result["created"] == 1
     (error,) = result["errors"]
     assert error["name"] == "rel"
-    assert "does not support relative interval schedules" in error["error"]
+    assert "cannot fire this cadence: relative interval schedules" in error["error"]
     assert "arq:schedule:rel" not in dst._store

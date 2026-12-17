@@ -13,13 +13,15 @@ from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
+    SCHEDULE_INPUT_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_SUBJECT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
 
 from tai42_backend_celery.core.settings import celery_settings
-from tai42_backend_celery.core.tasks import run_tool
+from tai42_backend_celery.core.tasks import run_tool, tool_execution
 
 from .conftest import SCHEDULE_OWNERSHIP
 
@@ -46,15 +48,17 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(stub_app, mo
     arg = celery_settings().tool_name_arg
     with fire_store_on(store):
         await run_tool(
+            "task-1",
             **{
                 arg: "greet",
                 SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
                 SCHEDULE_SUBJECT_ARG: _SUBJECT,
                 SCHEDULE_RUNS_AS_ARG: "svc",
                 SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
                 SCHEDULE_CONTRACT_ARG: {"start_expr": {"content": "{greeting: .m}"}},
                 "m": "hi",
-            }
+            },
         )
     # The stamped identity is bound and the door is driven receiver-less; the contract's ``start_expr``
     # replaces the base arguments, and the tool runs under the ``schedule`` subject context.
@@ -71,13 +75,14 @@ async def test_task_job_runs_as_the_continuation_door_on_its_carried_context(stu
     stub_app.tools.run_result = "ok"
     arg = celery_settings().tool_name_arg
     await run_tool(
+        "task-1",
         **{
             arg: "greet",
             FORWARDED_STATE_CONTEXT_ARG: _CONTEXT,
             SCHEDULE_RUNS_AS_ARG: "svc",
             SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
             "message": "hi",
-        }
+        },
     )
     # The submitter's pair binds as the ``continuation`` door and the run is driven receiver-less under the
     # carried context, its door ``continuation``: the base arguments start unchanged.
@@ -92,7 +97,29 @@ async def test_plain_background_job_runs_the_tool_directly(stub_app) -> None:
     arg = celery_settings().tool_name_arg
     # A top-level ``subject`` argument is an ordinary tool argument; a job carrying no context is bound as
     # the ``continuation`` door and runs as a plain ``run_tool``, with no deposit and no door drive.
-    await run_tool(**{arg: "greet", "subject": _SUBJECT, "message": "hi"})
+    await run_tool("task-1", **{arg: "greet", "subject": _SUBJECT, "message": "hi"})
     assert stub_app.interactions.visit_calls == []
     assert stub_app.interactions.binds == [("continuation", None, None)]
     assert stub_app.tools.run_calls == [("greet", {"subject": _SUBJECT, "message": "hi"})]
+
+
+def test_a_scheduled_fire_at_an_agent_hands_its_input_over_under_the_celery_task_s_id(stub_app) -> None:
+    store = RecordingFireStore(
+        StoredSchedule(name="nightly", cadence=IntervalCadence(every=60), paused=False, ownership=SCHEDULE_OWNERSHIP)
+    )
+    stub_app.interactions.handed_over.clear()
+    kwargs = {
+        celery_settings().tool_name_arg: "helper",
+        SCHEDULE_DOOR_ARG: "nightly",
+        SCHEDULE_TARGET_KIND_ARG: "agent",
+        SCHEDULE_INPUT_ARG: {"text": "the nightly digest", "attachments": []},
+        SCHEDULE_RUNS_AS_ARG: "svc",
+        SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+    }
+    try:
+        with fire_store_on(store):
+            tool_execution.apply(kwargs=kwargs, task_id="task-1").get()
+    finally:
+        tool_execution.close_loop()  # close the task loop opened by apply()
+    ((fire, _),) = stub_app.interactions.handed_over
+    assert fire.input_id == "task-1"

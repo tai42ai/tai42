@@ -73,7 +73,7 @@ async def test_task_result_returns_the_finished_value(rq_server):
 
 
 async def test_task_result_returns_the_latest_run(rq_server):
-    """A recurring job reuses its id; the newest run's result is the task's result."""
+    """A job run again (rq's requeue of it) keeps its id; the newest run's result is the task's result."""
     job = finished_job(rq_server, "old")
     finish(job, "new")
     assert await tools.backend_task_result(job.id) == "new"
@@ -565,6 +565,13 @@ def _recurring(conn: Any) -> Job:
     return scheduler_for(conn).schedule(datetime.now(UTC) + timedelta(minutes=5), "os.getpid", interval=60)
 
 
+def _fired(conn: Any, schedule: Job) -> Job:
+    """Move a fire of ``schedule`` onto its queue, as the beat does: the fire's job, one of its own."""
+    scheduler_for(conn).enqueue_job(schedule)
+    (fire_id,) = _queue(conn).job_ids
+    return Job.fetch(fire_id, connection=conn)
+
+
 @pytest.mark.parametrize("terminate", [False, True])
 async def test_cancel_task_cancels_a_recurring_job(rq_server, terminate):
     job = _recurring(rq_server)
@@ -574,32 +581,32 @@ async def test_cancel_task_cancels_a_recurring_job(rq_server, terminate):
     assert job.id not in scheduler_for(rq_server)
 
 
-async def test_cancel_task_cancels_a_recurring_job_and_its_queued_run(rq_server):
+async def test_cancel_task_cancels_a_recurring_job_and_its_queued_fire(rq_server):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
+    fire = _fired(rq_server, job)
 
     assert await tools.backend_cancel_task(job.id) == f"Scheduled Task {job.id} canceled"
     assert job.id not in scheduler_for(rq_server)
-    assert _canceled(rq_server, job)
+    assert _canceled(rq_server, fire)
 
 
-async def test_cancel_task_without_terminate_leaves_a_recurring_jobs_running_run_to_finish(rq_server):
+async def test_cancel_task_without_terminate_leaves_a_recurring_jobs_running_fire_to_finish(rq_server):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
-    _start(rq_server, job)
+    fire = _fired(rq_server, job)
+    _start(rq_server, fire)
 
     out = await tools.backend_cancel_task(job.id)
-    assert out == f"Scheduled Task {job.id} canceled; {_left_to_finish(job.id)}"
+    assert out == f"Scheduled Task {job.id} canceled; {_left_to_finish(fire.id)}"
     assert job.id not in scheduler_for(rq_server)
-    assert _status(rq_server, job.id) == JobStatus.STARTED
+    assert _status(rq_server, fire.id) == JobStatus.STARTED
 
 
-async def test_cancel_task_with_terminate_stops_a_recurring_jobs_running_run(rq_server, stops):
+async def test_cancel_task_with_terminate_stops_a_recurring_jobs_running_fire(rq_server, stops):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
-    _start(rq_server, job)
+    fire = _fired(rq_server, job)
+    _start(rq_server, fire)
 
     out = await tools.backend_cancel_task(job.id, terminate=True)
-    assert out == f"Scheduled Task {job.id} canceled; Task {job.id} stopped"
+    assert out == f"Scheduled Task {job.id} canceled; Task {fire.id} stopped"
     assert job.id not in scheduler_for(rq_server)
-    assert stops == [job.id]
+    assert stops == [fire.id]

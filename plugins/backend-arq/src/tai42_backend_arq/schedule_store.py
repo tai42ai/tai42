@@ -82,10 +82,20 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
 class ArqScheduleStore:
     """The Redis-hash store of arq's schedules."""
 
-    @property
-    def relative_intervals(self) -> bool:
-        """``False``: the arq scheduler re-arms an interval on its own clock only."""
-        return False
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        """Raise ``ValueError`` for a cadence the arq scheduler cannot fire.
+
+        The scheduler re-arms an interval on its own clock only, so a relative one is refused; a crontab
+        is refused where it has no next run (:func:`~tai42_backend_arq.records.next_run_after`).
+        """
+        if isinstance(cadence, IntervalCadence):
+            if cadence.relative:
+                raise ValueError(
+                    "relative interval schedules (relative=True) are not supported: "
+                    "the arq scheduler re-arms an interval on its own clock"
+                )
+            return
+        next_run_after(cadence.expression)
 
     @property
     def holds_paused(self) -> bool:

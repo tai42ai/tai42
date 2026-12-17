@@ -106,7 +106,8 @@ async def test_the_schedule_store_leases_with_the_full_settings(monkeypatch: pyt
     monkeypatch.setattr(schedule_store, "client_ctx", _recording_lease(seen))
     record = ScheduleRecord(
         name="nightly",
-        tool="sample_tool",
+        target_kind="tool",
+        target_name="sample_tool",
         args=[],
         kwargs={"x": 7},
         cadence=IntervalCadence(every=3600),

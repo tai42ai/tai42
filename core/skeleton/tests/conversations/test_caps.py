@@ -167,6 +167,40 @@ async def test_global_semaphore_bounds_concurrency(small_settings):
 
 
 @in_virtual_time
+async def test_a_turn_gives_its_slot_back_once_and_keeps_its_thread_s_order(small_settings):
+    caps = TurnCaps(lambda: small_settings)  # max_concurrent_turns == 1
+    given_back = asyncio.Event()
+    release = asyncio.Event()
+    entered: list[str] = []
+
+    async def first():
+        caps.reserve_thread_slot("a")
+        async with caps.run_reserved("a") as slot:
+            entered.append("a")
+            slot.give_back()
+            slot.give_back()
+            given_back.set()
+            await release.wait()
+
+    async def other(thread: str):
+        await given_back.wait()
+        caps.reserve_thread_slot(thread)
+        async with caps.run_reserved(thread):
+            entered.append(thread)
+            await release.wait()
+
+    tasks = [asyncio.create_task(first()), asyncio.create_task(other("b")), asyncio.create_task(other("c"))]
+    tasks.append(asyncio.create_task(other("a")))
+    await given_back.wait()
+    await asyncio.sleep(0.05)
+    # The slot went back once: one other thread runs, the third waits on the ceiling, the same thread on its order.
+    assert entered == ["a", "b"]
+    release.set()
+    await asyncio.gather(*tasks)
+    assert sorted(entered) == ["a", "a", "b", "c"]
+
+
+@in_virtual_time
 async def test_same_thread_runs_serialize_in_arrival_order(monkeypatch):
     # Two turns for the SAME thread never overlap; the global ceiling is raised so the
     # serialization under test is the per-thread lock, not the semaphore.

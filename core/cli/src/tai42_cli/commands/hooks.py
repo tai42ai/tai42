@@ -90,7 +90,10 @@ def register_hook(
 ) -> None:
     """Register a hook from a ``HookRegister`` JSON body.
 
-    Exactly one of ``--params`` or ``--params-file`` is required.
+    Exactly one of ``--params`` or ``--params-file`` is required. The body holds the whole hook:
+    ``target_kind`` and ``target_name`` name what each fire reaches — a ``tool`` gets a run, a
+    ``session`` (by its id) or an ``agent`` (by its template's name) gets an input — and a session
+    or agent target's optional ``input`` is the input each fire delivers where no program builds one.
 
     With access control on the hook REQUIRES a ``runs_as`` — the api key the hook fires as,
     given by ``--runs-as`` or as the body's ``runs_as`` (not both); with it off a ``runs_as``
@@ -101,11 +104,13 @@ def register_hook(
     An existing name is REPLACED, ``runs_as`` included, and ``registered`` is
     ``true`` either way — run ``tai hooks list`` first to see whether the name is taken.
 
-    A hook is a parkable-driving door: an optional ``start_expr`` builds the fired tool's
-    kwargs over the event payload (e.g. ``"start_expr":".body"``), and ``cancel_expr`` /
-    ``resume_expr`` / ``extras_expr`` act on the run's parked interactions and its extras.
+    A hook is a parkable-driving door: an optional ``start_expr`` builds, over the event payload,
+    a tool target's kwargs (e.g. ``"start_expr":".body"``) or a session or agent target's input;
+    on a tool target ``tool_kwargs``, ``cancel_expr``, ``resume_expr`` and ``extras_expr`` act on
+    the run's arguments, its parked interactions and its extras.
 
-    Example: ``tai hooks register --params '{"name":"h1","topic":"gh","tool":"notify"}' --runs-as svc``
+    Example: ``tai hooks register --params '{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify"}'
+    --runs-as svc``
     """
     ctx_obj = app_context(ctx)
     body = load_json_object_arg(params_json, params_file, param_hint="--params", file_param_hint="--params-file")
@@ -184,7 +189,10 @@ def create_trigger_link(
         str | None,
         typer.Option(
             "--params",
-            help="Per-link tool_kwargs as a JSON object, filling only the arguments a hook leaves unpinned.",
+            help=(
+                "Per-link tool_kwargs as a JSON object, filling only the arguments a tool-targeted hook leaves "
+                "unpinned."
+            ),
         ),
     ] = None,
     params_file: Annotated[str | None, typer.Option("--params-file", help=_PARAMS_FILE_HELP)] = None,
@@ -200,8 +208,9 @@ def create_trigger_link(
     choice. ``--require-api-key`` also demands an authenticated caller, enforced only where
     access control is ENABLED; it does not touch the topic's own
     ``/universal_webhook/{topic}`` route, which stays public by its own route declaration —
-    a verifier binding is its only lock. ``--params`` merges BELOW each fired
-    hook's static tool_kwargs, so a link never restates a pinned argument. The token is
+    a verifier binding is its only lock. ``--params`` merges BELOW each fired tool-targeted
+    hook's static tool_kwargs, so a link never restates a pinned argument; a hook targeting a
+    session or an agent takes none of them. The token is
     shown ONCE, in the printed absolute URL; the link is MULTI-use and revocable by name
     (``tai hooks delete-trigger-link NAME``). Regenerate = revoke + create.
 

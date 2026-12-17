@@ -155,7 +155,8 @@ async def test_scheduled_tasks_leave_out_each_schedules_pending_run(arq_redis) -
     await ArqScheduleStore().write(
         ScheduleRecord(
             name="hourly",
-            tool="t",
+            target_kind="tool",
+            target_name="t",
             cadence=IntervalCadence(every=3600),
             paused=False,
             ownership=SCHEDULE_OWNERSHIP,
@@ -170,7 +171,12 @@ async def test_scheduled_tasks_leave_out_each_schedules_pending_run(arq_redis) -
 async def test_scheduled_tasks_leave_out_a_schedule_run_replaced_during_the_read(arq_redis, monkeypatch) -> None:
     """A schedule replaced after the queue read leaves its old run in that read; the run is still not listed."""
     record = ScheduleRecord(
-        name="hourly", tool="t", cadence=IntervalCadence(every=3600), paused=False, ownership=SCHEDULE_OWNERSHIP
+        name="hourly",
+        target_kind="tool",
+        target_name="t",
+        cadence=IntervalCadence(every=3600),
+        paused=False,
+        ownership=SCHEDULE_OWNERSHIP,
     )
     await ArqScheduleStore().write(record)
     queue_entries = inspection.queue_entries
@@ -619,7 +625,7 @@ def _seed_schedule(redis: Any, name: str = "s1", paused: bool = False) -> str:
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps({"backend_tool_name": "t"}),
+        b"kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"true" if paused else b"false",
@@ -651,7 +657,8 @@ async def test_list_schedules(fake_redis, bind_pool) -> None:
     assert out == [
         {
             "name": "s1",
-            "tool": "t",
+            "target_kind": "tool",
+            "target_name": "t",
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
             "paused": False,
             **SCHEDULE_OWNERSHIP_ROW,
@@ -686,11 +693,26 @@ async def test_update_refuses_a_relative_interval(fake_redis, monkeypatch, bind_
     bind_pool(fake_redis)
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
     key = _seed_schedule(fake_redis)
-    with pytest.raises(ValueError, match="does not support relative interval schedules"):
+    with pytest.raises(ValueError, match="cannot fire this cadence: relative interval schedules"):
         await backend_tools().backend_update_schedule(
             "s1", new_schedule={"kind": "interval", "every": 30, "relative": True}
         )
     assert fake_redis._store[key][b"cron_or_interval"] == b"60"
+
+
+@pytest.mark.parametrize("cron", ["61 * * * *", "0 0 31 2 *"], ids=["invalid", "matches-no-time"])
+async def test_update_with_a_given_next_run_refuses_a_crontab_arq_cannot_fire(
+    fake_redis, monkeypatch, bind_pool, cron
+) -> None:
+    bind_pool(fake_redis)
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
+    key = _seed_schedule(fake_redis)
+    before = dict(fake_redis._store[key])
+    next_run_at_ts = datetime(2031, 5, 1, tzinfo=UTC).timestamp()
+
+    with pytest.raises(ValueError, match="the arq backend cannot fire this cadence"):
+        await backend_tools().backend_update_schedule("s1", new_schedule=cron, next_run_at_ts=next_run_at_ts)
+    assert fake_redis._store[key] == before
 
 
 async def test_list_schedules_without_recorded_next_run(fake_redis, bind_pool) -> None:

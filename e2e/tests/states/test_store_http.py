@@ -668,7 +668,8 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
         return {
             "name": name,
             "topic": uniq("door-topic").replace("_", "-"),
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "state_binding": binding,
         }
 

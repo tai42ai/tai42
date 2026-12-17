@@ -16,12 +16,12 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_SUBJECT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
 
-from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import SCHEDULE_OWNERSHIP
+from .conftest import SCHEDULE_OWNERSHIP, perform_tool_job
 
 _SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
 _CONTEXT = {
@@ -32,7 +32,7 @@ _CONTEXT = {
 }
 
 
-async def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: pytest.MonkeyPatch) -> None:
     store = RecordingFireStore(
         StoredSchedule(
             name="nightly",
@@ -45,10 +45,11 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeyp
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
     with fire_store_on(store):
-        await tasks.tool_execution(
+        perform_tool_job(
             **{
                 arg: "greet",
                 SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
                 SCHEDULE_SUBJECT_ARG: _SUBJECT,
                 SCHEDULE_RUNS_AS_ARG: "svc",
                 SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
@@ -67,10 +68,10 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeyp
     assert app.tools.run_calls == [("greet", {"greeting": "hi"})]
 
 
-async def test_task_job_runs_as_the_continuation_door_on_its_carried_context(app) -> None:
+def test_task_job_runs_as_the_continuation_door_on_its_carried_context(app) -> None:
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    await tasks.tool_execution(
+    perform_tool_job(
         **{
             arg: "greet",
             FORWARDED_STATE_CONTEXT_ARG: _CONTEXT,
@@ -87,12 +88,12 @@ async def test_task_job_runs_as_the_continuation_door_on_its_carried_context(app
     assert app.tools.run_calls == [("greet", {"message": "hi"})]
 
 
-async def test_plain_background_job_runs_the_tool_directly(app) -> None:
+def test_plain_background_job_runs_the_tool_directly(app) -> None:
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
     # A top-level ``subject`` argument is an ordinary tool argument; a job carrying no context is bound as
     # the ``continuation`` door and runs as a plain ``run_tool``, with no deposit and no door drive.
-    await tasks.tool_execution(**{arg: "greet", "subject": _SUBJECT, "message": "hi"})
+    perform_tool_job(**{arg: "greet", "subject": _SUBJECT, "message": "hi"})
     assert app.interactions.visit_calls == []
     assert app.interactions.binds == [("continuation", None, None)]
     assert app.tools.run_calls == [("greet", {"subject": _SUBJECT, "message": "hi"})]

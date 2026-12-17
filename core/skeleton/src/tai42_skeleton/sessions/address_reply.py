@@ -20,7 +20,9 @@ class SessionReply:
     ``reply_id`` keys its record: one id per thing it answers. ``text`` is the words of the session ``session_id``,
     ``None`` for the catalogue's ``line``, which names no session; ``structured`` the structured output its final
     carried beside them. ``engine_originated`` marks the reply of a turn its engine opened. ``turn_message_id`` names
-    the route's record of the message whose turn wrote this text; a line and an engine's turn's reply name none.
+    the route's record of the message whose input it answers, by its turn's text or by the line owed the input; an
+    engine's turn's reply names none. ``address`` is where it goes, or a linked person's key, which answers where the
+    person last wrote from on the route.
     """
 
     reply_id: str
@@ -39,10 +41,8 @@ class SessionReply:
             raise ValueError("a session reply carries its text or a catalogue line, exactly one")
         if self.text is not None and self.session_id is None:
             raise ValueError("a session's text names the session whose words it is")
-        if self.text is None and (
-            self.session_id is not None or self.turn_message_id is not None or self.structured is not None
-        ):
-            raise ValueError("a catalogue line names no session and no turn, and carries no structured output")
+        if self.text is None and (self.session_id is not None or self.structured is not None):
+            raise ValueError("a catalogue line names no session and carries no structured output")
 
 
 AddressReplySender = Callable[[SessionReply], Awaitable[None]]

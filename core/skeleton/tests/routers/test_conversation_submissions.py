@@ -10,7 +10,6 @@ from tai42_skeleton.conversations.models import PersonThreadClosedError
 from tai42_skeleton.conversations.turn import (
     ApiSubmitResult,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
@@ -40,7 +39,6 @@ def test_event_status_table_adds_the_event_only_terminals():
     # is preserved.
     assert _EVENT_SUBMISSION_STATUS[ThreadNotFoundError] == 404
     assert _EVENT_SUBMISSION_STATUS[ThreadAddressUnknownError] == 400
-    assert _EVENT_SUBMISSION_STATUS[EventTargetNotToolError] == 409
     for exc_type, status in _TURN_SUBMISSION_STATUS.items():
         assert _EVENT_SUBMISSION_STATUS[exc_type] == status
 
@@ -53,9 +51,9 @@ def test_turn_submission_error_maps_a_known_failure():
 
 
 def test_turn_submission_error_maps_an_event_only_failure():
-    resp = _turn_submission_error(EventTargetNotToolError("not a tool"), _EVENT_SUBMISSION_STATUS)
+    resp = _turn_submission_error(ThreadNotFoundError("no such thread"), _EVENT_SUBMISSION_STATUS)
     assert resp is not None
-    assert resp.status_code == 409
+    assert resp.status_code == 404
 
 
 def test_turn_submission_error_returns_none_for_an_unmapped_failure():

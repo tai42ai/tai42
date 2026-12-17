@@ -146,9 +146,9 @@ class AsyncTask(Task):
             shared.close()
 
 
-async def run_tool(**kwargs: Any) -> Any:
-    """Run the tool the job names (under the ``tool_name_arg`` kwarg) with the rest, as a dispatched job."""
-    return await run_dispatched_tool(kwargs, settings=celery_settings())
+async def run_tool(job_id: str, /, **kwargs: Any) -> Any:
+    """Run the tool the job ``job_id`` names (under the ``tool_name_arg`` kwarg) with the rest, as a dispatched job."""
+    return await run_dispatched_tool(kwargs, job_id=job_id, settings=celery_settings())
 
 
 @celery_app.task(name=CALLBACK_TASK, base=AsyncTask, bind=True)
@@ -163,6 +163,6 @@ def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema) -> Any
 
 @celery_app.task(name=TOOL_EXECUTION_TASK, base=AsyncTask, bind=True)
 def tool_execution(self: AsyncTask, *args: Any, **kwargs: Any) -> Any:
-    """Execute one app tool on the worker (the body of every dispatched task)."""
+    """Execute one app tool on the worker (the body of every dispatched task), as the task its request id names."""
     with prevent_celery_stream_capture():
-        return self.run_async(run_tool(**kwargs))
+        return self.run_async(run_tool(self.request.id, **kwargs))

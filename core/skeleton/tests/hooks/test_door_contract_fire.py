@@ -1,6 +1,7 @@
 """A hook is a parkable-driving door: each fire evaluates its four contract jqs over the event
-payload with the run's parked interactions bound as ``$parked``, and drives the shared ``visit``
-receiver-less (``receives_outcome=False``) with the resolved cancel / resume / start / extras."""
+payload with the run's parked interactions bound as ``$parked``, and hands the fire to its tool through the
+hand-over, which drives the shared ``visit`` receiver-less (``receives_outcome=False``) with the resolved cancel /
+resume / start / extras."""
 
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ def _hook(**exprs) -> HookParams:
         owner="svc-key",
         name="h",
         topic="t",
-        tool="noop",
+        target_kind="tool",
+        target_name="noop",
         runs_as="svc-key",
         runs_as_fingerprint="fp",
         **exprs,
@@ -33,8 +35,9 @@ async def test_start_expr_reads_parked_and_reaches_the_tool(make_app) -> None:
     await InMemoryHooksManager._run_hook(
         hook, {"event": 1}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
     )
-    # The start_expr's $parked-derived kwargs reached the fired tool.
+    # The start_expr's $parked-derived kwargs reached the fired tool, handed to it through the hand-over.
     assert app.tools.runs == [("noop", {"waiting": 2})]
+    assert [(fire.target_name, fire.receives_outcome) for fire in app.interactions.tool_hand_overs] == [("noop", False)]
     assert app.interactions.visit_calls[0].receives_outcome is False
 
 

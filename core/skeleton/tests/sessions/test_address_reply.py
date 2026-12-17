@@ -54,12 +54,18 @@ def test_a_text_names_the_session_whose_words_it_is() -> None:
     "fields",
     [
         pytest.param({"session_id": "s1"}, id="a session"),
-        pytest.param({"session_id": "s1", "turn_message_id": "m-1"}, id="a turn"),
+        pytest.param({"structured": {"k": 1}}, id="a structured output"),
     ],
 )
-def test_a_catalogue_line_names_no_session_and_no_turn(fields: dict[str, str]) -> None:
+def test_a_catalogue_line_names_no_session_and_carries_no_structured_output(fields: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="names no session"):
         SessionReply(reply_id="r", route_name="line", address="+1", text=None, line="error", **fields)  # type: ignore[arg-type]
+
+
+def test_a_catalogue_line_names_the_message_whose_input_it_answers() -> None:
+    line = SessionReply(reply_id="r", route_name="line", address="+1", text=None, line="error", turn_message_id="m-1")
+
+    assert line.turn_message_id == "m-1"
 
 
 def _final(text: str) -> LoggedEvent:

@@ -26,7 +26,12 @@ def test_an_inline_body_loading_nothing_or_a_computed_name_names_nothing() -> No
 
 def test_a_hook_s_inline_condition_including_a_stored_file_is_a_reference_at_its_site() -> None:
     params = HookParams(
-        owner="o", name="h", topic="t", tool="noop", condition=TemplatedText(content='{% include "x/gate" %}')
+        owner="o",
+        name="h",
+        topic="t",
+        target_kind="tool",
+        target_name="noop",
+        condition=TemplatedText(content='{% include "x/gate" %}'),
     )
     assert hook_template_refs(params) == [TemplateRef(id="x/gate", site="condition")]
 

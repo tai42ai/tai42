@@ -287,7 +287,7 @@ async def test_a_route_that_gathers_hands_one_turn_every_message_s_text_and_file
     ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str, start_expr: str | None
 ) -> None:
     runs_as, api = route_owner(ownership_stack, uniq)
-    programs = {} if start_expr is None else {"start_expr": _program(start_expr)}
+    programs: dict[str, Any] = {} if start_expr is None else {"start_expr": _program(start_expr)}
     route, target = await routed_session_target(
         api,
         uniq,

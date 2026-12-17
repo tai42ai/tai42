@@ -210,6 +210,39 @@ async def test_cancel_one_supersedes_the_running_and_middle_messages(conversatio
     assert r3.answer == "echo: three"
 
 
+async def test_cancel_one_hands_the_stopped_message_to_the_next_turn_as_a_user_line_once(
+    conversations_env, monkeypatch
+):
+    monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
+    caps_module._CAPS_CACHE.clear()
+    conversations_env.seed_route("tool-line")
+    entered = asyncio.Event()
+
+    async def _held_first(kwargs: dict) -> str:
+        if kwargs["message"] == "one":
+            entered.set()
+            await park_until(asyncio.Event())
+        return f"echo: {kwargs['message']}"
+
+    _wire(monkeypatch, FakeManager(_tool_route(OverlapPolicy(running="cancel"), start_expr=".")), FakeChannel())
+    tools = _wire_tool(monkeypatch, _held_first)
+
+    stopped = await _accept("one", "P1")
+    await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
+    await _accept("two", "P2")
+    await poll_until(lambda: record_is(stopped, DeliveryStatus.SUPERSEDED))
+    await _settle()
+    await _accept("three", "P3")
+    await _settle()
+
+    def _user_lines(call: dict) -> list[str]:
+        return [line["content"] for line in call["arguments"]["turn"]["lines"] if line["role"] == "user"]
+
+    assert [call["arguments"]["message"] for call in tools.calls] == ["one", "two", "three"]
+    assert _user_lines(tools.calls[1]) == ["one"]
+    assert "one" not in _user_lines(tools.calls[2])
+
+
 async def test_cancel_all_carries_the_cancelled_message_in_superseded(conversations_env, monkeypatch):
     # cancel + all: 1 cancelled, one turn carrying 2 and 3 with 1's text in the whole turn.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
@@ -318,18 +351,27 @@ async def test_a_text_then_a_photo_inside_the_window_are_one_session_input_with_
     conversations_env, monkeypatch
 ):
     from tai42_skeleton.conversations.turn import session_turn as session_turn_module
+    from tai42_skeleton.interactions import hand_over as hand_over_module
 
     bodies: list[SessionInput] = []
 
-    async def _deliver(session_id, body, *, reply_to, input_id):
+    async def _deliver(session_id, body, *, reply_to, input_id, **shaping):
         bodies.append(body)
-        return {"input_id": input_id}
+        return {"input_id": input_id, "turn": None}
+
+    async def _unheld(input_id):
+        return None
+
+    async def _turn_ended(session_id, input_id):
+        return None
 
     route = _echo_route(OverlapPolicy(deliver="all", settle_seconds=1)).model_copy(
         update={"target_kind": "session", "target_name": "s-1"}
     )
     _wire(monkeypatch, FakeManager(route), FakeChannel())
-    monkeypatch.setattr(session_turn_module, "deliver_input", _deliver)
+    monkeypatch.setattr(hand_over_module, "deliver_input", _deliver)
+    monkeypatch.setattr(hand_over_module, "find_input", _unheld)
+    monkeypatch.setattr(session_turn_module, "until_input_ended", _turn_ended)
 
     await _accept("one", "P1")
     await asyncio.sleep(0.2)

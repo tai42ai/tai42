@@ -6,16 +6,24 @@ from collections.abc import Collection
 
 from tai42_contract.sessions import SessionInput, SessionRecord
 
-from tai42_skeleton.interactions.media_claims import refuse_added_pending_media
-from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions.input_media import admit_input_media
+from tai42_skeleton.conversations.media_meta import InboundMediaMeta
+from tai42_skeleton.sessions.input_content import InputContentRefusedError
+from tai42_skeleton.sessions.input_media import admit_step_media, refuse_unread_images
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 
 def refuse_empty_input(body: SessionInput) -> None:
     """Refuse ``body`` where it holds neither a text nor an attachment; nothing of its session is read."""
     if body.is_empty:
-        raise BadRequestError("empty input")
+        raise InputContentRefusedError("empty input")
+
+
+async def admit_shaped_input(
+    shaped: ShapedInput, *, principal: str, admitted: Collection[str] = ()
+) -> list[InboundMediaMeta]:
+    """Refuse an empty ``shaped`` and admit each media a step adds to it (:func:`admit_step_media`); those admitted."""
+    refuse_empty_input(SessionInput(text=shaped.text, attachments=shaped.attachments))
+    return await admit_step_media(shaped, principal=principal, admitted=admitted)
 
 
 async def admit_input(
@@ -30,12 +38,7 @@ async def admit_input(
     An attachment ``admitted`` holds was admitted before and is not admitted again; any other must be a media a record
     holds. A pending upload a line of ``unseen`` names is refused as such an attachment is.
     """
-    refuse_empty_input(SessionInput(text=shaped.text, attachments=shaped.attachments))
-    media_ids = [media_id for media_id in shaped.attachments if media_id not in admitted]
-    if media_ids:
-        await admit_input_media(record, media_ids, principal=principal)
-    for media_id in dict.fromkeys(media_id for line in shaped.unseen for media_id in line.attachments):
-        await refuse_added_pending_media(media_id, principal=principal)
+    refuse_unread_images(record.kind, await admit_shaped_input(shaped, principal=principal, admitted=admitted))
 
 
-__all__ = ["admit_input", "refuse_empty_input"]
+__all__ = ["admit_input", "admit_shaped_input", "refuse_empty_input"]

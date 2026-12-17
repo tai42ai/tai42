@@ -231,7 +231,13 @@ async def test_the_schedule_branch_writes_one_running_record_naming_the_tool(
         )
 
     [record] = writer.writes
-    assert (record.name, record.tool, record.args, record.paused) == ("nightly", "sample_tool", [], False)
+    assert (record.name, record.target_kind, record.target_name, record.args, record.paused) == (
+        "nightly",
+        "tool",
+        "sample_tool",
+        [],
+        False,
+    )
     assert record.kwargs["x"] == 7
     assert record.cadence == IntervalCadence(every=3600.0)
     # The tool rides on the record alone; the create door's stamps ride in the kwargs.
@@ -293,7 +299,7 @@ async def test_the_schedule_branch_refuses_a_cadence_the_writer_cannot_honour(
     relative = {"kind": "interval", "every": 60, "relative": True}
     with (
         platform_schedule_write(),
-        pytest.raises(ValueError, match="the acme backend does not support relative interval schedules"),
+        pytest.raises(ValueError, match="the acme backend cannot fire this cadence: relative interval schedules"),
     ):
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)
     assert writer.writes == []
@@ -302,7 +308,7 @@ async def test_the_schedule_branch_refuses_a_cadence_the_writer_cannot_honour(
 async def test_the_schedule_branch_takes_a_relative_cadence_a_writer_honours(
     branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    writer.relative_intervals = True
+    writer.fires_relative = True
     relative = {"kind": "interval", "every": 60, "relative": True}
     with platform_schedule_write():
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)

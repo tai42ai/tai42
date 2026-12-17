@@ -97,14 +97,21 @@ async def test_hook_count_reflects_live_in_memory_hooks():
             owner="k-fire",
             name="a",
             topic="events",
-            tool="forward",
+            target_kind="tool",
+            target_name="forward",
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
         )
     )
     await manager.register(
         HookParams(
-            owner="k-fire", name="b", topic="events", tool="notify", runs_as="k-fire", runs_as_fingerprint="fp-fire"
+            owner="k-fire",
+            name="b",
+            topic="events",
+            target_kind="tool",
+            target_name="notify",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
     await manager.register(
@@ -112,7 +119,8 @@ async def test_hook_count_reflects_live_in_memory_hooks():
             owner="k-fire",
             name="c",
             topic="signals",
-            tool="process",
+            target_kind="tool",
+            target_name="process",
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
         )
@@ -136,7 +144,8 @@ async def test_reset_warns_naming_count_and_drops_in_memory_hooks(monkeypatch, c
                 owner="k-fire",
                 name="h1",
                 topic="events",
-                tool="forward",
+                target_kind="tool",
+                target_name="forward",
                 runs_as="k-fire",
                 runs_as_fingerprint="fp-fire",
             )

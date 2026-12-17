@@ -1,0 +1,364 @@
+"""The restore of a hook or a schedule at a session or an agent: its target and stored input checked as the create does.
+
+A target the create refuses is a per-record rejection; a stored input's media are claimed for the record, settled once
+it is written and dropped where it is not; a record written over a stored one releases the media that one held its
+stored input no longer names.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from tai42_contract.app import tai42_app
+from tai42_contract.sessions import AgentTemplateOwnership
+from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, in_platform_schedule_write
+
+from tai42_skeleton.backup import schedule_input_restore, sections, webhooks_section
+from tai42_skeleton.backup.registry import import_mode
+from tai42_skeleton.interactions.media_claims import media_refusal
+from tai42_skeleton.operations import record_target
+from tai42_skeleton.sessions import template_reach
+
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.ownership_check import set_ownership_gate
+
+_OWNERSHIP = {"owner": "alice", "visibility": "private", "enabled": True, "shared_with": None}
+
+
+@pytest.fixture
+def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Every target the owner's to fire at; each claim, drop, settle and release recorded, ``lost`` ones refused."""
+    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[], lost=set())
+
+    async def checked(target_kind: str, target_name: str, *, owner: str) -> str:
+        state.checked.append((target_kind, target_name, owner))
+        return "scripted"
+
+    async def claimed(
+        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
+    ) -> list[str]:
+        for media_id in media_ids:
+            if media_id in state.lost:
+                raise media_refusal(media_id)
+        state.claimed.append((kind, record_id, list(media_ids)))
+        return list(media_ids)
+
+    async def dropped(kind: str, record_id: str, media_ids: list[str]) -> None:
+        state.dropped.append((kind, record_id, list(media_ids)))
+
+    async def settled(kind: str, record_id: str, media_ids: list[str]) -> None:
+        state.settled.append((kind, record_id, list(media_ids)))
+
+    async def released(media_id: str, *, kind: str, record_id: str) -> None:
+        state.released.append((kind, record_id, media_id))
+
+    for module in (record_target, schedule_input_restore):
+        monkeypatch.setattr(module, "checked_record_target", checked)
+    monkeypatch.setattr(record_target, "claim_record_media", claimed)
+    monkeypatch.setattr(record_target, "drop_record_claims", dropped)
+    monkeypatch.setattr(record_target, "settle_record_claims", settled)
+    monkeypatch.setattr(record_target, "release_owned_media", released)
+    return state
+
+
+# -- hooks ----------------------------------------------------------------------------------------
+
+
+def _hook(name: str, target_kind: str = "agent", target_name: str = "helper", **fields: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "topic": "t",
+        "owner": "alice",
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "runs_as": None,
+        "runs_as_fingerprint": None,
+        **fields,
+    }
+
+
+def _hooks(*hooks: dict[str, Any]) -> dict[str, Any]:
+    return {"hooks": list(hooks), "trigger_links": [], "topic_verifiers": {}, "tombstones": []}
+
+
+async def test_a_restored_hook_at_a_session_not_its_owner_s_is_refused_and_the_rest_restored(
+    store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def bob_s(session_id: str) -> object:
+        return SimpleNamespace(owner="bob", kind="scripted")
+
+    monkeypatch.setattr("tai42_skeleton.operations.conversations.target_reference.read_record", bob_s)
+    report = await webhooks_section._import_webhooks(
+        _hooks(_hook("foreign", "session", "s-9", input={"text": "hi"}), _hook("sound", "tool", "notify"))
+    )
+
+    assert report.errors == ["hook 'foreign': session s-9 is not yours"]
+    assert (report.skipped, report.created) == (1, 1)
+    assert set(await store.manager.list_hooks()) == {"sound"}
+
+
+async def test_a_restored_hook_claims_its_stored_input_s_media_and_settles_them(store, media: SimpleNamespace) -> None:
+    report = await webhooks_section._import_webhooks(
+        _hooks(_hook("beacon", input={"text": "hi", "attachments": ["m1"]}))
+    )
+
+    assert (report.errors, report.created) == ([], 1)
+    assert media.checked == [("agent", "helper", "alice")]
+    assert media.claimed == media.settled == [("hook", "beacon", ["m1"])]
+    assert media.dropped == []
+
+
+async def test_a_restored_hook_whose_media_is_gone_is_refused_and_the_rest_restored(
+    store, media: SimpleNamespace
+) -> None:
+    media.lost.add("m-gone")
+    report = await webhooks_section._import_webhooks(
+        _hooks(_hook("beacon", input={"text": "hi", "attachments": ["m-gone"]}), _hook("sound", "tool", "notify"))
+    )
+
+    assert report.errors == ["hook 'beacon': media m-gone is unknown, expired or not yours"]
+    assert set(await store.manager.list_hooks()) == {"sound"}
+
+
+async def test_a_hook_restore_refused_after_the_claim_drops_the_claims_it_made(store, media: SimpleNamespace) -> None:
+    report = await webhooks_section._import_webhooks(
+        _hooks(_hook("beacon", input={"text": "hi", "attachments": ["m1"]}, start_expr={"content": ".foo |"}))
+    )
+
+    assert len(report.errors) == 1
+    assert "not valid jq" in report.errors[0]
+    assert media.claimed == media.dropped == [("hook", "beacon", ["m1"])]
+    assert media.settled == []
+    assert await store.manager.list_hooks() == {}
+
+
+async def test_a_hook_restored_over_a_stored_one_releases_what_that_one_held(store, media: SimpleNamespace) -> None:
+    await webhooks_section._import_webhooks(_hooks(_hook("beacon", input={"text": "hi", "attachments": ["m-old"]})))
+    with import_mode("overwrite"):
+        report = await webhooks_section._import_webhooks(
+            _hooks(_hook("beacon", input={"text": "hi", "attachments": ["m-new"]}))
+        )
+
+    assert (report.errors, report.updated) == ([], 1)
+    assert media.released == [("hook", "beacon", "m-old")]
+
+
+# -- schedules ------------------------------------------------------------------------------------
+
+
+class _ScheduleBackend:
+    """The backend's export and import: the stored rows exported, each imported row answered as ``outcome`` says."""
+
+    def __init__(self, stored: list[dict[str, Any]] | None = None) -> None:
+        self.stored = stored or []
+        self.forwarded: list[list[Any]] = []
+        self.outcome: dict[int, str] = {}
+        self.failure: Exception | None = None
+
+    async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
+        if key == "backend_export_schedules":
+            return self.stored
+        assert in_platform_schedule_write()
+        rows = arguments["schedules"]
+        self.forwarded.append(rows)
+        if self.failure is not None:
+            raise self.failure
+        errors = [
+            {"index": index, "name": rows[index]["name"], "error": "refused"}
+            for index, outcome in self.outcome.items()
+            if outcome == "error"
+        ]
+        existing = [index for index, outcome in self.outcome.items() if outcome == "existing"]
+        return {
+            "created": len(rows) - len(errors) - len(existing),
+            "updated": 0,
+            "skipped": len(errors),
+            "skipped_existing": existing,
+            "errors": errors,
+        }
+
+
+@pytest.fixture
+def backend(monkeypatch: pytest.MonkeyPatch) -> _ScheduleBackend:
+    tool = _ScheduleBackend()
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tool))
+    return tool
+
+
+def _schedule(name: str, target_kind: str = "agent", target_name: str = "helper", **kwargs: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "target_kind": target_kind,
+        "target_name": target_name,
+        "args": [],
+        "kwargs": kwargs,
+        "cadence": {"kind": "interval", "every": 60.0, "relative": False},
+        "paused": False,
+        "ownership": _OWNERSHIP,
+    }
+
+
+def _held(*media_ids: str) -> dict[str, Any]:
+    return {SCHEDULE_INPUT_ARG: {"text": "digest", "attachments": list(media_ids)}}
+
+
+async def test_a_restored_schedule_at_a_session_not_its_owner_s_is_refused_and_not_forwarded(
+    backend: _ScheduleBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def bob_s(session_id: str) -> object:
+        return SimpleNamespace(owner="bob", kind="scripted")
+
+    monkeypatch.setattr("tai42_skeleton.operations.conversations.target_reference.read_record", bob_s)
+    foreign, sound = _schedule("foreign", "session", "s-9", **_held()), _schedule("sound", "tool", "notify")
+
+    report = await sections._import_schedules([foreign, sound])
+
+    assert backend.forwarded == [[sound]]
+    assert report.errors == ["schedule 'foreign' (row 0): session s-9 is not yours"]
+
+
+async def test_a_restored_schedule_whose_media_is_gone_is_refused_and_not_forwarded(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    media.lost.add("m-gone")
+
+    report = await sections._import_schedules([_schedule("digest", **_held("m-gone"))])
+
+    assert backend.forwarded == [[]]
+    assert report.errors == ["schedule 'digest' (row 0): media m-gone is unknown, expired or not yours"]
+
+
+async def test_a_restored_schedule_settles_its_claims_only_where_the_backend_wrote_it(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    backend.outcome = {1: "error", 2: "existing"}
+    rows = [_schedule(name, **_held(f"m-{name}")) for name in ("written", "refused", "existing")]
+
+    report = await sections._import_schedules(rows)
+
+    assert media.checked == [("agent", "helper", "alice")] * 3
+    assert media.claimed == [
+        ("schedule", "written", ["m-written"]),
+        ("schedule", "refused", ["m-refused"]),
+        ("schedule", "existing", ["m-existing"]),
+    ]
+    assert media.settled == [("schedule", "written", ["m-written"])]
+    assert media.dropped == [("schedule", "refused", ["m-refused"]), ("schedule", "existing", ["m-existing"])]
+    assert report.created == 1
+
+
+async def test_a_schedule_restore_whose_backend_write_fails_drops_every_row_s_claims(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    backend.failure = ConnectionError("backend unreachable")
+    rows = [_schedule(name, **_held(f"m-{name}")) for name in ("first", "second")]
+
+    with pytest.raises(ConnectionError, match=r"^backend unreachable$"):
+        await sections._import_schedules(rows)
+
+    assert media.dropped == [("schedule", "first", ["m-first"]), ("schedule", "second", ["m-second"])]
+    assert (media.settled, media.released) == ([], [])
+
+
+async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    backend.stored = [_schedule("digest", **_held("m-old", "m-kept"))]
+
+    with import_mode("overwrite"):
+        report = await sections._import_schedules([_schedule("digest", **_held("m-kept"))])
+
+    assert report.errors == []
+    assert media.released == [("schedule", "digest", "m-old")]
+
+
+# -- an agent target checked as its owner's, the administrator restoring --------------------------
+
+
+class _Templates:
+    """The agent templates' ownership records and active bodies by name."""
+
+    def __init__(self) -> None:
+        self.records: dict[str, AgentTemplateOwnership] = {}
+
+    async def ownership(self, name: str) -> AgentTemplateOwnership:
+        return self.records[name]
+
+    async def active(self, name: str) -> tuple[int, Any]:
+        return 1, SimpleNamespace(kind="scripted")
+
+
+@pytest.fixture
+def restoring_admin(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Templates]:
+    """Access control on, an administrator bound, the target checked by the one check; media claims pass through."""
+    templates = _Templates()
+    monkeypatch.setattr(template_reach, "agent_template_store", lambda: templates)
+    monkeypatch.setattr(record_target, "agent_template_store", lambda: templates)
+    set_ownership_gate(monkeypatch, enable=True)
+
+    async def claimed(
+        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
+    ) -> list[str]:
+        return list(media_ids)
+
+    async def passed(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(record_target, "claim_record_media", claimed)
+    monkeypatch.setattr(record_target, "drop_record_claims", passed)
+    monkeypatch.setattr(record_target, "settle_record_claims", passed)
+    monkeypatch.setattr(record_target, "release_owned_media", passed)
+    with bound_caller_identity("root", is_admin=True):
+        yield templates
+
+
+_ALICE_S = AgentTemplateOwnership(owner="alice")
+_ROOT_S = AgentTemplateOwnership(owner="root")
+_FOREIGN = "agent helper is not yours or does not exist"
+
+
+async def test_a_hook_at_its_owner_s_private_template_restores_under_an_administrator(
+    store, restoring_admin: _Templates
+) -> None:
+    restoring_admin.records["helper"] = _ALICE_S
+
+    report = await webhooks_section._import_webhooks(_hooks(_hook("beacon")))
+
+    assert (report.errors, report.created) == ([], 1)
+    assert set(await store.manager.list_hooks()) == {"beacon"}
+
+
+async def test_a_hook_at_a_template_only_the_administrator_reaches_is_refused(
+    store, restoring_admin: _Templates
+) -> None:
+    restoring_admin.records["helper"] = _ROOT_S
+
+    report = await webhooks_section._import_webhooks(_hooks(_hook("beacon")))
+
+    assert report.errors == [f"hook 'beacon': {_FOREIGN}"]
+    assert await store.manager.list_hooks() == {}
+
+
+async def test_a_schedule_at_its_owner_s_private_template_restores_under_an_administrator(
+    backend: _ScheduleBackend, restoring_admin: _Templates
+) -> None:
+    restoring_admin.records["helper"] = _ALICE_S
+    row = _schedule("digest", **_held())
+
+    report = await sections._import_schedules([row])
+
+    assert (report.errors, backend.forwarded) == ([], [[row]])
+
+
+async def test_a_schedule_at_a_template_only_the_administrator_reaches_is_refused(
+    backend: _ScheduleBackend, restoring_admin: _Templates
+) -> None:
+    restoring_admin.records["helper"] = _ROOT_S
+
+    report = await sections._import_schedules([_schedule("digest", **_held())])
+
+    assert backend.forwarded == [[]]
+    assert report.errors == [f"schedule 'digest' (row 0): {_FOREIGN}"]

@@ -30,7 +30,8 @@ async def test_hook_bound_on_a_fires_tool_from_webhook_on_b(
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "fired"},
         },
     )
@@ -56,7 +57,8 @@ async def test_github_verifier_locks_topic(replicas_stack: TaiStack, uniq: Calla
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "ok"},
         },
     )
@@ -110,7 +112,8 @@ async def test_shared_secret_verifier_locks_topic(replicas_stack: TaiStack, uniq
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "ok"},
         },
     )

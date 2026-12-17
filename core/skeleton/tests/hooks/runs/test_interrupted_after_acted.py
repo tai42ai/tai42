@@ -71,6 +71,8 @@ async def test_a_flagged_start_is_replayed_alone(backend, world, hook_runs, cloc
     await reclaim(manager, hook_runs, clock)
 
     assert await get_run(manager, run_id) is None
+    [handed] = world.interactions.tool_hand_overs
+    assert (handed.target_name, handed.cancel, handed.resume) == ("probe", [], [])
     [visit] = world.interactions.visit_calls
     assert (visit.cancel, visit.resume, visit.extras, visit.state_binding) == ([], [], {"x": 1}, _BINDING)
     assert world.interactions.parked_reads == []

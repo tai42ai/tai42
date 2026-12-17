@@ -23,7 +23,7 @@ from typing import Any, Concatenate, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, VisitAct
+from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, ToolHandOver, VisitAct
 from tai42_contract.monitoring import SpanKind
 
 from tai42_skeleton.authz.execution import bind_execution_identity
@@ -309,15 +309,17 @@ class _Attempt:
 
         async with hook_fire_scope(hook, self.job.door):
             with context_scope:
-                await tai42_app.interactions.visit(
-                    target_name=start.tool,
-                    cancel=[],
-                    resume=[],
-                    start=recorded_start(start.tool, start.input, run_recorded, self.job.id),
-                    extras=start.extras,
-                    state_binding=start.state_binding,
-                    receives_outcome=False,
-                    on_act=_on_act,
+                await tai42_app.interactions.hand_over_to_tool(
+                    ToolHandOver(
+                        target_name=start.tool,
+                        cancel=[],
+                        resume=[],
+                        start=recorded_start(start.tool, start.input, run_recorded, self.job.id),
+                        extras=start.extras,
+                        state_binding=start.state_binding,
+                        receives_outcome=False,
+                        on_act=_on_act,
+                    )
                 )
 
     # -- the marker -------------------------------------------------------------

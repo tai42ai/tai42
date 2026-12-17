@@ -34,6 +34,7 @@ from tai42_skeleton.hooks.runs.models import ReplayClaim
 
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
+from .._fakes.tool_hand_over import visit_handed_over
 
 
 def _bind_app_and_load_tool_runs() -> None:
@@ -311,9 +312,15 @@ class _FakeTools:
 class _FakeInteractions:
     """The interactions facade the hook door drives through: a fake ``visit`` that deposits the door
     binding around ``start`` alone, notifies ``on_act`` before a start as the real visit does, and
-    an empty ``$parked`` source. ``settle_visit_claim`` answers the ids a test lists in ``gone``."""
+    an empty ``$parked`` source. ``settle_visit_claim`` answers the ids a test lists in ``gone``. A fire at a
+    tool is recorded in ``tool_hand_overs`` and drives ``visit``. A fire at a session or an agent is recorded in
+    ``handed_over`` with the state context it ran under, its input queued (``hand_over_failure`` set: raised
+    instead)."""
 
     def __init__(self) -> None:
+        self.tool_hand_overs: list = []
+        self.handed_over: list = []
+        self.hand_over_failure: Exception | None = None
         self.visit_calls: list = []
         self.parked: list = []
         self.gone: set[str] = set()
@@ -325,6 +332,19 @@ class _FakeInteractions:
 
     async def list_parked_for(self, context):
         return list(self.parked)
+
+    async def hand_over_to_tool(self, fire):
+        self.tool_hand_overs.append(fire)
+        return await visit_handed_over(self.visit, fire)
+
+    async def hand_over_record_input(self, fire):
+        from tai42_contract.sessions import HandedInput
+        from tai42_kit.utils.state_context import current_state_context
+
+        if self.hand_over_failure is not None:
+            raise self.hand_over_failure
+        self.handed_over.append((fire, current_state_context()))
+        return HandedInput(session_id=f"session-of-{fire.target_name}", input_id=fire.input_id, turn=None)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None

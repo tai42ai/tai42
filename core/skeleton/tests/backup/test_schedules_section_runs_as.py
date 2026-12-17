@@ -65,7 +65,8 @@ def _row(name: str, runs_as: str | None = None, fingerprint: str | None = None) 
         kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] = fingerprint
     return {
         "name": name,
-        "tool": "notify",
+        "target_kind": "tool",
+        "target_name": "notify",
         "args": [],
         "kwargs": kwargs,
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},

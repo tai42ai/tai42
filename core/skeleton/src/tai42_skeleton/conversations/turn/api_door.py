@@ -153,7 +153,7 @@ async def submit_api_message(
         caps.release_thread_slot(thread_id)
         raise
 
-    task = await _schedule_turn(
+    completed = await _schedule_turn(
         caps,
         route=route,
         intake=intake,
@@ -169,7 +169,7 @@ async def submit_api_message(
     )
 
     return await _api_wait_or_callback(
-        task, message_id, thread_id, caps.clamp_sync_wait(wait_seconds), client_connected
+        completed, message_id, thread_id, caps.clamp_sync_wait(wait_seconds), client_connected
     )
 
 

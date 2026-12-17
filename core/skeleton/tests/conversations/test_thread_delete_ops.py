@@ -601,8 +601,9 @@ def _closes(
     recorded."""
     closed: list[tuple] = []
 
-    async def address_entry(route: str, address: str) -> str | None:
-        return entry.get((route, address)) if isinstance(entry, dict) else entry
+    async def map_entry(kind: str, name: str, key: str) -> str | None:
+        assert kind == "route"
+        return entry.get((name, key)) if isinstance(entry, dict) else entry
 
     async def reached_session(session_id: str) -> SessionRecord:
         if session_id in not_owned:
@@ -614,7 +615,7 @@ def _closes(
         closed.append((record.id, force))
         return {}
 
-    monkeypatch.setattr(threads_delete_module, "address_entry", address_entry)
+    monkeypatch.setattr(threads_delete_module, "map_entry", map_entry)
     monkeypatch.setattr(threads_delete_module, "reached_session", reached_session)
     monkeypatch.setattr(threads_delete_module, "close_reached", close_reached)
     return closed

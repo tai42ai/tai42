@@ -43,7 +43,8 @@ async def _register_hook(api: ApiClient, *, topic: str, state: str, path: list[s
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": "state_apply",
+            "target_kind": "tool",
+            "target_name": "state_apply",
             "tool_kwargs": {
                 "state": state,
                 "ops": [{"op": "set_by_key", "path": path, "key_field": "id", "value": {"id": _SUBJECT_KEY}}],

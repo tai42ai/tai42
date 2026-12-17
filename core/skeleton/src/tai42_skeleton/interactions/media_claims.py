@@ -32,6 +32,10 @@ REFUSED = -1
 """The code a claim or bind script answers for an id it refuses: unknown, retiring, expired or not the caller's."""
 
 
+class MediaRefusedError(BadRequestError):
+    """A write naming a media it cannot take: unknown, expired or not the writer's."""
+
+
 @dataclass(frozen=True, slots=True)
 class ClaimingKind:
     """A kind of record that claims media: its reader and the life a media it owns takes.
@@ -60,9 +64,9 @@ def _claiming_kind(name: str) -> ClaimingKind:
         raise LookupError(f"a media claim of kind {name!r}, for which no reader is registered") from None
 
 
-def media_refusal(media_id: str) -> BadRequestError:
+def media_refusal(media_id: str) -> MediaRefusedError:
     """The refusal of a write naming a media it cannot take."""
-    return BadRequestError(f"media {media_id} is unknown, expired or not yours")
+    return MediaRefusedError(f"media {media_id} is unknown, expired or not yours")
 
 
 async def claim_media(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
@@ -191,6 +195,7 @@ async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> No
 __all__ = [
     "REFUSED",
     "ClaimingKind",
+    "MediaRefusedError",
     "admit_added_media",
     "claim_media",
     "drop_media_claim",

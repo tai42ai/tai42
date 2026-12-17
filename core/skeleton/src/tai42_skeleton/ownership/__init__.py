@@ -6,6 +6,7 @@ from tai42_skeleton.ownership.check import (
     acts_as_every_owner,
     check_act,
     check_acts,
+    check_principal_act,
     records_in_reach,
     records_permitting,
 )
@@ -19,6 +20,7 @@ __all__ = [
     "acts_as_every_owner",
     "check_act",
     "check_acts",
+    "check_principal_act",
     "creating_owner",
     "owned_create",
     "owned_writes",

@@ -12,7 +12,7 @@ import pytest
 from redbeat.decoder import RedBeatJSONEncoder
 from tai42_contract.backend import ScheduleRowError
 from tai42_kit.utils.schedule_export import platform_schedule_export
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 import tai42_backend_celery.core.schedule_store as schedule_store
 from tai42_backend_celery.core.settings import celery_settings
@@ -30,11 +30,25 @@ def tools(stub_app: Any) -> SimpleNamespace:
 
 _TOOL_ARG = celery_settings().tool_name_arg
 _INTERVAL_5 = {"__type__": "interval", "every": 5.0, "relative": False}
-_DEF_5 = json.dumps({"name": "job", "kwargs": {_TOOL_ARG: "echo"}, "schedule": _INTERVAL_5, "enabled": True})
+_DEF_5 = json.dumps(
+    {
+        "name": "job",
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
+        "schedule": _INTERVAL_5,
+        "enabled": True,
+    }
+)
 
 
 def _definition(name: str, *, enabled: bool = True, tool: str = "echo") -> str:
-    return json.dumps({"name": name, "kwargs": {_TOOL_ARG: tool}, "schedule": _INTERVAL_5, "enabled": enabled})
+    return json.dumps(
+        {
+            "name": name,
+            "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: tool},
+            "schedule": _INTERVAL_5,
+            "enabled": enabled,
+        }
+    )
 
 
 @pytest.mark.parametrize("name", ["backend_get_schedule", "backend_update_schedule"])
@@ -55,7 +69,7 @@ async def test_get_schedule_reads_the_score_under_the_entry_key(stub_app, tools)
     )
     out = await tools.backend_get_schedule("job")
     assert out["next_run_at_ts"] == 55.0
-    assert out["tool"] == "echo"
+    assert out["target_name"] == "echo"
 
 
 async def test_get_schedule_takes_the_prefixed_name(stub_app, tools):
@@ -171,12 +185,13 @@ async def test_list_schedules_reports_bare_names_scores_and_paused(stub_app, too
     assert by_name["b"]["next_run_at_ts"] == 1700000000.0
     assert by_name["b"]["next_run_at_iso"].startswith("2023-")
     # Typed rows: the fired tool and the cadence, never the stored kwargs.
-    assert by_name["a"]["tool"] == "echo"
-    assert by_name["b"]["tool"] == "alerts"
+    assert by_name["a"]["target_name"] == "echo"
+    assert by_name["b"]["target_name"] == "alerts"
     assert by_name["a"]["cadence"] == {"kind": "interval", "every": 5.0, "relative": False}
     assert set(by_name["a"]) == {
         "name",
-        "tool",
+        "target_kind",
+        "target_name",
         "cadence",
         "paused",
         "next_run_at_ts",
@@ -195,7 +210,7 @@ async def test_list_schedules_entry_without_the_tool_key_raises(stub_app, tools)
         },
         zset={"redbeat:a": 0.0},
     )
-    with pytest.raises(ValueError, match="carries no 'backend_tool_name'"):
+    with pytest.raises(ValueError, match="carries no 'backend_tool_name' or no 'backend_schedule_target_kind'"):
         await tools.backend_list_schedules()
 
 
@@ -241,7 +256,7 @@ async def test_export_schedules_omits_entry_deleted_after_snapshot(stub_app, too
     live_definition = {
         "name": "live",
         "args": [],
-        "kwargs": {_TOOL_ARG: "echo"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
         "enabled": True,
     }
@@ -309,14 +324,14 @@ async def test_export_includes_paused_entry_absent_from_zset(stub_app, tools):
     running_def = {
         "name": "running-one",
         "args": [],
-        "kwargs": {_TOOL_ARG: "echo"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
         "enabled": True,
     }
     paused_def = {
         "name": "paused-one",
         "args": [],
-        "kwargs": {_TOOL_ARG: "alerts"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "alerts"},
         "schedule": {"__type__": "interval", "every": 60.0, "relative": False},
         "enabled": False,
     }
@@ -333,7 +348,7 @@ async def test_export_includes_paused_entry_absent_from_zset(stub_app, tools):
     by_name = {rec["name"]: rec for rec in exported}
     assert set(by_name) == {"running-one", "paused-one"}
     assert by_name["paused-one"]["paused"] is True
-    assert by_name["paused-one"]["tool"] == "alerts"
+    assert by_name["paused-one"]["target_name"] == "alerts"
     assert by_name["paused-one"]["kwargs"] == {}
 
 
@@ -342,7 +357,7 @@ async def test_export_schedules_tolerates_delete_then_recreate_around_the_read(s
     live_definition = {
         "name": "live",
         "args": [],
-        "kwargs": {_TOOL_ARG: "echo"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
         "enabled": True,
     }
@@ -435,7 +450,8 @@ def roundtrip_redis(stub_app, monkeypatch):
 
 _INTERVAL_RECORD = {
     "name": "nightly-sync",
-    "tool": "my_tool",
+    "target_kind": "tool",
+    "target_name": "my_tool",
     "args": [],
     "kwargs": {"payload": "x"},
     "cadence": {"kind": "interval", "every": 30.0, "relative": False},
@@ -445,7 +461,8 @@ _INTERVAL_RECORD = {
 
 _CRONTAB_RECORD = {
     "name": "weekday-report",
-    "tool": "report_tool",
+    "target_kind": "tool",
+    "target_name": "report_tool",
     "args": [],
     "kwargs": {},
     "cadence": {
@@ -485,7 +502,12 @@ async def test_import_then_export_round_trips_interval_and_crontab(roundtrip_red
     assert result == {"created": 2, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
     stored = json.loads(roundtrip_redis.hashes["redbeat:nightly-sync"]["definition"])
-    assert stored["kwargs"] == {"payload": "x", SCHEDULE_DOOR_ARG: "nightly-sync", _TOOL_ARG: "my_tool"}
+    assert stored["kwargs"] == {
+        "payload": "x",
+        SCHEDULE_DOOR_ARG: "nightly-sync",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        _TOOL_ARG: "my_tool",
+    }
 
     exported = await tools.backend_export_schedules()
     by_name = {rec["name"]: rec for rec in exported}
@@ -527,7 +549,7 @@ async def test_import_an_old_format_record_is_a_per_row_error(roundtrip_redis, t
     'errors' loudly; valid siblings still import."""
     old = {
         "name": "broken",
-        "kwargs": {_TOOL_ARG: "x"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "x"},
         "schedule": {"__type__": "interval", "every": 30.0, "relative": False},
         "paused": False,
     }
@@ -549,6 +571,18 @@ async def test_import_a_non_positive_interval_is_a_per_row_error(roundtrip_redis
     assert result["errors"][0]["name"] == "bad-interval"
     assert "every" in result["errors"][0]["error"]
     assert "redbeat:bad-interval" not in roundtrip_redis.hashes
+
+
+async def test_import_refuses_a_crontab_matching_no_time_before_anything_is_written(
+    roundtrip_redis, tools, platform_write
+):
+    never = dict(_CRONTAB_RECORD, name="never", cadence={"kind": "crontab", "expression": "0 0 31 2 *"})
+    result = await tools.backend_import_schedules([never])
+    assert result["created"] == 0
+    (error,) = result["errors"]
+    assert error["name"] == "never"
+    assert "the celery backend cannot fire this cadence" in error["error"]
+    assert "redbeat:never" not in roundtrip_redis.hashes
 
 
 async def test_import_keeps_a_relative_interval(roundtrip_redis, tools, platform_write):
@@ -575,7 +609,9 @@ async def test_export_raises_on_an_entry_without_the_tool_key(roundtrip_redis, t
         "ownership": SCHEDULE_OWNERSHIP_JSON,
     }
     roundtrip_redis.zset["redbeat:orphan"] = 0.0
-    with pytest.raises(ValueError, match="schedule 'orphan' carries no 'backend_tool_name'"):
+    with pytest.raises(
+        ValueError, match="schedule 'orphan' carries no 'backend_tool_name' or no 'backend_schedule_target_kind'"
+    ):
         await tools.backend_export_schedules()
 
 
@@ -594,6 +630,24 @@ async def test_update_schedule_cadence_alone_keeps_the_next_run(stub_app, tools)
     out = await tools.backend_update_schedule("job", new_schedule="0 9 * * 1")
     assert out["new_schedule"]["kind"] == "crontab"
     assert out["next_run_at_ts"] == 70.0
+    assert redis.zset == {"redbeat:job": 70.0}
+
+
+_CANNOT_FIRE = ["61 * * * *", "0 0 31 2 *"]
+_CANNOT_FIRE_IDS = ["invalid", "matches-no-time"]
+
+
+@pytest.mark.parametrize("cron", _CANNOT_FIRE, ids=_CANNOT_FIRE_IDS)
+@pytest.mark.parametrize("next_run_at_ts", [None, 1000.0], ids=["kept", "given"])
+async def test_update_refuses_a_crontab_celery_cannot_fire_keeping_the_old(stub_app, tools, cron, next_run_at_ts):
+    redis = FakeRedis(
+        hashes={"redbeat:job": {"definition": _definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}},
+        zset={"redbeat:job": 70.0},
+    )
+    stub_app.clients.client = redis
+    with pytest.raises(ValueError, match="the celery backend cannot fire this cadence"):
+        await tools.backend_update_schedule("job", new_schedule=cron, next_run_at_ts=next_run_at_ts)
+    assert redis.hashes["redbeat:job"]["definition"] == _definition("job")
     assert redis.zset == {"redbeat:job": 70.0}
 
 
@@ -650,7 +704,7 @@ def _reply_definition(name: str, *, enabled: bool = True) -> str:
             "name": name,
             "task": "celery.tool_execution",
             "args": [],
-            "kwargs": {_TOOL_ARG: "echo", "x": 1},
+            "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo", "x": 1},
             "schedule": _INTERVAL_5,
             "enabled": enabled,
         }
@@ -728,7 +782,8 @@ async def test_get_replies_the_schedule_detail(stub_app):
     )
     assert await _tool(stub_app, "backend_get_schedule")("job") == {
         "name": "job",
-        "tool": "echo",
+        "target_kind": "tool",
+        "target_name": "echo",
         "args": [],
         "kwargs": {"x": 1},
         "cadence": {"kind": "interval", "every": 5.0, "relative": False},
@@ -773,7 +828,9 @@ async def test_a_fire_error_of_an_entry_not_stored_writes_nothing(stub_app):
 
 
 async def test_a_definition_without_its_enabled_flag_raises_naming_the_entry(stub_app, tools):
-    definition = json.dumps({"name": "job", "kwargs": {_TOOL_ARG: "echo"}, "schedule": _INTERVAL_5})
+    definition = json.dumps(
+        {"name": "job", "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "echo"}, "schedule": _INTERVAL_5}
+    )
     stub_app.clients.client = FakeRedis(
         hashes={"redbeat:job": {"definition": definition, "ownership": SCHEDULE_OWNERSHIP_JSON}},
         zset={"redbeat:job": 55.0},

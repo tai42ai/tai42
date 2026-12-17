@@ -18,8 +18,8 @@ from tai42_kit.time_testing import wait_reached
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.models import ClaimIntent
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
+from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
-from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
 
 from ..._fakes.hanging_call import hang_signalling
@@ -54,7 +54,7 @@ def spies(monkeypatch) -> dict[str, list]:
         "settle": [],
         "order": [],
     }
-    real_visit = visit_module.visit
+    real_visit = hand_over_module.visit
     real_settle = parked_runs_module.settle_visit_claim
     real_parked = parked_runs_module.list_parked_for
 
@@ -71,7 +71,7 @@ def spies(monkeypatch) -> dict[str, list]:
         seen["order"].append("list_parked_for")
         return await real_parked(context)
 
-    monkeypatch.setattr(visit_module, "visit", _visit)
+    monkeypatch.setattr(hand_over_module, "visit", _visit)
     monkeypatch.setattr(parked_runs_module, "settle_visit_claim", _settle)
     monkeypatch.setattr(parked_runs_module, "list_parked_for", _parked)
     return seen

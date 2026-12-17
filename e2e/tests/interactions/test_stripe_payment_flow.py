@@ -173,7 +173,8 @@ async def _setup_flow(stack: TaiStack, api: Any, uniq: Callable[[str], str]) -> 
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "confirm_stripe_payment",
+            "target_kind": "tool",
+            "target_name": "confirm_stripe_payment",
             "runs_as": exec_user_id,
             "condition": {"content": _CANONICAL_CONDITION},
             "start_expr": {"content": _CANONICAL_EXPR},

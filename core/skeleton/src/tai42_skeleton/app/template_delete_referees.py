@@ -81,7 +81,8 @@ async def _hook_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
         refs = hook_template_refs(params)
         if params.state_binding is not None:
             refs += binding_template_refs(params.state_binding)
-        refs += await kwargs_template_refs(params.tool, params.tool_kwargs)
+        if params.target_kind == "tool":
+            refs += await kwargs_template_refs(params.target_name, params.tool_kwargs)
         holders += _holders(holder_kinds.HOOK, name, refs, ids)
     return holders
 
@@ -115,7 +116,11 @@ async def _schedule_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
         return []
     holders: list[ReferenceHolder] = []
     for record in records:
-        refs = await kwargs_template_refs(record.tool, _schedule_tool_kwargs(record.kwargs))
+        refs = (
+            await kwargs_template_refs(record.target_name, _schedule_tool_kwargs(record.kwargs))
+            if record.target_kind == "tool"
+            else []
+        )
         raw_binding = record.kwargs.get(SCHEDULE_STATE_BINDING_ARG)
         if raw_binding is not None:
             refs += binding_template_refs(StateBinding.model_validate(raw_binding))

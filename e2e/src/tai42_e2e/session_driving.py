@@ -378,14 +378,26 @@ async def route_message(
     return await api.post(f"/api/conversations/{route}/messages", json=body, expect=expect)
 
 
+def opened_by(row: dict[str, Any], kind: str, name: str) -> bool:
+    """Whether the session ``row``'s ``origin`` names the ``kind`` record ``name`` as the one whose fire opened it."""
+    return (row.get("origin") or {}).get("record") == {"kind": kind, "name": name}
+
+
+async def record_opened_rows(api: ApiClient, kind: str, name: str, count: int = 1) -> list[dict[str, Any]]:
+    """The listed rows of the caller's sessions the ``kind`` record ``name`` opened, once ``count`` are listed."""
+
+    async def listed() -> list[dict[str, Any]] | None:
+        rows = [row for row in (await api.get("/api/sessions"))["items"] if opened_by(row, kind, name)]
+        return rows if len(rows) >= count else None
+
+    return await wait_for_async(
+        listed, deadline=SESSION_DEADLINE, message=f"{kind} {name} never opened {count} session(s)"
+    )
+
+
 async def route_opened_row(api: ApiClient, route: str) -> dict[str, Any]:
     """The listed row of the one session of the caller's that ``route`` opened, once it is listed."""
-
-    async def listed() -> list[dict[str, Any]]:
-        rows = (await api.get("/api/sessions"))["items"]
-        return [row for row in rows if (row.get("origin") or {}).get("route") == route]
-
-    (row,) = await wait_for_async(listed, deadline=SESSION_DEADLINE, message=f"route {route} opened nothing")
+    (row,) = await record_opened_rows(api, "route", route)
     return row
 
 
@@ -609,9 +621,11 @@ __all__ = [
     "lose_the_holder",
     "media_upload",
     "opened",
+    "opened_by",
     "pending_commands",
     "person",
     "person_key",
+    "record_opened_rows",
     "respawn_after_the_engine_ended_it",
     "respawn_the_worker",
     "route_message",

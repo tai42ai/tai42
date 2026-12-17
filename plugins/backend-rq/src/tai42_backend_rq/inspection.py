@@ -30,6 +30,7 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
+from tai42_backend_rq.fire_scheduler import latest_fire_id
 from tai42_backend_rq.job_outcome import (
     JobEnded,
     JobFailed,
@@ -278,25 +279,30 @@ class RqInspection(BackendInspection):
         ``prefork`` worker kills the job's work-horse with ``SIGKILL``, so the job's cleanup does
         not run; a ``solo`` or ``gevent`` worker raises the stop into the job the way its task
         timeout is raised, and the job's async work is cancelled and its cleanup run. A recurring
-        job is taken off the scheduler first, and its current run then follows the same rules, the
-        reply for the run following the scheduler's. A job that has ended is reported with its
+        job is taken off the scheduler first, and its latest fire's job then follows the same rules,
+        the reply for that job following the scheduler's. A job that has ended is reported with its
         status, and a job RQ does not hold as not found.
         """
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
-            def _cancel() -> tuple[bool, bool, JobStatus | None]:
+            def _cancel() -> tuple[bool, str | None, bool, JobStatus | None]:
+                """Whether ``task_id`` is recurring, the id of the job run, whether it was cancelled, its status."""
                 recurring = task_id in scheduler
+                run_id: str | None = task_id
                 if recurring:
                     scheduler.cancel(task_id)
+                    run_id = latest_fire_id(r, task_id)
+                if run_id is None:
+                    return recurring, None, False, None
                 try:
-                    job = Job.fetch(task_id, connection=r)
+                    job = Job.fetch(run_id, connection=r)
                 except NoSuchJobError:
-                    return recurring, False, None
-                return recurring, *_cancel_unclaimed(r, job)
+                    return recurring, run_id, False, None
+                return recurring, run_id, *_cancel_unclaimed(r, job)
 
-            recurring, canceled, status = await asyncio.to_thread(_cancel)
-        if canceled or status is None or status in ENDED_STATUSES:
+            recurring, run_id, canceled, status = await asyncio.to_thread(_cancel)
+        if run_id is None or canceled or status is None or status in ENDED_STATUSES:
             if recurring:
                 return f"Scheduled Task {task_id} canceled"
             if canceled:
@@ -304,7 +310,7 @@ class RqInspection(BackendInspection):
             if status is None:
                 return f"Task {task_id} not found"
             return f"Task {task_id} cannot be canceled (status: {status.value})"
-        run = await _stop(task_id, status) if terminate else _left_to_finish(task_id)
+        run = await _stop(run_id, status) if terminate else _left_to_finish(run_id)
         return f"Scheduled Task {task_id} canceled; {run}" if recurring else run
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, list[dict[str, Any]]]:

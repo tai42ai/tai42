@@ -111,7 +111,7 @@ _SETTINGS = BackendDispatchSettings(tool_name_arg=_TOOL_NAME_ARG, task_timeout=9
 
 async def test_the_job_body_runs_the_named_tool_in_the_dispatched_scope(tool_runs: _ToolRuns) -> None:
     kwargs = {_TOOL_NAME_ARG: "echo", "text": "hi"}
-    assert await run_dispatched_tool(kwargs, settings=_SETTINGS) == "ran echo"
+    assert await run_dispatched_tool(kwargs, job_id="job-1", settings=_SETTINGS) == "ran echo"
     assert tool_runs.runs == [("echo", {"text": "hi"})]
     # The tool ran under the settings' job budget.
     assert tool_runs.seen == [(True, 90, ["enter"])]
@@ -122,6 +122,6 @@ async def test_the_job_body_runs_the_named_tool_in_the_dispatched_scope(tool_run
 async def test_a_job_without_its_tool_name_raises_before_any_run(tool_runs: _ToolRuns) -> None:
     kwargs: dict[str, Any] = {"text": "hi"}
     with pytest.raises(KeyError, match=_TOOL_NAME_ARG):
-        await run_dispatched_tool(kwargs, settings=_SETTINGS)
+        await run_dispatched_tool(kwargs, job_id="job-1", settings=_SETTINGS)
     assert tool_runs.runs == []
     assert tool_runs.admissions.events == []

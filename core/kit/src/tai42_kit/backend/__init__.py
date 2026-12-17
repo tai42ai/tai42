@@ -67,7 +67,7 @@ from tai42_kit.backend.inspection_tools import BackendInspection, register_inspe
 from tai42_kit.backend.private_loop import PrivateLoop
 from tai42_kit.backend.queue_labels import QUEUE_LABEL_PATTERN, check_queue_label, derived_queue, queue_label_option
 from tai42_kit.backend.reshaped_threads import bind_future_chaining, future_chaining_bound
-from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door
+from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_tools import NO_CHANGES, register_schedule_tools
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
@@ -150,6 +150,7 @@ __all__ = [
     "check_tool_surface",
     "derived_queue",
     "fire_schedule_door",
+    "fire_schedule_input",
     "fired_kwargs",
     "future_chaining_bound",
     "owned_schedule",

@@ -1,6 +1,7 @@
-"""An input's attachments: claimed around its write, dropped where it fails, settled once it is written.
+"""An input's attachments: claimed around its record's write, dropped where it fails, settled once it is written.
 
-A media a route's turn adds to the input it shapes is admitted only where a record holds it, with no claim.
+A media a step of an input's shaping adds is admitted only where a record holds it, with no claim; one the input's
+own attachments name is not admitted again.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions import input_media
+from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 
 
 def _meta(media_id: str, *, kind: MediaKind = MediaKind.DOCUMENT, **over: Any) -> InboundMediaMeta:
@@ -138,14 +140,14 @@ async def test_a_media_a_record_holds_is_admitted_to_a_shaped_input_with_no_clai
     world: dict[str, Any], meta: InboundMediaMeta
 ) -> None:
     world["metas"]["m1"] = meta
-    assert await input_media.admit_input_media(_RECORD, ["m1"], principal="alice") == [meta]
+    assert await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice") == [meta]
     assert world["calls"] == []
 
 
 async def test_the_principal_s_own_pending_upload_is_refused_to_a_shaped_input(world: dict[str, Any]) -> None:
     world["metas"]["m1"] = _meta("m1")
     with pytest.raises(BadRequestError, match=r"^media m1 is a pending upload no record holds: "):
-        await input_media.admit_input_media(_RECORD, ["m1"], principal="alice")
+        await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice")
     assert world["calls"] == []
 
 
@@ -154,4 +156,22 @@ async def test_a_shaped_input_s_media_not_the_principal_s_is_refused(world: dict
     if meta is not None:
         world["metas"]["m1"] = meta
     with pytest.raises(BadRequestError, match=r"^media m1 is unknown, expired or not yours$"):
-        await input_media.admit_input_media(_RECORD, ["m1"], principal="alice")
+        await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice")
+
+
+async def test_an_attachment_the_input_s_own_attachments_name_is_not_admitted_again(world: dict[str, Any]) -> None:
+    world["metas"]["m1"] = _meta("m1")
+    assert await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice", admitted=["m1"]) == []
+
+
+async def test_the_principal_s_pending_upload_a_line_names_is_refused(world: dict[str, Any]) -> None:
+    world["metas"]["m1"] = _meta("m1")
+    shaped = ShapedInput(text="hi", unseen=[ShapedLine(role="user", content="a file", attachments=["m1"])])
+    with pytest.raises(BadRequestError, match=r"^media m1 is a pending upload no record holds: "):
+        await input_media.admit_step_media(shaped, principal="alice")
+
+
+async def test_a_record_s_claims_are_its_kind_s_and_its_id_s(world: dict[str, Any]) -> None:
+    async with input_media.claimed_record_media("scripted", "schedule", "morning", ["m1"], principal="alice"):
+        pass
+    assert world["calls"] == [("claim", "m1", "schedule", "morning", "alice"), ("settle", "m1", "schedule", "morning")]

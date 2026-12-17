@@ -44,7 +44,7 @@ def _subject(key: str) -> dict[str, str]:
 
 
 async def _register_hook(api: ApiClient, *, topic: str, tool: str, **contract: Any) -> None:
-    body: dict[str, Any] = {"name": f"{topic}-hook", "topic": topic, "tool": tool}
+    body: dict[str, Any] = {"name": f"{topic}-hook", "topic": topic, "target_kind": "tool", "target_name": tool}
     body.update(contract)
     await api.post("/api/hooks", json=body)
 

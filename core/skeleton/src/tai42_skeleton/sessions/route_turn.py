@@ -19,10 +19,6 @@ from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 
-class StartProgramError(Exception):
-    """The route's start program failed on the input's turn, or built an input the session does not take."""
-
-
 @dataclass(frozen=True, slots=True)
 class RouteTurnOpening:
     """A route-delivered input's turn: its session, the route and its record of the message, the input as written.
@@ -70,7 +66,7 @@ class RouteTurnHooks(Protocol):
     async def open(self, opening: RouteTurnOpening) -> OpenedRouteTurn | None:
         """Open the route's turn; ``None`` where its start program built no input.
 
-        A start program's failure, or an input it built the input act refuses, raises :class:`StartProgramError`; a
+        A start program's failure, or an input it built the input act refuses, raises ``StartProgramError``; a
         binding's, or an input its injections left the act refuses, ``InputBindingError``; any other failure as it is.
         """
         ...
@@ -104,7 +100,6 @@ __all__ = [
     "OpenedRouteTurn",
     "RouteTurnHooks",
     "RouteTurnOpening",
-    "StartProgramError",
     "route_turn_hooks",
     "set_route_turn_hooks",
 ]

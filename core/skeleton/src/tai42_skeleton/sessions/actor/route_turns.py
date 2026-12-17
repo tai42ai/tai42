@@ -1,4 +1,7 @@
-"""An input turn's shaping before it starts and its state binding's end, for an input a conversation route delivered.
+"""An input turn's shaping before it starts and its state binding's end.
+
+An input its door shaped at its fire was written with the input its turn is handed and the binding it runs under,
+and is handed that input under that binding.
 
 An input turn that answers to a route's message has the route's turn opened on its input before its ``turn.started``
 write, under the identity the turn runs under: the thread's lines the session has not seen are read, then the route's
@@ -27,7 +30,7 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.sessions.actor.address_replies import input_address, reply_ids_of
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, turn_principal
 from tai42_skeleton.sessions.input_admission import admit_input
-from tai42_skeleton.sessions.input_binding import BoundInput
+from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.log import LoggedEvent, turn_finals
 from tai42_skeleton.sessions.queue import queued_input_messages
@@ -42,28 +45,41 @@ if TYPE_CHECKING:
 class TurnShaping:
     """An input's shaping before its turn starts: the route's turn opened on it, or the failure the opening met.
 
-    An input from no route has neither, and is handed as written; ``no_input`` marks one whose route's start program
-    built none.
+    An input from no route has neither, and is handed the input its door shaped at the enqueue, under the binding
+    written with it, else the input as written; ``no_input`` marks one whose route's start program built none.
     """
 
     written: SessionInput
     opened: OpenedRouteTurn | None = None
     failure: Exception | None = None
     no_input: bool = False
+    enqueued_input: ShapedInput | None = None
+    enqueued_binding: InputBinding | None = None
 
     @property
     def input(self) -> ShapedInput:
         """The input the turn is handed."""
         if self.opened is not None:
             return self.opened.input
+        if self.enqueued_input is not None:
+            return self.enqueued_input
         return ShapedInput(text=self.written.text, attachments=self.written.attachments)
 
     @property
+    def shaped(self) -> ShapedInput | None:
+        """The input the record stores as shaped: the route's, else the one its door shaped at the enqueue."""
+        return self.opened.shaped if self.opened is not None else self.enqueued_input
+
+    @property
+    def binding(self) -> InputBinding | None:
+        """The state binding the turn runs under: the route's, else the one written at the enqueue."""
+        return self.opened.binding if self.opened is not None else self.enqueued_binding
+
+    @property
     def bound(self) -> BoundInput | None:
-        """The input bound to the route's state binding, ``None`` where the turn runs under none."""
-        if self.opened is None or self.opened.binding is None:
-            return None
-        return BoundInput(self.opened.binding, self.opened.input)
+        """The input bound to the turn's state binding, ``None`` where the turn runs under none."""
+        binding = self.binding
+        return None if binding is None else BoundInput(binding, self.input)
 
 
 async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -> TurnShaping:
@@ -71,7 +87,7 @@ async def shape_turn_input(held: HeldSession, row: InputRecord, identity: Any) -
     written = SessionInput(text=row.text, attachments=row.attachments)
     address = input_address(row)
     if address is None or address.message_id is None:
-        return TurnShaping(written)
+        return TurnShaping(written, enqueued_input=row.shaped, enqueued_binding=row.binding)
     session_id = held.session_id
     principal = turn_principal(held.record, identity)
 
@@ -124,8 +140,9 @@ def _turn_value(finals: list[LoggedEvent]) -> JsonValue:
 async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool) -> None:
     """Apply the turn's binding's updates over its value where it ended ``clean``, then settle what they held.
 
-    A failed update raises :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`; what was held is settled
-    whether the apply went through or raised.
+    A turn that answers no route drops an ``on: outcome`` update unapplied. A failed update raises
+    :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`; what was held is settled whether the apply went
+    through or raised.
     """
     bound = turn.bound
     if bound is None or turn.input_id is None:
@@ -133,23 +150,34 @@ async def end_turn_binding(held: HeldSession, turn: RunningTurn, *, clean: bool)
     finals = await turn_finals(held.session_id, turn.number)
     try:
         if clean:
-            await bound.apply_updates(instance.app, _turn_value(finals), input_id=turn.input_id)
+            await bound.apply_updates(
+                instance.app,
+                _turn_value(finals),
+                input_id=turn.input_id,
+                answers_reply=_answered_message(turn) is not None,
+            )
     finally:
         await _settle_held(turn, bound, reply_ids_of(held.session_id, finals))
 
 
+def _answered_message(turn: RunningTurn) -> str | None:
+    """The id of the route's message the turn answers; ``None`` for a turn that answers no route."""
+    address = turn.address
+    return None if address is None else address.message_id
+
+
 async def _settle_held(turn: RunningTurn, bound: BoundInput, reply_ids: list[str]) -> None:
     """Settle, on ``reply_ids``, what the turn held for its reply's outcome; a turn that answers no route held none."""
-    address = turn.address
-    if bound.holds_outcome_updates and address is not None and address.message_id is not None:
-        await route_turn_hooks().settle(address.message_id, reply_ids)
+    message_id = _answered_message(turn)
+    if bound.holds_outcome_updates and message_id is not None:
+        await route_turn_hooks().settle(message_id, reply_ids)
 
 
 async def take_back_route_turn(turn: RunningTurn) -> None:
     """Take back the route's handing of the message of an input turn whose kind is not known to have run on it."""
-    address = turn.address
-    if address is not None and address.message_id is not None:
-        await route_turn_hooks().take_back(address.message_id)
+    message_id = _answered_message(turn)
+    if message_id is not None:
+        await route_turn_hooks().take_back(message_id)
 
 
 async def settle_lost_route_turn(held: HeldSession, turn: RunningTurn) -> None:

@@ -156,7 +156,8 @@ async def test_an_input_from_a_schedule_s_fire_records_the_schedule_door_and_run
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "session_input",
+            "target_kind": "tool",
+            "target_name": "session_input",
             "tool_kwargs": {"session_id": session_id, "text": "tick"},
             "cadence": {"kind": "interval", "every": _SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": schedule_name,

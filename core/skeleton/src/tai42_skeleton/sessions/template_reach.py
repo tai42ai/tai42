@@ -1,4 +1,4 @@
-"""A template's reach through the one check: its ownership record, a read or an act on it, a session's build sources."""
+"""A template's reach through the one check: its ownership record, an act on it by a principal, its build sources."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate, AgentTemplateOwnership
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
-from tai42_skeleton.ownership import check_act, records_in_reach
+from tai42_skeleton.ownership import check_act, check_principal_act, records_in_reach
 from tai42_skeleton.sessions.template_folders import template_folders
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.ownership import reached_files
@@ -29,6 +29,13 @@ async def reached_template(name: str, act: OwnershipAct) -> AgentTemplateOwnersh
     """Template ``name``'s ownership record once the one check lets the acting principal do ``act`` on it."""
     ownership = await stored_template_ownership(name)
     await check_act(ownership, act, name=name, feature=AGENT_TEMPLATE_FEATURE)
+    return ownership
+
+
+async def template_reached_by(principal: str, name: str, act: OwnershipAct) -> AgentTemplateOwnership:
+    """Template ``name``'s ownership record once the one check lets ``principal`` do ``act`` on it."""
+    ownership = await stored_template_ownership(name)
+    await check_principal_act(principal, ownership, act, name=name, feature=AGENT_TEMPLATE_FEATURE)
     return ownership
 
 
@@ -56,5 +63,6 @@ __all__ = [
     "reached_build_sources",
     "reached_template",
     "stored_template_ownership",
+    "template_reached_by",
     "templates_in_reach",
 ]

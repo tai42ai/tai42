@@ -109,7 +109,7 @@ async def test_an_input_whose_later_attachment_is_refused_drops_the_earlier_clai
 async def test_an_input_whose_write_fails_after_every_claim_drops_every_one_and_settles_none(
     media_world: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def write_fails(*args: object) -> object:
+    async def write_fails(*args: object, **shaping: object) -> object:
         raise ConnectionError("the database is gone")
 
     monkeypatch.setattr(input_seam, "_write_input", write_fails)

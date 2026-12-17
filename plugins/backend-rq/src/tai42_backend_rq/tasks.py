@@ -8,9 +8,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine
 from typing import Any
 
-from rq.job import Job
+from rq.job import Job, get_current_job
 from tai42_kit.backend import CallbackSchema, callback_execution
 from tai42_kit.backend.job_run import run_dispatched_tool
 from tai42_kit.clients import client_ctx
@@ -28,14 +29,18 @@ from tai42_backend_rq.job_outcome import (
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 
 
-async def tool_execution(*args: Any, **kwargs: Any) -> Any:
-    """Run one app tool inside a worker job.
+def tool_execution(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, Any]:
+    """The run of one app tool inside a worker job, as the coroutine rq's job runs.
 
-    The target tool name arrives under the ``tool_name_arg`` kwarg (its absence raises). The loop
-    the job runs on, and the release of the kit's resources bound to it, are its job class's
-    (:mod:`tai42_backend_rq.job_loop`).
+    The target tool name arrives under the ``tool_name_arg`` kwarg (its absence raises). The job's
+    id is read here, where rq calls the function with the job current, and carried as the job's
+    identity; called outside a job it raises ``RuntimeError``. The loop the coroutine runs on, and
+    the release of the kit's resources bound to it, are its job class's (:mod:`tai42_backend_rq.job_loop`).
     """
-    return await run_dispatched_tool(kwargs, settings=rq_settings())
+    job = get_current_job()
+    if job is None:
+        raise RuntimeError("tool_execution runs as an rq job, and no job is current")
+    return run_dispatched_tool(kwargs, job_id=job.id, settings=rq_settings())
 
 
 async def callback_job(previous_job_id: str, callback: CallbackSchema) -> Any:

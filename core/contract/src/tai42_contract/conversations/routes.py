@@ -26,6 +26,7 @@ from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN, ReplyText
 from tai42_contract.locale import normalize_optional_locale
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.record_target import refuse_another_targets_members
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 if TYPE_CHECKING:
@@ -393,13 +394,6 @@ error outcome before mapping. Every surface that creates or reads back a route d
 ``reply_expr`` with this type, so each generated schema glosses the same input."""
 
 
-#: How a refusal names a route's target that runs no tool, by its kind.
-NON_TOOL_TARGET_NOUNS: Final = {"agent": "an agent", "session": "a session"}
-
-#: The jq programs only a route's ``tool`` target may carry, in the route model's field order.
-_TOOL_TARGET_ONLY_PROGRAMS: Final = tuple(name for name in ParkableDoorMixin.model_fields if name != "start_expr")
-
-
 class _ConversationRouteFields(ParkableDoorMixin):
     """The client-facing create/edit body for a conversation route: the fields a caller supplies.
 
@@ -474,13 +468,9 @@ class _ConversationRouteFields(ParkableDoorMixin):
 
     @model_validator(mode="after")
     def _tool_target_only_programs(self) -> Self:
-        if self.target_kind == "tool":
-            return self
-        programs = [name for name in _TOOL_TARGET_ONLY_PROGRAMS if getattr(self, name) is not None]
-        if programs:
-            raise ValueError(
-                f"conversation route {self.route_name} targets {NON_TOOL_TARGET_NOUNS[self.target_kind]}; "
-                f"{' and '.join(programs)} can only shape a tool target's turn"
+        if self.target_kind != "tool":
+            refuse_another_targets_members(
+                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn"
             )
         return self
 

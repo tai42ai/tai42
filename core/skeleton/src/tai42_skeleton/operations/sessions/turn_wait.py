@@ -1,12 +1,12 @@
 """A run's read of the turn its input started: the turn's state, never one event of it.
 
 The read answers the turn's end, the turn's oldest pending ask whose answer the answer door takes, or the input's
-drop. Each read takes the log of the input and its turn after the last ``seq`` read, and the interactions record of
-each ask of the turn the log has not ended: an ask the record no longer holds pending is passed over, and an
-``external`` one by the ``answer_format`` its event carries, its record never read. Where the read finds nothing to
-answer it waits on the session's log and reads again when the log may hold more; past
-``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is, and a session removed meanwhile is refused
-as one the caller does not reach.
+drop; a delivering route's wait reads the turn's end or the drop alone, with no bound. Each read takes the log of the
+input and its turn after the last ``seq`` read, and the interactions record of each ask of the turn the log has not
+ended: an ask the record no longer holds pending is passed over, and an ``external`` one by the ``answer_format`` its
+event carries, its record never read. Where the read finds nothing to answer it waits on the session's log and reads
+again when the log may hold more; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is,
+and a session removed meanwhile is refused as one the caller does not reach.
 """
 
 from __future__ import annotations
@@ -171,4 +171,22 @@ async def wait_for_input_turn(session_id: str, input_id: str) -> dict[str, Any]:
         raise TurnWaitBoundError(f"the turn did not end within {bound} seconds; input {input_id} is {state}") from exc
 
 
-__all__ = ["TurnWaitBoundError", "input_not_yours", "wait_for_input_turn"]
+async def until_input_ended(session_id: str, input_id: str) -> None:
+    """Return once the turn ``input_id`` started has ended or the input was dropped, waited for with no bound.
+
+    The log of the input is read from its start, so an end logged before the wait began is read as one logged after;
+    a session removed meanwhile has ended every turn it held.
+    """
+    read = _TurnRead(session_id, input_id)
+
+    async def ended() -> bool | None:
+        await read.read_log()
+        return True if read.dropped is not None or read.ended is not None else None
+
+    try:
+        await wait_on_session_log(session_id, ended)
+    except WaitSessionRemovedError:
+        return
+
+
+__all__ = ["TurnWaitBoundError", "input_not_yours", "until_input_ended", "wait_for_input_turn"]

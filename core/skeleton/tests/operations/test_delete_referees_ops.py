@@ -418,7 +418,7 @@ def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="p")}
+        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="p")}
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
     registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
@@ -432,7 +432,8 @@ def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
         return [
             ScheduleRecord(
                 name="nightly",
-                tool="p",
+                target_kind="tool",
+                target_name="p",
                 kwargs={},
                 cadence=IntervalCadence(every=30.0),
                 paused=False,
@@ -549,7 +550,7 @@ def test_a_quarantined_delete_takes_no_holder_of_the_live_tool_of_its_name(
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="weather")}
+        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="weather")}
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -615,7 +616,7 @@ def test_a_base_missing_record_named_by_a_hook_is_refused(versioning_pg, monkeyp
     import tai42_skeleton.hooks.cache as hooks_cache
 
     async def list_hooks() -> dict[str, Any]:
-        return {"relay-hook": SimpleNamespace(name="relay-hook", tool="relay")}
+        return {"relay-hook": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="relay")}
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):

@@ -128,7 +128,7 @@ async def _ended(line: _Line, opened: OpenedRouteTurn, value: str, reply_ids: li
     settled."""
     bound = bound_input(opened)
     try:
-        await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id)  # type: ignore[arg-type]
+        await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
     finally:
         if bound.holds_outcome_updates:
             await RouteTurns().settle("m1", reply_ids)
@@ -316,8 +316,8 @@ async def test_an_update_with_no_op_id_applied_again_changes_nothing(line: _Line
     )
     bound = BoundInput(binding, opened.input)
 
-    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id)  # type: ignore[arg-type]
-    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id)  # type: ignore[arg-type]
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
 
     assert await _next_turn_reads() == "answered:now|next"
     assert await _marked(line.bed) == [("answered:now", 1)]

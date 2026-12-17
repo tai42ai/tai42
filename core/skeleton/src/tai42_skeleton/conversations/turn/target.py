@@ -241,9 +241,8 @@ async def _resolve_turn_record(
 
     Returns ``(record, owed_greeting_thread_id)``: the completed record, and the thread whose owed
     first-contact greeting :func:`_persist_completed` must BURN once this record's guarded persist
-    succeeds (``None`` when the turn carries no owed greeting to burn). Both callers — the plain
-    :func:`_complete_turn` and ``schedule._run``'s cancel split — thread that value through to the
-    persist, so the greeting is burned only after the record durably lands.
+    succeeds (``None`` when the turn carries no owed greeting to burn). The caller threads that value
+    through to the persist, so the greeting is burned only after the record durably lands.
 
     With ``multichannel`` off this is byte-identical to the target turn.
     With it on, the canonical per-accept order runs at the HEAD of this scheduled
@@ -314,42 +313,6 @@ def _turn_record(intake: ConversationRecord, route: ConversationRoute, turn: _Ta
         target=turn.target,
         unseen_pending=turn.unseen_pending,
     )
-
-
-async def _complete_turn(
-    *,
-    route: ConversationRoute,
-    intake: ConversationRecord,
-    text: str,
-    batch: Batch,
-    multichannel: _Multichannel | None = None,
-    params: dict[str, str] | None = None,
-    form: dict[str, Any] | None = None,
-    form_tag: str | None = None,
-    attachments: list[MediaItem] | None = None,
-    location: LocationElement | None = None,
-) -> ConversationRecord:
-    """Run the turn and move its intake record to its outcome (persist before send).
-
-    The run (:func:`_resolve_turn_record`) and the persist (:func:`_persist_completed`) as one
-    call — the seam a plain (non-cancel) scheduled turn drives. A ``running="cancel"`` turn splits
-    the two so the outcome write happens OUTSIDE the cancel watcher (see ``schedule._run``), and a
-    supersede can never orphan an answered record between the write and the watcher's teardown.
-    Delivery is the caller's to spawn.
-    """
-    completed, owed_greeting_thread_id = await _resolve_turn_record(
-        route=route,
-        intake=intake,
-        text=text,
-        batch=batch,
-        multichannel=multichannel,
-        params=params,
-        form=form,
-        form_tag=form_tag,
-        attachments=attachments,
-        location=location,
-    )
-    return await _persist_completed(completed, intake.message_id, owed_greeting_thread_id=owed_greeting_thread_id)
 
 
 async def _persist_completed(

@@ -491,7 +491,7 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager(READ_ROUTE))
     closed: list[tuple[str, bool]] = []
 
-    async def address_entry(route: str, address: str) -> str:
+    async def map_entry(kind: str, name: str, key: str) -> str:
         return "s-1"
 
     async def reached_session(session_id: str) -> SessionRecord:
@@ -502,7 +502,7 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
         return {}
 
     threads_delete = importlib.import_module("tai42_skeleton.operations.conversations.threads_delete")
-    monkeypatch.setattr(threads_delete, "address_entry", address_entry)
+    monkeypatch.setattr(threads_delete, "map_entry", map_entry)
     monkeypatch.setattr(threads_delete, "reached_session", reached_session)
     monkeypatch.setattr(threads_delete, "close_reached", close_reached)
 

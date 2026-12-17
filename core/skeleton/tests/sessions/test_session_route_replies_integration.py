@@ -56,12 +56,12 @@ _MESSAGE = "m-1"
 
 _REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
 
-_ORIGIN = json.dumps({"route": "line", "address": "alice"})
+_ORIGIN = json.dumps({"record": {"kind": "route", "name": "line"}, "key": "alice"})
 
 
-async def _origin_set(session_id: str) -> None:
+async def _origin_set(session_id: str, origin: str = _ORIGIN) -> None:
     async with skeleton_transaction() as conn:
-        await conn.execute("UPDATE sessions SET origin = %s::jsonb WHERE id = %s", (_ORIGIN, session_id))
+        await conn.execute("UPDATE sessions SET origin = %s::jsonb WHERE id = %s", (origin, session_id))
 
 
 async def _delivered(session_id: str, text: str) -> dict[str, Any]:
@@ -69,11 +69,13 @@ async def _delivered(session_id: str, text: str) -> dict[str, Any]:
         return await deliver_input(session_id, SessionInput(text=text), reply_to=_REPLY_TO)
 
 
-def _final(session_id: str, seq: int | None, text: str, *, engine: bool = False) -> SessionReply:
+def _final(
+    session_id: str, seq: int | None, text: str, *, engine: bool = False, address: str = "alice"
+) -> SessionReply:
     return SessionReply(
         reply_id=f"session-{session_id}-{seq}",
         route_name="line",
-        address="alice",
+        address=address,
         text=text,
         engine_originated=engine,
         session_id=session_id,
@@ -88,6 +90,7 @@ def _line(session_id: str, input_id: str, line: str) -> SessionReply:
         address="alice",
         text=None,
         line=line,  # type: ignore[arg-type]
+        turn_message_id=_MESSAGE,
     )
 
 
@@ -372,6 +375,41 @@ async def test_an_engine_turn_of_a_route_opened_session_sends_its_finals_to_the_
     (final,) = await world.events_named(session_id, "message.final")
     assert replies.sent == [_final(session_id, final.seq, "woke up", engine=True)]
     assert replies.command_states == [[(True, False)]]
+
+
+async def _engine_turn_said(world: SessionWorld, replies: SentReplies, origin: str, text: str) -> str:
+    """Open a session whose record's ``origin`` is ``origin``, its engine's turn saying ``text``; the session."""
+    session_id = await world.opened(keep_running=True)
+    replies.session_id = session_id
+    await _origin_set(session_id, origin)
+    await world.idle(session_id)
+    turn = await world.runtime.open_turn(ENGINE_ORIGIN, "fe1")
+    await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text=text)))
+    await turn.end()
+    await until_commands_done(world, session_id, "engine_turn")
+    return session_id
+
+
+async def test_an_engine_turn_of_a_linked_person_s_session_sends_its_finals_to_the_person_s_key(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    origin = json.dumps({"record": {"kind": "route", "name": "line"}, "key": "@person:p-1"})
+
+    session_id = await _engine_turn_said(world, replies, origin, "woke up")
+
+    (final,) = await world.events_named(session_id, "message.final")
+    assert replies.sent == [_final(session_id, final.seq, "woke up", engine=True, address="@person:p-1")]
+
+
+@pytest.mark.parametrize("kind", ["schedule", "hook"])
+async def test_an_engine_turn_of_a_session_a_schedule_or_a_hook_opened_sends_nothing(
+    world: SessionWorld, replies: SentReplies, kind: str
+) -> None:
+    origin = json.dumps({"record": {"kind": kind, "name": "nightly"}, "key": "k-1"})
+
+    await _engine_turn_said(world, replies, origin, "woke up")
+
+    assert replies.sent == []
 
 
 async def test_an_engine_turn_that_ends_with_no_final_sends_nothing(world: SessionWorld, replies: SentReplies) -> None:

@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG
 
 from tai42_backend_rq import schedule_store
 from tai42_backend_rq import schedules as schedules_module
@@ -29,7 +29,8 @@ _HOURLY = IntervalCadence(every=3600)
 def _record(*, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
         name="nightly",
-        tool="sample_tool",
+        target_kind="tool",
+        target_name="sample_tool",
         args=[1],
         kwargs={"x": 7},
         cadence=_HOURLY,
@@ -53,8 +54,26 @@ def applied(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     return calls
 
 
-def test_the_store_holds_no_relative_interval() -> None:
-    assert schedule_store.RqScheduleStore().relative_intervals is False
+@pytest.mark.parametrize(
+    ("cadence", "reason"),
+    [
+        (IntervalCadence(every=60, relative=True), "relative interval schedules"),
+        (IntervalCadence(every=1.5), "whole seconds"),
+        (CrontabCadence.model_validate({"expression": "61 * * * *"}), "out of range"),
+        (CrontabCadence.model_validate({"expression": "0 0 31 2 *"}), "failed to find next date"),
+    ],
+    ids=["relative", "fractional", "invalid", "matches-no-time"],
+)
+def test_the_store_refuses_a_cadence_rq_cannot_fire(cadence: IntervalCadence | CrontabCadence, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        schedule_store.RqScheduleStore().check_cadence(cadence)
+
+
+@pytest.mark.parametrize(
+    "cadence", [IntervalCadence(every=60), CrontabCadence.model_validate({"expression": "0 9 * * 1"})]
+)
+def test_the_store_takes_a_cadence_rq_fires(cadence: IntervalCadence | CrontabCadence) -> None:
+    schedule_store.RqScheduleStore().check_cadence(cadence)
 
 
 async def test_write_schedules_tool_execution_naming_the_tool(
@@ -71,7 +90,12 @@ async def test_write_schedules_tool_execution_naming_the_tool(
     assert args == [1]
     assert name == "nightly"
     # The fired job dispatches back onto the record's tool by name.
-    assert kwargs == {"x": 7, SCHEDULE_DOOR_ARG: "nightly", rq_settings().tool_name_arg: "sample_tool"}
+    assert kwargs == {
+        "x": 7,
+        SCHEDULE_DOOR_ARG: "nightly",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        rq_settings().tool_name_arg: "sample_tool",
+    }
 
 
 async def test_write_refuses_a_paused_record(applied: list[tuple[Any, ...]]) -> None:
@@ -94,7 +118,7 @@ async def test_write_binds_the_settings_queue_name(
 
     settings = RqSettings(queue_name="tai42_e2e_abc123:default")
     monkeypatch.setattr(schedules_module, "rq_settings", lambda: settings)
-    monkeypatch.setattr(schedules_module, "Scheduler", fake_scheduler)
+    monkeypatch.setattr(schedules_module, "FireScheduler", fake_scheduler)
 
     await schedule_store.RqScheduleStore().write(_record())
 

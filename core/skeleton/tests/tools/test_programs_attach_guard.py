@@ -197,7 +197,8 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(monkey
         def record(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
             return ScheduleRecord(
                 name=name,
-                tool="send",
+                target_kind="tool",
+                target_name="send",
                 kwargs=kwargs,
                 cadence=IntervalCadence(every=60),
                 paused=False,

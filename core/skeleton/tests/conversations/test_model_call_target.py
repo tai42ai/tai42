@@ -309,6 +309,21 @@ async def test_a_stop_by_a_newer_message_before_the_write_hands_the_lines_and_th
     assert tools.calls[2]["input"]["text"] == "second\n\nthird"
 
 
+async def test_a_stop_by_a_newer_message_before_the_write_under_deliver_one_hands_the_message_as_a_line_once(
+    conversations_env, monkeypatch
+):
+    tools = _HeldModelCall(marks=False)
+    failed, stopped = await _stop_the_second_by_a_third(
+        conversations_env, monkeypatch, tools, OverlapPolicy(running="cancel")
+    )
+    await _turn("fourth", "P4")
+
+    assert stopped.memory_appended is None
+    assert _lines(tools.calls[2]) == [("user", "first"), ("assistant", failed.answer), ("user", "second")]
+    assert tools.calls[2]["input"]["text"] == "third"
+    assert ("user", "second") not in _lines(tools.calls[3])
+
+
 @pytest.mark.parametrize("deliver", ["one", "all"])
 async def test_a_stop_by_a_newer_message_after_the_write_keeps_the_stamp_and_hands_the_message_once(
     conversations_env, monkeypatch, deliver

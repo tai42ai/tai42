@@ -39,7 +39,8 @@ async def test_a_schedule_fire_s_unaddressed_note_is_addressed_to_its_principal_
     await key.post(
         "/api/schedules",
         json={
-            "tool_name": "notify_user",
+            "target_kind": "tool",
+            "target_name": "notify_user",
             "tool_kwargs": {"message": message},
             "cadence": FIRING_CADENCE,
             "schedule_name": name,

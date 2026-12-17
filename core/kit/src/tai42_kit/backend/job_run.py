@@ -40,16 +40,17 @@ async def dispatched_job(*, budget: float) -> AsyncIterator[None]:
         reset_detached_run(detached_token)
 
 
-async def run_dispatched_tool(kwargs: dict[str, Any], *, settings: BackendDispatchSettings) -> Any:
+async def run_dispatched_tool(kwargs: dict[str, Any], *, job_id: str, settings: BackendDispatchSettings) -> Any:
     """Run the tool a dequeued job names, with the job's kwargs, as a dispatched job bounded by its budget.
 
-    ``settings`` are the backend's dispatch settings: the job runs under their ``task_timeout``.
-    Pops the tool name from ``kwargs[settings.tool_name_arg]``; a job without it raises ``KeyError``.
-    The job's door signals are popped too, and the tool runs through
+    ``job_id`` is the backend's id of the job being run: the same on every run of one job, another
+    for every other job. ``settings`` are the backend's dispatch settings: the job runs under their
+    ``task_timeout``. Pops the tool name from ``kwargs[settings.tool_name_arg]``; a job without it
+    raises ``KeyError``. The job's door signals are popped too, and the tool runs through
     :func:`~tai42_kit.backend.worker_fire.backend_fire`, which binds the job's identity; a park
     comes back as the re-park sentinel it returns.
     """
     tool_name = kwargs.pop(settings.tool_name_arg)
     signals = pop_job_signals(kwargs)
     async with dispatched_job(budget=settings.task_timeout):
-        return await backend_fire(tool_name, kwargs, signals)
+        return await backend_fire(tool_name, kwargs, signals, job_id=job_id)

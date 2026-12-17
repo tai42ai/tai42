@@ -133,7 +133,8 @@ def register_task_branches(
             async with written_ownership(schedules, schedule_name) as ownership:
                 record = ScheduleRecord(
                     name=schedule_name,
-                    tool=name,
+                    target_kind="tool",
+                    target_name=name,
                     args=list(args),
                     kwargs=kwargs,
                     cadence=cadence,

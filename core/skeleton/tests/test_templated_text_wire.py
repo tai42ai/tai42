@@ -24,7 +24,8 @@ def _hook_params(**over: object) -> HookParams:
         owner="key-user",
         name="on-alert",
         topic="alerts",
-        tool="notify",
+        target_kind="tool",
+        target_name="notify",
         runs_as="key-user",
         runs_as_fingerprint="fp-1",
         **over,  # type: ignore[arg-type]

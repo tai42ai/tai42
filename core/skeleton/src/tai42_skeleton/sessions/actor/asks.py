@@ -28,6 +28,7 @@ from tai42_contract.states import StateContext
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
 from tai42_skeleton.interactions.session_ask import (
@@ -39,6 +40,7 @@ from tai42_skeleton.interactions.session_ask import (
 from tai42_skeleton.interactions.store import AskWithdrawnError
 from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
+from tai42_skeleton.sessions.actor.address_replies import input_address, origin_address
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
@@ -94,23 +96,29 @@ class RaisedAsk:
 async def _answered_address(held: HeldSession, turn: int) -> AnsweredAddress | None:
     """The participant address of the route ``turn`` came through; ``None`` for a turn through no channel's route.
 
-    An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``.
+    An input's turn is read from the input's ``reply_to``, an engine-originated turn's from the record's ``origin``; a
+    linked person's key is the address the person last wrote from on the route.
     """
     row = await input_of_turn(held.session_id, turn)
-    if row is not None:
-        reply_to = row.reply_to
-        if reply_to is None:
-            return None
-        route_name, address = str(reply_to["route"]), str(reply_to["address"])
-    elif held.record.origin is not None:
-        route_name, address = held.record.origin.route, held.record.origin.address
-    else:
+    turn_address = origin_address(held.record) if row is None else input_address(row)
+    if turn_address is None:
         return None
-    route = await get_conversations_manager().get_route(route_name)
+    manager = get_conversations_manager()
+    route = await manager.get_route(turn_address.route)
     if route is None:
-        raise LookupError(f"session {held.session_id}: the route {route_name} its turn {turn} came through is gone")
+        raise LookupError(
+            f"session {held.session_id}: the route {turn_address.route} its turn {turn} came through is gone"
+        )
     channel = door_channel(route.door)
-    return None if channel is None else AnsweredAddress(channel, address, route.our_identity)
+    if channel is None:
+        return None
+    address = await key_address(manager.records, route.route_name, turn_address.address)
+    if address is None:
+        raise LookupError(
+            f"session {held.session_id}: the route {route.route_name} its turn {turn} came through holds no address "
+            f"of {turn_address.address}"
+        )
+    return AnsweredAddress(channel, address, route.our_identity)
 
 
 def _ask_event(draft: AskDraft, site: AskSite, expiry_at: datetime) -> dict[str, Any]:

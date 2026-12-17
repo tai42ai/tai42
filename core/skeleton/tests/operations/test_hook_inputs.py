@@ -1,0 +1,146 @@
+"""A hook whose target is a session or an agent: its register checks the target and the stored input.
+
+The target must be the hook's owner's to fire at and the stored input one the input act takes, its media claimed for
+the hook and settled once it is stored; an edit releases the media the previous input held that the new one does not
+name, and the unregister every media the hook held. A tool target takes no input; a session or agent target no tool
+arguments. Each refusal stores nothing, a refusal after the claim dropping the claims it made.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from tai42_contract.sessions import SessionInput
+
+from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
+from tai42_skeleton.operations import BadRequestError, record_target
+from tai42_skeleton.operations import hooks as hooks_ops
+
+pytestmark = pytest.mark.usefixtures("access_control_off")
+
+
+@pytest.fixture
+def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[])
+
+    async def checked(target_kind: str, target_name: str, *, owner: str) -> str:
+        state.checked.append((target_kind, target_name, owner))
+        return "scripted"
+
+    async def claimed(
+        session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
+    ) -> list[str]:
+        state.claimed.append((kind, record_id, list(media_ids)))
+        return list(media_ids)
+
+    async def dropped(kind: str, record_id: str, media_ids: list[str]) -> None:
+        state.dropped.append((kind, record_id, list(media_ids)))
+
+    async def settled(kind: str, record_id: str, media_ids: list[str]) -> None:
+        state.settled.append((kind, record_id, list(media_ids)))
+
+    async def released(media_id: str, *, kind: str, record_id: str) -> None:
+        state.released.append((kind, record_id, media_id))
+
+    monkeypatch.setattr(record_target, "checked_record_target", checked)
+    monkeypatch.setattr(record_target, "claim_record_media", claimed)
+    monkeypatch.setattr(record_target, "drop_record_claims", dropped)
+    monkeypatch.setattr(record_target, "settle_record_claims", settled)
+    monkeypatch.setattr(record_target, "release_owned_media", released)
+    return state
+
+
+async def _register(target_kind: str, target_name: str, **fields: object) -> dict:
+    return await hooks_ops.register_hook(
+        name="beacon",
+        topic="events",
+        target_kind=target_kind,  # type: ignore[arg-type]
+        target_name=target_name,
+        runs_as=None,
+        **fields,  # type: ignore[arg-type]
+    )
+
+
+async def test_a_hook_at_an_agent_claims_its_stored_input_s_media_and_settles_them_once_stored(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    assert await _register("agent", "helper", input=SessionInput(text="hi", attachments=["m1"])) == {
+        "registered": True,
+        "name": "beacon",
+    }
+
+    assert media.checked == [("agent", "helper", "deployment")]
+    assert media.claimed == media.settled == [("hook", "beacon", ["m1"])]
+    stored = (await hooks_manager.list_hooks())["beacon"]
+    assert (stored.target_kind, stored.target_name, stored.input) == (
+        "agent",
+        "helper",
+        SessionInput(text="hi", attachments=["m1"]),
+    )
+
+
+async def test_an_edit_releases_what_the_previous_input_held_and_the_unregister_the_rest(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    await _register("session", "s-1", input=SessionInput(text="hi", attachments=["m-old", "m-kept"]))
+    await _register("session", "s-1", input=SessionInput(text="hi", attachments=["m-kept"]))
+    assert media.released == [("hook", "beacon", "m-old")]
+
+    await hooks_ops.unregister_hook(name="beacon")
+    assert media.released == [("hook", "beacon", "m-old"), ("hook", "beacon", "m-kept")]
+
+
+async def test_a_register_refused_after_the_claim_drops_the_claims_it_made(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    with pytest.raises(BadRequestError, match=r"start_expr is not valid jq"):
+        await _register(
+            "agent",
+            "helper",
+            input=SessionInput(text="hi", attachments=["m1"]),
+            start_expr={"content": "{text: ((("},
+        )
+    assert await hooks_manager.list_hooks() == {}
+    assert media.claimed == media.dropped == [("hook", "beacon", ["m1"])]
+    assert (media.settled, media.released) == ([], [])
+
+
+async def test_an_empty_stored_input_is_refused_on_its_member_and_stores_no_hook(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    with pytest.raises(BadRequestError) as refused:
+        await _register("agent", "helper", input=SessionInput())
+    assert (refused.value.message, refused.value.extra["field"]) == ("empty input", "input")
+    assert await hooks_manager.list_hooks() == {}
+
+
+async def test_a_session_target_not_the_owner_s_is_refused_and_stores_no_hook(
+    hooks_manager: InMemoryHooksManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def foreign(session_id: str) -> object:
+        return SimpleNamespace(owner="bob", kind="scripted")
+
+    monkeypatch.setattr("tai42_skeleton.operations.conversations.target_reference.read_record", foreign)
+    with pytest.raises(BadRequestError) as refused:
+        await _register("session", "s-9")
+    assert (refused.value.message, refused.value.extra["field"]) == ("session s-9 is not yours", "target_name")
+    assert await hooks_manager.list_hooks() == {}
+
+
+async def test_a_hook_at_an_agent_with_tool_arguments_is_refused(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    with pytest.raises(BadRequestError, match=r"targets an agent; tool_kwargs can only shape a tool target's run"):
+        await _register("agent", "helper", tool_kwargs={"k": "v"})
+    assert await hooks_manager.list_hooks() == {}
+
+
+async def test_the_hook_s_media_reader_answers_what_its_stored_input_names(
+    hooks_manager: InMemoryHooksManager, media: SimpleNamespace
+) -> None:
+    await _register("agent", "helper", input=SessionInput(text="hi", attachments=["m1"]))
+
+    assert await hooks_ops.hook_names_media("beacon", "m1") is True
+    assert await hooks_ops.hook_names_media("beacon", "m2") is False
+    assert await hooks_ops.hook_names_media("absent", "m1") is False

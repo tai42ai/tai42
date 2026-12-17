@@ -719,7 +719,7 @@ async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conve
     await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
-    await bound_input(opened).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
+    await bound_input(opened).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1", answers_reply=True)
 
     ((state, subject, ops, _op_id, _origin),) = states.apply_calls
     assert state == "status"
@@ -735,8 +735,8 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
     await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
     bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
-    await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
-    await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
+    await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
+    await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
 
     keys = [op_id for _, _, _, op_id, _ in states.apply_calls]
     assert keys == [f"tai42:park-binding:session-input:in-1:{place}" for place in (0, 1)] * 2
@@ -753,7 +753,7 @@ async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monke
     bound = bound_input(await opened_route_turn(turn_opening("m1", "hi")))
 
     with pytest.raises(InputBindingError, match="update failed"):
-        await bound.apply_updates(fake_app(states), "the answer", input_id="in-1")
+        await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
     assert (outermost_run(), current_state_context()) == (True, None)
 
 
@@ -780,7 +780,9 @@ async def test_a_turn_taken_up_applies_the_stored_binding_and_input_under_the_st
     states._record = {"note": "n2"}
     await manager.delete_route("line")
 
-    await BoundInput(stored, shaped).apply_updates(fake_app(states), {"status": "open"}, input_id="in-1")
+    await BoundInput(stored, shaped).apply_updates(
+        fake_app(states), {"status": "open"}, input_id="in-1", answers_reply=True
+    )
 
     ((state, subject, ops, _op_id, _origin),) = states.apply_calls
     assert (state, subject.kind, subject.key) == ("status", "thread", THREAD)
@@ -1031,7 +1033,7 @@ async def test_a_binding_costs_a_turn_a_state_read_per_injection_and_update_one_
     opened = await opened_route_turn(costs.opening("m1"))
     await opened.hand()
     if bound:
-        await bound_input(opened).apply_updates(fake_app(states), "the answer", input_id="in-1")
+        await bound_input(opened).apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
 
     assert costs.counts() == (1, 0, 3, 0, 1, 0)
     assert (len(states.read_calls), len(states.enqueue_batch_calls)) == ((2, 1) if bound else (0, 0))

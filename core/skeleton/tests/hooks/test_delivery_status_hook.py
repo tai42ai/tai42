@@ -51,7 +51,8 @@ async def test_a_hook_on_the_topic_relays_the_accepted_message_and_not_the_faile
         HookParams(
             name="relay",
             topic=DELIVERY_STATUS_CHANGED_EVENT_TOPIC,
-            tool="relay",
+            target_kind="tool",
+            target_name="relay",
             owner="k-relay",
             runs_as="k-relay",
             runs_as_fingerprint="fp-relay",

@@ -25,7 +25,6 @@ from tai42_skeleton.conversations.models import PersonThreadClosedError
 from tai42_skeleton.conversations.turn import (
     ApiSubmitResult,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
@@ -62,7 +61,6 @@ _TURN_SUBMISSION_STATUS: dict[type[Exception], int] = {
 _EVENT_SUBMISSION_STATUS: dict[type[Exception], int] = {
     ThreadNotFoundError: 404,
     ThreadAddressUnknownError: 400,
-    EventTargetNotToolError: 409,
     **_TURN_SUBMISSION_STATUS,
 }
 
@@ -216,7 +214,7 @@ async def send_conversation_message(request: Request) -> Response:
     declared=DeclaredRouteMetadata(
         reload_gated=True,
         reads_body=True,
-        error_statuses=(400, 401, 404, 409, 429, 501, 503),
+        error_statuses=(400, 401, 404, 429, 501, 503),
         success_status=202,
         additional_success_statuses=(200,),
     ),
@@ -227,9 +225,9 @@ async def send_conversation_event(request: Request) -> Response:
 
     The thread must already exist: an event enters a conversation as a turn and never mints a
     thread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly
-    one). The turn runs the route's TOOL target AS the route's runs_as key — an
-    agent-target route is refused (``409``) since an event carries no rendered text. The
-    event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's
+    one). The turn runs the route's target AS the route's runs_as key; on an agent or a
+    session target the event is an input of the thread's session, as JSON text where the
+    route sets no start program. The event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's
     ``message_id`` (``202``) and runs no second turn.
 
     The answer is delivered by the TARGET route's door — a channel route texts the thread's

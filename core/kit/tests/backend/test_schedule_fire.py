@@ -1,7 +1,7 @@
 """The schedule door: ``fire_schedule_door``, the one mechanism every scheduled fire drives through.
 
-The fire's subject context is deposited around the run and the door-layer binding is handed to
-``visit`` (never an ambient deposit).
+The fire's subject context is deposited around the run, the fire is handed to its tool through the hand-over, and
+the door-layer binding is handed to ``visit`` (never an ambient deposit).
 """
 
 from __future__ import annotations
@@ -57,12 +57,13 @@ def app() -> Iterator[_FakeApp]:
         yield fake
 
 
-async def test_fire_schedule_door_starts_the_tool_through_visit(app: _FakeApp) -> None:
+async def test_fire_schedule_door_hands_the_fire_to_its_tool_through_the_hand_over(app: _FakeApp) -> None:
     subject = StateSubject.model_validate(_SUBJECT)
     outcome = await fire_schedule_door(
         "greet", {"m": "hi"}, subject=subject, state_binding=None, contract=None, receives_outcome=True
     )
     assert outcome.kind == "result"
+    assert [(fire.target_name, fire.receives_outcome) for fire in app.interactions.tool_hand_overs] == [("greet", True)]
     call = app.interactions.visit_calls[0]
     assert call.target_name == "greet"
     assert call.receives_outcome is True
@@ -109,7 +110,7 @@ def test_the_schedule_door_declaration() -> None:
     assert SCHEDULE_DOOR.model_dump(mode="json") == {
         "name": "schedule",
         "identity": "record",
-        "thread": "one-shot",
+        "thread": "session",
         "may_start": ["tool-run", "model-call"],
         "studio_page": "scheduling",
         "owner": "tai42_kit.backend.schedule_fire",

@@ -29,8 +29,8 @@ from tai42_skeleton.conversations.thread_ids import (
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
-from tai42_skeleton.operations.sessions.address_sessions import address_entry
 from tai42_skeleton.operations.sessions.session_acts import close_reached, close_refusal, close_refused
+from tai42_skeleton.operations.sessions.session_map import map_entry
 from tai42_skeleton.operations.sessions.session_views import reached_session
 from tai42_skeleton.states import states_store_configured
 
@@ -93,7 +93,7 @@ async def _thread_sessions(route_names: list[str], thread_id: str) -> list[Sessi
         route = await manager.get_route(name)
         if route is None or route.target_kind != "agent":
             continue
-        session_id = await address_entry(name, address)
+        session_id = await map_entry("route", name, address)
         if session_id is not None:
             sessions.append(await reached_session(session_id))
     return sessions

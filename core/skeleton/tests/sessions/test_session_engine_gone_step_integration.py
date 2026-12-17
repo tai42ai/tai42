@@ -112,6 +112,7 @@ async def test_a_report_inside_place_credentials_drops_the_input_engine_gone_in_
         address="alice",
         text=None,
         line="unavailable",
+        turn_message_id="m-1",
     )
     await world.idle(session_id)
     assert _calls_since(world, mark, "place") == 1

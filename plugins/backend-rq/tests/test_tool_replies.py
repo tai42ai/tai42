@@ -85,7 +85,8 @@ async def test_registered_tasks_takes_a_worker_name():
 async def test_import_of_a_paused_record_names_the_one_text(store):
     record = {
         "name": "off",
-        "tool": "echo",
+        "target_kind": "tool",
+        "target_name": "echo",
         "cadence": {"kind": "interval", "every": 60},
         "paused": True,
         "ownership": SCHEDULE_OWNERSHIP.model_dump(mode="json"),

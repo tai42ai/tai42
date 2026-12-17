@@ -20,7 +20,13 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL
 from tai42_skeleton.ownership import check as check_module
-from tai42_skeleton.ownership.check import check_act, check_acts, records_in_reach, records_permitting
+from tai42_skeleton.ownership.check import (
+    check_act,
+    check_acts,
+    check_principal_act,
+    records_in_reach,
+    records_permitting,
+)
 
 from .._fakes.caller_identity import bound_caller_identity
 
@@ -247,3 +253,61 @@ async def test_a_list_holds_every_record_for_the_deployment_with_access_control_
 
     with execution_identity_scope(DEPLOYMENT_IDENTITY):
         assert await records_in_reach(keyed, feature=FEATURE) == keyed
+
+
+# -- the check made of a named principal ----------------------------------------------------------
+
+
+@pytest.fixture
+def principal_role_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Collection[str]]]:
+    """Gate on; a named principal's role reads ``FEATURE``. Returns each principal's role asked, with its tags."""
+    asked: list[tuple[str, Collection[str]]] = []
+
+    async def _readable(principal: str, tags: Collection[str]) -> frozenset[str]:
+        asked.append((principal, set(tags)))
+        return frozenset(tags) & {FEATURE}
+
+    async def _no_bound_role(tags: Collection[str]) -> frozenset[str]:
+        raise AssertionError("the acting principal's role is not the named principal's")
+
+    monkeypatch.setattr(check_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(check_module, "principal_readable_feature_tags", _readable)
+    monkeypatch.setattr(check_module, "readable_feature_tags", _no_bound_role)
+    return asked
+
+
+async def test_a_named_owner_uses_its_record_whoever_acts(principal_role_reads: list[tuple[str, Collection[str]]]):
+    with bound_caller_identity("root", is_admin=True):
+        await check_principal_act("alice", _widget(), OwnershipAct.USE, name="w1", feature=FEATURE)
+
+    assert principal_role_reads == []
+
+
+async def test_a_record_the_acting_principal_owns_is_out_of_a_named_principal_s_reach(
+    principal_role_reads: list[tuple[str, Collection[str]]],
+):
+    with bound_caller_identity("alice"), pytest.raises(RecordOutOfReachError, match=OUT_OF_REACH):
+        await check_principal_act("bob", _widget(), OwnershipAct.USE, name="w1", feature=FEATURE)
+
+
+async def test_a_named_sharee_uses_a_record_while_its_own_role_reads_the_feature(
+    principal_role_reads: list[tuple[str, Collection[str]]],
+):
+    with bound_caller_identity("root", is_admin=True):
+        await check_principal_act("bob", _widget(shared_with=["bob"]), OwnershipAct.USE, name="w1", feature=FEATURE)
+        with pytest.raises(RecordOutOfReachError, match=OUT_OF_REACH):
+            await check_principal_act(
+                "bob", _widget(shared_with=["bob"]), OwnershipAct.USE, name="w1", feature="another-feature"
+            )
+
+    assert principal_role_reads == [("bob", {FEATURE}), ("bob", {"another-feature"})]
+
+
+async def test_a_named_owner_does_not_use_its_disabled_record(principal_role_reads: list[tuple[str, Collection[str]]]):
+    with bound_caller_identity("root", is_admin=True), pytest.raises(RecordDisabledError, match=DISABLED):
+        await check_principal_act("alice", _widget(enabled=False), OwnershipAct.USE, name="w1", feature=FEATURE)
+
+
+async def test_a_named_principal_owns_every_record_with_access_control_off(gate_off: None):
+    with execution_identity_scope(DEPLOYMENT_IDENTITY):
+        await check_principal_act("deployment", _widget(), OwnershipAct.USE, name="w1", feature=FEATURE)

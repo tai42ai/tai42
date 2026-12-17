@@ -340,16 +340,17 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_owner_idx ON sessions (owner);
 CREATE INDEX IF NOT EXISTS sessions_agent_idx ON sessions (agent) WHERE state <> 'closed';
 
--- The address -> session map of the conversation routes whose agent target opens a
--- session per address: one row per (route, address), naming the session the
--- address's messages go to. Removed with the session it names.
-CREATE TABLE IF NOT EXISTS session_addresses (
-    route       TEXT  NOT NULL,
-    address     TEXT  NOT NULL,
+-- The session map of the records whose agent target opens a session per key: one
+-- row per (kind, name, key) — the record's kind and name and the fire's key —,
+-- naming the session the key's fires go to. Removed with the session it names.
+CREATE TABLE IF NOT EXISTS session_map (
+    kind        TEXT  NOT NULL,
+    name        TEXT  NOT NULL,
+    key         TEXT  NOT NULL,
     session_id  TEXT  NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-    PRIMARY KEY (route, address)
+    PRIMARY KEY (kind, name, key)
 );
-CREATE INDEX IF NOT EXISTS session_addresses_session_idx ON session_addresses (session_id);
+CREATE INDEX IF NOT EXISTS session_map_session_idx ON session_map (session_id);
 
 -- One row per input, written by the input seam at enqueue; `turn` is the number
 -- of the turn it started, NULL until that turn starts. `shaped` is the input

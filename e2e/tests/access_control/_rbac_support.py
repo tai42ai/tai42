@@ -33,7 +33,8 @@ def hook_body(uniq: Callable[[str], str], *, runs_as: str) -> dict[str, Any]:
     return {
         "name": uniq("hook"),
         "topic": uniq("t").replace("_", "-"),
-        "tool": "e2e_echo",
+        "target_kind": "tool",
+        "target_name": "e2e_echo",
         "tool_kwargs": {},
         "runs_as": runs_as,
     }

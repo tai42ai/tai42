@@ -4,8 +4,8 @@ A backend implements :class:`ScheduleStore` over its own schedule storage; the p
 schedule tools (list, get, update, pause, resume, run now, exists, delete, export, import)
 read and write through it. Its :class:`ScheduleWriter` part is what every write door needs
 (the schedule branch tool included): the one writer and the cadences it honours. A read hands
-back a :class:`StoredSchedule`: the definition as stored, the fired tool's name still inside its
-``kwargs``.
+back a :class:`StoredSchedule`: the definition as stored, the fired target's kind and name still
+inside its ``kwargs``.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from tai42_contract.backend.scheduling import (
 class StoredSchedule(BaseModel):
     """One schedule as its store holds it, with its runtime state.
 
-    ``kwargs`` are the stored job kwargs: the fired tool's name under the backend's tool-name
-    argument, the tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
+    ``kwargs`` are the stored job kwargs: the fired target's name under the backend's tool-name
+    argument, its kind, a tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
     POSIX timestamp, ``None`` when the store records no next run. ``ownership`` is the
     schedule's ownership fields as its store holds them. ``error`` is the store's last
     scheduling failure for the schedule, when it records one: a refused fire
@@ -50,20 +50,19 @@ class StoredSchedule(BaseModel):
 class ScheduleWriter(Protocol):
     """A backend's schedule writer: the one write every schedule write door goes through.
 
-    A write door checks a cadence against :attr:`relative_intervals` before it writes.
+    Every write door calls :meth:`check_cadence` on a cadence before it writes.
     """
 
-    @property
-    def relative_intervals(self) -> bool:
-        """Whether the store honours an interval cadence with ``relative=True``."""
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        """Raise ``ValueError`` giving the reason when the backend's scheduler cannot fire ``cadence``."""
         ...
 
     async def write(self, record: ScheduleRecord) -> None:
         """Create or replace the schedule ``record`` names, as ``record`` defines it.
 
-        The one writer behind the schedule branch, create, update and import. ``record.tool`` is
-        stored inside the job kwargs under the backend's tool-name argument. The write is durable
-        when this returns; it raises on a store failure.
+        The one writer behind the schedule branch, create, update and import. ``record.target_name``
+        is stored inside the job kwargs under the backend's tool-name argument, ``record.target_kind``
+        beside it. The write is durable when this returns; it raises on a store failure.
         """
         ...
 

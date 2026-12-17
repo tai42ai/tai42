@@ -1,9 +1,9 @@
 """A conversation route as a door of a session, through the api door, on the fake kind.
 
 A route whose ``agent`` target names a template opens one session per address, owned by the principal of its key, the
-record's ``origin`` the route and the address; two first messages together open one. A route may name a session of
-its owner's instead. The session's turn answers the address through the route's answer delivery; a structured event
-is no input of a session; a thread delete closes the address's session on an agent target, and on a session target
+record's ``origin`` the route as its record and the address as its key, on the list and the detail; two first messages
+together open one. A route may name a session of its owner's instead. The session's turn answers the address through
+the route's answer delivery; a thread delete closes the address's session on an agent target, and on a session target
 forgets the thread and leaves the session open.
 """
 
@@ -37,10 +37,6 @@ pytestmark = pytest.mark.needs(
 )
 
 
-async def _sessions(api: ApiClient) -> list[dict[str, Any]]:
-    return (await api.get("/api/sessions"))["items"]
-
-
 async def _received(api: ApiClient, session_id: str, count: int) -> list[dict[str, Any]]:
     """The session's ``input.received`` frames, once ``count`` are logged."""
 
@@ -68,11 +64,12 @@ async def test_a_route_opened_session_and_two_first_messages_at_once(
     )
 
     opened = await route_opened_row(api, route)
-    assert opened["origin"]["route"] == route
-    assert opened["origin"]["address"].endswith(f"/{user}")
+    assert opened["origin"]["record"] == {"kind": "route", "name": route}
+    assert opened["origin"]["key"].endswith(f"/{user}")
     detail = await api.get(f"/api/sessions/{opened['id']}")
     assert detail["origin"] == opened["origin"]
     received = await _received(api, opened["id"], 2)
+    assert {frame["data"]["reply_to"]["address"] for frame in received} == {opened["origin"]["key"]}
     assert sorted(frame["data"]["text"] for frame in received) == ["one", "two"]
     assert {frame["data"]["door"] for frame in received} == {"api:conversations-messages"}
     assert {frame["data"]["reply_to"]["route"] for frame in received} == {route}
@@ -120,30 +117,6 @@ async def test_a_route_targeting_a_session_of_its_owner_and_one_of_another_s(
         json=api_route_body("session", session["id"], other.key_id),
     )
     assert refused == (400, f"session {session['id']} is not yours")
-
-
-@pytest.mark.parametrize(("target_kind", "noun"), [("agent", "an agent"), ("session", "a session")])
-async def test_an_event_posted_to_an_agent_or_a_session_route_is_refused(
-    ownership_stack: TaiStack, uniq: Callable[[str], str], target_kind: str, noun: str
-) -> None:
-    key = person_key(ownership_stack, uniq)
-    api = key.api(ownership_stack.base_url())
-    agent = await template(api, uniq)
-    target = agent
-    if target_kind == "session":
-        target = (await api.post("/api/sessions", json={"agent": agent}))["id"]
-    route = uniq("route-events").replace("_", "-")
-    await api_route(api, route, target_kind, target, key.key_id)
-
-    refused = await refusal_of(
-        api,
-        "POST",
-        f"/api/conversations/{route}/events",
-        json={"address": uniq("end-user"), "event": {"event_id": uniq("evt"), "kind": "neutral", "payload": {}}},
-    )
-
-    assert refused == (409, f"conversation route {route} targets {noun}; an event can only run a tool target")
-    assert [row for row in await _sessions(api) if (row.get("origin") or {}).get("route") == route] == []
 
 
 async def test_a_thread_delete_closes_the_address_s_session(

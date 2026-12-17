@@ -58,7 +58,8 @@ async def test_per_item_malformation_error_and_skipped_rest_proceeds(store, reco
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -78,7 +79,9 @@ async def test_a_hook_and_a_link_record_breaking_their_models_are_reported_namin
     store,
 ) -> None:
     doc = {
-        "hooks": [{"name": "h", "topic": "t", "tool": "notify", "webhook_secret": "s3cr3t"}],
+        "hooks": [
+            {"name": "h", "topic": "t", "target_kind": "tool", "target_name": "notify", "webhook_secret": "s3cr3t"}
+        ],
         "trigger_links": [
             {
                 "name": "g",
@@ -132,11 +135,12 @@ async def test_import_with_access_control_off_rejects_a_keyed_row_per_record_and
                 "name": "keyed",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-fire",
                 "runs_as_fingerprint": "fp",
             },
-            {"name": "keyless", "topic": "t", "owner": "deployment", "tool": "notify"},
+            {"name": "keyless", "topic": "t", "owner": "deployment", "target_kind": "tool", "target_name": "notify"},
         ],
         "trigger_links": [
             {"name": "keyed-link", "token_hash": "a" * 64, "record": _link_record("keyed-link", "k-fire")},
@@ -188,7 +192,8 @@ async def test_non_string_name_or_hash_per_item_error_valid_entries_restored(sto
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -235,7 +240,8 @@ async def test_non_string_tombstone_per_item_error_section_proceeds(store) -> No
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             }
@@ -264,7 +270,8 @@ async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> Non
                 "name": "broken",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
                 "start_expr": {"content": ".foo |"},
@@ -273,7 +280,8 @@ async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> Non
                 "name": "sound",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             },
@@ -300,7 +308,8 @@ async def test_hook_naming_a_stored_id_the_store_lacks_per_record_rest_restored(
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
                 "condition": {"id": "jq/gate"},
@@ -309,7 +318,8 @@ async def test_hook_naming_a_stored_id_the_store_lacks_per_record_rest_restored(
                 "name": "sound",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
             },
@@ -345,7 +355,8 @@ async def test_import_refuses_records_bound_to_a_key_no_fire_can_evaluate(store,
                 "name": "blind",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-blind",
                 "runs_as_fingerprint": "fp",
             },
@@ -353,7 +364,8 @@ async def test_import_refuses_records_bound_to_a_key_no_fire_can_evaluate(store,
                 "name": "bound",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-fire",
                 "runs_as_fingerprint": "fp",
             },
@@ -386,7 +398,8 @@ async def test_import_refuses_records_bound_to_a_key_with_no_policy_row(store, p
                 "name": "ghost",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-ghost",
                 "runs_as_fingerprint": "fp",
             },
@@ -394,7 +407,8 @@ async def test_import_refuses_records_bound_to_a_key_with_no_policy_row(store, p
                 "name": "bound",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-fire",
                 "runs_as_fingerprint": "fp",
             },
@@ -430,7 +444,8 @@ async def test_import_refuses_a_record_whose_bound_fingerprint_no_longer_matches
                 "name": "stale",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "svc",
                 "runs_as_fingerprint": "F1",
             },
@@ -438,7 +453,8 @@ async def test_import_refuses_a_record_whose_bound_fingerprint_no_longer_matches
                 "name": "fresh",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "svc",
                 "runs_as_fingerprint": "F2",
             },
@@ -471,7 +487,8 @@ async def test_a_corrupt_stored_policy_fails_the_section_instead_of_blaming_the_
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-corrupt",
                 "runs_as_fingerprint": "fp",
             }
@@ -496,7 +513,8 @@ async def test_one_runs_as_key_is_read_once_for_the_whole_import(store, policy_s
                 "name": "h1",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-fire",
                 "runs_as_fingerprint": "fp",
             },
@@ -504,7 +522,8 @@ async def test_one_runs_as_key_is_read_once_for_the_whole_import(store, policy_s
                 "name": "h2",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-fire",
                 "runs_as_fingerprint": "fp",
             },
@@ -533,7 +552,8 @@ async def test_a_refused_key_is_read_once_and_refuses_every_record_naming_it(sto
                 "name": "h1",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-bad",
                 "runs_as_fingerprint": "fp",
             },
@@ -541,7 +561,8 @@ async def test_a_refused_key_is_read_once_and_refuses_every_record_naming_it(sto
                 "name": "h2",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-bad",
                 "runs_as_fingerprint": "fp",
             },
@@ -573,7 +594,8 @@ async def test_keys_of_one_owner_read_the_owner_row_once_for_the_batch(store, po
                 "name": "h1",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-one",
                 "runs_as_fingerprint": "fp",
             },
@@ -581,7 +603,8 @@ async def test_keys_of_one_owner_read_the_owner_row_once_for_the_batch(store, po
                 "name": "h2",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": "k-two",
                 "runs_as_fingerprint": "fp",
             },
@@ -623,7 +646,15 @@ async def test_a_tombstoned_record_skips_benignly_before_its_key_is_read(store, 
 @pytest.mark.parametrize("payload", [[], "x", None])
 async def test_non_envelope_payload_whole_section_refusal_zero_written(store, payload) -> None:
     await store.manager.register(
-        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="pre",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     with pytest.raises(ValueError, match="must be an envelope dict"):
         await webhooks_section._import_webhooks(payload)
@@ -644,7 +675,15 @@ async def test_envelope_non_list_key_whole_section_refusal_zero_written(store, k
     # whole-section refusal naming the key, BEFORE any write — never a silent
     # degrade (an empty dict iterating to nothing) or an ungraceful failure deeper in.
     await store.manager.register(
-        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="pre",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = {"hooks": [], "topic_verifiers": {}, "trigger_links": [], "tombstones": []}
     doc[key] = value
@@ -658,7 +697,15 @@ async def test_envelope_non_mapping_topic_verifiers_whole_section_refusal_zero_w
     # The bindings ride as a MAPPING; a hand-edited list is a loud whole-section
     # refusal before any write, exactly as a non-list required key is.
     await store.manager.register(
-        HookParams(owner="deployment", name="pre", topic="t", tool="notify", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="pre",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = {"hooks": [], "topic_verifiers": [], "trigger_links": [], "tombstones": []}
     with pytest.raises(ValueError, match="'topic_verifiers' must be a mapping"):
@@ -677,7 +724,8 @@ async def test_an_admin_s_restore_of_a_hook_naming_another_maker_s_private_file_
                 "name": "h",
                 "topic": "t",
                 "owner": "deployment",
-                "tool": "notify",
+                "target_kind": "tool",
+                "target_name": "notify",
                 "runs_as": None,
                 "runs_as_fingerprint": None,
                 "condition": {"id": "x/gate"},

@@ -24,7 +24,6 @@ from tai42_skeleton.conversations.turn.completion_delivery import (
 from tai42_skeleton.conversations.turn.errors import (
     CompletionDeliveryError,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
@@ -44,7 +43,6 @@ __all__ = [
     "ApiSubmitResult",
     "CompletionDeliveryError",
     "ConversationRouteResolutionError",
-    "EventTargetNotToolError",
     "ThreadAddressUnknownError",
     "ThreadNotFoundError",
     "UnauthenticatedApiCallerError",

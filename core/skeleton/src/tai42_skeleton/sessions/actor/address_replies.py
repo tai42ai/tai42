@@ -1,13 +1,14 @@
 """What a turn sends to the address it answers to, each sent after the event it answers is committed.
 
-An input's turn answers to its input's ``reply_to``; an engine-originated turn to the record's ``origin``; any other
-turn to no address. Each of the turn's own ``message.final`` events with a text is sent as it is written; a work's goes
-to no address. The command of an input with a ``reply_to``, and of an engine turn with an ``origin``, is done after
-what it owes the address is sent: its dropped input's ``unavailable`` line, or each of its turn's own finals and, for an
-input whose turn sent none, the ``error`` line — an engine turn owes nothing where it sends none. A command taken and
-not done once its turn ended or its input was dropped is finished so: by the holder that ran the turn, with what is
-still owed, or by the next one, every reply of it sent again — a reply's delivery already made is read as made. A
-turn the next holder holds open has each final it wrote sent again at the hold.
+An input's turn answers to its input's ``reply_to``; an engine-originated turn to the route's key the record's
+``origin`` names; any other turn to no address. Each of the turn's own ``message.final`` events with a text is sent as
+it is written; a work's goes to no address. The command of an input with a ``reply_to``, and of an engine turn with
+such an ``origin``, is done after what it owes the address is sent: its dropped input's ``unavailable`` line, or each
+of its turn's own finals and, for an input whose turn sent none, the ``error`` line unless a route's stop named it —
+an engine turn owes nothing where it sends none. A command taken and not done once its turn ended or its input was
+dropped is finished so: by the holder that ran the turn, with what is still owed, or by the next one, every reply of
+it sent again — a reply's delivery already made is read as made. A turn the next holder holds open has each final it
+wrote sent again at the hold.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAdd
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply
 from tai42_skeleton.sessions.inputs import InputRecord, read_input
 from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
-from tai42_skeleton.sessions.queue import Command, pending_command
+from tai42_skeleton.sessions.queue import Command, input_stop, pending_command
 
 if TYPE_CHECKING:
     from tai42_skeleton.sessions.actor.holder import Holder
@@ -39,10 +40,14 @@ def input_address(row: InputRecord) -> TurnAddress | None:
 
 
 def origin_address(record: SessionRecord) -> TurnAddress | None:
-    """The address an engine-originated turn answers to: the record's ``origin``, ``None`` for none."""
-    if record.origin is None:
+    """The address an engine-originated turn answers to: a route's key the record's ``origin`` names, else ``None``.
+
+    The key is the address the route opened the session for, or a linked person's key.
+    """
+    origin = record.origin
+    if origin is None or origin.record.kind != "route":
         return None
-    return TurnAddress(route=record.origin.route, address=record.origin.address, engine=True)
+    return TurnAddress(route=origin.record.name, address=origin.key, engine=True)
 
 
 def _final_text(event: LoggedEvent) -> str | None:
@@ -63,7 +68,7 @@ async def _send(
     session_id: str | None = None,
     structured: JsonValue = None,
 ) -> None:
-    """Send one reply to ``address``: ``session_id``'s text, naming the message its turn answers, or a line."""
+    """Send one reply to ``address``, naming the message it answers: ``session_id``'s text, or a line."""
     await send_address_reply(
         SessionReply(
             reply_id=reply_id,
@@ -73,7 +78,7 @@ async def _send(
             line=line,
             engine_originated=address.engine,
             session_id=session_id,
-            turn_message_id=address.message_id if text is not None else None,
+            turn_message_id=address.message_id,
             structured=structured,
         )
     )
@@ -124,7 +129,10 @@ async def _send_line(
 
 
 async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | None) -> None:
-    """Send what the input's command owes its address: the drop's line, or its turn's finals or the error line."""
+    """Send what the input's command owes its address: the drop's line, or its turn's finals or the error line.
+
+    A turn whose input a route's stop named owes no error line: its newer message's turn answers.
+    """
     address = input_address(row)
     if address is None:
         return
@@ -133,7 +141,7 @@ async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | N
         return
     if finals_sent is None:
         finals_sent = row.turn is not None and await _send_turn_finals(session_id, address, row.turn)
-    if not finals_sent:
+    if not finals_sent and await input_stop(session_id, row.input_id) is None:
         await _send_line(session_id, row, address, "error")
 
 

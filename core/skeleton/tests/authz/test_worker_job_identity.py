@@ -30,7 +30,12 @@ from tai42_kit.backend import (
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_RUNS_AS_ARG, SCHEDULE_RUNS_AS_FINGERPRINT_ARG
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
+)
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
@@ -86,7 +91,7 @@ def test_a_job_forwarded_under_the_gate_off_identity_is_rebound_as_deployment(
         kwargs.pop("backend_tool_name")
         signals = pop_job_signals(kwargs)
         assert (signals.runs_as, signals.fingerprint) == ("deployment", "")
-        assert await backend_fire("greet", kwargs, signals) == "ran"
+        assert await backend_fire("greet", kwargs, signals, job_id="job-1") == "ran"
 
     asyncio.run(run())
     ((name, identity, context),) = worker_app.tools.runs
@@ -142,7 +147,7 @@ def test_gate_on_a_task_s_job_carrying_no_identity_fails_as_an_internal_error_an
         kwargs.pop("backend_tool_name")
         signals = pop_job_signals(kwargs)
         with pytest.raises(MissingJobIdentityError) as failed:
-            await backend_fire("greet", kwargs, signals)
+            await backend_fire("greet", kwargs, signals, job_id="job-1")
         assert str(failed.value) == (
             "a continuation door's job carries no identity with access control on: "
             "its code path bypassed the enqueue that captures one"
@@ -190,11 +195,11 @@ def test_gate_on_a_schedule_job_with_no_pair_is_refused_as_the_schedule_door_ont
     set_execution_gate(monkeypatch, enable=True)
     schedules = _RecordingSchedules()
     monkeypatch.setattr(worker_fire._FIRE_STORE, "store", schedules)
-    kwargs: dict[str, Any] = {SCHEDULE_DOOR_ARG: "nightly", "m": "hi"}
+    kwargs: dict[str, Any] = {SCHEDULE_DOOR_ARG: "nightly", SCHEDULE_TARGET_KIND_ARG: "tool", "m": "hi"}
 
     async def run() -> None:
         with pytest.raises(IdentityBindError) as refused:
-            await backend_fire("greet", kwargs, pop_job_signals(kwargs))
+            await backend_fire("greet", kwargs, pop_job_signals(kwargs), job_id="job-1")
         assert str(refused.value) == "the schedule door's identity cannot be bound: it names no key"
 
     asyncio.run(run())

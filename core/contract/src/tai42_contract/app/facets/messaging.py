@@ -19,7 +19,15 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions.answer_check import QuestionFormat
 from tai42_contract.interactions.asker import Ask
 from tai42_contract.interactions.models import FormReactionEvent, FormShapeError, LocationElement, MediaItem
-from tai42_contract.interactions.visit import ParkedEntry, RunAnswer, SettleVisitClaim, Visit, VisitOutcome
+from tai42_contract.interactions.visit import (
+    ParkedEntry,
+    RunAnswer,
+    SettleVisitClaim,
+    ToolHandOver,
+    Visit,
+    VisitOutcome,
+)
+from tai42_contract.sessions.record_fire import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.webhooks import WebhookVerifier
 
@@ -164,6 +172,23 @@ class AppInteractions(Protocol):
         :class:`~tai42_contract.interactions.VisitOutcome`. A door resolves its own jqs to plain
         values and hands them in; the generic ``list_parked`` / ``resume_parked`` / ``cancel_parked``
         below are thin wrappers over this same seam.
+        """
+        ...
+
+    async def hand_over_record_input(self, fire: RecordInputFire) -> HandedInput:
+        """Hand a record's fire to its ``session`` or ``agent`` target as one input of a session.
+
+        The input is ``fire.built`` where the record's start program built one, else ``fire.default_input``; the fire's
+        state binding runs its injections over it, then the one hand-over beside :attr:`visit` writes it, under the
+        door context the call runs under. A built input of another shape, or a failed injection, raises before
+        anything is written; the input seam's refusals raise as they are.
+        """
+        ...
+
+    async def hand_over_to_tool(self, fire: ToolHandOver) -> VisitOutcome:
+        """Hand a record's fire to its ``tool`` target: the one hand-over drives :attr:`visit` with ``fire`` as given.
+
+        Answers the visit's :class:`~tai42_contract.interactions.VisitOutcome`; the visit's refusals raise as they are.
         """
         ...
 

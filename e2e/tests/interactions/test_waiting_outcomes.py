@@ -167,7 +167,8 @@ async def test_an_untaken_waiting_outcome_is_swept_and_fires_its_event(
         json={
             "name": uniq("sweep-hook").replace("_", "-"),
             "topic": "interactions_outcome_dropped_untaken",
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {"content": f'{{key: "{sweep_key}", value: .completion_id}}'},
         },
     )

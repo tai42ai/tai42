@@ -154,7 +154,8 @@ def _with_runs_as(body: dict[str, Any], runs_as: str | None, extra: dict[str, An
 
 async def _create_schedule(api: ApiClient, name: str, runs_as: str | None, extra: dict[str, Any], expect: int) -> Any:
     body = {
-        "tool_name": "e2e_record",
+        "target_kind": "tool",
+        "target_name": "e2e_record",
         "tool_kwargs": {"key": name, "value": "fired"},
         "cadence": {"kind": "interval", "every": _IDLE_INTERVAL_SECONDS},
         "schedule_name": name,
@@ -167,7 +168,13 @@ async def _listed_schedules(api: ApiClient) -> dict[str, dict[str, Any]]:
 
 
 async def _create_hook(api: ApiClient, name: str, runs_as: str | None, extra: dict[str, Any], expect: int) -> Any:
-    body = {"name": name, "topic": name, "tool": "e2e_record", "tool_kwargs": {"key": name, "value": "fired"}}
+    body = {
+        "name": name,
+        "topic": name,
+        "target_kind": "tool",
+        "target_name": "e2e_record",
+        "tool_kwargs": {"key": name, "value": "fired"},
+    }
     return await api.post("/api/hooks", json=_with_runs_as(body, runs_as, extra), expect=expect)
 
 

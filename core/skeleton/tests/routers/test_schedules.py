@@ -19,6 +19,7 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import schedules as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
+from .._fakes.tool_hand_over import visit_handed_over
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
 
@@ -33,7 +34,8 @@ def _body_req(body: bytes) -> Request:
 
 class _FakeTools:
     """A tool registry where ``registered`` names run and return ``run_result``;
-    any other name raises the binding's ``UnknownToolError``."""
+    any other name raises the binding's ``UnknownToolError``. The schedule read a create and a
+    delete make first answers that no schedule of the name is stored."""
 
     def __init__(self, registered: set[str], run_result=None):
         self._registered = registered
@@ -50,6 +52,8 @@ class _FakeTools:
     async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
         from tai42_kit.utils.state_context import current_state_context
 
+        if key == "backend_get_schedule":
+            return {"status": "not_found", "name": arguments["name"]}
         if key not in self._registered:
             raise UnknownToolError(key)
         self.run_calls.append((key, arguments))
@@ -59,10 +63,13 @@ class _FakeTools:
 
 class _FakeScheduleInteractions:
     """The interactions facade a run-once schedule fire drives through: an empty ``$parked`` source
-    and a ``visit`` that runs ``start`` and returns its result outcome."""
+    and a hand-over to a tool through a ``visit`` that runs ``start`` and returns its result outcome."""
 
     async def list_parked_for(self, context):
         return []
+
+    async def hand_over_to_tool(self, fire):
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True):
         from tai42_contract.interactions import VisitOutcome
@@ -98,7 +105,8 @@ def install(monkeypatch, serve_tools):
 
 _ROW = {
     "name": "nightly",
-    "tool": "send_report",
+    "target_kind": "tool",
+    "target_name": "send_report",
     "cadence": {
         "kind": "crontab",
         "minute": "0",
@@ -161,7 +169,7 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
     # dumped cadence; the tool's own kwargs ride along.
     fake = install(_FakeTools(_MARKERS | {"send_report", "send_report_schedule_task"}, run_result={"scheduled": True}))
     body = (
-        b'{"tool_name": "send_report", "tool_kwargs": {"to": "a"},'
+        b'{"target_kind": "tool", "target_name": "send_report", "tool_kwargs": {"to": "a"},'
         b' "cadence": {"kind": "crontab", "minute": "0", "hour": "9"}, "schedule_name": "nightly"}'
     )
     resp = await router.create_schedule(_body_req(body))
@@ -181,7 +189,10 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
 
 async def test_create_dispatches_a_typed_interval_to_the_vehicle(install):
     fake = install(_FakeTools(_MARKERS | {"send_report", "send_report_schedule_task"}, run_result=None))
-    body = b'{"tool_name": "send_report", "cadence": {"kind": "interval", "every": 30}, "schedule_name": "half"}'
+    body = (
+        b'{"target_kind": "tool", "target_name": "send_report",'
+        b' "cadence": {"kind": "interval", "every": 30}, "schedule_name": "half"}'
+    )
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 200
     (_, arguments) = fake.run_calls[0]
@@ -190,7 +201,9 @@ async def test_create_dispatches_a_typed_interval_to_the_vehicle(install):
 
 async def test_create_schedule_name_without_a_cadence_400(install):
     fake = install(_FakeTools(_MARKERS | {"send_report"}, run_result=None))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report", "schedule_name": "nightly"}'))
+    resp = await router.create_schedule(
+        _body_req(b'{"target_kind": "tool", "target_name": "send_report", "schedule_name": "nightly"}')
+    )
     assert resp.status_code == 400
     assert response_json(resp) == {
         "error": "invalid schedule create params: Value error, schedule_name needs a cadence; "
@@ -199,13 +212,16 @@ async def test_create_schedule_name_without_a_cadence_400(install):
     assert fake.run_calls == []
 
 
-async def test_create_vehicle_tool_name_400(install):
+async def test_create_vehicle_target_name_400(install):
     fake = install(_FakeTools(_MARKERS | {"send_report", "send_report_schedule_task"}, run_result=None))
-    body = b'{"tool_name": "send_report_schedule_task", "cadence": {"kind": "interval", "every": 30}}'
+    body = (
+        b'{"target_kind": "tool", "target_name": "send_report_schedule_task",'
+        b' "cadence": {"kind": "interval", "every": 30}}'
+    )
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 400
     assert response_json(resp) == {
-        "error": "invalid schedule create params: Value error, tool_name names a schedule vehicle; "
+        "error": "invalid schedule create params: Value error, target_name names a schedule vehicle; "
         "pass the base tool and a cadence"
     }
     assert fake.run_calls == []
@@ -213,7 +229,7 @@ async def test_create_vehicle_tool_name_400(install):
 
 async def test_create_schedule_kwargs_is_refused_400(install):
     fake = install(_FakeTools(_MARKERS | {"send_report", "send_report_schedule_task"}, run_result=None))
-    body = b'{"tool_name": "send_report", "schedule_kwargs": {"cron": "0 9 * * *"}}'
+    body = b'{"target_kind": "tool", "target_name": "send_report", "schedule_kwargs": {"cron": "0 9 * * *"}}'
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 400
     assert response_json(resp) == {"error": "invalid schedule create params: Extra inputs are not permitted"}
@@ -225,7 +241,7 @@ async def test_create_passes_a_plain_string_subject_kwarg_to_the_tool(install):
     # ``tool_kwargs``. A tool whose OWN ``subject`` argument is a plain string schedules and fires with
     # that string reaching the tool untouched.
     fake = install(_FakeTools(_MARKERS | {"greet"}, run_result={"ran": True}))
-    body = b'{"tool_name": "greet", "tool_kwargs": {"subject": "hello"}}'
+    body = b'{"target_kind": "tool", "target_name": "greet", "tool_kwargs": {"subject": "hello"}}'
     resp = await router.create_schedule(_body_req(body))
     assert resp.status_code == 200
     assert fake.run_calls == [("greet", {"subject": "hello"})]
@@ -241,7 +257,7 @@ async def test_create_stamps_the_top_level_subject_as_the_reserved_door_arg(inst
     subject = {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": "j1"}
     fake = install(_FakeTools(_MARKERS | {"send_report", "send_report_schedule_task"}, run_result=None))
     body = (
-        b'{"tool_name": "send_report", "tool_kwargs": {"to": "a"},'
+        b'{"target_kind": "tool", "target_name": "send_report", "tool_kwargs": {"to": "a"},'
         b' "subject": {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": "j1"},'
         b' "cadence": {"kind": "crontab", "minute": "0", "hour": "9"}, "schedule_name": "nightly"}'
     )
@@ -259,7 +275,7 @@ async def test_create_run_once_fires_under_the_top_level_subject_state_context(i
     subject = {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": "j1"}
     fake = install(_FakeTools(_MARKERS | {"greet"}, run_result=None))
     body = (
-        b'{"tool_name": "greet", "tool_kwargs": {"message": "hi"},'
+        b'{"target_kind": "tool", "target_name": "greet", "tool_kwargs": {"message": "hi"},'
         b' "subject": {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": "j1"}}'
     )
     resp = await router.create_schedule(_body_req(body))
@@ -276,14 +292,14 @@ async def test_create_run_once_fires_under_the_top_level_subject_state_context(i
 
 async def test_create_defaults_kwargs_to_empty(install):
     fake = install(_FakeTools(_MARKERS | {"send_report"}, run_result=None))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report"}'))
+    resp = await router.create_schedule(_body_req(b'{"target_kind": "tool", "target_name": "send_report"}'))
     assert resp.status_code == 200
     assert fake.run_calls == [("send_report", {})]
 
 
 async def test_create_501_when_backend_absent(install):
     install(_FakeTools({"send_report"}))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report"}'))
+    resp = await router.create_schedule(_body_req(b'{"target_kind": "tool", "target_name": "send_report"}'))
     assert resp.status_code == 501
     assert response_json(resp) == {"error": "no installed backend exposes scheduling tools"}
 
@@ -292,7 +308,7 @@ async def test_create_400_when_client_tool_unknown(install):
     # Backend present, but the caller named a tool that is not registered: the write
     # door's reference check refuses it before anything is dispatched.
     install(_FakeTools(_MARKERS))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "typo_tool"}'))
+    resp = await router.create_schedule(_body_req(b'{"target_kind": "tool", "target_name": "typo_tool"}'))
     assert resp.status_code == 400
     assert response_json(resp) == {"error": "scheduled tool 'typo_tool' is not a registered tool"}
 
@@ -308,7 +324,7 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
         raise UnknownToolError("some_inner_tool")
 
     monkeypatch.setattr(fake, "run_tool", _run_tool)
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "send_report"}'))
+    resp = await router.create_schedule(_body_req(b'{"target_kind": "tool", "target_name": "send_report"}'))
     assert resp.status_code == 500
     assert response_json(resp) == {"error": "schedule creation failed (unknown tool some_inner_tool)"}
 
@@ -327,16 +343,18 @@ async def test_create_non_object_400(install):
     assert "JSON object" in response_error(resp)
 
 
-async def test_create_missing_tool_name_400(install):
+async def test_create_missing_target_400(install):
     install(_FakeTools(_MARKERS))
     resp = await router.create_schedule(_body_req(b'{"tool_kwargs": {}}'))
     assert resp.status_code == 400
-    assert response_json(resp) == {"error": "invalid schedule create params: tool_name: Field required"}
+    assert response_json(resp) == {
+        "error": "invalid schedule create params: target_kind: Field required; target_name: Field required"
+    }
 
 
 async def test_create_tool_kwargs_not_object_400(install):
     install(_FakeTools(_MARKERS))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "t", "tool_kwargs": []}'))
+    resp = await router.create_schedule(_body_req(b'{"target_kind": "tool", "target_name": "t", "tool_kwargs": []}'))
     assert resp.status_code == 400
     assert response_json(resp) == {
         "error": "invalid schedule create params: tool_kwargs: Input should be a valid dictionary"
@@ -345,7 +363,9 @@ async def test_create_tool_kwargs_not_object_400(install):
 
 async def test_create_unknown_cadence_kind_400(install):
     install(_FakeTools(_MARKERS))
-    resp = await router.create_schedule(_body_req(b'{"tool_name": "t", "cadence": {"kind": "solar"}}'))
+    resp = await router.create_schedule(
+        _body_req(b'{"target_kind": "tool", "target_name": "t", "cadence": {"kind": "solar"}}')
+    )
     assert resp.status_code == 400
     assert response_error(resp).startswith("invalid schedule create params: ")
 
@@ -354,7 +374,7 @@ async def test_extract_create_forwards_runs_as_and_contract():
     # The HTTP edge must carry the runs_as key and every door-contract jq to the operation;
     # the extractor's returned dict is exactly what ``create_schedule`` is called with.
     body = (
-        b'{"tool_name": "send_report", "tool_kwargs": {"to": "a"},'
+        b'{"target_kind": "tool", "target_name": "send_report", "tool_kwargs": {"to": "a"},'
         b' "cadence": {"kind": "crontab", "minute": "0", "hour": "9"}, "runs_as": "k-42",'
         b' "start_expr": {"content": "start"}, "cancel_expr": {"content": "cancel"},'
         b' "resume_expr": {"content": "resume"}, "extras_expr": {"content": "extras"}}'
@@ -365,13 +385,13 @@ async def test_extract_create_forwards_runs_as_and_contract():
     assert kwargs["cancel_expr"].content == "cancel"
     assert kwargs["resume_expr"].content == "resume"
     assert kwargs["extras_expr"].content == "extras"
-    assert kwargs["tool_name"] == "send_report"
+    assert (kwargs["target_kind"], kwargs["target_name"]) == ("tool", "send_report")
     assert kwargs["tool_kwargs"] == {"to": "a"}
     assert kwargs["cadence"] == CrontabCadence(minute="0", hour="9")
 
 
 async def test_extract_create_absent_contract_fields_are_none():
-    kwargs = await router._extract_create(_body_req(b'{"tool_name": "send_report"}'))
+    kwargs = await router._extract_create(_body_req(b'{"target_kind": "tool", "target_name": "send_report"}'))
     assert kwargs["runs_as"] is None
     assert kwargs["state_binding"] is None
     for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr"):
@@ -383,7 +403,7 @@ async def test_extract_create_absent_contract_fields_are_none():
 
 async def test_extract_create_bad_state_binding_400():
     with pytest.raises(BadRequestError) as excinfo:
-        await router._extract_create(_body_req(b'{"tool_name": "t", "state_binding": 5}'))
+        await router._extract_create(_body_req(b'{"target_kind": "tool", "target_name": "t", "state_binding": 5}'))
     assert str(excinfo.value).startswith("invalid schedule create params: ")
 
 

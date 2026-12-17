@@ -64,7 +64,7 @@ def _seed(redis: Any, name: str, *, definition: bool = True, **overrides: bytes)
     mapping: dict[bytes, bytes] = {
         b"target": b"tool_execution",
         b"args": orjson.dumps(["a"]),
-        b"kwargs": orjson.dumps({"backend_tool_name": "t"}),
+        b"kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"false",
@@ -290,7 +290,7 @@ async def test_transition_with_full_definition_creates_missing_schedule(fake_red
     mapping = {
         "target": "tool_execution",
         "args": orjson.dumps([]),
-        "kwargs": orjson.dumps({"backend_tool_name": "t"}),
+        "kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
         "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
         "paused": "false",
@@ -398,7 +398,13 @@ async def test_task_scheduler_runs_target_and_reschedules(fake_redis, monkeypatc
     out = await scheduler.task_scheduler({"redis": redis, "job_id": "pending-1", "job_try": 1}, "s1")
 
     assert out == "ran"
-    assert redis.targets == [("tool_execution", ("a",), {"_queue_name": "arq:queue", "backend_tool_name": "t"})]
+    assert redis.targets == [
+        (
+            "tool_execution",
+            ("a",),
+            {"_queue_name": "arq:queue", "backend_tool_name": "t", "backend_schedule_target_kind": "tool"},
+        )
+    ]
     # Rescheduled: the hash now points at the replacement scheduler job.
     assert fake_redis._store[key][b"job_id"] != b"pending-1"
     assert float(fake_redis._store[key][b"last_scheduled_ts"]) > datetime.now(UTC).timestamp() - 5
@@ -650,7 +656,12 @@ class _MeetAtTheLock:
 async def test_two_concurrent_watchdogs_restart_a_stalled_schedule_once(arq_redis) -> None:
     await ArqScheduleStore().write(
         ScheduleRecord(
-            name="lost", tool="t", cadence=IntervalCadence(every=3600), paused=False, ownership=SCHEDULE_OWNERSHIP
+            name="lost",
+            target_kind="tool",
+            target_name="t",
+            cadence=IntervalCadence(every=3600),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
         )
     )
     lost_run = (await arq_redis.hget("arq:schedule:lost", "job_id")).decode()
@@ -805,7 +816,7 @@ def _definition() -> dict[str, Any]:
     return {
         "target": "tool_execution",
         "args": orjson.dumps(["a"]),
-        "kwargs": orjson.dumps({"backend_tool_name": "t"}),
+        "kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
         "schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         "cron_or_interval": "60",
         "paused": "false",

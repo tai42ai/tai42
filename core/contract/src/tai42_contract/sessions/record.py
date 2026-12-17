@@ -22,13 +22,26 @@ SessionState = Literal["opening", "idle", "running", "waiting", "failed", "expir
 ExpiryCause = Literal["lifetime", "kind_state", "account_ended"]
 
 
-class SessionOrigin(BaseModel):
-    """The route and the address whose first message opened a route-opened session."""
+#: The kinds of record whose fire opens a session.
+SessionOriginKind = Literal["route", "schedule", "hook"]
+
+
+class SessionOriginRecord(BaseModel):
+    """The record whose fire opened a session: its kind and its name."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    route: str
-    address: str
+    kind: SessionOriginKind
+    name: str
+
+
+class SessionOrigin(BaseModel):
+    """The record whose fire opened a session and the key it opened it for."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    record: SessionOriginRecord
+    key: str
 
 
 class ForkedFrom(BaseModel):
@@ -79,4 +92,13 @@ class SessionRecord(OwnedRecord):
     lease_until: datetime | None
 
 
-__all__ = ["SESSION_KIND", "ExpiryCause", "ForkedFrom", "SessionOrigin", "SessionRecord", "SessionState"]
+__all__ = [
+    "SESSION_KIND",
+    "ExpiryCause",
+    "ForkedFrom",
+    "SessionOrigin",
+    "SessionOriginKind",
+    "SessionOriginRecord",
+    "SessionRecord",
+    "SessionState",
+]

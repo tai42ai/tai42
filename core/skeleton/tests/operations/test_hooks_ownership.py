@@ -67,7 +67,7 @@ async def _caller() -> authority.Caller:
 
 
 async def _register(name: str, runs_as: str | None) -> None:
-    await hooks_ops.register_hook(name=name, topic="t", tool="forward", runs_as=runs_as)
+    await hooks_ops.register_hook(name=name, topic="t", target_kind="tool", target_name="forward", runs_as=runs_as)
 
 
 async def _listed_names() -> list[str]:
@@ -146,7 +146,9 @@ async def test_an_owner_s_edit_keeps_the_hook_s_ownership(hooks_manager: InMemor
     with bound_caller_identity("k-alice", owner="alice"):
         await _register("h1", "k-alice")
         await hooks_ops.share_hook("h1", ["bob"])
-        await hooks_ops.register_hook(name="h1", topic="t2", tool="forward", runs_as="k-alice")
+        await hooks_ops.register_hook(
+            name="h1", topic="t2", target_kind="tool", target_name="forward", runs_as="k-alice"
+        )
     hook = (await hooks_manager.list_hooks())["h1"]
     assert (hook.topic, hook.owner, hook.shared_with) == ("t2", "alice", ["bob"])
 
@@ -168,7 +170,9 @@ async def test_a_disabled_shared_hook_leaves_a_sharee_s_list_and_stays_in_its_ow
 async def test_a_disabled_hook_s_fire_is_refused_with_the_one_text(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (execution, check_module):
         monkeypatch.setattr(module, "access_control_settings", lambda: _GATE_OFF)
-    hook = HookParams(owner="deployment", name="h1", topic="t", tool="forward", enabled=False)
+    hook = HookParams(
+        owner="deployment", name="h1", topic="t", target_kind="tool", target_name="forward", enabled=False
+    )
     ran = False
     with pytest.raises(RecordDisabledError, match=r"^hook h1 is disabled$"):
         async with hook_fire_scope(hook, "hook"):

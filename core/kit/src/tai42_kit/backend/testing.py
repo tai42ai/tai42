@@ -19,7 +19,8 @@ from typing import Any, cast
 
 from tai42_contract.backend import StoredSchedule
 from tai42_contract.backend.schedule_store import ScheduleStore
-from tai42_contract.interactions import VisitOutcome
+from tai42_contract.interactions import ToolHandOver, VisitOutcome
+from tai42_contract.sessions import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
@@ -122,7 +123,10 @@ class RecordingFireInteractions:
     ``fire_owners``. The continuation frame deposits the job's carried context under the
     ``continuation`` door. ``visit`` runs the start callable, so the tool runs under the deposited
     context, records the visit in ``visit_calls`` and reports its result; with ``park_sentinel``
-    set it reports a caller-ask park holding the sentinel instead.
+    set it reports a caller-ask park holding the sentinel instead. A fire at a tool is recorded in
+    ``tool_hand_overs`` and visits as the hand-over does. A fire at a session or an agent is
+    recorded in ``handed_over`` with the state context it was handed over under, and answers its
+    input as queued on the session the target names (``hand_over_failure`` set: raises it).
     """
 
     def __init__(self) -> None:
@@ -133,6 +137,9 @@ class RecordingFireInteractions:
         self.parked_contexts: list[Any] = []
         self.fire_identity: tuple[str, str] | None = None
         self.park_sentinel: Any = None
+        self.handed_over: list[tuple[RecordInputFire, Any]] = []
+        self.tool_hand_overs: list[ToolHandOver] = []
+        self.hand_over_failure: Exception | None = None
 
     def current_fire_identity(self) -> tuple[str, str] | None:
         """The fire identity a test set."""
@@ -142,6 +149,26 @@ class RecordingFireInteractions:
         """Record the context asked for; nothing is parked."""
         self.parked_contexts.append(context)
         return []
+
+    async def hand_over_record_input(self, fire: RecordInputFire) -> HandedInput:
+        """Record ``fire`` and the state context it is handed over under; its input queued on the target's session."""
+        if self.hand_over_failure is not None:
+            raise self.hand_over_failure
+        self.handed_over.append((fire, current_state_context()))
+        return HandedInput(session_id=fire.target_name, input_id=fire.input_id, turn=None)
+
+    async def hand_over_to_tool(self, fire: ToolHandOver) -> VisitOutcome:
+        """Record ``fire``, then visit as the hand-over does, with what it was given."""
+        self.tool_hand_overs.append(fire)
+        return await self.visit(
+            target_name=fire.target_name,
+            cancel=fire.cancel,
+            resume=fire.resume,
+            start=fire.start,
+            extras=dict(fire.extras),
+            state_binding=fire.state_binding,
+            receives_outcome=fire.receives_outcome,
+        )
 
     async def visit(
         self,

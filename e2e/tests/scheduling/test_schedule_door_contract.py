@@ -58,7 +58,8 @@ async def test_schedule_door_contract_parks_from_the_worker(
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "run_tool",
+            "target_kind": "tool",
+            "target_name": "run_tool",
             "tool_kwargs": {"tool_name": "e2e_echo", "arguments": {"payload": "placeholder"}},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -89,7 +90,8 @@ async def test_reserved_schedule_door_key_refused_at_create(
         "POST",
         "/api/schedules",
         json={
-            "tool_name": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"backend_schedule_forged": "x"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": uniq("bad"),

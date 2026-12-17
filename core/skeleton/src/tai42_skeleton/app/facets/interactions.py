@@ -19,9 +19,11 @@ if TYPE_CHECKING:
         QuestionFormat,
         RunAnswer,
         SettleVisitClaim,
+        ToolHandOver,
         Visit,
         VisitOutcome,
     )
+    from tai42_contract.sessions import HandedInput, RecordInputFire
     from tai42_contract.states import StateContext
 
 
@@ -151,6 +153,24 @@ class InteractionsFacet(_Facet):
         from tai42_skeleton.interactions.visit import visit
 
         return visit
+
+    async def hand_over_record_input(self, fire: RecordInputFire) -> HandedInput:
+        """Hand a record's fire to its session or agent target as one input of a session.
+
+        A facade EXPOSURE of :func:`tai42_skeleton.interactions.record_input.hand_over_record_input`.
+        """
+        from tai42_skeleton.interactions.record_input import hand_over_record_input
+
+        return await hand_over_record_input(fire)
+
+    async def hand_over_to_tool(self, fire: ToolHandOver) -> VisitOutcome:
+        """Hand a record's fire to its tool target through the one hand-over.
+
+        A facade EXPOSURE of :func:`tai42_skeleton.interactions.hand_over.hand_over` for a tool target.
+        """
+        from tai42_skeleton.interactions.hand_over import hand_over
+
+        return await hand_over(fire)
 
     @property
     def settle_visit_claim(self) -> SettleVisitClaim:

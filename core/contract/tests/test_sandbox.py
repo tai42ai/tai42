@@ -737,6 +737,8 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "question_format",
         "react",
         "visit",
+        "hand_over_record_input",
+        "hand_over_to_tool",
         "settle_visit_claim",
         "run_answer",
         "normalise_started",
@@ -821,6 +823,12 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
 
         @property
         def visit(self) -> object:
+            return None
+
+        async def hand_over_record_input(self, fire: object) -> object:
+            return None
+
+        async def hand_over_to_tool(self, fire: object) -> object:
             return None
 
         @property

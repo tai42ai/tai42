@@ -37,7 +37,8 @@ async def _register_resume_hook(api: Any, *, topic: str) -> None:
         json={
             "name": f"{topic}-resume",
             "topic": topic,
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _RESUME_EXPR},
             "subject": {

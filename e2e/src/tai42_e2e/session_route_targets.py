@@ -31,11 +31,13 @@ async def session_target(
     *,
     kind_settings: dict[str, Any],
     binding: dict[str, Any] | None = None,
+    tools: list[str] | None = None,
 ) -> str:
-    """A ``target_kind`` target of a fake-kind template scripted by ``kind_settings``, its target config carrying
-    ``binding``; its name. A session target is opened first, an agent target opens a session per address at its first
-    message."""
-    agent = await template(api, uniq, kind_settings=kind_settings)
+    """A ``target_kind`` target of a fake-kind template scripted by ``kind_settings`` and reaching ``tools``, its
+    target config carrying ``binding``; its name. A session target is opened first, an agent target opens a session per
+    address at its first message."""
+    reach = {} if tools is None else {"tools": tools}
+    agent = await template(api, uniq, kind_settings=kind_settings, **reach)
     target = agent if target_kind == "agent" else await opened(api, agent)
     if binding is not None:
         await api.put(
@@ -53,11 +55,12 @@ async def routed_session_target(
     *,
     kind_settings: dict[str, Any],
     binding: dict[str, Any] | None = None,
+    tools: list[str] | None = None,
     **fields: Any,
 ) -> tuple[str, str]:
     """A poll-only api route run as ``runs_as`` to a :func:`session_target`, carrying the route's other ``fields``;
     ``(route, target name)``."""
-    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding)
+    target = await session_target(api, uniq, target_kind, kind_settings=kind_settings, binding=binding, tools=tools)
     route = uniq("session-route").replace("_", "-")
     await api_route(api, route, target_kind, target, runs_as, **fields)
     return route, target

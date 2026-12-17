@@ -35,7 +35,8 @@ async def schedule_preset(stack: TaiStack, preset: str, schedule_name: str) -> N
     await stack.api().post(
         "/api/schedules",
         json={
-            "tool_name": preset,
+            "target_kind": "tool",
+            "target_name": preset,
             "tool_kwargs": {},
             "cadence": {"kind": "interval", "every": _INERT_INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -56,7 +57,8 @@ async def register_hook(stack: TaiStack, uniq: Callable[[str], str], preset: str
         json={
             "name": hook_name,
             "topic": uniq("topic").replace("_", "-"),
-            "tool": preset,
+            "target_kind": "tool",
+            "target_name": preset,
         },
     )
     return hook_name

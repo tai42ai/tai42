@@ -1,28 +1,35 @@
-"""The schedule door: one function every scheduled fire — worker or run-once — drives through.
+"""The schedule door: the functions every scheduled fire — worker or run-once — drives through, one per target kind.
 
-:func:`fire_schedule_door` is the ONE schedule-door mechanism. It takes RESOLVED inputs (a subject,
+:func:`fire_schedule_door` is the schedule-door mechanism of a ``tool`` target. It takes RESOLVED inputs (a subject,
 a door-layer state binding, a door contract, and whether a live receiver awaits the outcome),
 deposits the ``schedule`` subject state context, fetches the run's parked interactions over it,
-evaluates the door contract with ``$parked`` bound, and drives the shared
-:func:`tai42_app.interactions.visit` — which applies the binding around the started tool alone, so a
+evaluates the door contract with ``$parked`` bound, and hands the fire to its tool through the bound
+``tai42_app`` hand-over, which drives the shared visit — applying the binding around the started tool alone, so a
 ``resume_expr`` resume never runs its continuation under the target's binding.
 
-The worker enters it for every schedule's job (:func:`tai42_kit.backend.worker_fire.backend_fire`),
+:func:`fire_schedule_input` is the mechanism of a ``session`` or ``agent`` target: under the same subject context it
+runs the schedule's start program over its stored input, then hands the fire over, with the binding, as one input of
+a session through the bound ``tai42_app`` hand-over.
+
+The worker enters one of them for every schedule's job (:func:`tai42_kit.backend.worker_fire.backend_fire`),
 under the fire's identity bind.
 
 Homed in kit's backend package so a backend plugin reaches it without importing the skeleton; it
-drives the skeleton's ``visit`` only through the bound ``tai42_app`` handle.
+drives the skeleton's hand-over only through the bound ``tai42_app`` handle.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.interactions import ToolHandOver
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.sessions import SessionOrigin, SessionOriginRecord
 
 from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.interactions.record_fire import record_input_fire
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_NAME, schedule_subject_context
 from tai42_kit.utils.state_context import current_state_context
 
@@ -30,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from tai42_contract.interactions import VisitOutcome
+    from tai42_contract.sessions import HandedInput, SessionInput
     from tai42_contract.states import StateBinding, StateSubject
 
 #: The role-gated feature the schedules' doors sit under.
@@ -39,7 +47,7 @@ SCHEDULE_FEATURE = "schedules"
 SCHEDULE_DOOR = DoorDeclaration(
     name=SCHEDULE_DOOR_NAME,
     identity="record",
-    thread="one-shot",
+    thread="session",
     may_start=("tool-run", "model-call"),
     studio_page="scheduling",
     owner=__name__,
@@ -55,12 +63,12 @@ async def fire_schedule_door(
     contract: ParkableDoorMixin | None,
     receives_outcome: bool,
 ) -> VisitOutcome:
-    """Drive one schedule fire (a recurring worker fire, or the run-once create dispatch) through ``visit``.
+    """Hand one schedule fire (a recurring worker fire, or the run-once create dispatch) to its tool.
 
     Deposits the ``schedule`` subject context, fetches the run's parked interactions over it, evaluates
     ``contract`` (an absent contract is the empty one — start the base ``arguments``, cancel/resume
-    nothing) with ``$parked`` bound, and drives ``visit`` with ``state_binding`` applied around the
-    start alone. ``receives_outcome`` is ``True`` for the run-once create (a live HTTP receiver takes
+    nothing) with ``$parked`` bound, and hands the visit's request over, with ``state_binding`` applied
+    around the start alone. ``receives_outcome`` is ``True`` for the run-once create (a live HTTP receiver takes
     the outcome inline) and ``False`` for a recurring worker fire (receiver-less — a park is
     subject-tracked and a ``to="caller"`` resume fires the run's own delivery).
     """
@@ -73,15 +81,58 @@ async def fire_schedule_door(
             parked_entries_for_jq(parked),
         )
         start = _schedule_start(dispatch_name, arguments, outcome)
-        return await tai42_app.interactions.visit(
-            target_name=dispatch_name,
-            cancel=outcome.cancel,
-            resume=outcome.resume,
-            start=start,
-            extras=outcome.extras,
-            state_binding=state_binding,
-            receives_outcome=receives_outcome,
+        return await tai42_app.interactions.hand_over_to_tool(
+            ToolHandOver(
+                target_name=dispatch_name,
+                cancel=outcome.cancel,
+                resume=outcome.resume,
+                start=start,
+                extras=outcome.extras,
+                state_binding=state_binding,
+                receives_outcome=receives_outcome,
+            )
         )
+
+
+async def fire_schedule_input(
+    target_kind: Literal["session", "agent"],
+    target_name: str,
+    schedule_input: SessionInput,
+    *,
+    schedule: str | None,
+    input_id: str,
+    subject: StateSubject | None,
+    state_binding: StateBinding | None,
+    contract: ParkableDoorMixin | None,
+) -> HandedInput | None:
+    """Hand one schedule fire at a session or an agent target over as one input; ``None`` where none is built.
+
+    The fire is built under the ``schedule`` subject context, its start program reading the stored input
+    (:func:`~tai42_kit.interactions.record_fire.record_input_fire`). ``schedule`` names a recurring schedule, whose
+    fire is the schedule door's and whose agent target's session the map keys by the schedule's name; ``None`` is a
+    run-once create's fire, the caller's own act under the door it entered by, which takes no entry of the map.
+    ``input_id`` is the fire's identity, the input's id: a recurring fire's is the id of the job that runs it, so the
+    job run again delivers the input it delivered. A failed program, a failed injection of the binding and every
+    refusal of the input's write raise.
+    """
+    with schedule_subject_context(subject):
+        fire = await record_input_fire(
+            target_kind,
+            target_name,
+            origin=None
+            if schedule is None
+            else SessionOrigin(record=SessionOriginRecord(kind="schedule", name=schedule), key=schedule),
+            input_id=input_id,
+            default_input=schedule_input,
+            document=schedule_input.model_dump(mode="json"),
+            contract=contract,
+            state_binding=state_binding,
+            context=current_state_context(),
+        )
+        if fire is not None and schedule is not None:
+            return await tai42_app.interactions.hand_over_record_input(fire)
+    # A run-once fire is its caller's act: its input is written under the door the create entered by.
+    return None if fire is None else await tai42_app.interactions.hand_over_record_input(fire)
 
 
 def _schedule_start(
@@ -104,4 +155,4 @@ def _schedule_start(
     return _start
 
 
-__all__ = ["SCHEDULE_DOOR", "fire_schedule_door"]
+__all__ = ["SCHEDULE_DOOR", "fire_schedule_door", "fire_schedule_input"]

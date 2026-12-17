@@ -29,6 +29,7 @@ from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.sessions import stop_session
+from tai42_skeleton.operations.sessions.session_acts import stop_input
 from tai42_skeleton.sessions.actor import ask_ends, asks
 from tai42_skeleton.sessions.actor.ask_ends import execute_withdraw
 from tai42_skeleton.sessions.answer_continuation import session_answer
@@ -152,6 +153,21 @@ def _close_lost(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
 
     monkeypatch.setattr(ask_ends, "execute_withdraw", lost)
     return reached
+
+
+async def test_a_route_s_stop_naming_the_waiting_turn_s_input_withdraws_its_ask(asks_world: SessionWorld) -> None:
+    world = asks_world
+    session_id, ask_id = await _ask_pending(world)
+    (started,) = await world.events_named(session_id, "turn.started")
+
+    await stop_input(session_id, started.data["input_id"], "m-newer")
+
+    (withdrawn,) = await world.until_event(session_id, "ask.withdrawn")
+    (ended,) = await world.until_event(session_id, "turn.ended")
+    await until_commands_done(world, session_id, "withdraw")
+    assert withdrawn.data == {"ask_id": ask_id, "cause": "stopped"}
+    assert ended.data["stopped"] is True
+    assert await interaction_status(ask_id) == ("withdrawn", "stopped")
 
 
 async def test_a_stop_writes_each_withdrawal_and_its_close_in_one_transaction(asks_world: SessionWorld) -> None:

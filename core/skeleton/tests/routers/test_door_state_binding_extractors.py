@@ -17,19 +17,28 @@ _BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".x"}}]}
 
 async def test_schedule_create_extractor_threads_the_binding() -> None:
     kwargs = await schedules_router._extract_create(
-        json_request("POST", "/x", body={"tool_name": "t", "state_binding": _BINDING})
+        json_request("POST", "/x", body={"target_kind": "tool", "target_name": "t", "state_binding": _BINDING})
     )
     assert isinstance(kwargs["state_binding"], StateBinding)
     assert kwargs["state_binding"] == StateBinding.model_validate(_BINDING)
 
 
 async def test_schedule_create_extractor_binding_absent_is_none() -> None:
-    kwargs = await schedules_router._extract_create(json_request("POST", "/x", body={"tool_name": "t"}))
+    kwargs = await schedules_router._extract_create(
+        json_request("POST", "/x", body={"target_kind": "tool", "target_name": "t"})
+    )
     assert kwargs["state_binding"] is None
 
 
 async def test_hook_register_extractor_threads_the_binding() -> None:
-    body = {"name": "h", "topic": "t", "tool": "x", "runs_as": "k", "state_binding": _BINDING}
+    body = {
+        "name": "h",
+        "topic": "t",
+        "target_kind": "tool",
+        "target_name": "x",
+        "runs_as": "k",
+        "state_binding": _BINDING,
+    }
     flat = await hooks_router._extract_hook_params(json_request("POST", "/x", body=body))
     assert isinstance(flat["state_binding"], StateBinding)
     assert flat["state_binding"] == StateBinding.model_validate(_BINDING)

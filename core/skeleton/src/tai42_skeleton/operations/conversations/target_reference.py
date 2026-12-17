@@ -8,6 +8,7 @@ for: a route's owner, whose key the route runs as.
 from __future__ import annotations
 
 from tai42_contract.conversations import ConversationTargetKind
+from tai42_contract.sessions import SessionRecord
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reference_check import RegistryReference
@@ -25,13 +26,21 @@ def conversation_target_reference(
             return []
 
 
-async def assert_session_target_owned(target_kind: ConversationTargetKind, target_name: str, owner: str) -> None:
-    """Refuse a ``session`` target not of ``owner``: ``400 session <id> is not yours``, naming ``target_name``."""
-    if target_kind != "session":
-        return
+async def owned_session_target(target_name: str, owner: str) -> SessionRecord:
+    """The record of the session ``target_name`` names, refused where not ``owner``'s.
+
+    The refusal is ``400 session <id> is not yours``, naming ``target_name``.
+    """
     record = await read_record(target_name)
     if record is None or record.owner != owner:
         raise BadRequestError(f"session {target_name} is not yours", extra={"field": "target_name"})
+    return record
 
 
-__all__ = ["assert_session_target_owned", "conversation_target_reference"]
+async def assert_session_target_owned(target_kind: ConversationTargetKind, target_name: str, owner: str) -> None:
+    """Refuse a ``session`` target not of ``owner``, as :func:`owned_session_target` does."""
+    if target_kind == "session":
+        await owned_session_target(target_name, owner)
+
+
+__all__ = ["assert_session_target_owned", "conversation_target_reference", "owned_session_target"]

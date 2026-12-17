@@ -38,8 +38,8 @@ from tai42_skeleton.conversations.models import (
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import redrive as redrive_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn import unseen as unseen_module
+from tai42_skeleton.interactions import hand_over as hand_over_module
 
 from .conftest import (
     DeclaresNoRunKind,
@@ -263,6 +263,25 @@ async def test_a_merged_record_rides_with_its_successor(thread, successor_status
         _client("c2", THREAD_BASE_EPOCH + 2, status=successor_status),
     )
     assert _ids(await _read()) == expected
+
+
+async def test_a_message_a_newer_one_stopped_is_unseen_where_the_turn_does_not_carry_it(thread):
+    # Under ``deliver: "one"`` the newer message's turn carries itself alone: the stopped message is its line.
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _client("s1", THREAD_BASE_EPOCH + 1, status="superseded", target_action=None, successor_id="c2"),
+        _client("c2", THREAD_BASE_EPOCH + 2, status="pending", target_action=None),
+    )
+    assert _ids(await _read(skip=("c2",), after=(THREAD_BASE_EPOCH + 2, "c2"))) == ["s1"]
+
+
+async def test_a_send_inside_the_turn_s_own_record_stays_the_turn_s(thread):
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _client("c2", THREAD_BASE_EPOCH + 2, status="pending", target_action=None),
+        send_record("d3", THREAD_BASE_EPOCH + 3, turn="c2"),
+    )
+    assert _ids(await _read(skip=("c2",), after=(THREAD_BASE_EPOCH + 2, "c2"))) == []
 
 
 async def test_the_first_turn_after_a_greeting_only_turn_reads_it(thread):
@@ -506,7 +525,7 @@ async def test_a_cancel_only_visit_records_none_and_is_unseen(conversations_env,
     _wire_tool(monkeypatch, lambda kwargs: "unused")
     _visiting(
         monkeypatch,
-        tool_turn_module,
+        hand_over_module,
         _act("cancel", "before"),
         ends=VisitOutcome(action="none", cancelled=["i-1"], kind="none"),
     )
@@ -526,7 +545,7 @@ async def test_a_taken_finished_outcome_is_unseen(conversations_env, monkeypatch
     _wire_scripted(monkeypatch, _ScriptedTools())
     _visiting(
         monkeypatch,
-        tool_turn_module,
+        hand_over_module,
         _act("take", "before"),
         _act("take"),
         ends=VisitOutcome(action="taken", kind="result", result="settled answer"),
@@ -546,7 +565,7 @@ async def test_a_resumed_answered_turn_is_the_stop(conversations_env, monkeypatc
     _wire_scripted(monkeypatch, _ScriptedTools())
     _visiting(
         monkeypatch,
-        tool_turn_module,
+        hand_over_module,
         _act("resume", "before"),
         _act("resume"),
         ends=VisitOutcome(action="resumed", kind="result", result="resumed answer"),
@@ -562,7 +581,7 @@ async def test_a_resumed_answered_turn_is_the_stop(conversations_env, monkeypatc
 async def test_a_resume_claim_that_never_committed_records_none(conversations_env, monkeypatch):
     conversations_env.seed_route("line")
     _wire_scripted(monkeypatch, _ScriptedTools())
-    _visiting(monkeypatch, tool_turn_module, _act("resume", "before"), ends=ParkedEntryGoneError("claim lost its race"))
+    _visiting(monkeypatch, hand_over_module, _act("resume", "before"), ends=ParkedEntryGoneError("claim lost its race"))
 
     record = await _turn("yes", "PID1")
 

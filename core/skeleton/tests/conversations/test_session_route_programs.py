@@ -20,6 +20,8 @@ from tai42_contract.conversations import ConversationRoute, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.states import StateInjection
 from tai42_contract.template import TemplatedText
+from tai42_kit.interactions import door_contract
+from tai42_kit.interactions.start_program import StartProgramError
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
@@ -27,7 +29,6 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
-from tai42_skeleton.sessions.route_turn import StartProgramError
 
 from .conftest import media_meta_on_fakeredis, opened_route_turn, put_media_meta
 from .session_route_wiring import (
@@ -160,7 +161,7 @@ class _Reads:
         self.evaluations = 0
         window = route_turn_module.read_turn_reply_window
         parked = route_turn_module.list_parked_for
-        evaluate = route_turn_module.evaluate_door_contract
+        evaluate = route_turn_module.evaluate_start_program
 
         async def counted_evaluate(*args: Any) -> Any:
             self.evaluations += 1
@@ -176,7 +177,7 @@ class _Reads:
 
         monkeypatch.setattr(route_turn_module, "read_turn_reply_window", counted_window)
         monkeypatch.setattr(route_turn_module, "list_parked_for", counted_parked)
-        monkeypatch.setattr(route_turn_module, "evaluate_door_contract", counted_evaluate)
+        monkeypatch.setattr(route_turn_module, "evaluate_start_program", counted_evaluate)
 
 
 @pytest.mark.parametrize(("start", "reads"), [(None, 0), ('{text: "\\($parked | length)"}', 1)])
@@ -232,6 +233,25 @@ async def test_a_start_program_s_failure_and_every_input_of_another_shape_fail_t
 
     with pytest.raises(StartProgramError, match=match):
         await RouteTurns().open(turn_opening("m1", "hi"))
+    assert (await stored_record("m1")).target_action == "none"
+
+
+async def test_a_store_failure_while_the_start_program_renders_fails_the_opening_as_itself(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, _program_route(target_kind, "{text: .message}"))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+    outage = ConnectionError("the store is unreachable")
+
+    async def unreachable(text: TemplatedText, locale: str | None = None) -> str:
+        raise outage
+
+    monkeypatch.setattr(door_contract, "render_templated_text", unreachable)
+
+    with pytest.raises(ConnectionError) as raised:
+        await RouteTurns().open(turn_opening("m1", "hi"))
+    assert raised.value is outage
     assert (await stored_record("m1")).target_action == "none"
 
 

@@ -162,7 +162,7 @@ def test_every_door_definition_carries_the_optional_binding() -> None:
     assert PresetBody(base_tool="t", description="d").state_binding is None
     assert PresetSeed(name="p", description="d", base_tool="t", state_binding=binding).state_binding == binding
     assert TargetConversationConfig(target_kind="tool", target_name="n", state_binding=binding).state_binding == binding
-    hook = HookRegister(name="h", topic="t", tool="x", runs_as="k", state_binding=binding)
+    hook = HookRegister(name="h", topic="t", target_kind="tool", target_name="x", runs_as="k", state_binding=binding)
     assert hook.state_binding == binding
     assert ToolInvocation(tool_name="x", state_binding=binding).state_binding == binding
     assert ToolInvocation(tool_name="x").state_binding is None

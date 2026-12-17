@@ -97,9 +97,9 @@ def thread(conversations_env, monkeypatch):
 
 
 async def _read(
-    *, session: str = SESSION, queued: tuple[str, ...] = (), thread_id: str = THREAD
+    *, session: str = SESSION, queued: tuple[str, ...] = (), thread_id: str = THREAD, carried: tuple[str, ...] = ()
 ) -> unseen_module.ThreadUnseen:
-    """``session``'s read for its turn on the message :data:`OWN`, seeded on its first read."""
+    """``session``'s read for its turn on :data:`OWN`, seeded on its first read, its batch carrying ``carried``."""
     own = await _store().get_record(OWN)
     if own is None:
         own = _client(OWN, _OWN_AT, target=("session", session), thread_id=thread_id)
@@ -109,7 +109,7 @@ async def _read(
         return frozenset(queued)
 
     return await unseen_module.read_session_unseen(
-        "line", thread_id, session_id=session, own=own, read_queued=_queued, as_of="opening"
+        "line", thread_id, session_id=session, own=own, skip=frozenset({OWN, *carried}), read_queued=_queued
     )
 
 
@@ -138,6 +138,25 @@ async def test_the_turn_s_own_message_is_skipped(thread):
     await seed(_started("c1", THREAD_BASE_EPOCH + 1), _before_kind("c2", THREAD_BASE_EPOCH + 2))
 
     assert _ids(await _read()) == ["c2"]
+
+
+async def test_a_message_the_turn_s_own_message_took_the_place_of_before_its_delivery_is_unseen(thread):
+    await seed(
+        _started("c1", THREAD_BASE_EPOCH + 1),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target=None, target_action=None, successor_id=OWN),
+    )
+
+    assert _ids(await _read()) == ["s2"]
+
+
+async def test_a_message_the_turn_s_own_batch_carries_is_never_unseen(thread):
+    await seed(
+        _started("c1", THREAD_BASE_EPOCH + 1),
+        _client("s2", THREAD_BASE_EPOCH + 2, status="superseded", target=None, target_action=None, successor_id=OWN),
+        _client("m3", THREAD_BASE_EPOCH + 3, status="merged", target=None, target_action=None, successor_id=OWN),
+    )
+
+    assert _ids(await _read(carried=("s2", "m3"))) == []
 
 
 async def test_the_session_s_own_words_are_never_unseen_and_the_walk_goes_past_them_to_its_turn(thread):

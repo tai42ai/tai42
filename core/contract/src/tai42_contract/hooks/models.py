@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated, Any, ClassVar, Final
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.plugins.routes import PATH_SEGMENT_SLUG_RE
+from tai42_contract.record_target import refuse_another_targets_members
+from tai42_contract.sessions.inputs import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.models import SUBJECT_KIND_RE
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, ConditionMixin, TemplatedText, expression_annotation
@@ -75,13 +77,6 @@ class HookSubject(BaseModel):
         ),
     ]
 
-    @field_validator("target_kind")
-    @classmethod
-    def _refuse_session_target(cls, value: ConversationTargetKind) -> ConversationTargetKind:
-        if value == "session":
-            raise ValueError("a hook cannot target a session")
-        return value
-
     @field_validator("kind")
     @classmethod
     def _check_kind(cls, value: str) -> str:
@@ -93,11 +88,15 @@ class HookSubject(BaseModel):
 class HookRegister(ConditionMixin, ParkableDoorMixin):
     """The client-facing register-a-hook request body: the fields a caller supplies.
 
-    A hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`
-    jqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``
-    act on the run's parked interactions; ``extras_expr`` builds the started run's extras),
-    each evaluated over the event payload with the run's parked interactions bound as
-    ``$parked``.
+    ``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a
+    ``session`` (by its id) or an ``agent`` (by its template's name) gets an input.
+
+    A ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs
+    (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the
+    run's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated
+    over the event payload with the run's parked interactions bound as ``$parked``. A ``session``
+    or ``agent`` target takes ``input``, the input each fire delivers where no program builds
+    one, optional, and ``start_expr`` alone.
 
     ``runs_as_fingerprint`` is server-derived at bind and deliberately absent
     here; :class:`HookParams` is this shape plus that one stored field. A key it does not
@@ -106,10 +105,11 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Empty name/topic/tool would store a record no door can address, look up or route.
+    # An empty name, topic or target would store a record no door can address, look up or route.
     name: str = Field(min_length=1)
     topic: str = Field(min_length=1)
-    tool: str = Field(min_length=1)
+    target_kind: ConversationTargetKind
+    target_name: str = Field(min_length=1)
 
     @field_validator("name", "topic")
     @classmethod
@@ -131,6 +131,7 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
         ),
     )
     tool_kwargs: dict[str, Any] = Field(default_factory=dict)
+    input: SessionInput | None = None
 
     # The optional state subject the fire targets; ``None`` leaves the fire with no
     # ambient state context, so a state tool it calls must carry an explicit subject.
@@ -139,6 +140,18 @@ class HookRegister(ConditionMixin, ParkableDoorMixin):
     # The OPTIONAL door-layer state binding applied around the hook's tool fire; deposited
     # on the ambient dispatch context before ``run_recorded`` reaches ``run_tool``.
     state_binding: StateBinding | None = None
+
+    @model_validator(mode="after")
+    def _target_members(self) -> HookRegister:
+        refuse_another_targets_members(
+            f"hook {self.name}",
+            self,
+            self.target_kind,
+            shaped="run",
+            tool_kwargs=self.tool_kwargs,
+            session_input=self.input,
+        )
+        return self
 
 
 class HookParams(HookRegister, OwnedRecord):

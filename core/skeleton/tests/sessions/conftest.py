@@ -26,7 +26,7 @@ from psycopg import sql
 from pydantic import JsonValue
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
-from tai42_contract.interactions import AskAnswer
+from tai42_contract.interactions import AskAnswer, MediaKind, MediaNotFoundError
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     PreparedEnvironment,
@@ -45,16 +45,19 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tests._process_app import bind_app_with_empty_manifest
 
+from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
+from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.served_media import ServedMediaRecord
 from tai42_skeleton.interactions.session_ask import AnsweredAddress, SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR
 from tai42_skeleton.runs.models import RunRow
@@ -63,7 +66,7 @@ from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sessions import address_reply, route_turn
 from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor import holder as holder_module
-from tai42_skeleton.sessions.actor import turn_binds, turns
+from tai42_skeleton.sessions.actor import inbox, turn_binds, turns
 from tai42_skeleton.sessions.actor.bridge import BridgeEndWriter, BridgeEventWriter, CallEnd
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold, RunningTurn
 from tai42_skeleton.sessions.actor.holder import Holder
@@ -73,11 +76,12 @@ from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.attach import attach_frames
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
+from tai42_skeleton.sessions.input_step_refusal import refused_as_start_program_failure
 from tai42_skeleton.sessions.kind_registry import register_agent_kind, reset_kind_registry
 from tai42_skeleton.sessions.log import LoggedEvent, read_events_after
 from tai42_skeleton.sessions.queue import pending_commands
 from tai42_skeleton.sessions.reaper import walk_session
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -209,14 +213,16 @@ class RecordedRouteTurns:
     admitted to the input before the opening goes on, a refusal failing it as the start program's; ``open_raises``
     and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``.
     ``ends`` holds each settle and take-back, in order.
-    ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id)``, recorded in place of the
-    states side; ``apply_raises`` has it raise.
+    ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id, answers_reply)``, recorded in
+    place of the states side; ``apply_raises`` has it raise.
     """
 
     opened: list[RecordedRouteTurn] = field(default_factory=list[RecordedRouteTurn])
     taken_back: list[str] = field(default_factory=list[str])
     ends: list[tuple[str, str, list[str]]] = field(default_factory=list[tuple[str, str, list[str]]])
-    applied: list[tuple[BoundInput, JsonValue, str]] = field(default_factory=list[tuple[BoundInput, JsonValue, str]])
+    applied: list[tuple[BoundInput, JsonValue, str, bool]] = field(
+        default_factory=list[tuple[BoundInput, JsonValue, str, bool]]
+    )
     injected: ShapedInput | None = None
     lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
     binding: InputBinding | None = None
@@ -233,10 +239,8 @@ class RecordedRouteTurns:
         await park_until(self.hold_open)
         if self.admits:
             built = ShapedInput(text=opening.body.text, attachments=[*opening.body.attachments, *self.admits])
-            try:
+            with refused_as_start_program_failure():
                 await opening.admit_input(built, opening.body.attachments)
-            except BadRequestError as exc:
-                raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
         if self.open_raises is not None:
             raise self.open_raises
         if self.builds_none:
@@ -246,8 +250,8 @@ class RecordedRouteTurns:
         self.opened.append(opened)
         return opened
 
-    async def apply(self, bound: BoundInput, value: JsonValue, input_id: str) -> None:
-        self.applied.append((bound, value, input_id))
+    async def apply(self, bound: BoundInput, value: JsonValue, input_id: str, answers_reply: bool) -> None:
+        self.applied.append((bound, value, input_id, answers_reply))
         if self.apply_raises is not None:
             raise self.apply_raises
 
@@ -678,6 +682,26 @@ def conversations_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     """Have the conversations store, the media door's metadata among it, on the live Redis of these tests."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", require_real_redis("the conversations store's live Redis"))
     reset_all_settings()
+
+
+@pytest.fixture
+def media_store(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> InboundMediaMetaStore:
+    """The media door's metadata store on the live Redis of these tests, the platform's claiming kinds registered;
+    each media a record owns served from memory."""
+    conversations_on_the_real_redis(monkeypatch)
+    register_platform_claiming_kinds()
+    store = get_conversations_manager().media_meta
+
+    async def served(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
+        meta = await store.get(media_id)
+        if meta is None or meta.pending:
+            raise MediaNotFoundError("stored media not found")
+        return ServedMediaRecord(
+            mime="text/plain", data=b"notes", kind=MediaKind.DOCUMENT, filename="notes.txt", expires_in=60
+        )
+
+    monkeypatch.setattr(inbox, "load_served_media", served)
+    return store
 
 
 def notifications_on_the_real_redis(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1148,8 +1172,8 @@ async def world(
     world = SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
     monkeypatch.setattr(route_turn, "_hooks", world.route_turns)
 
-    async def applied(bound: BoundInput, app: object, value: JsonValue, *, input_id: str) -> None:
-        await world.route_turns.apply(bound, value, input_id)
+    async def applied(bound: BoundInput, app: object, value: JsonValue, *, input_id: str, answers_reply: bool) -> None:
+        await world.route_turns.apply(bound, value, input_id, answers_reply)
 
     monkeypatch.setattr(BoundInput, "apply_updates", applied)
     with execution_identity_scope(DEPLOYMENT_IDENTITY):

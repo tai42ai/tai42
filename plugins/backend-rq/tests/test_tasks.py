@@ -19,7 +19,7 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import failed_job, finished_job, finished_job_result_gone, job_in
+from .conftest import failed_job, finished_job, finished_job_result_gone, job_in, perform_tool_job
 
 _CONTEXT = {
     "door": "api",
@@ -36,11 +36,11 @@ _FORWARDED = {
 # --- tool_execution ----------------------------------------------------------
 
 
-async def test_tool_execution_dispatches_the_tool(app):
+def test_tool_execution_dispatches_the_tool(app):
     app.tools.run_result = {"out": 1}
 
     arg_name = rq_settings().tool_name_arg
-    result = await tasks.tool_execution(**{arg_name: "my_tool", "x": 5})
+    result = perform_tool_job(**{arg_name: "my_tool", "x": 5})
 
     assert result == {"out": 1}
     assert app.tools.run_calls == [("my_tool", {"x": 5})]
@@ -59,12 +59,19 @@ def test_enqueue_serializer_refuses_secret_value_payload():
     assert "tok-4242-xyzzy" not in str(excinfo.value)
 
 
-async def test_tool_execution_raises_the_tool_s_error(app):
+def test_tool_execution_raises_the_tool_s_error(app):
     app.tools.run_error = RuntimeError("tool blew up")
 
     arg_name = rq_settings().tool_name_arg
     with pytest.raises(RuntimeError, match="tool blew up"):
-        await tasks.tool_execution(**{arg_name: "my_tool"})
+        perform_tool_job(**{arg_name: "my_tool"})
+
+
+def test_tool_execution_called_with_no_job_current_raises(app):
+    arg_name = rq_settings().tool_name_arg
+    with pytest.raises(RuntimeError, match="no job is current"):
+        tasks.tool_execution(**{arg_name: "my_tool"}).close()
+    assert app.tools.run_calls == []
 
 
 # --- callback_job ------------------------------------------------------------

@@ -359,6 +359,8 @@ async def test_schedulable_via_create_schedule(monkeypatch: pytest.MonkeyPatch, 
             return key in self._registered
 
         async def run_tool(self, key: str, arguments: dict) -> object:
+            if key == "backend_get_schedule":
+                return {"status": "not_found", "name": arguments["name"]}
             if key not in self._registered:
                 raise UnknownToolError(key)
             return {"scheduled": key, "arguments": arguments}
@@ -381,7 +383,7 @@ async def test_schedulable_via_create_schedule(monkeypatch: pytest.MonkeyPatch, 
     set_access_control(monkeypatch, enable=False)
 
     cadence = CrontabCadence(minute="0", hour="3")
-    result = await schedules_ops.create_schedule("sweep_checkpoints", {}, cadence=cadence)
+    result = await schedules_ops.create_schedule("tool", "sweep_checkpoints", {}, cadence=cadence)
     # The cadence dispatches the sweep's ``schedule_task`` vehicle with the dumped cadence as
     # ``backend_schedule`` under a derived name.
     assert result["scheduled"] == "sweep_checkpoints_schedule_task"

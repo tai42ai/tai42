@@ -39,7 +39,6 @@ from .conftest import (
     FakeChannel,
     FakeManager,
     _accepting_callback,
-    _channel_route,
     _connected,
     _settle,
     _store,
@@ -379,19 +378,6 @@ async def test_event_unknown_thread_id_raises_thread_not_found(conversations_env
             "svc-int",
             client_connected=_connected,
         )
-
-
-@pytest.mark.parametrize(("target_kind", "noun"), [("agent", "an agent"), ("session", "a session")])
-async def test_event_on_an_agent_or_a_session_route_is_refused_naming_its_target(
-    conversations_env, monkeypatch, target_kind, noun
-):
-    # A structured event is no input of a session: refused at route lookup, before any thread resolution.
-    _wire(monkeypatch, FakeManager(_channel_route(target_kind=target_kind)))
-    with pytest.raises(turn_module.EventTargetNotToolError) as refused:
-        await turn_module.submit_event(
-            "line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
-        )
-    assert str(refused.value) == f"conversation route line targets {noun}; an event can only run a tool target"
 
 
 def _seed_multichannel_linked_person(monkeypatch, fake, *, pid: str = "person-xyz") -> Person:

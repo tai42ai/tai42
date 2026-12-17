@@ -11,13 +11,14 @@ from tai42_contract.backend import SCHEDULE_KIND, CrontabCadence, IntervalCadenc
 from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
 
 from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
-from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_tool
+from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_target
 from tai42_kit.utils.lc.signature_util import resolved_type_hints
 from tai42_kit.utils.schedule_export import DirectScheduleExportError, platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
     ReservedScheduleKeyError,
     platform_schedule_write,
 )
@@ -48,7 +49,7 @@ def tools(store: FakeStore, app: SurfaceApp, monkeypatch: pytest.MonkeyPatch) ->
     return _register(store, app)
 
 
-def test_the_twelve_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
+def test_the_thirteen_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
     assert set(tools.registered) == set(SCHEDULE_TOOLS)
     for name, registered in tools.registered.items():
         assert registered.tags == {"backend"}, name
@@ -65,7 +66,8 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
     assert await tools["backend_list_schedules"]() == [
         {
             "name": "s1",
-            "tool": "sample_tool",
+            "target_kind": "tool",
+            "target_name": "sample_tool",
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
             "paused": False,
             "enabled": True,
@@ -84,17 +86,20 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
 async def test_get_replies_the_detail_with_the_kwargs_less_the_tool_name(tools: SurfaceTools, store: FakeStore) -> None:
     store.seed("s1", text="hi")
     detail = await tools["backend_get_schedule"]("s1")
-    assert detail["tool"] == "sample_tool"
+    assert (detail["target_kind"], detail["target_name"]) == ("tool", "sample_tool")
     assert detail["args"] == [1]
     assert detail["kwargs"] == {"text": "hi"}
     assert detail["next_run_at_iso"] == "1970-01-01T00:01:40+00:00"
     assert await tools["backend_get_schedule"]("nope") == {"status": "not_found", "name": "nope"}
 
 
-async def test_a_stored_schedule_without_the_tool_name_raises(tools: SurfaceTools, store: FakeStore) -> None:
+@pytest.mark.parametrize("left_out", [TOOL_ARG, SCHEDULE_TARGET_KIND_ARG])
+async def test_a_stored_schedule_without_its_target_raises(
+    tools: SurfaceTools, store: FakeStore, left_out: str
+) -> None:
     store.seed("s1")
-    del store.schedules["s1"].kwargs[TOOL_ARG]
-    with pytest.raises(ValueError, match="carries no 'backend_tool_name'"):
+    del store.schedules["s1"].kwargs[left_out]
+    with pytest.raises(ValueError, match="it was not created through this backend's schedule door"):
         await tools["backend_list_schedules"]()
 
 
@@ -102,10 +107,10 @@ def test_the_store_the_tools_read_records_a_refused_fire(tools: SurfaceTools, st
     assert worker_fire._FIRE_STORE.store is store
 
 
-def test_split_fired_tool_leaves_out_what_the_writer_derives_and_the_kwargs_untouched() -> None:
-    kwargs = {TOOL_ARG: "t", SCHEDULE_DOOR_ARG: "s1", "a": 1}
-    assert split_fired_tool("s1", kwargs, TOOL_ARG) == ("t", {"a": 1})
-    assert kwargs == {TOOL_ARG: "t", SCHEDULE_DOOR_ARG: "s1", "a": 1}
+def test_split_fired_target_leaves_out_what_the_writer_derives_and_the_kwargs_untouched() -> None:
+    kwargs = {TOOL_ARG: "s-1", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "session", "a": 1}
+    assert split_fired_target("s1", kwargs, TOOL_ARG) == ("session", "s-1", {"a": 1})
+    assert kwargs == {TOOL_ARG: "s-1", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "session", "a": 1}
 
 
 async def test_a_listed_row_carries_the_refusal_of_the_schedule_s_last_fire(
@@ -174,7 +179,7 @@ async def test_update_to_a_relative_interval_the_store_does_not_honour_is_refuse
     tools: SurfaceTools, store: FakeStore
 ) -> None:
     store.seed("s1")
-    with pytest.raises(ValueError, match="does not support relative interval schedules"):
+    with pytest.raises(ValueError, match="cannot fire this cadence: relative interval schedules"):
         await tools["backend_update_schedule"]("s1", new_schedule={"kind": "interval", "every": 30, "relative": True})
     assert store.schedules["s1"].cadence == IntervalCadence(every=60)
 
@@ -239,7 +244,8 @@ async def test_export_replies_records_import_takes_back(
     assert exported == [
         {
             "name": "s1",
-            "tool": "sample_tool",
+            "target_kind": "tool",
+            "target_name": "sample_tool",
             "args": [1],
             "kwargs": {"text": "hi"},
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
@@ -250,7 +256,7 @@ async def test_export_replies_records_import_takes_back(
     store.schedules.clear()
     report = await tools["backend_import_schedules"](exported)
     assert report == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
-    assert store.schedules["s1"].kwargs == {TOOL_ARG: "sample_tool", "text": "hi"}
+    assert store.schedules["s1"].kwargs == {TOOL_ARG: "sample_tool", SCHEDULE_TARGET_KIND_ARG: "tool", "text": "hi"}
 
 
 async def test_import_skips_or_overwrites_an_existing_name(
@@ -270,7 +276,8 @@ async def test_import_reports_each_bad_record_and_imports_the_rest(
 ) -> None:
     good = {
         "name": "ok",
-        "tool": "t",
+        "target_kind": "tool",
+        "target_name": "t",
         "cadence": {"kind": "interval", "every": 60},
         "paused": False,
         "ownership": OWNERSHIP.model_dump(mode="json"),
@@ -295,7 +302,8 @@ async def test_import_refuses_a_paused_record_on_a_store_holding_none(app: Surfa
     tools = _register(store, app)
     record = {
         "name": "off",
-        "tool": "t",
+        "target_kind": "tool",
+        "target_name": "t",
         "cadence": {"kind": "interval", "every": 60},
         "paused": True,
         "ownership": OWNERSHIP.model_dump(mode="json"),
@@ -440,7 +448,7 @@ async def test_share_and_unshare_write_the_sharing_alone(tools: SurfaceTools, st
     }
     assert await tools["backend_unshare_schedule"]("mine") == {"status": "private", "name": "mine", "shared_with": None}
     assert store.schedules["mine"].ownership == OWNERSHIP
-    assert store.schedules["mine"].kwargs == {TOOL_ARG: "sample_tool", "text": "hi"}
+    assert store.schedules["mine"].kwargs == {TOOL_ARG: "sample_tool", SCHEDULE_TARGET_KIND_ARG: "tool", "text": "hi"}
     assert store.writes == []
 
 
@@ -468,3 +476,31 @@ async def test_the_registration_lists_rewrites_and_enables_through_the_store(
     assert store.schedules["mine"].ownership.enabled is False
     with pytest.raises(RecordOutOfReachError):
         await registration.write_enabled("gone", True)
+
+
+_INPUT_STAMP = {"backend_schedule_input": {"text": "the nightly digest", "attachments": []}}
+
+
+async def test_the_write_of_a_schedule_at_a_session_stores_its_target_and_its_stamps(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
+) -> None:
+    await tools["backend_write_input_schedule"](
+        "nightly", "session", "s-1", {"kind": "interval", "every": 60}, _INPUT_STAMP
+    )
+    (written,) = store.writes
+    assert (written.target_kind, written.target_name, written.kwargs) == ("session", "s-1", _INPUT_STAMP)
+    assert written.ownership.owner == "alice"
+    (row,) = await tools["backend_list_schedules"]()
+    assert (row["target_kind"], row["target_name"]) == ("session", "s-1")
+    detail = await tools["backend_get_schedule"]("nightly")
+    assert detail["kwargs"] == _INPUT_STAMP
+
+
+async def test_the_write_of_a_schedule_at_an_agent_outside_the_platform_s_write_is_refused(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    with pytest.raises(ReservedScheduleKeyError, match="not the platform's own schedule write"):
+        await tools["backend_write_input_schedule"](
+            "nightly", "agent", "helper", {"kind": "interval", "every": 60}, _INPUT_STAMP
+        )
+    assert store.writes == []

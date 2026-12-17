@@ -151,7 +151,7 @@ register_door(API_TRIGGER_LINKS_DOOR)
 TRIGGER_LINK_DOOR = DoorDeclaration(
     name="trigger-link",
     identity="record",
-    thread="one-shot",
+    thread="session",
     may_start=("tool-run", "model-call"),
     studio_page="hooks",
     owner=__name__,

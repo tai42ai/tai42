@@ -8331,6 +8331,17 @@
               ]
             }
           },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "name": {
             "minLength": 1,
             "title": "Name",
@@ -8484,9 +8495,18 @@
             ],
             "default": null
           },
-          "tool": {
+          "target_kind": {
+            "enum": [
+              "agent",
+              "tool",
+              "session"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_name": {
             "minLength": 1,
-            "title": "Tool",
+            "title": "Target Name",
             "type": "string"
           },
           "tool_kwargs": {
@@ -8539,14 +8559,15 @@
           "owner",
           "name",
           "topic",
-          "tool"
+          "target_kind",
+          "target_name"
         ],
         "title": "HookParams",
         "type": "object"
       },
       "HookRegister": {
         "additionalProperties": false,
-        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
+        "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
         "properties": {
           "cancel_expr": {
             "anyOf": [
@@ -8636,6 +8657,17 @@
                 }
               ]
             }
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "name": {
             "minLength": 1,
@@ -8750,9 +8782,18 @@
             ],
             "default": null
           },
-          "tool": {
+          "target_kind": {
+            "enum": [
+              "agent",
+              "tool",
+              "session"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_name": {
             "minLength": 1,
-            "title": "Tool",
+            "title": "Target Name",
             "type": "string"
           },
           "tool_kwargs": {
@@ -8769,7 +8810,8 @@
         "required": [
           "name",
           "topic",
-          "tool"
+          "target_kind",
+          "target_name"
         ],
         "title": "HookRegister",
         "type": "object"
@@ -18056,7 +18098,7 @@
       },
       "ScheduleCreate": {
         "additionalProperties": false,
-        "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``.",
+        "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's\nkwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``\nbuilds the started run's extras), each evaluated over the fired tool's arguments with the run's\nparked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the\ninput each fire delivers, required, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments and the cadence.",
         "properties": {
           "cadence": {
             "anyOf": [
@@ -18082,7 +18124,7 @@
               }
             ],
             "default": null,
-            "description": "The cadence; none runs the tool once now.",
+            "description": "The cadence; none fires the target once now.",
             "title": "Cadence"
           },
           "cancel_expr": {
@@ -18156,6 +18198,18 @@
                 }
               ]
             }
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The input each fire delivers to a session or agent."
           },
           "resume_expr": {
             "anyOf": [
@@ -18278,20 +18332,30 @@
             ],
             "default": null
           },
+          "target_kind": {
+            "enum": [
+              "agent",
+              "tool",
+              "session"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_name": {
+            "description": "The base tool, the session's id or the agent template's name.",
+            "minLength": 1,
+            "title": "Target Name",
+            "type": "string"
+          },
           "tool_kwargs": {
             "additionalProperties": true,
             "title": "Tool Kwargs",
             "type": "object"
-          },
-          "tool_name": {
-            "description": "The base tool to run.",
-            "minLength": 1,
-            "title": "Tool Name",
-            "type": "string"
           }
         },
         "required": [
-          "tool_name"
+          "target_kind",
+          "target_name"
         ],
         "title": "ScheduleCreate",
         "type": "object"
@@ -18397,8 +18461,17 @@
             ],
             "title": "Shared With"
           },
-          "tool": {
-            "title": "Tool",
+          "target_kind": {
+            "enum": [
+              "agent",
+              "tool",
+              "session"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "target_name": {
+            "title": "Target Name",
             "type": "string"
           },
           "transferred_at": {
@@ -18438,7 +18511,8 @@
         },
         "required": [
           "name",
-          "tool",
+          "target_kind",
+          "target_name",
           "cadence",
           "paused",
           "enabled",
@@ -19240,22 +19314,46 @@
       },
       "SessionOrigin": {
         "additionalProperties": false,
-        "description": "The route and the address whose first message opened a route-opened session.",
+        "description": "The record whose fire opened a session and the key it opened it for.",
         "properties": {
-          "address": {
-            "title": "Address",
+          "key": {
+            "title": "Key",
             "type": "string"
           },
-          "route": {
-            "title": "Route",
+          "record": {
+            "$ref": "#/components/schemas/SessionOriginRecord"
+          }
+        },
+        "required": [
+          "record",
+          "key"
+        ],
+        "title": "SessionOrigin",
+        "type": "object"
+      },
+      "SessionOriginRecord": {
+        "additionalProperties": false,
+        "description": "The record whose fire opened a session: its kind and its name.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "route",
+              "schedule",
+              "hook"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
             "type": "string"
           }
         },
         "required": [
-          "route",
-          "address"
+          "kind",
+          "name"
         ],
-        "title": "SessionOrigin",
+        "title": "SessionOriginRecord",
         "type": "object"
       },
       "SessionRewind": {
@@ -34261,7 +34359,7 @@
     },
     "/api/conversations/{route_name}/events": {
       "post": {
-        "description": "Run a structured event as a turn on an EXISTING thread of ``route_name``.\n\nThe thread must already exist: an event enters a conversation as a turn and never mints a\nthread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly\none). The turn runs the route's TOOL target AS the route's runs_as key — an\nagent-target route is refused (``409``) since an event carries no rendered text. The\nevent is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's\n``message_id`` (``202``) and runs no second turn.\n\nThe answer is delivered by the TARGET route's door — a channel route texts the thread's\naddress, an api route POSTs the route's signed callback (a ``wait_seconds`` body field,\nclamped to ``sync_wait_max_seconds``, returns a finished turn's answer inline in the\n``200`` and suppresses the callback, but only while the client is still connected — a\nhung-up caller's answer falls to the callback or its terminal poll record). Default is\n``202 {message_id, thread_id}``.\n\nThis is a TRUSTED-integration door: an authorized writer may address ANY existing thread\nof the route by ``thread_id`` (a channel participant's included), so a deployment grants its\nwrite action to service principals, not to low-trust API keys.",
+        "description": "Run a structured event as a turn on an EXISTING thread of ``route_name``.\n\nThe thread must already exist: an event enters a conversation as a turn and never mints a\nthread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly\none). The turn runs the route's target AS the route's runs_as key; on an agent or a\nsession target the event is an input of the thread's session, as JSON text where the\nroute sets no start program. The event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's\n``message_id`` (``202``) and runs no second turn.\n\nThe answer is delivered by the TARGET route's door — a channel route texts the thread's\naddress, an api route POSTs the route's signed callback (a ``wait_seconds`` body field,\nclamped to ``sync_wait_max_seconds``, returns a finished turn's answer inline in the\n``200`` and suppresses the callback, but only while the client is still connected — a\nhung-up caller's answer falls to the callback or its terminal poll record). Default is\n``202 {message_id, thread_id}``.\n\nThis is a TRUSTED-integration door: an authorized writer may address ANY existing thread\nof the route by ``thread_id`` (a channel participant's included), so a deployment grants its\nwrite action to service principals, not to low-trust API keys.",
         "operationId": "post_api_conversations_route_name_events",
         "parameters": [
           {
@@ -34349,16 +34447,6 @@
               }
             },
             "description": "Resource not found."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Conflict with the current resource state."
           },
           "429": {
             "content": {
@@ -36468,7 +36556,7 @@
         ]
       },
       "post": {
-        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras) — each a templated\ntext carrying its jq inline or by stored id — plus dynamic tool arguments.\nA new name is a create, owned by the acting principal and private; an existing name is\nits owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as\n(the write rule: required with access control on, refused with it off; a key of the\nhook's owner); the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);\nwhat ``start_expr`` builds at fire is judged at fire.",
+        "description": "Register a hook from its flat parameters — an UPSERT (the create path and the edit path).\n\nSupports conditional execution (``condition``) and the four door-contract expressions\n(``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;\n``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds\nthe started run's extras) — each a templated text carrying its jq inline or by stored id — plus\na tool target's dynamic arguments.\nA new name is a create, owned by the acting principal and private; an existing name is\nits owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as\n(the write rule: required with access control on, refused with it off; a key of the\nhook's owner); the caller's authority\nto delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so\na refusal stores nothing and leaves any existing hook of that name untouched. Returns\n``{\"registered\", \"name\"}``; ``registered`` is ``True`` for a create and a replace\nalike. A ``tool`` target and every name its ``tool_kwargs`` compose must be served (a 400);\na ``session`` target must be a session of the hook's owner and an ``agent`` target a template\nthe owner may use, and a stored ``input`` one the input act would take, its media claimed by the\nhook (each a 400 naming its ``field``); what ``start_expr`` builds at fire is judged at fire.",
         "operationId": "post_api_hooks",
         "requestBody": {
           "content": {
@@ -45631,7 +45719,7 @@
         ]
       },
       "post": {
-        "description": "Schedule a caller-named tool to run on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nThe caller supplies ``tool_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. A recurring\ncreate takes the write rule on ``runs_as`` (required with access control on, refused with it\noff; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request\nmodel refuses one), stores nothing and fires now as its caller's bound identity. A recurring\nschedule of a new name is owned by the acting principal and private; one of a name already\nstored is its owner's edit, its ownership kept.",
+        "description": "Schedule a caller-named target to fire on a cadence, or once now with no cadence — a run-ANY-tool door.\n\nA ``session`` or ``agent`` target's fires are each one input of a session, its stored ``input`` or what its\n``start_expr`` builds; a run-once one answers ``{session_id, input_id, turn}``. A ``tool`` target's are runs of\nthe tool the caller supplies as ``target_name``, so reaching this is arbitrary-tool-execution\nprivilege (the recurring firing runs the named tool with real side effects). As a\n\"run any tool by name\" door it is a tier-1 meta-executor, never projected to the MCP\nsurface — matching ``run_tool`` and ``submit_run``.\n\nThe four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates\nthem each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)\nhonours them at the immediate create-time dispatch through the SAME door mechanism. A recurring\ncreate takes the write rule on ``runs_as`` (required with access control on, refused with it\noff; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request\nmodel refuses one), stores nothing and fires now as its caller's bound identity. A recurring\nschedule of a new name is owned by the acting principal and private; one of a name already\nstored is its owner's edit, its ownership kept.",
         "operationId": "post_api_schedules",
         "requestBody": {
           "content": {
@@ -45817,7 +45905,7 @@
     },
     "/api/schedules/{schedule_name}": {
       "delete": {
-        "description": "Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present.",
+        "description": "Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present.\n\nThe media its stored input held go with it.",
         "operationId": "delete_api_schedules_schedule_name",
         "parameters": [
           {

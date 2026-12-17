@@ -5,6 +5,7 @@ Surfaced on the turn's payload and deposited around its target run.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import ReplyWindow
@@ -41,6 +42,13 @@ def _event_block(record: ConversationRecord) -> dict[str, object]:
     # The model invariant guarantees an event record carries its ``inbound_event``.
     event = record.inbound_event or {}
     return {"id": event["event_id"], "kind": event["kind"], "payload": event["payload"]}
+
+
+def _participant_text(record: ConversationRecord) -> str:
+    """The text a record's inbound reads as in a session's input and its lines: a structured event's as JSON text."""
+    if record.inbound_kind == "event":
+        return json.dumps(_event_block(record))
+    return record.inbound_text
 
 
 def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:

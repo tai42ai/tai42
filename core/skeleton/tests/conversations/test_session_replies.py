@@ -4,10 +4,11 @@ it answers and driven through the route's answer delivery before the send return
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ReplyTexts, channel_door
+from tai42_contract.conversations import Person, PersonAddress, ReplyTexts, channel_door
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import session_replies as session_replies_module
@@ -24,6 +25,7 @@ from .thread_records import (
     THREAD_BASE_EPOCH,
     client_record,
     operator_record,
+    seed,
     send_record,
     started_record,
 )
@@ -49,7 +51,7 @@ def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
     return SessionReply(
         reply_id=reply_id,
         route_name="line",
-        address=ADDRESS,
+        address=fields.pop("address", ADDRESS),  # type: ignore[arg-type]
         text=text,  # type: ignore[arg-type]
         session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
         **fields,  # type: ignore[arg-type]
@@ -130,6 +132,56 @@ async def test_a_reply_to_a_route_gone_sends_nothing_and_logs(monkeypatch, caplo
     assert await _store().get_record("session-s1-7") is None
     assert channel.sends == []
     assert any("no longer exists" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_reply_to_a_linked_person_s_key_goes_where_the_person_last_wrote_from_on_the_route(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("line")
+    now = datetime.now(UTC)
+    addresses = [
+        PersonAddress(door="channel:twilio", routes=["line"], our_identity=IDENTITY, address=address, linked_at=now)
+        for address in ("+15550007777", "+15550008888")
+    ]
+    conversations_env.seed_person(
+        Person(person_id="p-1", target_kind="agent", target_name="echo", created_at=now, addresses=addresses)
+    )
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    for message_id, at, address in (("m1", 0, "+15550007777"), ("m2", 1, "+15550008888")):
+        await seed(
+            client_record(
+                message_id,
+                THREAD_BASE_EPOCH + at,
+                status="silent",
+                target=None,
+                target_action=None,
+                thread_id="bridge:@person:p-1",
+                client_address=address,
+            )
+        )
+
+    await send_session_reply(_reply(address="@person:p-1", engine_originated=True))
+
+    record = await _store().get_record("session-s1-7")
+    assert record is not None
+    assert record.client_address == "+15550008888"
+    assert [(sent.message, sent.recipient) for sent in channel.sends] == [("the answer", "+15550008888")]
+
+
+async def test_a_reply_to_a_linked_person_who_wrote_nothing_on_the_route_sends_nothing_and_logs(
+    conversations_env, monkeypatch, caplog
+):
+    conversations_env.seed_route("line")
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+
+    with caplog.at_level(logging.ERROR):
+        await send_session_reply(_reply(address="@person:p-1", engine_originated=True))
+
+    assert await _store().get_record("session-s1-7") is None
+    assert channel.sends == []
+    assert any("holds no address of it" in record.getMessage() for record in caplog.records)
 
 
 def test_a_reply_carries_its_text_or_a_line_exactly() -> None:
@@ -312,8 +364,8 @@ class _ReplyCosts:
         monkeypatch.setattr(session_replies_module, "mapped_reply", counted_evaluate)
 
 
-@pytest.mark.parametrize(("reply_expr", "costs"), [(None, (0, 0)), ('"\\(.text)"', (1, 1))], ids=["none", "a program"])
-async def test_a_reply_program_is_one_jq_evaluation_and_one_read_of_the_message_s_record(
+@pytest.mark.parametrize(("reply_expr", "costs"), [(None, (1, 0)), ('"\\(.text)"', (1, 1))], ids=["none", "a program"])
+async def test_a_reply_reads_the_message_s_record_once_and_a_reply_program_is_one_jq_evaluation(
     monkeypatch, reply_expr, costs
 ):
     manager = FakeManager(_channel_route(target_kind="session")) if reply_expr is None else _programmed(reply_expr)

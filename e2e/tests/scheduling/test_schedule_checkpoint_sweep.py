@@ -33,7 +33,8 @@ async def test_checkpoint_sweep_is_schedulable(schedule_stack: TaiStack, uniq: C
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "run_tool",
+            "target_kind": "tool",
+            "target_name": "run_tool",
             "tool_kwargs": {"tool_name": "sweep_checkpoints", "arguments": {}},
             "cadence": {"kind": "interval", "every": 3600},
             "schedule_name": schedule_name,

@@ -27,7 +27,7 @@ from fakeredis import aioredis
 from prometheus_client import REGISTRY
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams, HookSubject
-from tai42_contract.interactions import ParkedEntry, VisitAct, VisitOutcome
+from tai42_contract.interactions import ParkedEntry, ToolHandOver, VisitAct, VisitOutcome
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
@@ -53,6 +53,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from ..._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from ..._fakes.mcp_surface import remove_every_surface_tool
 from ..._fakes.template_renderer import FakeTemplateRenderer
+from ..._fakes.tool_hand_over import visit_handed_over
 from ..._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
 from ..._interactions_store import configure_interactions_store
 from ...interactions._continuation_support import bind_no_identity
@@ -161,7 +162,8 @@ def hook(
         owner=fields.pop("owner", runs_as or "deployment"),
         name=name,
         topic=topic,
-        tool=tool,
+        target_kind="tool",
+        target_name=tool,
         runs_as=runs_as,
         runs_as_fingerprint=fields.pop("runs_as_fingerprint", "fp-hook"),
         **fields,
@@ -285,7 +287,8 @@ class FakeInteractions:
     ``list_parked_for`` raises the queued ``parked_faults`` first (one per read), waits on
     ``parked_gate`` when one is set, then answers ``parked``. ``visit`` notifies ``on_act`` before
     the cancels and before the start, as the real visit does, and drives the start; it drives no
-    resume or take. ``settle_visit_claim`` answers the ids listed in ``gone``.
+    resume or take. ``hand_over_to_tool`` records each fire in ``tool_hand_overs`` and drives ``visit``.
+    ``settle_visit_claim`` answers the ids listed in ``gone``.
     """
 
     parked: list[ParkedEntry] = field(default_factory=list)
@@ -294,6 +297,7 @@ class FakeInteractions:
     parked_started: asyncio.Event = field(default_factory=asyncio.Event)
     parked_reads: list[StateContext | None] = field(default_factory=list)
     visit_calls: list[SimpleNamespace] = field(default_factory=list)
+    tool_hand_overs: list[ToolHandOver] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
     on_cancel: Callable[[list[str]], Awaitable[None]] | None = None
     gone: set[str] = field(default_factory=set)
@@ -314,6 +318,10 @@ class FakeInteractions:
         self.order.append("settle")
         self.settle_calls.append(act)
         return tuple(i for i in act.interaction_ids if i in self.gone)
+
+    async def hand_over_to_tool(self, fire: ToolHandOver) -> VisitOutcome:
+        self.tool_hand_overs.append(fire)
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None

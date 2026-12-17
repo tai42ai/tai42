@@ -3,8 +3,8 @@
 The route reads the template through the one check, the kind's registration, the tier the opener's
 network reach and the deployment ceiling give, and the kind's state lifetime and engine hosts; then,
 under the person's lock, counts the open sessions and writes the record with its ``open`` command in
-one transaction, and tries the hold. A conversation route's address opens one the same way, its entry of the
-address -> session map written in that transaction.
+one transaction, and tries the hold. A record's fire key opens one the same way, its entry of the session map
+written in that transaction.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from tai42_skeleton.operations.limits import (
 )
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
-from tai42_skeleton.operations.sessions.address_sessions import AddressClaim, address_session, claim_address
+from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, claim_entry, serving_session
 from tai42_skeleton.operations.sessions.session_views import caller, not_yours, session_view
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.agent_sessions_lock import agent_sessions_lock
@@ -120,22 +120,22 @@ async def insert_counted(
     network: SandboxNetwork,
     state_lifetime: int | None,
     forked_from: ForkedFrom | None = None,
-    claim: AddressClaim | None = None,
+    claim: RecordKeyClaim | None = None,
 ) -> str:
     """Count the opener's open sessions and insert the record with the command that opens it, under the person's lock.
 
     ``limits`` is the open seam's one read of the opener's per-person settings. The command is the
     new session's ``open``, or, for a fork, the source's ``fork`` naming the new
-    session: the fork's start is that one write. An open for a route's address (``claim``) first reads the address's
-    entry under the lock and answers the session it names where that session serves the address — another first
-    message of the address opened it —; else the record carries the claim's ``origin`` and the entry names it, in
-    the insert's write.
+    session: the fork's start is that one write. An open for a record's fire key (``claim``) first reads the key's
+    entry under the lock and answers the session it names where that session serves the key — another first fire
+    of the key opened it —; else the record carries the claim's ``origin`` and the entry names it, in the insert's
+    write.
     """
     owner = caller()
     session_id = str(uuid.uuid4())
     async with person_count_lock(limits.person):
         if claim is not None:
-            serving = await address_session(claim, owner)
+            serving = await serving_session(claim, owner=owner, agent=template.name)
             if serving is not None:
                 return serving
         used = await count_open_sessions(limits.person.principal_ids)
@@ -170,7 +170,7 @@ async def insert_counted(
                 },
             )
             if claim is not None:
-                await claim_address(write, claim, session_id)
+                await claim_entry(write, claim, session_id)
             if forked_from is None:
                 await write.write_command(session_id, "open", {})
             else:
@@ -181,11 +181,11 @@ async def insert_counted(
 
 
 async def _opened(
-    agent: str, agent_version: int | None, keep_running: bool | None, claim: AddressClaim | None = None
+    agent: str, agent_version: int | None, keep_running: bool | None, claim: RecordKeyClaim | None = None
 ) -> str:
     """Open a session of the template ``agent`` for the acting principal and try its hold; the session's id.
 
-    For a route's address (``claim``), the session the address's entry names where it serves the address.
+    For a record's fire key (``claim``), the session the key's entry names where it serves the key.
     """
     async with agent_sessions_lock(agent):
         template = await opened_template(agent, agent_version)
@@ -222,14 +222,21 @@ async def open_session(
     return await session_view(record)
 
 
-async def address_session_opened(agent: str, claim: AddressClaim) -> str:
-    """The session a route's address goes to: its entry's, else one opened for it.
+async def fire_session_opened(agent: str) -> str:
+    """A session the acting principal opens of the template ``agent``, newest version, for one fire, mapped to no key.
 
-    Where the address's entry names no session that serves it, the acting principal opens one of the template
-    ``agent`` at its newest version, the record's ``origin`` the claim's; the open's refusals raise as the open
-    route's.
+    Its ``origin`` is null; the open's refusals raise as the open route's.
     """
-    serving = await address_session(claim, caller())
+    return await _opened(agent, None, None)
+
+
+async def record_key_session_opened(agent: str, claim: RecordKeyClaim) -> str:
+    """The session a record's fire key goes to: its entry's, else one opened for it.
+
+    Where the key's entry names no session that serves it, the acting principal opens one of the template ``agent``
+    at its newest version, the record's ``origin`` the claim's; the open's refusals raise as the open route's.
+    """
+    serving = await serving_session(claim, owner=caller(), agent=agent)
     if serving is not None:
         return serving
     return await _opened(agent, None, None, claim)
@@ -237,11 +244,12 @@ async def address_session_opened(agent: str, claim: AddressClaim) -> str:
 
 __all__ = [
     "SessionOpen",
-    "address_session_opened",
+    "fire_session_opened",
     "insert_counted",
     "kind_declarations",
     "network_tier",
     "open_session",
     "opened_template",
+    "record_key_session_opened",
     "refuse_beyond_calling_session",
 ]

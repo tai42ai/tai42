@@ -34,7 +34,8 @@ def redis(fake_redis: Any, bind_pool: Any, monkeypatch: pytest.MonkeyPatch) -> A
 def _record(cadence: Any, *, paused: bool = False, **kwargs: Any) -> ScheduleRecord:
     return ScheduleRecord(
         name="every-min",
-        tool="sample_tool",
+        target_kind="tool",
+        target_name="sample_tool",
         args=[],
         kwargs={"text": "hi", **kwargs},
         cadence=cadence,
@@ -43,8 +44,25 @@ def _record(cadence: Any, *, paused: bool = False, **kwargs: Any) -> ScheduleRec
     )
 
 
-def test_the_store_holds_no_relative_interval() -> None:
-    assert ArqScheduleStore().relative_intervals is False
+@pytest.mark.parametrize(
+    ("cadence", "reason"),
+    [
+        (IntervalCadence(every=60, relative=True), "relative interval schedules"),
+        (CrontabCadence.model_validate({"expression": "61 * * * *"}), "out of range"),
+        (CrontabCadence.model_validate({"expression": "0 0 31 2 *"}), "failed to find next date"),
+    ],
+    ids=["relative", "invalid", "matches-no-time"],
+)
+def test_the_store_refuses_a_cadence_arq_cannot_fire(cadence: IntervalCadence | CrontabCadence, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        ArqScheduleStore().check_cadence(cadence)
+
+
+@pytest.mark.parametrize(
+    "cadence", [IntervalCadence(every=60), CrontabCadence.model_validate({"expression": "0 9 * * 1"})]
+)
+def test_the_store_takes_a_cadence_arq_fires(cadence: IntervalCadence | CrontabCadence) -> None:
+    ArqScheduleStore().check_cadence(cadence)
 
 
 async def test_write_stores_an_interval_schedule_naming_the_tool(redis: Any) -> None:
@@ -59,6 +77,7 @@ async def test_write_stores_an_interval_schedule_naming_the_tool(redis: Any) -> 
     assert orjson.loads(stored[b"kwargs"]) == {
         "text": "hi",
         SCHEDULE_DOOR_ARG: "every-min",
+        "backend_schedule_target_kind": "tool",
         "backend_tool_name": "sample_tool",
     }
 

@@ -206,8 +206,11 @@ async def test_person_thread_manual_fold_records_silent_not_error(env, monkeypat
     )
     await create_record(_store(), intake, intake_token="tok")
 
-    completed = await target_module._complete_turn(
+    resolved, owed_greeting_thread_id = await target_module._resolve_turn_record(
         route=route, intake=intake, text="help", batch=overlap_module.Batch(lead=intake, members=[intake])
+    )
+    completed = await target_module._persist_completed(
+        resolved, intake.message_id, owed_greeting_thread_id=owed_greeting_thread_id
     )
 
     assert completed.delivery_status is DeliveryStatus.SILENT

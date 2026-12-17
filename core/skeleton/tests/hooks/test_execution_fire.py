@@ -53,7 +53,7 @@ async def test_a_keyless_hook_fires_as_the_deployment_with_access_control_off(
     set_execution_gate(monkeypatch, enable=False)
     app = make_app()
     manager = hook_runs.use_in_memory_manager()
-    await manager.register(HookParams(owner="deployment", name="h", topic="t", tool="ok"))
+    await manager.register(HookParams(owner="deployment", name="h", topic="t", target_kind="tool", target_name="ok"))
     seen = _record_bound_keys(app)
 
     await manager.on_event("t", {})
@@ -67,7 +67,7 @@ async def test_a_keyless_hook_is_refused_by_the_bind_with_access_control_on(
 ) -> None:
     gate_on_with_built_keys(monkeypatch)
     app = make_app()
-    keyless = HookParams(owner="deployment", name="h", topic="t", tool="noop")
+    keyless = HookParams(owner="deployment", name="h", topic="t", target_kind="tool", target_name="noop")
     with pytest.raises(IdentityBindError) as refused:
         await InMemoryHooksManager._run_hook(
             keyless, {}, door="hook", idempotency_key="run-1", mark_acted=MarkRecorder()
@@ -85,9 +85,19 @@ async def test_a_keyless_hook_in_a_fan_out_fails_only_its_own_run(
     app = make_app()
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
-        HookParams(owner="k-fire", name="good", topic="t", tool="ok", runs_as="k-fire", runs_as_fingerprint="fp-k-fire")
+        HookParams(
+            owner="k-fire",
+            name="good",
+            topic="t",
+            target_kind="tool",
+            target_name="ok",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-k-fire",
+        )
     )
-    await manager.register(HookParams(owner="deployment", name="bad", topic="t", tool="boom"))
+    await manager.register(
+        HookParams(owner="deployment", name="bad", topic="t", target_kind="tool", target_name="boom")
+    )
 
     with caplog.at_level(logging.ERROR):
         await manager.on_event("t", {})
@@ -109,13 +119,37 @@ async def test_each_fired_hook_runs_under_its_own_key(hook_runs, make_app, monke
     app = make_app()
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
-        HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
+        HookParams(
+            owner="k-a",
+            name="a",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_a",
+            runs_as="k-a",
+            runs_as_fingerprint="fp-k-a",
+        )
     )
     await manager.register(
-        HookParams(owner="k-b", name="b", topic="t", tool="tool_b", runs_as="k-b", runs_as_fingerprint="fp-k-b")
+        HookParams(
+            owner="k-b",
+            name="b",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_b",
+            runs_as="k-b",
+            runs_as_fingerprint="fp-k-b",
+        )
     )
     await manager.register(
-        HookParams(owner="k-c", name="c", topic="t", tool="tool_c", runs_as="k-c", runs_as_fingerprint="fp-k-c")
+        HookParams(
+            owner="k-c",
+            name="c",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_c",
+            runs_as="k-c",
+            runs_as_fingerprint="fp-k-c",
+        )
     )
     seen = _record_bound_keys(app)
 
@@ -134,7 +168,15 @@ async def test_a_hooks_key_is_bound_only_for_its_own_dispatch(
     app = make_app()
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
-        HookParams(owner="k-a", name="a", topic="t", tool="tool_a", runs_as="k-a", runs_as_fingerprint="fp-k-a")
+        HookParams(
+            owner="k-a",
+            name="a",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_a",
+            runs_as="k-a",
+            runs_as_fingerprint="fp-k-a",
+        )
     )
     seen = _record_bound_keys(app)
 
@@ -150,7 +192,15 @@ async def test_the_binding_is_released_after_a_failing_fire(hook_runs, make_app)
     app = make_app(raise_tools={"boom"})
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
-        HookParams(owner="k-a", name="bad", topic="t", tool="boom", runs_as="k-a", runs_as_fingerprint="fp-k-a")
+        HookParams(
+            owner="k-a",
+            name="bad",
+            topic="t",
+            target_kind="tool",
+            target_name="boom",
+            runs_as="k-a",
+            runs_as_fingerprint="fp-k-a",
+        )
     )
 
     await manager.on_event("t", {})
@@ -170,7 +220,13 @@ async def test_an_outer_binding_does_not_reach_the_hooks(hook_runs, make_app, mo
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(
-            owner="k-hook", name="a", topic="t", tool="tool_a", runs_as="k-hook", runs_as_fingerprint="fp-k-hook"
+            owner="k-hook",
+            name="a",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_a",
+            runs_as="k-hook",
+            runs_as_fingerprint="fp-k-hook",
         )
     )
     seen = _record_bound_keys(app)
@@ -206,7 +262,8 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
             owner="k-live",
             name="live",
             topic="t",
-            tool="tool_live",
+            target_kind="tool",
+            target_name="tool_live",
             runs_as="k-live",
             runs_as_fingerprint="fp-k-live",
         )
@@ -216,7 +273,8 @@ async def test_a_fire_whose_key_no_longer_exists_is_refused_and_isolated(
             owner="k-deleted",
             name="gone",
             topic="t",
-            tool="tool_gone",
+            target_kind="tool",
+            target_name="tool_gone",
             runs_as="k-deleted",
             runs_as_fingerprint="fp-k-deleted",
         )
@@ -245,7 +303,15 @@ async def test_a_revoke_remint_of_the_runs_as_key_is_denied_not_run_as_admin(
 
     manager = hook_runs.use_in_memory_manager()
     await manager.register(
-        HookParams(owner="svc", name="h", topic="t", tool="tool_svc", runs_as="svc", runs_as_fingerprint="F1")
+        HookParams(
+            owner="svc",
+            name="h",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_svc",
+            runs_as="svc",
+            runs_as_fingerprint="F1",
+        )
     )
     # A normal fire under the unrevoked key still runs — the fingerprint matches.
     await manager.on_event("t", {})
@@ -300,7 +366,8 @@ async def test_a_hook_s_private_stored_condition_renders_as_its_key_on_an_event_
                 owner="k-x",
                 name="gated",
                 topic="t",
-                tool="ok",
+                target_kind="tool",
+                target_name="ok",
                 runs_as="k-x",
                 runs_as_fingerprint="fp-k-x",
                 condition=TemplatedText(id="jq/gate"),
@@ -330,7 +397,8 @@ async def test_a_stored_condition_out_of_the_hook_key_s_reach_fails_the_fire(
                 owner="k-y",
                 name="borrowed",
                 topic="t",
-                tool="ok",
+                target_kind="tool",
+                target_name="ok",
                 runs_as="k-y",
                 runs_as_fingerprint="fp-k-y",
                 condition=TemplatedText(id="jq/gate"),
@@ -361,7 +429,8 @@ async def test_an_inline_condition_written_as_a_template_registers_and_fires_as_
                 owner="k-x",
                 name="templated",
                 topic="t",
-                tool="ok",
+                target_kind="tool",
+                target_name="ok",
                 runs_as="k-x",
                 runs_as_fingerprint="fp-k-x",
                 condition=TemplatedText(content="{% if true %}.ready{% endif %}"),
@@ -373,7 +442,8 @@ async def test_an_inline_condition_written_as_a_template_registers_and_fires_as_
                     owner="k-x",
                     name="broken",
                     topic="t",
-                    tool="ok",
+                    target_kind="tool",
+                    target_name="ok",
                     runs_as="k-x",
                     runs_as_fingerprint="fp-k-x",
                     condition=TemplatedText(content="{{ oops"),

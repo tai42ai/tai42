@@ -41,7 +41,8 @@ async def test_in_memory_register_list_unregister():
         owner="k-fire",
         name="h1",
         topic="events",
-        tool="forward",
+        target_kind="tool",
+        target_name="forward",
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",
         condition=TemplatedText(content='.status == "ready"'),
@@ -51,7 +52,7 @@ async def test_in_memory_register_list_unregister():
 
     assert set((await manager.list_hooks()).keys()) == {"h1"}
     by_topic = await manager.list_hooks_by_topic("events")
-    assert by_topic["h1"].tool == "forward"
+    assert by_topic["h1"].target_name == "forward"
     assert await manager.list_hooks_by_topic("other") == {}
 
     assert await manager.unregister("h1") is True
@@ -65,7 +66,8 @@ async def test_register_rejects_invalid_jq():
         owner="k-fire",
         name="bad",
         topic="t",
-        tool="noop",
+        target_kind="tool",
+        target_name="noop",
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",
         condition=TemplatedText(content="this is ( not jq"),
@@ -96,7 +98,8 @@ def _hook_naming(field: str, text: TemplatedText) -> HookParams:
         owner="k-fire",
         name="h",
         topic="events",
-        tool="forward",
+        target_kind="tool",
+        target_name="forward",
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",
         **extra,  # type: ignore[arg-type]

@@ -6,7 +6,7 @@ order: the thread's lines the session has not seen since its last turn there, re
 less what still waits on the session's queue; then its start program, which reads the document a tool target's turn
 is dispatched from and builds the whole input ``{text, attachments, unseen}`` — or none, and the input is dropped; then
 its state binding, whose injections write that input under the route's conversation state context. The input each
-leaves is admitted as the input act admits one, binding no media. The reply window and the parked questions are read
+leaves is admitted as the input act admits one, claiming no media. The reply window and the parked questions are read
 only for a start program. The handing is the route record's: from it the record reads ``target_action`` ``"started"``,
 so the session's next turn stops there. The binding's updates apply at the turn's end under the context stored with the
 input, whichever holder ends it; what they hold for the reply's outcome is settled on the replies that name the turn.
@@ -16,13 +16,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import cast
 
-from pydantic import ValidationError
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
-from tai42_contract.interactions import served_media_id
 from tai42_contract.states import StateContext
-from tai42_kit.interactions.door_contract import evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.interactions.door_contract import parked_entries_for_jq
+from tai42_kit.interactions.start_program import evaluate_start_program
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
@@ -30,17 +28,17 @@ from tai42_skeleton.conversations.outcome_settle import settle_replied_turn_writ
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
 from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_turn
-from tai42_skeleton.conversations.turn.overlap import delivered_batch, turn_attachments
+from tai42_skeleton.conversations.turn.overlap import Batch, delivered_batch, turn_attachments
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.routing import _multichannel_context
 from tai42_skeleton.conversations.turn.target import _resolve_existing_person
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_session_unseen
 from tai42_skeleton.interactions.parked_runs import list_parked_for
-from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.sessions.input_binding import InputBinding, InputBindingError, bind_input
-from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
-from tai42_skeleton.sessions.route_turn import RouteTurnOpening, StartProgramError
+from tai42_skeleton.sessions.input_binding import InputBinding, bind_input
+from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine, program_built_input
+from tai42_skeleton.sessions.input_step_refusal import refused_as_binding_failure, refused_as_start_program_failure
+from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 
 
 class _OpenedRouteTurn:
@@ -112,36 +110,6 @@ async def _turn_scope(route: ConversationRoute, record: ConversationRecord) -> _
     return _TurnScope(person, _conversation_state_context(route, record, person, actor=attribution.user_id))
 
 
-def _media_id(ref: object) -> object:
-    """A built attachment as a media id: a served reference read as the id it serves, anything else as it is."""
-    if isinstance(ref, str):
-        return served_media_id(ref) or ref
-    return ref
-
-
-def _with_media_ids(member: object) -> object:
-    """``member`` (the built input or one of its lines) with each attachment of a list of them read as a media id."""
-    if not isinstance(member, dict):
-        return member
-    fields = cast("dict[str, object]", member)
-    attachments = fields.get("attachments")
-    if not isinstance(attachments, list):
-        return fields
-    return fields | {"attachments": [_media_id(ref) for ref in cast("list[object]", attachments)]}
-
-
-def _built_input(built: dict[str, object]) -> ShapedInput:
-    """The input a start program ``built``; another shape raises."""
-    lines = built.get("unseen")
-    if isinstance(lines, list):
-        built = built | {"unseen": [_with_media_ids(line) for line in cast("list[object]", lines)]}
-    try:
-        shaped = ShapedInput.model_validate(_with_media_ids(built))
-    except ValidationError as exc:
-        raise StartProgramError(f"start_expr built an input of another shape: {exc}") from exc
-    return shaped
-
-
 async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted: Sequence[str]) -> None:
     """Admit ``shaped`` through the input act's admission; a refusal raises the act's ``BadRequestError``.
 
@@ -153,6 +121,7 @@ async def _admit_input(opening: RouteTurnOpening, shaped: ShapedInput, admitted:
 async def _start_program_input(
     route: ConversationRoute,
     record: ConversationRecord,
+    batch: Batch,
     opening: RouteTurnOpening,
     unseen: ThreadUnseen,
     scope: _TurnScope,
@@ -160,12 +129,11 @@ async def _start_program_input(
     """The input the route's start program builds over the turn's payload; ``None`` where it builds none.
 
     The payload is a tool target's, its ``params`` read from the route's record of the message and the messages the
-    turn gathered read back from the thread. A failure, or an input the session does not take, raises
-    :class:`StartProgramError`.
+    turn gathered read back from the thread. A failure of the program, or an input the session does not take, raises
+    :class:`~tai42_kit.interactions.start_program.StartProgramError`; any other failure of its run propagates as itself.
     """
     window = await read_turn_reply_window(door_channel(record.door), record.our_identity, record.client_address)
     parked = parked_entries_for_jq(await list_parked_for(scope.context))
-    batch = await delivered_batch(route, record)
     payload = turn_payload(
         route,
         opening.body.text or "",
@@ -182,18 +150,13 @@ async def _start_program_input(
         reply_window=window,
         unseen=unseen,
     )
-    try:
-        contract = await evaluate_door_contract(route, payload, parked)
-    except Exception as exc:
-        raise StartProgramError(f"start_expr error: {exc}") from exc
-    start = cast("dict[str, object] | None", contract.start)
+    contract = await evaluate_start_program(route, payload, parked)
+    start = contract.start
     if start is None:
         return None
-    built = _built_input(start)
-    try:
+    built = program_built_input(start)
+    with refused_as_start_program_failure():
         await _admit_input(opening, built, ())
-    except BadRequestError as exc:
-        raise StartProgramError(f"start_expr built an input the session does not take: {exc}") from exc
     return built
 
 
@@ -206,13 +169,14 @@ class RouteTurns:
         ``None`` where the start program built no input.
         """
         route, record = await _route_and_record(opening.route_name, opening.message_id, opening.session_id)
+        batch = await delivered_batch(route, record)
         unseen = await read_session_unseen(
             route.route_name,
             record.thread_id,
             session_id=opening.session_id,
             own=record,
+            skip=frozenset(carried.message_id for carried in [*batch.members, *batch.superseded]),
             read_queued=opening.read_queued,
-            as_of="opening",
         )
         shaped = ShapedInput(
             text=opening.body.text,
@@ -226,17 +190,15 @@ class RouteTurns:
         state_binding = config.state_binding if config is not None else None
         scope = await _turn_scope(route, record) if route.start_expr is not None or state_binding is not None else None
         if route.start_expr is not None and scope is not None:
-            built = await _start_program_input(route, record, opening, unseen, scope)
+            built = await _start_program_input(route, record, batch, opening, unseen, scope)
             if built is None:
                 return None
             shaped = built
         binding = None
         if state_binding is not None and scope is not None:
             bound = await bind_input(accessors._app(), state_binding, scope.context, shaped)
-            try:
+            with refused_as_binding_failure():
                 await _admit_input(opening, bound, shaped.attachments)
-            except BadRequestError as exc:
-                raise InputBindingError(f"state binding left an input the session does not take: {exc}") from exc
             shaped = bound
             binding = InputBinding(state_binding=state_binding, state_context=scope.context)
         return _OpenedRouteTurn(

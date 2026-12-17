@@ -255,10 +255,22 @@ class _DelReq:
 def _hooks_fixture() -> dict[str, HookParams]:
     return {
         "a": HookParams(
-            owner="k-fire", name="a", topic="events", tool="notify", runs_as="k-fire", runs_as_fingerprint="fp-fire"
+            owner="k-fire",
+            name="a",
+            topic="events",
+            target_kind="tool",
+            target_name="notify",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         ),
         "b": HookParams(
-            owner="k-fire", name="b", topic="alerts", tool="page", runs_as="k-fire", runs_as_fingerprint="fp-fire"
+            owner="k-fire",
+            name="b",
+            topic="alerts",
+            target_kind="tool",
+            target_name="page",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         ),
     }
 
@@ -289,7 +301,7 @@ async def test_register_hook_validates_and_registers(
     serve_tools("notify")
     manager = _MgmtManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
-    payload = {"name": "c", "topic": "events", "tool": "notify", "runs_as": None}
+    payload = {"name": "c", "topic": "events", "target_kind": "tool", "target_name": "notify", "runs_as": None}
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 200
     assert response_data(response) == {"registered": True, "name": "c"}
@@ -321,7 +333,7 @@ async def test_register_hook_rejects_bad_charset_naming_the_rule(field: str, mon
     # charset guard rejects it at the registration door with a 400 that names the rule.
     manager = _MgmtManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
-    payload = {"name": "c", "topic": "events", "tool": "notify", "runs_as": None}
+    payload = {"name": "c", "topic": "events", "target_kind": "tool", "target_name": "notify", "runs_as": None}
     payload[field] = "bad/segment"
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
@@ -354,7 +366,8 @@ async def test_register_hook_maps_manager_jq_error_to_400(
     payload = {
         "name": "c",
         "topic": "events",
-        "tool": "notify",
+        "target_kind": "tool",
+        "target_name": "notify",
         "runs_as": None,
         "condition": {"content": "{{bad"},
     }
@@ -373,7 +386,8 @@ async def test_register_hook_refuses_a_condition_id_the_store_lacks(
     payload = {
         "name": "c",
         "topic": "events",
-        "tool": "notify",
+        "target_kind": "tool",
+        "target_name": "notify",
         "runs_as": None,
         "condition": {"id": "jq/gate"},
     }
@@ -693,7 +707,15 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
     registry.register("prov", RecordingVerifier(replay=SeenSetClaim(key="d-1", ttl_seconds=300)))
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(owner="deployment", name="h", topic="events", tool="t", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h",
+            topic="events",
+            target_kind="tool",
+            target_name="t",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     await manager.set_topic_verifier("events", {"verifier": "prov", "config": {}})
     monkeypatch.setattr(runtime, "on_serving_loop", lambda: False)

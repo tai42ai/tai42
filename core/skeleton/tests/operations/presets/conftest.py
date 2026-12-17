@@ -88,6 +88,6 @@ def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def _allow(tool_name: str, arguments: dict[str, Any]) -> None:
         return None
 
-    monkeypatch.setattr(schedules_ops, "_dispatch_schedule_creation", _dispatch)
+    monkeypatch.setattr(schedules_ops, "dispatch_schedule_creation", _dispatch)
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _allow)
     return calls

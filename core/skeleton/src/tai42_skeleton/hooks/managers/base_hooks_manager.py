@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks.models import HookParams, HookSubject, TopicVerifierBinding
-from tai42_contract.interactions import VisitAct
+from tai42_contract.interactions import ToolHandOver, VisitAct
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError
@@ -47,6 +47,7 @@ from tai42_skeleton.hooks.runs.models import (
     RetryResult,
     StartSpec,
 )
+from tai42_skeleton.hooks.session_fire import fire_hook_input
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.ownership import check_act
@@ -59,7 +60,7 @@ from tai42_skeleton.template.stored_refs import hook_template_refs
 HOOK_DOOR = DoorDeclaration(
     name="hook",
     identity="record",
-    thread="one-shot",
+    thread="session",
     may_start=("tool-run", "model-call"),
     studio_page="hooks",
     owner=__name__,
@@ -183,7 +184,10 @@ class BaseHooksManager(ABC):
         false one ends the fire there, before the door contract.
         ``mark_acted`` hears every notice the visit gives before and after it acts; a start notice
         carries the :class:`StartSpec` the start runs with, so the start alone can be replayed.
-        ``idempotency_key`` reaches the started tool as its ``TOOL_EXTRA_IDEMPOTENCY_KEY`` extra.
+        ``idempotency_key`` reaches the started tool as its ``TOOL_EXTRA_IDEMPOTENCY_KEY`` extra. A
+        session or agent target's fire is one input of a session under that key as its id
+        (:func:`~tai42_skeleton.hooks.session_fire.fire_hook_input`), so an attempt made again delivers
+        the input the first delivered; ``tool_kwargs_override`` shapes a tool's run alone.
         """
         # Imported at call time: the operation module runs a module-level app-lifecycle
         # decorator, so a top-level import would force it to load before the app is bound.
@@ -193,7 +197,8 @@ class BaseHooksManager(ABC):
         with writer.start_span(name="hook_run_tool", kind=SpanKind.CHAIN):
             writer.update_current_span(
                 metadata={
-                    "tool": hook.tool,
+                    "target_kind": hook.target_kind,
+                    "target_name": hook.target_name,
                     "tool_kwargs": hook.tool_kwargs,
                     "tool_kwargs_override": tool_kwargs_override,
                 }
@@ -203,6 +208,9 @@ class BaseHooksManager(ABC):
                     return
                 hook_context = await _hook_state_context(hook, payload, door)
                 with state_context(hook_context):
+                    if hook.target_kind != "tool":
+                        await fire_hook_input(hook, payload, hook_context, input_id=idempotency_key)
+                        return
                     # The door contract reads the run's own parked interactions as ``$parked``;
                     # fetch them once over the hook's own state context and feed them to the pure
                     # evaluator, so the cancel/resume/start/extras it yields are a function of the
@@ -214,7 +222,7 @@ class BaseHooksManager(ABC):
                         None
                         if tool_input is None
                         else StartSpec(
-                            tool=hook.tool,
+                            tool=hook.target_name,
                             input=tool_input,
                             extras=dict(outcome.extras),
                             state_context=hook_context,
@@ -230,19 +238,21 @@ class BaseHooksManager(ABC):
                     # ``to="caller"`` entry fires the run's own delivery rather than returning inline.
                     # ``visit`` deposits ``state_binding`` around ``start`` alone (never around a
                     # resume's continuation), so the hook keeps no ambient tool-invocation deposit.
-                    await tai42_app.interactions.visit(
-                        target_name=hook.tool,
-                        cancel=outcome.cancel,
-                        resume=outcome.resume,
-                        start=(
-                            None
-                            if tool_input is None
-                            else recorded_start(hook.tool, tool_input, run_recorded, idempotency_key)
-                        ),
-                        extras=outcome.extras,
-                        state_binding=hook.state_binding,
-                        receives_outcome=False,
-                        on_act=_on_act,
+                    await tai42_app.interactions.hand_over_to_tool(
+                        ToolHandOver(
+                            target_name=hook.target_name,
+                            cancel=outcome.cancel,
+                            resume=outcome.resume,
+                            start=(
+                                None
+                                if tool_input is None
+                                else recorded_start(hook.target_name, tool_input, run_recorded, idempotency_key)
+                            ),
+                            extras=outcome.extras,
+                            state_binding=hook.state_binding,
+                            receives_outcome=False,
+                            on_act=_on_act,
+                        )
                     )
 
     async def register(self, params: HookParams) -> bool:

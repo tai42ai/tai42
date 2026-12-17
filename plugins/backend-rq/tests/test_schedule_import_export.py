@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.utils.schedule_export import platform_schedule_export
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, platform_schedule_write
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_rq import schedule_store
 from tai42_backend_rq.settings import rq_settings
@@ -71,7 +71,8 @@ def _custom_tool_name_arg(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _record(name: str, *, tool: str = "do_thing", **overrides: Any) -> dict[str, Any]:
     return {
         "name": name,
-        "tool": tool,
+        "target_kind": "tool",
+        "target_name": tool,
         "args": [],
         "kwargs": {"payload": "x"},
         "cadence": _INTERVAL_60,
@@ -95,6 +96,7 @@ async def test_import_export_round_trip_interval(monkeypatch):
     assert store["sched-interval"].kwargs == {
         "payload": "x",
         SCHEDULE_DOOR_ARG: "sched-interval",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
         _TOOL_ARG: "do_thing",
     }
 
@@ -153,7 +155,7 @@ async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
     old = {
         "name": "sched-bad",
         "args": [],
-        "kwargs": {_TOOL_ARG: "do_thing"},
+        "kwargs": {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "do_thing"},
         "schedule": {"__type__": "interval", "every": 60, "relative": False},
         "paused": False,
     }
@@ -173,7 +175,9 @@ async def test_import_an_old_format_record_is_reported_not_silent(monkeypatch):
 async def test_export_raises_when_meta_lacks_schedule(monkeypatch):
     """A stored job with no interval or cron string in meta raises loudly on export."""
     store = {
-        "sched-broken": FakeScheduledJob("sched-broken", kwargs={_TOOL_ARG: "x"}, meta={}),
+        "sched-broken": FakeScheduledJob(
+            "sched-broken", kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "x"}, meta={}
+        ),
     }
     bind_stored_schedules(monkeypatch, store)
 
@@ -237,7 +241,8 @@ async def test_import_relative_interval_is_refused_per_row(monkeypatch):
     assert len(result["errors"]) == 1
     assert result["errors"][0]["index"] == 0
     assert result["errors"][0]["name"] == "sched-rel"
-    assert "the rq backend does not support relative interval schedules (relative=True)" in result["errors"][0]["error"]
+    refusal = "the rq backend cannot fire this cadence: relative interval schedules (relative=True)"
+    assert refusal in result["errors"][0]["error"]
     assert "sched-rel" not in store
 
 
@@ -246,7 +251,9 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     leaves the prior schedule intact — no pre-cancel destroys it."""
     store = {
         "sched-1": FakeScheduledJob(
-            "sched-1", kwargs={_TOOL_ARG: "orig"}, meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON}
+            "sched-1",
+            kwargs={SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "orig"},
+            meta={"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON},
         ),
     }
 
@@ -254,9 +261,6 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
         """Applies fail, but existence/cancel behave normally, so we can prove the old survives."""
 
         def schedule(self, **kwargs):
-            raise RuntimeError("apply boom")
-
-        def cron(self, *args, **kwargs):
             raise RuntimeError("apply boom")
 
     monkeypatch.setattr(schedule_store, "scheduler_for", scheduler_factory(FailingScheduler))
@@ -272,5 +276,5 @@ async def test_import_apply_failure_preserves_existing_schedule(monkeypatch):
     assert "apply boom" in result["errors"][0]["error"]
     # The prior schedule survived — it was never cancelled before the failing apply.
     assert "sched-1" in store
-    assert store["sched-1"].kwargs == {_TOOL_ARG: "orig"}
+    assert store["sched-1"].kwargs == {SCHEDULE_TARGET_KIND_ARG: "tool", _TOOL_ARG: "orig"}
     assert store["sched-1"].meta == {"interval": 60.0, "ownership": SCHEDULE_OWNERSHIP_JSON}

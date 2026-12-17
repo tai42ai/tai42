@@ -37,6 +37,7 @@ from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.template_renderer import FakeTemplateRenderer
+from .._fakes.tool_hand_over import visit_handed_over
 from .._fakes.tool_runs_redis import FakeRedis
 
 
@@ -76,13 +77,16 @@ class _Tools:
 
 
 class _Interactions:
-    """The interactions facade the hook door drives through: a ``visit`` that notifies ``on_act`` and
-    runs ``start`` under the ambient fire context (so the real ``run_recorded`` writes its record),
-    an empty ``$parked``, and
+    """The interactions facade the hook door drives through: a hand-over to a tool through a ``visit`` that
+    notifies ``on_act`` and runs ``start`` under the ambient fire context (so the real ``run_recorded`` writes its
+    record), an empty ``$parked``, and
     the ``normalise_started`` the inline supervisor calls to shape its terminal record."""
 
     async def list_parked_for(self, context: object) -> list:
         return []
+
+    async def hand_over_to_tool(self, fire):
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
@@ -148,7 +152,15 @@ def wired(monkeypatch):
 
 
 def _hook(tool: str = "echo_tool") -> HookParams:
-    return HookParams(owner="k-fire", name="h", topic="t", tool=tool, runs_as="k-fire", runs_as_fingerprint="fp-fire")
+    return HookParams(
+        owner="k-fire",
+        name="h",
+        topic="t",
+        target_kind="tool",
+        target_name=tool,
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
+    )
 
 
 async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, monkeypatch):

@@ -40,11 +40,19 @@ def _gate_on_recording_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _keyed(name: str) -> HookParams:
     key = f"k-{name}"
-    return HookParams(owner=key, name=name, topic="t", tool="ok", runs_as=key, runs_as_fingerprint=f"fp-{key}")
+    return HookParams(
+        owner=key,
+        name=name,
+        topic="t",
+        target_kind="tool",
+        target_name="ok",
+        runs_as=key,
+        runs_as_fingerprint=f"fp-{key}",
+    )
 
 
 def _keyless(name: str) -> HookParams:
-    return HookParams(owner="deployment", name=name, topic="t", tool="ok")
+    return HookParams(owner="deployment", name=name, topic="t", target_kind="tool", target_name="ok")
 
 
 async def test_a_topic_whose_hooks_all_bind_passes_binding_its_first_hook(
@@ -118,7 +126,9 @@ async def test_a_one_hook_topic_whose_hook_is_disabled_gives_its_name(
     set_execution_gate(monkeypatch, enable=False)
     make_app()
     manager = InMemoryHooksManager(HooksSettings())
-    await manager.register(HookParams(owner="deployment", name="h1", topic="t", tool="ok", enabled=False))
+    await manager.register(
+        HookParams(owner="deployment", name="h1", topic="t", target_kind="tool", target_name="ok", enabled=False)
+    )
 
     with pytest.raises(TopicFiresNoHookError, match=r"^hook h1 is disabled$"):
         await manager.assert_topic_fires_a_hook("t", door="hook")

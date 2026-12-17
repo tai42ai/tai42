@@ -18,21 +18,17 @@ import uuid
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import MediaKind, MediaNotFoundError
+from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
 from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta, InboundMediaMetaStore
 from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.interactions.media_claims import ClaimingKind, claim_media, settle_media_claim
-from tai42_skeleton.interactions.served_media import ServedMediaRecord
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.sessions.actor import inbox
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
@@ -42,8 +38,6 @@ from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
     SessionWorld,
-    conversations_on_the_real_redis,
-    hold_ended,
     holder_lost,
     taken_by_the_next_holder,
     until_commands_done,
@@ -74,26 +68,6 @@ class _Notes:
 
     async def names_media(self, record_id: str, media_id: str) -> bool:
         return media_id in self.written.get(record_id, set())
-
-
-@pytest.fixture
-def media_store(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> InboundMediaMetaStore:
-    """The media door's metadata store on the live Redis of these tests, the input kind's reader registered; each
-    media a record owns served from memory."""
-    conversations_on_the_real_redis(monkeypatch)
-    register_platform_claiming_kinds()
-    store = get_conversations_manager().media_meta
-
-    async def served(media_id: str, *, max_bytes: int | None) -> ServedMediaRecord:
-        meta = await store.get(media_id)
-        if meta is None or meta.pending:
-            raise MediaNotFoundError("stored media not found")
-        return ServedMediaRecord(
-            mime="text/plain", data=b"notes", kind=MediaKind.DOCUMENT, filename="notes.txt", expires_in=60
-        )
-
-    monkeypatch.setattr(inbox, "load_served_media", served)
-    return store
 
 
 @pytest.fixture
@@ -258,7 +232,8 @@ async def test_a_holder_lost_during_the_shaping_leaves_the_next_holder_to_shape_
     await wait_reached(world.route_turns.opening_reached, "the route turn's opening")
     _, task = _HOLDERS[session_id]
     await holder_lost(session_id)
-    await hold_ended(task)
+    # Parked in its shaping, the holder cannot end between its acts: past the stop bound its task is cancelled.
+    assert task.cancelled()
     assert "turn.started" not in await world.event_names(session_id)
 
     world.route_turns.hold_open.set()

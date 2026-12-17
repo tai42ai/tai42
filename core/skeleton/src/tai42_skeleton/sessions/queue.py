@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, LiteralString
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.settings import sessions_settings
@@ -70,6 +70,16 @@ _QUEUED_INPUT_MESSAGES_SQL: Final = (
 
 _ANSWER_WRITTEN_SQL: Final = (
     "SELECT 1 FROM session_commands WHERE session_id = %s AND kind = 'answer' AND payload ->> 'ask_id' = %s"
+)
+
+_INPUT_STOP_SQL: Final = (
+    "SELECT id, kind, payload, written_at, taken_at, taken_by FROM session_commands "
+    "WHERE session_id = %s AND kind = 'stop' AND payload ->> 'input_id' = %s ORDER BY id LIMIT 1"
+)
+
+_QUEUED_INPUT_SQL: Final = (
+    "SELECT id, kind, payload, written_at, taken_at, taken_by FROM session_commands "
+    "WHERE session_id = %s AND kind = 'input' AND payload ->> 'input_id' = %s AND taken_at IS NULL AND done_at IS NULL"
 )
 
 _PENDING_FAIL_SQL: Final = (
@@ -140,16 +150,33 @@ async def queued_input_messages(session_id: str) -> frozenset[str]:
     return frozenset(str(row[0]) for row in rows)
 
 
-async def pending_fail(session_id: str, write: SessionWrite | None = None) -> Command | None:
-    """The session's first ``fail`` command not done, read in ``write``'s transaction where one is given."""
+async def _first_command(
+    session_id: str, sql: LiteralString, params: tuple[Any, ...], write: SessionWrite | None
+) -> Command | None:
+    """The first command ``sql`` selects, read in ``write``'s transaction where one is given."""
     if write is not None:
-        cursor = await write.execute(_PENDING_FAIL_SQL, (session_id,))
+        cursor = await write.execute(sql, params)
         row = await cursor.fetchone()
     else:
         async with sessions_read() as conn:
-            cursor = await conn.execute(_PENDING_FAIL_SQL, (session_id,))
+            cursor = await conn.execute(sql, params)
             row = await cursor.fetchone()
     return None if row is None else _command(session_id, row)
+
+
+async def pending_fail(session_id: str, write: SessionWrite | None = None) -> Command | None:
+    """The session's first ``fail`` command not done, read in ``write``'s transaction where one is given."""
+    return await _first_command(session_id, _PENDING_FAIL_SQL, (session_id,), write)
+
+
+async def input_stop(session_id: str, input_id: str, write: SessionWrite | None = None) -> Command | None:
+    """The first ``stop`` naming input ``input_id``, done or not, read in ``write``'s transaction where one is given."""
+    return await _first_command(session_id, _INPUT_STOP_SQL, (session_id, input_id), write)
+
+
+async def queued_input(write: SessionWrite, session_id: str, input_id: str) -> Command | None:
+    """The command of input ``input_id`` while it waits untaken on the session's queue, read in ``write``."""
+    return await _first_command(session_id, _QUEUED_INPUT_SQL, (session_id, input_id), write)
 
 
 async def answer_command_written(write: SessionWrite, session_id: str, ask_id: str) -> bool:
@@ -167,9 +194,11 @@ __all__ = [
     "Command",
     "CommandKind",
     "answer_command_written",
+    "input_stop",
     "pending_command",
     "pending_commands",
     "pending_fail",
+    "queued_input",
     "queued_input_messages",
     "release_hold",
     "take_forked_hold",

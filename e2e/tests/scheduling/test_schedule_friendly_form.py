@@ -38,7 +38,8 @@ async def test_friendly_cron_form_registers_and_unschedules_cross_worker(
     await api_a.post(
         "/api/schedules",
         json={
-            "tool_name": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": key, "value": "tick"},
             "cadence": {"kind": "crontab", "minute": "*", "hour": "*"},
             "schedule_name": schedule_name,
@@ -54,7 +55,7 @@ async def test_friendly_cron_form_registers_and_unschedules_cross_worker(
     row = await wait_for_async(
         listed, deadline=40.0, message=f"crontab schedule {schedule_name!r} never appeared in the listing"
     )
-    assert row["tool"] == "e2e_record", row
+    assert (row["target_kind"], row["target_name"]) == ("tool", "e2e_record"), row
     assert row["cadence"] == {
         "kind": "crontab",
         "minute": "*",

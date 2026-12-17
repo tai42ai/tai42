@@ -13,9 +13,9 @@ from .conftest import all_runs, flaky, get_run, held_run, operator, real_hook
 
 @pytest.fixture
 def visits(monkeypatch) -> list:
-    from tai42_skeleton.interactions import visit as visit_module
+    from tai42_skeleton.interactions import hand_over as hand_over_module
 
-    return flaky(monkeypatch, visit_module, "visit", [])
+    return flaky(monkeypatch, hand_over_module, "visit", [])
 
 
 async def test_a_raising_continuation_fails_the_run_and_keeps_the_due_record(

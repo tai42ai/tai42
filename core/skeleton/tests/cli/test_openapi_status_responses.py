@@ -785,9 +785,9 @@ def test_hook_registration_omits_the_server_derived_fingerprint(spec: dict) -> N
     assert "runs_as_fingerprint" not in schema.get("required", [])
 
 
-@pytest.mark.parametrize("field", ["name", "topic", "tool"])
+@pytest.mark.parametrize("field", ["name", "topic", "target_name"])
 def test_hook_registration_documents_every_identifier_as_non_empty(spec: dict, field: str) -> None:
-    # An empty name, topic or tool is a record no door can reach; the trigger-link mint
+    # An empty name, topic or target name is a record no door can reach; the trigger-link mint
     # refuses the empty topic too, so both writers of a topic agree.
     schema = spec["components"]["schemas"]["HookRegister"]
     assert field in schema["required"]

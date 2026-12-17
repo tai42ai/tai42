@@ -3,7 +3,7 @@
 Each door that writes a schedule (the schedule branch tool, update, and the import the platform's
 restore enters) checks the cadence against the backend's
 :class:`~tai42_contract.backend.schedule_store.ScheduleWriter` before it writes; the writer stores
-the record's tool and the schedule door's signal inside the job kwargs it fires with, and the
+the record's target and the schedule door's signal inside the job kwargs it fires with, and the
 record's ownership fields beside them, which every backend reads back through
 :func:`read_stored_ownership`.
 """
@@ -31,18 +31,30 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
 
 
 def check_cadence_supported(writer: ScheduleWriter, cadence: IntervalCadence | CrontabCadence, label: str) -> None:
-    """Raise ``ValueError`` when ``writer`` cannot honour ``cadence``; ``label`` names the backend."""
-    if isinstance(cadence, IntervalCadence) and cadence.relative and not writer.relative_intervals:
-        raise ValueError(f"the {label} backend does not support relative interval schedules (relative=True)")
+    """Raise ``ValueError`` when ``writer``'s scheduler cannot fire ``cadence``; ``label`` names the backend."""
+    try:
+        writer.check_cadence(cadence)
+    except ValueError as exc:
+        raise ValueError(f"the {label} backend cannot fire this cadence: {exc}") from exc
 
 
 def fired_kwargs(record: ScheduleRecord, tool_name_arg: str) -> dict[str, Any]:
-    """The job kwargs ``record`` fires with: its kwargs, its tool under ``tool_name_arg``, its name as door signal."""
-    return {**record.kwargs, SCHEDULE_DOOR_ARG: record.name, tool_name_arg: record.tool}
+    """The job kwargs ``record`` fires with: its kwargs, its name as door signal, and its target.
+
+    The target's name rides ``tool_name_arg``, the argument a job names what it runs under, and its kind
+    :data:`~tai42_kit.utils.schedule_subject.SCHEDULE_TARGET_KIND_ARG`.
+    """
+    return {
+        **record.kwargs,
+        SCHEDULE_DOOR_ARG: record.name,
+        SCHEDULE_TARGET_KIND_ARG: record.target_kind,
+        tool_name_arg: record.target_name,
+    }
 
 
 def read_stored_ownership(name: str, raw: bytes | str | None, location: str) -> ScheduleOwnership:

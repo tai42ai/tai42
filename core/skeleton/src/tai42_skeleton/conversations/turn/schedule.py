@@ -1,17 +1,17 @@
 """Schedule a turn as a background task under the caps, and the intake lease heartbeat.
 
-The scheduled task holds the intake lease for its duration (so a queued turn reads as live),
-runs the turn under the per-thread FIFO, and on completion either spawns delivery or resolves
-a record its turn task left stranded.
+The scheduled task holds the intake lease until the record leaves intake (so a queued turn reads as live), runs the
+turn under the per-thread FIFO, and on completion either spawns delivery or resolves a record its turn task left
+stranded. A message a session took keeps the thread's FIFO and lease to the end of the session's turn on it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 
 from tai42_contract.conversations import ConversationRoute, TurnSupersededError
@@ -22,7 +22,7 @@ from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import OVERLAP_DELIVERY_STATUSES, ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.turn import overlap, redrive, target
+from tai42_skeleton.conversations.turn import overlap, redrive, session_turn, target
 from tai42_skeleton.conversations.turn.routing import _Multichannel
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -45,10 +45,10 @@ async def _schedule_turn(
     form_tag: str | None = None,
     attachments: list[MediaItem] | None = None,
     location: LocationElement | None = None,
-) -> asyncio.Task[ConversationRecord]:
+) -> asyncio.Future[ConversationRecord]:
     """Schedule ``intake``'s turn as a background task consuming the caller's reservation.
 
-    Returns the task whose result is the completed :class:`ConversationRecord`.
+    Returns the future of the completed :class:`ConversationRecord`, resolved once the record left intake.
 
     The seam EVERY door schedules a turn through, so the overlap-cancel marker is set here, at
     accept time (never inside the queued task, which a running turn's watcher would never see):
@@ -57,69 +57,106 @@ async def _schedule_turn(
     the watcher decides relevance.
 
     The intake lease is refreshed OUTSIDE the caps, so a turn queued behind the FIFO reads
-    as live too. ``caps`` MUST be the instance the caller reserved on, or the reservation is
-    released on a different instance and the slot leaks.
+    as live too; it ends when the record leaves intake. A message a session took as its input leaves intake at
+    the delivery: the task gives back its slot of the caps there and holds the thread's order and lease on to the
+    end of the session's turn on that input, so the thread's next message is delivered after it. ``caps`` MUST be the
+    instance the caller reserved on, or the reservation is released on a different instance and the slot leaks.
     """
     if route.overlap.running == "cancel" and overlap.is_message_turn(intake):
         await overlap.set_cancel_marker(intake)
+    completed: asyncio.Future[ConversationRecord] = asyncio.get_running_loop().create_future()
 
-    async def _run() -> ConversationRecord:
-        async with _intake_lease_held(intake.message_id, intake_token), caps.run_reserved(intake.thread_id):
-            batch = await overlap.resolve_batch(route, intake)
-            if batch is None:
-                # An earlier decision merged or superseded this record; no turn runs and its
-                # already-written outcome (a channel terminal, or an API marker to deliver) stands.
-                return await _settled_record(intake)
-            whole_text = overlap.turn_text(route, batch, text)
-            whole_attachments = overlap.turn_attachments(route, batch, attachments)
-            try:
-                if route.overlap.running == "cancel" and overlap.is_message_turn(intake):
-                    async with overlap.cancel_watch(route, batch):
-                        completed, owed_greeting_thread_id = await target._resolve_turn_record(
-                            route=route,
-                            intake=intake,
-                            text=whole_text,
-                            batch=batch,
-                            multichannel=multichannel,
-                            params=params,
-                            form=form,
-                            form_tag=form_tag,
-                            attachments=whole_attachments,
-                            location=location,
-                        )
-                    # Persist OUTSIDE the cancel watch (the context has exited): the outcome write
-                    # is never inside the cancellable region, so a supersede — translated at the
-                    # body's own await above — can never orphan an answered record between the write
-                    # and the watcher's teardown. The owed greeting is burned INSIDE the persist,
-                    # only after its guarded write lands, so a cancel that supersedes this turn at the
-                    # read above leaves the greeting owed for the successor.
-                    return await target._persist_completed(
-                        completed, intake.message_id, owed_greeting_thread_id=owed_greeting_thread_id
-                    )
-                return await target._complete_turn(
+    async def _run() -> None:
+        lease = _IntakeLease(intake.message_id, intake_token)
+        try:
+            async with caps.run_reserved(intake.thread_id) as slot:
+                record, batch = await _run_turn(
                     route=route,
                     intake=intake,
-                    text=whole_text,
-                    batch=batch,
+                    text=text,
                     multichannel=multichannel,
                     params=params,
                     form=form,
                     form_tag=form_tag,
-                    attachments=whole_attachments,
+                    attachments=attachments,
                     location=location,
                 )
-            except TurnSupersededError as exc:
-                # The turn yielded (a cooperative tool, or the cancel watcher): resolve the lead
-                # ``superseded`` in favour of the newer message and deliver nothing.
-                return await overlap.supersede_lead(batch.lead, exc.successor_id)
+                await lease.end()
+                completed.set_result(record)
+                taken = session_turn.delivered_input(record)
+                if taken is not None and batch is not None:
+                    slot.give_back()
+                    await session_turn.until_session_turn_ended(route, batch, taken)
+        finally:
+            await lease.end()
 
     task = spawn_root_task(_run())
     _TURN_TASKS.add(task)
+    task.add_done_callback(lambda t: _turn_task_done(t, completed, intake.message_id))
     if deliver_on_completion:
-        task.add_done_callback(lambda t: _spawn_delivery_on_success(t, intake.message_id))
-    else:
-        task.add_done_callback(_TURN_TASKS.discard)
-    return task
+        completed.add_done_callback(lambda done: _spawn_delivery_on_success(done, intake.message_id))
+    return completed
+
+
+async def _run_turn(
+    *,
+    route: ConversationRoute,
+    intake: ConversationRecord,
+    text: str,
+    multichannel: _Multichannel | None,
+    params: dict[str, str] | None,
+    form: dict[str, Any] | None,
+    form_tag: str | None,
+    attachments: list[MediaItem] | None,
+    location: LocationElement | None,
+) -> tuple[ConversationRecord, overlap.Batch | None]:
+    """Run ``intake``'s turn under the thread's order and move its record off intake; the record and its batch.
+
+    A ``running="cancel"`` message turn of a tool target runs under the cancel watch; a session's message, never
+    cancelled once its delivery began, is superseded where a newer message is waiting before it is delivered.
+    """
+    batch = await overlap.resolve_batch(route, intake)
+    if batch is None:
+        # An earlier decision merged or superseded this record; no turn runs and its
+        # already-written outcome (a channel terminal, or an API marker to deliver) stands.
+        return await _settled_record(intake), None
+    resolve = functools.partial(
+        target._resolve_turn_record,
+        route=route,
+        intake=intake,
+        text=overlap.turn_text(route, batch, text),
+        batch=batch,
+        multichannel=multichannel,
+        params=params,
+        form=form,
+        form_tag=form_tag,
+        attachments=overlap.turn_attachments(route, batch, attachments),
+        location=location,
+    )
+    try:
+        if route.overlap.running != "cancel" or not overlap.is_message_turn(intake):
+            resolved, owed_greeting_thread_id = await resolve()
+        elif route.target_kind != "tool":
+            newer = await overlap.newer_message(batch)
+            if newer is not None:
+                return await overlap.supersede_lead(batch.lead, newer), batch
+            resolved, owed_greeting_thread_id = await resolve()
+        else:
+            async with overlap.cancel_watch(route, batch):
+                resolved, owed_greeting_thread_id = await resolve()
+    except TurnSupersededError as exc:
+        # The turn yielded (a cooperative tool, or the cancel watcher): resolve the lead
+        # ``superseded`` in favour of the newer message and deliver nothing.
+        return await overlap.supersede_lead(batch.lead, exc.successor_id), batch
+    # Persist OUTSIDE the cancel watch (the context has exited): the outcome write is never inside the
+    # cancellable region, so a supersede — translated at the body's own await above — can never orphan an
+    # answered record between the write and the watcher's teardown. The owed greeting is burned INSIDE the
+    # persist, only after its guarded write lands, so a cancel that supersedes this turn at the read above
+    # leaves the greeting owed for the successor.
+    record = await target._persist_completed(
+        resolved, intake.message_id, owed_greeting_thread_id=owed_greeting_thread_id
+    )
+    return record, batch
 
 
 async def _settled_record(intake: ConversationRecord) -> ConversationRecord:
@@ -139,17 +176,21 @@ async def _settled_record(intake: ConversationRecord) -> ConversationRecord:
     return settled
 
 
-@contextlib.asynccontextmanager
-async def _intake_lease_held(message_id: str, token: str) -> AsyncIterator[None]:
-    """Refresh ``message_id``'s intake lease for the body's duration.
+class _IntakeLease:
+    """``message_id``'s intake lease, refreshed from its start until it ends, once: as the record leaves intake.
 
     So the intake re-drive reads the turn as LIVE and leaves the record to this worker — whether it
     is running or still queued behind the caps.
     """
-    refresher = asyncio.create_task(_refresh_intake_lease(message_id, token))
-    try:
-        yield
-    finally:
+
+    def __init__(self, message_id: str, token: str) -> None:
+        self._refresher: asyncio.Task[None] | None = asyncio.create_task(_refresh_intake_lease(message_id, token))
+
+    async def end(self) -> None:
+        """Stop refreshing the lease; a lease already ended is left as it is."""
+        refresher, self._refresher = self._refresher, None
+        if refresher is None:
+            return
         refresher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await refresher
@@ -185,10 +226,33 @@ async def _refresh_intake_lease(message_id: str, token: str) -> None:
             return
 
 
-def _spawn_delivery_on_success(task: asyncio.Task[ConversationRecord], message_id: str) -> None:
+def _turn_task_done(task: asyncio.Task[None], completed: asyncio.Future[ConversationRecord], message_id: str) -> None:
+    """Settle ``completed`` from the turn task that ended before it resolved it; log a failure after it did.
+
+    A failure after the record left intake ends the hold of the thread's order before the session's turn ended; the
+    record's outcome stands and the session's turn runs on and answers its sender.
+    """
+    _TURN_TASKS.discard(task)
+    if task.cancelled():
+        completed.cancel()
+        return
+    failure = task.exception()
+    if failure is None:
+        return
+    if not completed.done():
+        completed.set_exception(failure)
+    else:
+        logger.error(
+            "conversations: holding the thread of record %s to its session's turn end failed; the thread's next "
+            "message is delivered without waiting for it",
+            message_id,
+            exc_info=failure,
+        )
+
+
+def _spawn_delivery_on_success(task: asyncio.Future[ConversationRecord], message_id: str) -> None:
     # The turn is over on every branch below, so its indicator stops here; a reply's send stops it too.
     working_signal.stop(message_id)
-    _TURN_TASKS.discard(task)
     if task.cancelled():
         return
     exc = task.exception()

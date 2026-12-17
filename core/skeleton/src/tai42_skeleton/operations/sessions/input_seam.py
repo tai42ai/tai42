@@ -3,7 +3,8 @@
 It reads the door context the request entered under — none is an internal error of the bypass
 class, a door the registry does not hold is refused in the door's own form — and nothing else of
 the door; refuses an empty input, an ended session and an image a kind cannot read; writes the
-input record and its command; and tries the hold. Its answer is ``{input_id, turn}``, ``turn`` the
+input record, with the input its turn is handed and the binding it runs under where the door shaped it at the
+fire, and its command; and tries the hold. Its answer is ``{input_id, turn}``, ``turn`` the
 number of the turn the route's worker started at once, else ``None``: the input is queued. Once the
 write commits the session holds the input and its next holder runs it: a failure after the write is
 logged with its traceback and the input is answered as queued.
@@ -32,7 +33,9 @@ from tai42_skeleton.sessions.actor.started_turns import expect_started, forget_s
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.ended import ended_detail
 from tai42_skeleton.sessions.input_admission import refuse_empty_input
+from tai42_skeleton.sessions.input_binding import InputBinding
 from tai42_skeleton.sessions.input_media import claimed_input_media
+from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.inputs import find_input, insert_input
 from tai42_skeleton.sessions.writes import session_write
 from tai42_skeleton.states.context import current_state_context
@@ -70,7 +73,14 @@ def _input_door(session_id: str) -> str:
 
 
 async def _write_input(
-    session_id: str, input_id: str, body: SessionInput, door: str, reply_to: dict[str, Any] | None
+    session_id: str,
+    input_id: str,
+    body: SessionInput,
+    door: str,
+    reply_to: dict[str, Any] | None,
+    *,
+    shaped: ShapedInput | None,
+    binding: InputBinding | None,
 ) -> tuple[int, dict[str, Any], asyncio.Future[int | None]]:
     """The input's record, its echo and its command, in one write; and the answer its command's turn gives."""
     command_id: int | None = None
@@ -85,6 +95,8 @@ async def _write_input(
                 door=door,
                 key=acting_key(),
                 reply_to=reply_to,
+                shaped=shaped,
+                binding=binding,
             )
             echo = row.echo()
             await write.append(session_id, 0, "input.received", echo)
@@ -123,11 +135,18 @@ async def _log_queued(session_id: str, command_id: int, echo: dict[str, Any]) ->
 
 
 async def deliver_input(
-    session_id: str, body: SessionInput, *, reply_to: dict[str, Any] | None = None, input_id: str | None = None
+    session_id: str,
+    body: SessionInput,
+    *,
+    reply_to: dict[str, Any] | None = None,
+    input_id: str | None = None,
+    shaped: ShapedInput | None = None,
+    binding: InputBinding | None = None,
 ) -> dict[str, Any]:
     """Write ``body`` as an input of ``session_id`` through the request's door; ``{input_id, turn}``.
 
-    ``input_id`` is the input's id where the caller names it, else a new one.
+    ``input_id`` is the input's id where the caller names it, else a new one. ``shaped`` and ``binding`` are the input
+    the turn is handed and the binding it runs under, for an input its door shaped before the write.
     """
     door = _input_door(session_id)
     refuse_empty_input(body)
@@ -142,7 +161,9 @@ async def deliver_input(
         else nullcontext()
     )
     async with claims:
-        command_id, echo, started = await _write_input(session_id, input_id, body, door, reply_to)
+        command_id, echo, started = await _write_input(
+            session_id, input_id, body, door, reply_to, shaped=shaped, binding=binding
+        )
     try:
         turn = await _turn_started_here(session_id, command_id, started)
         if turn is None:

@@ -183,7 +183,7 @@ def test_run_async_runs_on_the_task_loop() -> None:
 
 async def test_run_tool_pops_tool_name_arg(stub_app) -> None:
     stub_app.tools.run_result = "result"
-    out = await run_tool(backend_tool_name="my_tool", a=1)
+    out = await run_tool("task-1", backend_tool_name="my_tool", a=1)
     assert out == "result"
     assert stub_app.tools.run_calls == [("my_tool", {"a": 1})]
 
@@ -211,7 +211,7 @@ def test_a_tool_body_raising_timeout_error_runs_once(monkeypatch: pytest.MonkeyP
     # task never re-fires the body; retries are declared per tool and applied by the platform.
     calls: list[dict[str, Any]] = []
 
-    async def _boom(**kwargs: Any) -> Any:
+    async def _boom(job_id: str, /, **kwargs: Any) -> Any:
         calls.append(kwargs)
         raise TimeoutError("upstream too slow")
 

@@ -1,12 +1,15 @@
 """The overlap chokepoint: the per-thread policy decision every message turn passes.
 
 Every message turn reaches :func:`resolve_batch` after the FIFO lock is held and before its
-target runs (``schedule.py`` ``_run``, under ``run_reserved``) — the ONE place the route's
+target runs (``schedule.py`` ``_run_turn``, under ``run_reserved``) — the ONE place the route's
 :class:`~tai42_contract.conversations.OverlapPolicy` is applied. It re-reads the lead, waits
 out the settle window, gathers the followers accepted since the lead, merges them under
 ``deliver="all"``, and carries the superseded records whose successor rides this batch. A
-``running="cancel"`` route additionally arms :func:`cancel_watch`, a task polling the shared
-per-thread cancel marker that cancels the running turn in favour of a newer message.
+``running="cancel"`` tool turn additionally arms :func:`cancel_watch`, a task polling the shared
+per-thread cancel marker that cancels the running turn in favour of a newer message. A session's message
+is superseded only before its delivery (:func:`newer_message`); once delivered, a newer message
+(:func:`until_newer_message`) stops its input on the session, so no session holds a superseded record's
+message.
 
 The policy governs participant MESSAGE turns only (``origin="client"``,
 ``inbound_kind="message"``); an event turn is excluded by kind at the gather and carries no
@@ -131,7 +134,7 @@ async def _settle(policy, lead: ConversationRecord) -> None:
 
     A fixed window from the lead's ``created_at`` (never sliding, so the wait is bounded and a
     stream cannot starve it); ``settle_seconds == 0`` waits not at all. The intake lease keeps
-    refreshing during the wait (``schedule.py`` ``_intake_lease_held`` wraps this call).
+    refreshing during the wait (``schedule.py`` ``_IntakeLease`` is held across this call).
     """
     if policy.settle_seconds == 0:
         return
@@ -314,7 +317,7 @@ async def cancel_watch(route: ConversationRoute, batch: Batch) -> AsyncIterator[
     signal = _CancelSignal()
     watcher: asyncio.Task[None] | None = None
     try:
-        watcher = asyncio.create_task(_watch_cancel(settings, batch, owner, signal))
+        watcher = asyncio.create_task(_cancel_on_newer_message(settings, batch, owner, signal))
         try:
             yield
         except asyncio.CancelledError:
@@ -344,18 +347,44 @@ async def cancel_watch(route: ConversationRoute, batch: Batch) -> AsyncIterator[
             raise asyncio.CancelledError
 
 
-async def _watch_cancel(
+async def _cancel_on_newer_message(
     settings: ConversationsSettings, batch: Batch, owner: asyncio.Task[object], signal: _CancelSignal
 ) -> None:
-    """Poll the thread's cancel marker and cancel ``owner`` when it names a newer message.
+    """Cancel ``owner`` once the thread's cancel marker names a message newer than ``batch``, the signal set first."""
+    signal.superseded_by = await _until_newer(settings, batch)
+    owner.cancel()
 
-    Checks immediately, then every ``overlap_cancel_poll_seconds``. ``newer`` is thread-index
-    order — ``(created_at, message_id)`` strictly greater than the batch's newest member, so a
-    marker naming a member of the batch (or an older message) never cancels it. A transient read
-    error is logged and retried; a silent death would let a superseding message go unheeded.
+
+def _newer(marker: _CancelMarker | None, batch: Batch) -> str | None:
+    """The marker's message where it is newer than every member of ``batch`` in thread-index order, else ``None``.
+
+    A marker naming a member of the batch (or an older message) is never newer.
+    """
+    if marker is not None and (marker.created_at, marker.message_id) > batch.newest:
+        return marker.message_id
+    return None
+
+
+async def newer_message(batch: Batch) -> str | None:
+    """The message newer than ``batch`` the thread's cancel marker names now, else ``None``: one read."""
+    settings = cache.get_conversations_manager().records.settings
+    return _newer(
+        await _read_cancel_marker(settings, settings.keyspace.overlap_cancel_key(batch.lead.thread_id)), batch
+    )
+
+
+async def until_newer_message(batch: Batch) -> str:
+    """The first message newer than ``batch`` the thread's cancel marker names, polled for until one does."""
+    return await _until_newer(cache.get_conversations_manager().records.settings, batch)
+
+
+async def _until_newer(settings: ConversationsSettings, batch: Batch) -> str:
+    """Poll the thread's cancel marker until it names a message newer than ``batch``; that message's id.
+
+    Checks immediately, then every ``overlap_cancel_poll_seconds``. A transient read error is logged and retried; a
+    silent death would let a superseding message go unheeded.
     """
     key = settings.keyspace.overlap_cancel_key(batch.lead.thread_id)
-    newest = batch.newest
     while True:
         try:
             marker = await _read_cancel_marker(settings, key)
@@ -367,10 +396,9 @@ async def _watch_cancel(
                 exc_info=True,
             )
         else:
-            if marker is not None and (marker.created_at, marker.message_id) > newest:
-                signal.superseded_by = marker.message_id
-                owner.cancel()
-                return
+            newer = _newer(marker, batch)
+            if newer is not None:
+                return newer
         await asyncio.sleep(settings.overlap_cancel_poll_seconds)
 
 
@@ -378,8 +406,10 @@ __all__ = [
     "Batch",
     "cancel_watch",
     "is_message_turn",
+    "newer_message",
     "resolve_batch",
     "set_cancel_marker",
     "supersede_lead",
     "turn_text",
+    "until_newer_message",
 ]

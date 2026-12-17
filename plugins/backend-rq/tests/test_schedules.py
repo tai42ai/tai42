@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from croniter import CroniterBadDateError
 from tai42_contract.backend import CrontabCadence, IntervalCadence
 
 from tai42_backend_rq.queue import TaskBudgetQueue
@@ -38,18 +39,9 @@ def test_the_scheduler_moves_jobs_onto_the_task_budget_queue():
 class RecordingScheduler:
     def __init__(self) -> None:
         self.schedule_calls: list[dict[str, Any]] = []
-        self.cron_calls: list[tuple[str, dict[str, Any]]] = []
-        self.moves: list[tuple[str, datetime]] = []
 
     def schedule(self, **kwargs: Any) -> None:
         self.schedule_calls.append(kwargs)
-
-    def cron(self, cron_string: str, **kwargs: Any) -> str:
-        self.cron_calls.append((cron_string, kwargs))
-        return kwargs["id"]
-
-    def change_execution_time(self, job: str, date_time: datetime) -> None:
-        self.moves.append((job, date_time))
 
 
 def _func() -> None:
@@ -83,12 +75,14 @@ async def test_apply_crontab_mirrors_meta():
     scheduler = RecordingScheduler()
     await apply_normalized_schedule(scheduler, CrontabCadence(minute="30", hour="6"), _func, [], {}, "s2")
 
-    [(cron, call)] = scheduler.cron_calls
-    assert cron == "30 6 * * *"
+    [call] = scheduler.schedule_calls
     assert call["meta"] == {"cron_string": "30 6 * * *"}
+    assert call["interval"] is None
     assert call["id"] == "s2"
-    # No first run given: the crontab keeps its next matching time.
-    assert scheduler.moves == []
+    # No first run given: the crontab runs first at its next matching time on the host's clock, 06:30.
+    first_run = call["scheduled_time"].astimezone()
+    assert (first_run.hour, first_run.minute) == (6, 30)
+    assert datetime.now(UTC) < first_run <= datetime.now(UTC) + timedelta(days=1)
 
 
 _FIRST_RUN = datetime(2031, 5, 1, tzinfo=UTC)
@@ -105,7 +99,7 @@ async def test_apply_interval_runs_first_at_the_given_time_beside_the_extra_meta
     assert call["meta"] == {"keep": 1, "interval": 60}
 
 
-async def test_apply_crontab_moves_its_first_run_to_the_given_time():
+async def test_apply_crontab_runs_first_at_the_given_time():
     scheduler = RecordingScheduler()
     await apply_normalized_schedule(
         scheduler,
@@ -118,9 +112,18 @@ async def test_apply_crontab_moves_its_first_run_to_the_given_time():
         first_run_at=_FIRST_RUN,
     )
 
-    [(_, call)] = scheduler.cron_calls
+    [call] = scheduler.schedule_calls
+    assert call["scheduled_time"] == _FIRST_RUN
     assert call["meta"] == {"keep": 1, "cron_string": "30 6 * * *"}
-    assert scheduler.moves == [("s2", _FIRST_RUN)]
+
+
+async def test_apply_crontab_refuses_a_cron_string_that_matches_no_time():
+    scheduler = RecordingScheduler()
+    february_31 = CrontabCadence(day_of_month="31", month_of_year="2")
+    with pytest.raises(CroniterBadDateError):
+        await apply_normalized_schedule(scheduler, february_31, _func, [], {}, "s2", first_run_at=_FIRST_RUN)
+    # Nothing was written for the refused schedule.
+    assert scheduler.schedule_calls == []
 
 
 def test_a_task_budget_queue_defaults_its_job_timeout_to_task_timeout(monkeypatch: pytest.MonkeyPatch):

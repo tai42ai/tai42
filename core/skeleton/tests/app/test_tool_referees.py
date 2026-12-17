@@ -97,7 +97,8 @@ _BACKEND_OWN_TOOL_KEY = "fake_backend_target"
 def _record(name: str, tool: str, *, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
         name=name,
-        tool=tool,
+        target_kind="tool",
+        target_name=tool,
         kwargs={"to": "x"},
         cadence=IntervalCadence(every=30.0),
         paused=paused,
@@ -244,8 +245,8 @@ async def test_schedule_referee_propagates_an_unreadable_export(monkeypatch) -> 
 
 async def test_hook_referee_blocks_on_matching_tool(monkeypatch) -> None:
     hooks: dict[str, object] = {
-        "h1": SimpleNamespace(name="alerts-hook", tool="echo"),
-        "h2": SimpleNamespace(name="other-hook", tool="alerts"),
+        "h1": SimpleNamespace(name="alerts-hook", target_kind="tool", target_name="echo"),
+        "h2": SimpleNamespace(name="other-hook", target_kind="tool", target_name="alerts"),
     }
 
     async def fake_list_hooks() -> dict[str, object]:

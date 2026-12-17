@@ -46,6 +46,7 @@ from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
+from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.hooks import (
     HOOK_DELIVERY_BLURB,
     HOOK_KIND,
@@ -55,6 +56,7 @@ from tai42_contract.hooks import (
     TopicVerifierBinding,
 )
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
+from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_kit.ownership import whole_store_registration
@@ -79,6 +81,10 @@ from tai42_skeleton.operations.ownership_acts import (
     ShareWith,
     share_record,
     upserted_ownership,
+)
+from tai42_skeleton.operations.record_target import (
+    record_input_written,
+    release_unnamed_record_media,
 )
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
@@ -255,9 +261,11 @@ _HOOK_EXTRAS_EXPR_PARAM = Annotated[
 async def register_hook(
     name: str,
     topic: str,
-    tool: str,
+    target_kind: ConversationTargetKind,
+    target_name: str,
     runs_as: str | None = None,
     tool_kwargs: dict[str, Any] | None = None,
+    input: SessionInput | None = None,  # noqa: A002 - the request member's name
     condition: _HOOK_CONDITION_PARAM = None,
     start_expr: _HOOK_START_EXPR_PARAM = None,
     cancel_expr: _HOOK_CANCEL_EXPR_PARAM = None,
@@ -270,9 +278,10 @@ async def register_hook(
     """Register a hook from its flat parameters — an UPSERT (the create path and the edit path).
 
     Supports conditional execution (``condition``) and the four door-contract expressions
-    (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the
-    run's parked interactions; ``extras_expr`` builds the started run's extras) — each a templated
-    text carrying its jq inline or by stored id — plus dynamic tool arguments.
+    (``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;
+    ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds
+    the started run's extras) — each a templated text carrying its jq inline or by stored id — plus
+    a tool target's dynamic arguments.
     A new name is a create, owned by the acting principal and private; an existing name is
     its owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as
     (the write rule: required with access control on, refused with it off; a key of the
@@ -280,17 +289,21 @@ async def register_hook(
     to delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so
     a refusal stores nothing and leaves any existing hook of that name untouched. Returns
     ``{"registered", "name"}``; ``registered`` is ``True`` for a create and a replace
-    alike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);
-    what ``start_expr`` builds at fire is judged at fire.
+    alike. A ``tool`` target and every name its ``tool_kwargs`` compose must be served (a 400);
+    a ``session`` target must be a session of the hook's owner and an ``agent`` target a template
+    the owner may use, and a stored ``input`` one the input act would take, its media claimed by the
+    hook (each a 400 naming its ``field``); what ``start_expr`` builds at fire is judged at fire.
     """
     register = validate_body(
         HookRegister,
         {
             "name": name,
             "topic": topic,
-            "tool": tool,
+            "target_kind": target_kind,
+            "target_name": target_name,
             "runs_as": runs_as,
             "tool_kwargs": tool_kwargs or {},
+            "input": input,
             "subject": subject,
             "state_binding": state_binding,
             "condition": condition,
@@ -306,16 +319,22 @@ async def register_hook(
         runs_as_fingerprint = await assert_runs_as_bindable(
             caller, HOOK_KIND.noun.one, runs_as, owner=ownership["owner"]
         )
-        await assert_blob_references_resolve(
-            RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs"
-        )
-        # The stored record adds only server-composed fields to the validated body, so a refusal here
-        # is a fault. The write service runs inside the definition mapping: a jq that does not compile
-        # and a binding the states store refuses are each a 4xx that stores no hook; a store or
-        # transport failure stays unmapped (a 500).
-        params = HookParams(**dict(register), **ownership, runs_as_fingerprint=runs_as_fingerprint)
-        with definition_door("hook params"):
-            registered = await get_hooks_manager().register(params)
+        previous = await _hook_named(name)
+        held = [] if previous is None or previous.input is None else list(previous.input.attachments)
+        if register.target_kind == "tool":
+            await assert_blob_references_resolve(
+                RegistryReference("hook tool", target_name), target_name, tool_kwargs or {}, "tool_kwargs"
+            )
+        async with record_input_written(
+            "hook", name, register.target_kind, target_name, register.input, owner=ownership["owner"], held=held
+        ):
+            # The stored record adds only server-composed fields to the validated body, so a refusal here
+            # is a fault. The write service runs inside the definition mapping: a jq that does not compile
+            # and a binding the states store refuses are each a 4xx that stores no hook; a store or
+            # transport failure stays unmapped (a 500).
+            params = HookParams(**dict(register), **ownership, runs_as_fingerprint=runs_as_fingerprint)
+            with definition_door("hook params"):
+                registered = await get_hooks_manager().register(params)
     return {"registered": registered, "name": name}
 
 
@@ -333,9 +352,11 @@ async def unregister_hook(name: str) -> dict[str, Any]:
     manager = get_hooks_manager()
     async with owners_write(
         HOOK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_hook(name)
-    ):
+    ) as hook:
         if not await manager.unregister(name=name):
             raise RecordOutOfReachError(HOOK_KIND, name)
+        if hook.input is not None:
+            await release_unnamed_record_media("hook", name, hook.input.attachments, ())
     return {"removed": True, "name": name}
 
 
@@ -368,6 +389,12 @@ async def unshare_hook(name: str) -> SharedRecordView:
 
 async def _hook_named(name: str) -> HookParams | None:
     return (await get_hooks_manager().list_hooks()).get(name)
+
+
+async def hook_names_media(name: str, media_id: str) -> bool:
+    """Whether the stored input of the hook ``name`` names ``media_id`` (the media's reader)."""
+    hook = await _hook_named(name)
+    return hook is not None and hook.input is not None and media_id in hook.input.attachments
 
 
 async def _reached_hook(name: str) -> HookParams:

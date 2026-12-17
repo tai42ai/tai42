@@ -4,8 +4,9 @@ A job's door signals ride it under the reserved job kwargs (:mod:`tai42_kit.util
 and are popped into :class:`JobSignals` before the run. :func:`backend_fire` binds the identity the
 job carries, once, through the interactions facade, as the job's door:
 
-* a schedule's job carries the schedule door's signal, the schedule's name, and is fired through the
-  schedule door (:func:`~tai42_kit.backend.schedule_fire.fire_schedule_door`), bound to the
+* a schedule's job carries the schedule door's signal, the schedule's name, and its target's kind, and is
+  fired through the schedule door (:func:`~tai42_kit.backend.schedule_fire.fire_schedule_door` for a ``tool``
+  target, :func:`~tai42_kit.backend.schedule_fire.fire_schedule_input` for a ``session`` or an ``agent``), bound to the
   schedule's ``runs_as`` pair, the key one of the schedule's owner's, and asked of the one
   ownership check as a use; a refused bind or use is recorded as the schedule's row error on the
   backend's schedule store (:func:`register_schedule_fire_store`), and a fire that binds clears it;
@@ -29,23 +30,27 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import SCHEDULE_KIND, ScheduleRowError
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
-from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door
+from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE, fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
 from tai42_kit.utils.schedule_subject import (
     pop_forwarded_state_context,
     pop_schedule_contract,
     pop_schedule_door,
     pop_schedule_execution_identity,
+    pop_schedule_input,
     pop_schedule_state_binding,
     pop_schedule_subject,
+    pop_schedule_target_kind,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from tai42_contract.backend.schedule_store import ScheduleStore
+    from tai42_contract.conversation_target import ConversationTargetKind
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.interactions.door_contract import ParkableDoorMixin
+    from tai42_contract.sessions import SessionInput
     from tai42_contract.states import StateBinding, StateContext, StateSubject
 
 
@@ -54,12 +59,15 @@ class JobSignals:
     """The door signals one dequeued job carries.
 
     ``schedule`` is the schedule door's signal, the name of the schedule the job fires, ``None`` on a
-    job that fires none; ``subject``, ``state_binding`` and ``contract`` ride a schedule's job alone,
+    job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding`` and ``contract`` ride a
+    schedule's job alone (its input a ``session`` or ``agent`` target's),
     ``context`` a task's or a callback's job alone. ``runs_as`` and ``fingerprint`` are the identity
     the job binds, both ``None`` when it carries none.
     """
 
     schedule: str | None
+    target_kind: ConversationTargetKind | None
+    schedule_input: SessionInput | None
     runs_as: str | None
     fingerprint: str | None
     subject: StateSubject | None
@@ -79,6 +87,8 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
     runs_as, fingerprint = identity if identity is not None else (None, None)
     signals = JobSignals(
         schedule=pop_schedule_door(kwargs),
+        target_kind=pop_schedule_target_kind(kwargs),
+        schedule_input=pop_schedule_input(kwargs),
         runs_as=runs_as,
         fingerprint=fingerprint,
         subject=pop_schedule_subject(kwargs),
@@ -89,16 +99,26 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
     if signals.schedule is not None and signals.context is not None:
         raise TypeError("a schedule's job carries a forwarded state context; only a task's job carries one")
     if signals.schedule is None and (
-        signals.subject is not None or signals.state_binding is not None or signals.contract is not None
+        signals.subject is not None
+        or signals.state_binding is not None
+        or signals.contract is not None
+        or signals.target_kind is not None
+        or signals.schedule_input is not None
     ):
-        raise TypeError("a job without the schedule door's signal carries a schedule's subject, binding or contract")
+        raise TypeError(
+            "a job without the schedule door's signal carries a schedule's subject, binding, contract, target or input"
+        )
+    if signals.schedule is not None and signals.target_kind is None:
+        raise TypeError("a schedule's job carries no target kind")
     return signals
 
 
-async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals) -> Any:
+async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals, *, job_id: str) -> Any:
     """Run ``tool_name`` with ``arguments`` as the job ``signals`` describe, under the job's one bind.
 
-    ``arguments`` are the tool's alone and are never read for a signal. Returns the run's result, the
+    ``arguments`` are the tool's alone and are never read for a signal. ``job_id`` is the backend's id
+    of the job being run; a schedule's fire at a session or an agent delivers its input under it, so a
+    job run again delivers the input it delivered. Returns the run's result, the
     re-park sentinel of a run that parked, or ``None`` for a schedule's run that started nothing. The
     bind's refusal, or the frame's internal error for a task's job carrying no identity, propagates
     with the body never entered: the job fails, its tool not run; a
@@ -107,7 +127,7 @@ async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals) -> A
     this call in the dispatched-job scope.
     """
     if signals.schedule is not None:
-        return visit_return(await _fire_schedule(tool_name, arguments, signals, signals.schedule))
+        return await _fire_schedule(tool_name, arguments, signals, signals.schedule, job_id)
 
     async with job_frame(signals):
         return await fire_in_job_frame(tool_name, arguments, signals)
@@ -138,8 +158,12 @@ async def fire_in_job_frame(tool_name: str, arguments: Any, signals: JobSignals)
     return visit_return(outcome)
 
 
-async def _fire_schedule(tool_name: str, arguments: Any, signals: JobSignals, schedule: str) -> VisitOutcome:
+async def _fire_schedule(target_name: str, arguments: Any, signals: JobSignals, schedule: str, job_id: str) -> Any:
     """Fire ``schedule``'s job through the schedule door under the schedule's bind, a refusal recorded on its row.
+
+    A ``tool`` target's fire returns what its visit returns (:func:`visit_return`); a ``session`` or ``agent``
+    target's the input a session holds for it, ``None`` where its start program built none. A fire at a session that
+    fails after the bind is recorded on the row as a refused one is: the schedule's fires are recorded there.
 
     The schedule is read from its store at the fire: its owner as it then is is the one the bound
     key must belong to, and the fire is a use of the schedule, refused while it is disabled. A
@@ -166,14 +190,44 @@ async def _fire_schedule(tool_name: str, arguments: Any, signals: JobSignals, sc
             raise
         if stored.error is not None:
             await store.set_fire_error(schedule, None)
-        return await fire_schedule_door(
-            tool_name,
-            arguments,
+        if signals.target_kind == "tool":
+            return visit_return(
+                await fire_schedule_door(
+                    target_name,
+                    arguments,
+                    subject=signals.subject,
+                    state_binding=signals.state_binding,
+                    contract=signals.contract,
+                    receives_outcome=False,
+                )
+            )
+        return await _fire_schedule_input(store, target_name, signals, schedule, job_id)
+
+
+async def _fire_schedule_input(
+    store: ScheduleStore, target_name: str, signals: JobSignals, schedule: str, job_id: str
+) -> Any:
+    """Hand ``schedule``'s fire at a session or an agent over; a failure is recorded as the row's error, then raised."""
+    target_kind = signals.target_kind
+    if target_kind is None or target_kind == "tool" or signals.schedule_input is None:
+        raise TypeError(f"schedule {schedule!r}'s job at a {target_kind} target carries no input")
+    try:
+        handed = await fire_schedule_input(
+            target_kind,
+            target_name,
+            signals.schedule_input,
+            schedule=schedule,
+            input_id=job_id,
             subject=signals.subject,
             state_binding=signals.state_binding,
             contract=signals.contract,
-            receives_outcome=False,
         )
+    except Exception as failure:
+        await store.set_fire_error(
+            schedule, ScheduleRowError(message=str(failure), at_iso=datetime.now(UTC).isoformat())
+        )
+        raise
+    return None if handed is None else handed.model_dump(mode="json")
 
 
 @dataclass

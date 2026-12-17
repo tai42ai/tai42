@@ -124,6 +124,11 @@ logged at ERROR, outside `RQ_RETRY_ATTEMPTS`.
 like the worker's: the URL falls back to `TAI_DEFAULT_REDIS_URL`, and `-u/--url`
 replaces only the URL. The scheduler loop has no reconnect of its own, so the
 beat rides a Redis outage only within `RQ_RETRY_ATTEMPTS`; a longer one ends it.
+Each fire of a schedule is a job of its own, its id the schedule's name, `-fire-`
+and a fresh hex, while the schedule's job stays in the scheduler for the next
+run; a fire's job requeued after a failure runs under the same id again. A fire's
+job that succeeds is kept for the worker's result TTL; one that fails is kept, with
+its result, for the time from its fire to the schedule's next run.
 
 The dashboard opens its own Redis connection from its `--redis-url` option,
 outside the backend's connection settings, so the `RQ_` retry and timeouts do

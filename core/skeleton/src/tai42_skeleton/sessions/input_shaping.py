@@ -1,10 +1,17 @@
-"""The shaped input: what an input's turn is handed, ``{text, attachments, unseen}``, every file a media id."""
+"""The shaped input: what an input's turn is handed, ``{text, attachments, unseen}``, every file a media id.
+
+A start program builds the whole input; each attachment it builds is a media id or the served reference of one.
+"""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import cast
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tai42_contract.agent_kinds import MemoryRole
+from tai42_contract.interactions import served_media_id
 from tai42_contract.sessions import MediaRef
+from tai42_kit.interactions.start_program import StartProgramError
 
 
 class ShapedLine(BaseModel):
@@ -27,4 +34,36 @@ class ShapedInput(BaseModel):
     unseen: list[ShapedLine] = Field(default_factory=list[ShapedLine])
 
 
-__all__ = ["ShapedInput", "ShapedLine"]
+def _media_id(ref: object) -> object:
+    """A built attachment as a media id: a served reference read as the id it serves, anything else as it is."""
+    if isinstance(ref, str):
+        return served_media_id(ref) or ref
+    return ref
+
+
+def _with_media_ids(member: object) -> object:
+    """``member`` (the built input or one of its lines) with each attachment of a list of them read as a media id."""
+    if not isinstance(member, dict):
+        return member
+    fields = cast("dict[str, object]", member)
+    attachments = fields.get("attachments")
+    if not isinstance(attachments, list):
+        return fields
+    return fields | {"attachments": [_media_id(ref) for ref in cast("list[object]", attachments)]}
+
+
+def program_built_input(built: object) -> ShapedInput:
+    """The input a start program ``built``; another shape raises :class:`StartProgramError`."""
+    if isinstance(built, dict):
+        lines = cast("dict[str, object]", built).get("unseen")
+        if isinstance(lines, list):
+            built = cast("dict[str, object]", built) | {
+                "unseen": [_with_media_ids(line) for line in cast("list[object]", lines)]
+            }
+    try:
+        return ShapedInput.model_validate(_with_media_ids(built))
+    except ValidationError as exc:
+        raise StartProgramError(f"start_expr built an input of another shape: {exc}") from exc
+
+
+__all__ = ["ShapedInput", "ShapedLine", "program_built_input"]

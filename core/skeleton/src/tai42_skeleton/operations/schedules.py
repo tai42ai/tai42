@@ -50,9 +50,7 @@ of the fire is decided against.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import Annotated, Any
 
@@ -65,7 +63,6 @@ from tai42_contract.backend import (
     SCHEDULE_DELETE_TOOL,
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_EXTENSION,
-    SCHEDULE_KIND,
     SCHEDULE_LIST_TOOL,
     SCHEDULE_MARKER_TOOLS,
     SCHEDULE_NAME_KEY,
@@ -76,14 +73,15 @@ from tai42_contract.backend import (
     ScheduleListRow,
     ScheduleRecord,
 )
+from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError
+from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.backend import fire_schedule_door
-from tai42_kit.utils.data import text_to_md5
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
@@ -107,17 +105,23 @@ from tai42_skeleton.operations import (
     PermissionDeniedError,
     operation,
 )
-from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
+from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.ownership_acts import (
     ShareRequest,
     ShareWith,
 )
-from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
+from tai42_skeleton.operations.record_target import release_unnamed_record_media
+from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.schedules import ScheduleListResponse
-from tai42_skeleton.ownership import creating_owner
+from tai42_skeleton.operations.schedule_creation import (
+    creator_fingerprint,
+    derived_schedule_name,
+    dispatch_schedule_creation,
+)
+from tai42_skeleton.operations.schedule_inputs import create_input_schedule, schedule_held_media, stored_schedule_input
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding_save import binding_save
@@ -133,22 +137,6 @@ _OWNER_WRITE_ERRORS = (OwnerEndedError, OwnerUnboundError)
 
 _SCHEDULE_ROWS: TypeAdapter[list[ScheduleListRow]] = TypeAdapter(list[ScheduleListRow])
 _SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
-
-
-def _derive_schedule_name(tool_name: str, tool_kwargs: dict[str, Any], cadence: ScheduleCadence) -> str:
-    """A deterministic name when the caller gives none: the tool plus a fingerprint of the full schedule spec.
-
-    The spec fingerprint covers the tool, its arguments, and the cadence. An identical re-add resolves to
-    the same name and updates that schedule in place; any change of arguments or cadence
-    yields a distinct name, so repeated adds never clobber a different schedule.
-    """
-    spec = json.dumps(
-        {"tool_name": tool_name, "tool_kwargs": tool_kwargs, "cadence": cadence.model_dump(mode="json")},
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    return f"{tool_name}_{text_to_md5(spec)[:12]}"
 
 
 async def _resolve_schedule_dispatch(
@@ -171,7 +159,8 @@ async def _resolve_schedule_dispatch(
         )
     return branch_name, {
         **tool_kwargs,
-        SCHEDULE_NAME_KEY: schedule_name or _derive_schedule_name(tool_name, tool_kwargs, cadence),
+        SCHEDULE_NAME_KEY: schedule_name
+        or derived_schedule_name(tool_name, {"tool_name": tool_name, "tool_kwargs": tool_kwargs}, cadence),
         SCHEDULE_CADENCE_KEY: cadence.model_dump(mode="json"),
     }
 
@@ -262,6 +251,15 @@ async def export_schedules_raw() -> list[ScheduleRecord]:
             f"the scheduling backend's {SCHEDULE_EXPORT_TOOL} returned records that are not ScheduleRecord: "
             f"{refusals_text(list[ScheduleRecord], exc)}"
         ) from exc
+
+
+async def schedule_names_media(name: str, media_id: str) -> bool:
+    """Whether the stored input of the schedule ``name`` names ``media_id``, read whoever acts (the media's reader)."""
+    for record in await export_schedules_raw():
+        if record.name == name:
+            stored = stored_schedule_input(record.kwargs)
+            return stored is not None and media_id in stored.attachments
+    return False
 
 
 @operation(
@@ -394,26 +392,6 @@ async def _fire_run_once(
     return _run_once_response(outcome)
 
 
-async def _dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
-    """Run ``coro_factory`` (the recurring schedule submit or the run-once fire), mapping its failures.
-
-    The unknown target vanishing between lookup and dispatch is a 400; a typed operation error is the
-    inner tool's own answer and propagates; any other raise is a wrapped creation failure.
-    """
-    try:
-        return await coro_factory()
-    except UnknownToolError as exc:
-        if exc.tool_name == dispatch_name:
-            raise BadRequestError(reference_refusal([RegistryReference("scheduled tool", dispatch_name)])) from exc
-        logger.exception("create-schedule %r raised unknown-tool %r during execution", dispatch_name, exc.tool_name)
-        raise OperationFailedError(f"schedule creation failed (unknown tool {exc.tool_name})") from exc
-    except OperationError:
-        raise
-    except Exception as exc:
-        logger.exception("create-schedule %r raised during execution", dispatch_name)
-        raise OperationFailedError(f"schedule creation failed ({type(exc).__name__})") from exc
-
-
 def _run_once_response(outcome: Any) -> Any:
     """Map a run-once fire's ``VisitOutcome`` to the create op's ``OpaqueJson`` response.
 
@@ -449,8 +427,10 @@ def _run_once_response(outcome: Any) -> Any:
     response_model=OpaqueJson,
 )
 async def create_schedule(
-    tool_name: str,
+    target_kind: ConversationTargetKind,
+    target_name: str,
     tool_kwargs: dict[str, Any],
+    input: SessionInput | None = None,  # noqa: A002 - the request member's name
     cadence: ScheduleCadence | None = None,
     schedule_name: str | None = None,
     runs_as: str | None = None,
@@ -461,9 +441,11 @@ async def create_schedule(
     resume_expr: _SCHEDULE_RESUME_EXPR_PARAM = None,
     extras_expr: _SCHEDULE_EXTRAS_EXPR_PARAM = None,
 ) -> Any:
-    """Schedule a caller-named tool to run on a cadence, or once now with no cadence — a run-ANY-tool door.
+    """Schedule a caller-named target to fire on a cadence, or once now with no cadence — a run-ANY-tool door.
 
-    The caller supplies ``tool_name``, so reaching this is arbitrary-tool-execution
+    A ``session`` or ``agent`` target's fires are each one input of a session, its stored ``input`` or what its
+    ``start_expr`` builds; a run-once one answers ``{session_id, input_id, turn}``. A ``tool`` target's are runs of
+    the tool the caller supplies as ``target_name``, so reaching this is arbitrary-tool-execution
     privilege (the recurring firing runs the named tool with real side effects). As a
     "run any tool by name" door it is a tier-1 meta-executor, never projected to the MCP
     surface — matching ``run_tool`` and ``submit_run``.
@@ -479,6 +461,20 @@ async def create_schedule(
     """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
+    if target_kind != "tool":
+        assert input is not None  # noqa: S101 (ScheduleCreate requires an input on a session or agent target)
+        return await create_input_schedule(
+            target_kind,
+            target_name,
+            input,
+            cadence=cadence,
+            schedule_name=schedule_name,
+            runs_as=runs_as,
+            subject=subject,
+            state_binding=state_binding,
+            contract=None if start_expr is None else ParkableDoorMixin(start_expr=start_expr),
+        )
+    tool_name = target_name
     recurring = cadence is not None
     contract = ParkableDoorMixin(
         start_expr=start_expr, cancel_expr=cancel_expr, resume_expr=resume_expr, extras_expr=extras_expr
@@ -504,7 +500,7 @@ async def create_schedule(
                 contract if has_contract else None,
                 name=arguments[SCHEDULE_NAME_KEY] if recurring else None,
             )
-        fingerprint = await _fingerprint_for_the_creator(await resolve_caller(), runs_as) if recurring else None
+        fingerprint = await creator_fingerprint(await resolve_caller(), runs_as) if recurring else None
         # Decided here over the exact arguments the dispatch below fires; each recurring fire's tool
         # calls are decided again against the key it runs as.
         await authorize_submitted_tool(dispatch_name, arguments)
@@ -527,20 +523,18 @@ async def create_schedule(
                 with platform_schedule_write():
                     return await tai42_app.tools.run_tool(dispatch_name, arguments)
 
-            return await _dispatch_schedule_creation(dispatch_name, _submit)
+            name = arguments[SCHEDULE_NAME_KEY]
+            held = await schedule_held_media(name)
+            written = await dispatch_schedule_creation(dispatch_name, _submit)
+            await release_unnamed_record_media("schedule", name, held, ())
+            return written
 
     async def _fire() -> Any:
         return await _fire_run_once(
             dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
         )
 
-    return await _dispatch_schedule_creation(dispatch_name, _fire)
-
-
-async def _fingerprint_for_the_creator(caller: Any, runs_as: str | None) -> str | None:
-    """The fingerprint of ``runs_as``, a key of the create's owner, under the write rule; ``None`` for no key."""
-    owner = creating_owner(SCHEDULE_KIND)
-    return await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)
+    return await dispatch_schedule_creation(dispatch_name, _fire)
 
 
 @operation(
@@ -551,10 +545,17 @@ async def _fingerprint_for_the_creator(caller: Any, runs_as: str | None) -> str 
     response_model=OpaqueJson,
 )
 async def delete_schedule(schedule_name: str) -> Any:
-    """Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present."""
-    return await _run_schedule_tool(
+    """Delete the schedule named ``schedule_name``, its owner's act; 501 when no scheduling backend is present.
+
+    The media its stored input held go with it.
+    """
+    held = await schedule_held_media(schedule_name) if await _scheduling_backend_present() else []
+    deleted = await _run_schedule_tool(
         SCHEDULE_DELETE_TOOL, {"name": schedule_name}, door="delete-schedule", act="deletion"
     )
+    if isinstance(deleted, dict) and deleted.get("status") == "deleted":
+        await release_unnamed_record_media("schedule", schedule_name, held, ())
+    return deleted
 
 
 @operation(

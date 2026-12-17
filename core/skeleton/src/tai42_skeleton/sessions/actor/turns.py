@@ -3,12 +3,14 @@
 An input runs only on a session that has not ended when its turn would start: the wake, the build, the engine's start
 and the credentials' placement it needs come first, each of them dropping the input where it fails, or ``engine gone``
 in the write of the kind's report of its engine's end during them, and the input is taken in the write of its
-``turn.started``, where a kind's ``fail`` pending then is executed instead and drops it. The input is shaped before that
+``turn.started``, where a kind's ``fail`` pending then is executed instead and drops it, and so does a route's stop
+naming the input (``superseded``). The input is shaped before that
 write (:mod:`.route_turns`): an input its route delivered is caught up with its thread, built by the route's start
 program and run under the route's state binding, and the input it leaves and that binding are written on the input
 record in the ``turn.started`` write; one its start program built none for is dropped ``no input`` in that write
-instead. A shaping, or a step after it, that fails writes its ``error`` and ends the turn failed before the kind runs,
-and a turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked
+instead. An input its door shaped at its fire is handed the input written with it, under the binding written with
+it. A shaping, or a step after it, that fails writes its ``error`` and ends the turn failed before the kind runs, and a
+turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked
 against the vocabulary; a live-only event, a delta of the message or of the reasoning, reaches the live stream alone.
 """
 
@@ -18,7 +20,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.agent_kinds import (
     BridgeCallResult,
@@ -28,6 +30,7 @@ from tai42_contract.agent_kinds import (
     kind_event_refusal,
 )
 from tai42_contract.monitoring import TokenUsage
+from tai42_kit.interactions.start_program import StartProgramError
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
@@ -64,6 +67,8 @@ from tai42_skeleton.sessions.actor.failure import (
 )
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBind, turn_principal
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
+from tai42_skeleton.sessions.actor.input_drop import NO_INPUT_CAUSE, dropping
+from tai42_skeleton.sessions.actor.input_stop import execute_input_stop, superseded_at_turn_start
 from tai42_skeleton.sessions.actor.route_turns import (
     TurnShaping,
     end_turn_binding,
@@ -84,10 +89,9 @@ from tai42_skeleton.sessions.actor.turn_stop import (
 from tai42_skeleton.sessions.actor.workspace_build import build_workspace
 from tai42_skeleton.sessions.ended import has_ended, state_read
 from tai42_skeleton.sessions.input_binding import InputBindingError
-from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input, read_input_in
+from tai42_skeleton.sessions.inputs import InputRecord, input_of_turn, read_input
 from tai42_skeleton.sessions.log import LIVE_ONLY_EVENTS, LoggedEvent, bridge_result_of
 from tai42_skeleton.sessions.queue import Command
-from tai42_skeleton.sessions.route_turn import StartProgramError
 from tai42_skeleton.sessions.store import newest_event_seq, sessions_read
 from tai42_skeleton.sessions.streams import publish_delta
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
@@ -101,27 +105,6 @@ logger = logging.getLogger(__name__)
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-#: The cause of the drop of an input whose route's start program built none: nothing is sent to its address.
-NO_INPUT_CAUSE: Final = "no input"
-
-
-def dropping(holder: Holder, command: Command, cause: str) -> Ending:
-    """The ending that drops the input, read in the write: taken in the same write as its ``input.dropped``.
-
-    The command is done in that write where the input answers to no address or owes it nothing (``no input``), else
-    once its line is sent (:func:`~tai42_skeleton.sessions.actor.address_replies.finish_answered`).
-    """
-
-    async def ending(write: SessionWrite) -> None:
-        row = await read_input_in(write, command.payload["input_id"])
-        await write.take(command.id, holder.held.token)
-        await write.append(holder.held.session_id, 0, "input.dropped", {**row.echo(), "cause": cause})
-        if row.reply_to is None or cause == NO_INPUT_CAUSE:
-            await write.done(command.id)
-
-    return ending
 
 
 async def execute_input(holder: Holder, command: Command) -> None:
@@ -318,6 +301,8 @@ async def _write_turn_start(
             return None
         if await execute_pending_fail(held, write, step.ending(dropping(holder, command, "failed"))):
             return None
+        if await superseded_at_turn_start(holder, write, command, step):
+            return None
         if shaping.no_input:
             await step.ending(dropping(holder, command, NO_INPUT_CAUSE))(write)
             return None
@@ -337,13 +322,7 @@ async def _write_turn_start(
         step.started(turn)
         await open_turn_row(write, held.session_id, turn)
         await write.take(command.id, held.token)
-        opened = shaping.opened
-        await write.set_input_turn(
-            row.input_id,
-            number,
-            shaped=opened.shaped if opened is not None else None,
-            binding=opened.binding if opened is not None else None,
-        )
+        await write.set_input_turn(row.input_id, number, shaped=shaping.shaped, binding=shaping.binding)
         await write.append(held.session_id, number, "turn.started", {"input_id": row.input_id})
         await write.set(held.session_id, state="running", last_turn_at=await write.now())
         await keep_tool_reach(write, held.session_id, reach)
@@ -615,7 +594,13 @@ async def _taken_command_of(session_id: str, input_id: str) -> int:
 
 
 async def execute_stop(holder: Holder, command: Command) -> None:
-    """The ``stop`` command: taken and done, then the turn it names stopped where it still runs unstopped."""
+    """The ``stop`` command: taken and done, then the turn it names stopped where it still runs unstopped.
+
+    A stop naming an input is the route's (:func:`execute_input_stop`).
+    """
+    if "input_id" in command.payload:
+        await execute_input_stop(holder, command)
+        return
     held = holder.held
     turn = held.turn
     async with held.fenced() as write:

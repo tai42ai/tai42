@@ -51,7 +51,13 @@ from tai42_contract.errors import UnavailableError
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, OperationFailedError
+from tai42_skeleton.operations import (
+    BadRequestError,
+    NotFoundError,
+    NotSupportedError,
+    OperationFailedError,
+    schedule_creation,
+)
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding import UnknownToolError
@@ -60,12 +66,15 @@ from tai42_skeleton.tools.programs_attach_guard import schedule_holder
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.binding_save_seam import patch_binding_save
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.tool_hand_over import visit_handed_over
 from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
 
 class _FakeTools:
+    """``registered`` names run; the schedule read a create and a delete make first answers none stored."""
+
     def __init__(self, registered: set[str], *, run_exc: Exception | None = None, run_result: object = None) -> None:
         self._registered = registered
         self._run_exc = run_exc
@@ -78,6 +87,8 @@ class _FakeTools:
         return key in self._registered
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> object:
+        if key == "backend_get_schedule":
+            return {"status": "not_found", "name": arguments["name"]}
         if self._run_exc is not None:
             raise self._run_exc
         if key not in self._registered:
@@ -93,16 +104,21 @@ class _DispatchRecordingTools(_FakeTools):
         self.dispatched: list[dict] = []
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
+        if key == "backend_get_schedule":
+            return {"status": "not_found", "name": arguments["name"]}
         self.dispatched.append(dict(arguments))
         return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
 
 class _FakeScheduleInteractions:
-    """The interactions facade the run-once schedule door drives through: a ``visit`` that deposits
-    the door binding around ``start`` alone and an empty ``$parked`` source."""
+    """The interactions facade the run-once schedule door drives through: a hand-over to a tool through a
+    ``visit`` that deposits the door binding around ``start`` alone, and an empty ``$parked`` source."""
 
     async def list_parked_for(self, context: object) -> list:
         return []
+
+    async def hand_over_to_tool(self, fire):
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True):
         from tai42_contract.interactions import VisitOutcome
@@ -255,12 +271,12 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     # tool. The caught error itself stays server-side on an ERROR record.
     install(_FakeTools(_MARKERS | {"send"}, run_exc=UnknownToolError("some_inner_tool")))
     with (
-        caplog.at_level(logging.ERROR, logger=schedules_ops.logger.name),
+        caplog.at_level(logging.ERROR, logger=schedule_creation.logger.name),
         pytest.raises(OperationFailedError) as caught,
     ):
-        await schedules_ops.create_schedule("send", {})
+        await schedules_ops.create_schedule("tool", "send", {})
     assert caught.value.message == "schedule creation failed (unknown tool some_inner_tool)"
-    assert_one_error_logged(caplog, schedules_ops.logger.name, "No such tool: some_inner_tool.")
+    assert_one_error_logged(caplog, schedule_creation.logger.name, "No such tool: some_inner_tool.")
 
 
 async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_seams_refusal(install) -> None:
@@ -268,7 +284,7 @@ async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_sea
 
     install(_FakeTools(_MARKERS | {"send"}, run_exc=DoorMayNotStartError("model-call", "api:schedules")))
     with pytest.raises(DoorMayNotStartError) as caught:
-        await schedules_ops.create_schedule("send", {})
+        await schedules_ops.create_schedule("tool", "send", {})
     assert caught.value.message == "a model-call started through door api:schedules, which is not declared to start it"
 
 
@@ -279,12 +295,12 @@ async def test_create_raise_during_execution_is_500(install, caplog) -> None:
     # lands in the log.
     install(_FakeTools(_MARKERS | {"send"}, run_exc=RuntimeError("boom scheduling at 10.0.0.7:6379")))
     with (
-        caplog.at_level(logging.ERROR, logger=schedules_ops.logger.name),
+        caplog.at_level(logging.ERROR, logger=schedule_creation.logger.name),
         pytest.raises(OperationFailedError) as caught,
     ):
-        await schedules_ops.create_schedule("send", {})
+        await schedules_ops.create_schedule("tool", "send", {})
     assert caught.value.message == "schedule creation failed (RuntimeError)"
-    assert_one_error_logged(caplog, schedules_ops.logger.name, "10.0.0.7:6379")
+    assert_one_error_logged(caplog, schedule_creation.logger.name, "10.0.0.7:6379")
 
 
 async def test_create_permission_denied_from_the_dispatch_passes_through(install, caplog) -> None:
@@ -294,11 +310,11 @@ async def test_create_permission_denied_from_the_dispatch_passes_through(install
     # nothing — it is the tool's own answer, not a failure of this door.
     install(_FakeTools(_MARKERS | {"send"}, run_exc=PermissionDeniedError("access denied: dispatch refused")))
     with (
-        caplog.at_level(logging.DEBUG, logger=schedules_ops.logger.name),
+        caplog.at_level(logging.DEBUG, logger=schedule_creation.logger.name),
         pytest.raises(PermissionDeniedError, match="dispatch refused"),
     ):
-        await schedules_ops.create_schedule("send", {})
-    assert_nothing_logged(caplog, schedules_ops.logger.name)
+        await schedules_ops.create_schedule("tool", "send", {})
+    assert_nothing_logged(caplog, schedule_creation.logger.name)
 
 
 async def test_create_authorizes_the_submitted_tool_with_the_translated_dispatch(install, monkeypatch) -> None:
@@ -313,7 +329,7 @@ async def test_create_authorizes_the_submitted_tool_with_the_translated_dispatch
         seen.append((tool_name, dict(arguments)))
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _spy)
-    out = await schedules_ops.create_schedule("send", {"to": "x"}, cadence=_EVERY_MINUTE)
+    out = await schedules_ops.create_schedule("tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE)
     assert out == "ok"
     assert len(seen) == 1
     name, arguments = seen[0]
@@ -347,7 +363,7 @@ async def test_create_binds_the_platform_s_schedule_write_around_the_recurring_d
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _ok)
     assert in_platform_schedule_write() is False
-    out = await schedules_ops.create_schedule("send", {"to": "x"}, cadence=_EVERY_MINUTE)
+    out = await schedules_ops.create_schedule("tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE)
     assert out == "ok"
     assert seen["in_write"] is True
     assert in_platform_schedule_write() is False
@@ -365,7 +381,7 @@ async def test_create_denied_tool_is_refused_before_scheduling(install, monkeypa
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _deny)
     with pytest.raises(PermissionDeniedError, match="not permitted"):
-        await schedules_ops.create_schedule("write_env", {"k": "v"}, cadence=_EVERY_MINUTE)
+        await schedules_ops.create_schedule("tool", "write_env", {"k": "v"}, cadence=_EVERY_MINUTE)
 
 
 async def test_create_unsettled_operation_surface_is_503(install, monkeypatch) -> None:
@@ -381,7 +397,7 @@ async def test_create_unsettled_operation_surface_is_503(install, monkeypatch) -
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _unsettled)
     with pytest.raises(UnavailableError, match="retry shortly") as caught:
-        await schedules_ops.create_schedule("send", {"to": "x"}, cadence=_EVERY_MINUTE)
+        await schedules_ops.create_schedule("tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE)
     assert caught.value.status == 503
 
 
@@ -394,7 +410,7 @@ async def test_create_unknown_tool_is_400(install, caplog) -> None:
         caplog.at_level(logging.DEBUG, logger=schedules_ops.logger.name),
         pytest.raises(BadRequestError, match=r"^scheduled tool 'typo' is not a registered tool$"),
     ):
-        await schedules_ops.create_schedule("typo", {})
+        await schedules_ops.create_schedule("tool", "typo", {})
     assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
@@ -501,7 +517,7 @@ async def test_create_stamps_the_top_level_subject_as_the_reserved_door_arg(inst
     dispatched = recording.dispatched
     install(recording)
     out = await schedules_ops.create_schedule(
-        "send", {"to": "x"}, cadence=_EVERY_MINUTE, subject=StateSubject.model_validate(_VALID_SUBJECT)
+        "tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE, subject=StateSubject.model_validate(_VALID_SUBJECT)
     )
     assert out == "ok"
     (arguments,) = dispatched
@@ -543,7 +559,7 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _noop_authz)
 
-    await schedules_ops.create_schedule("mytool", {}, state_binding=binding)
+    await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=binding)
     assert "state_binding" not in seen["args"]  # NOT leaked into the base tool's arguments
     assert seen["binding"] == binding  # deposited on the ambient invocation for the chokepoint
 
@@ -594,7 +610,7 @@ async def test_a_create_without_runs_as_with_access_control_on_is_refused(instal
     monkeypatch.setattr(schedules_ops, "resolve_caller", _caller)
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
     with bound_caller_identity("root"), pytest.raises(BadRequestError) as caught:
-        await schedules_ops.create_schedule("mytool", {}, cadence=_EVERY_MINUTE)
+        await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE)
     assert caught.value.message == "a schedule needs a key to run as: set runs_as"
     assert tools.ran == []
 
@@ -602,7 +618,7 @@ async def test_a_create_without_runs_as_with_access_control_on_is_refused(instal
 async def test_a_create_naming_runs_as_with_access_control_off_is_refused(install) -> None:
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
     with pytest.raises(BadRequestError) as caught:
-        await schedules_ops.create_schedule("mytool", {}, cadence=_EVERY_MINUTE, runs_as="k-fire")
+        await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE, runs_as="k-fire")
     assert caught.value.message == "runs_as names a key the owner does not hold"
     assert tools.ran == []
 
@@ -616,7 +632,7 @@ async def test_a_keyless_create_with_access_control_off_stamps_no_identity(insta
     dispatched = recording.dispatched
     install(recording)
     out = await schedules_ops.create_schedule(
-        "send", {"to": "x"}, cadence=_EVERY_MINUTE, start_expr=TemplatedText(content="{k: .m}")
+        "tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE, start_expr=TemplatedText(content="{k: .m}")
     )
     assert out == "ok"
     (arguments,) = dispatched
@@ -626,7 +642,7 @@ async def test_a_keyless_create_with_access_control_off_stamps_no_identity(insta
 
 async def test_a_run_once_create_without_runs_as_with_access_control_off_fires_now(install) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
-    assert await schedules_ops.create_schedule("mytool", {}) == "ran"
+    assert await schedules_ops.create_schedule("tool", "mytool", {}) == "ran"
 
 
 async def test_a_run_once_create_with_access_control_on_fires_now_as_the_caller(install, monkeypatch) -> None:
@@ -645,7 +661,7 @@ async def test_a_run_once_create_with_access_control_on_fires_now_as_the_caller(
 
     install(_Recording(set(_MARKERS) | {"mytool"}, run_result="ran"))
     with bound_caller_identity("root"):
-        assert await schedules_ops.create_schedule("mytool", {}) == "ran"
+        assert await schedules_ops.create_schedule("tool", "mytool", {}) == "ran"
     ((arguments, principal),) = dispatched
     assert SCHEDULE_RUNS_AS_ARG not in arguments
     assert principal == "root"
@@ -659,7 +675,7 @@ async def test_a_forged_reserved_schedule_door_key_is_refused(install) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     for forged in ("backend_schedule_subject", "backend_schedule_contract"):
         with pytest.raises(BadRequestError, match="reserved schedule door key"):
-            await schedules_ops.create_schedule("mytool", {forged: {"x": 1}})
+            await schedules_ops.create_schedule("tool", "mytool", {forged: {"x": 1}})
 
 
 async def test_run_once_returns_the_caller_ask_entries_for_an_asks_outcome(monkeypatch, serve_tools) -> None:
@@ -673,7 +689,7 @@ async def test_run_once_returns_the_caller_ask_entries_for_an_asks_outcome(monke
         _FakeTools(set(_MARKERS) | {"mytool"}),
         _OutcomeInteractions(VisitOutcome(action="started", kind="asks", asks=[ask])),
     )
-    result = await schedules_ops.create_schedule("mytool", {})
+    result = await schedules_ops.create_schedule("tool", "mytool", {})
     assert result == [{"id": "c1", "status": "asking", "to": "caller", "question": "proceed?", "answer_format": "free"}]
 
 
@@ -689,7 +705,7 @@ async def test_run_once_returns_the_park_notice_for_a_parked_outcome(monkeypatch
             VisitOutcome(action="started", kind="parked", suspended=SuspendedInteraction(interaction_id="u1"))
         ),
     )
-    result = await schedules_ops.create_schedule("mytool", {})
+    result = await schedules_ops.create_schedule("tool", "mytool", {})
     assert result == {"parked": ["u1"]}
 
 
@@ -702,6 +718,8 @@ class _RecordingTools(_FakeTools):
         self.ran: list[str] = []
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None) -> object:
+        if key == "backend_get_schedule":
+            return {"status": "not_found", "name": arguments["name"]}
         self.ran.append(key)
         return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
@@ -717,7 +735,7 @@ async def test_create_refuses_a_contract_naming_an_id_the_store_lacks(install, m
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
     exprs: dict[str, Any] = {field: TemplatedText(id="jq/start")}
     with pytest.raises(BadRequestError) as caught:
-        await schedules_ops.create_schedule("mytool", {}, cadence=_EVERY_MINUTE, **exprs)
+        await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE, **exprs)
     assert caught.value.message == f"invalid schedule: stored id 'jq/start' at {field} is not a stored template"
     assert tools.ran == []
 
@@ -751,7 +769,7 @@ async def test_create_binding_an_account_is_a_400_and_fires_nothing(install, mon
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
 
     with bound_caller_identity("alice"), pytest.raises(BadRequestError) as caught:
-        await schedules_ops.create_schedule("mytool", {}, cadence=_EVERY_MINUTE, runs_as="alice")
+        await schedules_ops.create_schedule("tool", "mytool", {}, cadence=_EVERY_MINUTE, runs_as="alice")
     assert caught.value.message == (
         "runs_as key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
         "api key, so set runs_as to an api key instead"
@@ -777,7 +795,7 @@ async def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(ins
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     _patch_schedule_binding_check(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid schedule: state 'ghost' is not declared$"):
-        await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+        await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=_ghost_binding())
 
 
 @pytest.mark.parametrize("fault_class", ["StatesError", "StatesNotConfiguredError"])
@@ -788,7 +806,7 @@ async def test_create_with_a_store_fault_during_the_binding_check_propagates(ins
     fault = getattr(states_errors, fault_class)("store down")
     _patch_schedule_binding_check(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
-        await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+        await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=_ghost_binding())
     assert caught.value is fault
 
 
@@ -796,14 +814,14 @@ async def test_create_with_an_uncompilable_binding_jq_is_a_bad_request(install, 
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     _patch_schedule_binding_check(monkeypatch, ValueError("jq does not compile"))
     with pytest.raises(BadRequestError, match=r"^invalid schedule: jq does not compile$"):
-        await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+        await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=_ghost_binding())
 
 
 async def test_a_recurring_create_names_the_stored_schedule_as_the_binding_holder(install, monkeypatch) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}, run_result="ran"))
     calls = _patch_schedule_binding_check(monkeypatch, None)
     await schedules_ops.create_schedule(
-        "mytool", {}, cadence=_EVERY_MINUTE, schedule_name="nightly", state_binding=_ghost_binding()
+        "tool", "mytool", {}, cadence=_EVERY_MINUTE, schedule_name="nightly", state_binding=_ghost_binding()
     )
     assert [holder for _binding, holder in calls] == [schedule_holder("nightly")]
 
@@ -811,12 +829,19 @@ async def test_a_recurring_create_names_the_stored_schedule_as_the_binding_holde
 async def test_a_run_once_create_names_no_binding_holder(install, monkeypatch) -> None:
     install(_FakeTools(set(_MARKERS) | {"mytool"}, run_result="ran"))
     calls = _patch_schedule_binding_check(monkeypatch, None)
-    await schedules_ops.create_schedule("mytool", {}, state_binding=_ghost_binding())
+    await schedules_ops.create_schedule("tool", "mytool", {}, state_binding=_ghost_binding())
     assert [holder for _binding, holder in calls] == [None]
 
 
 async def test_list_answers_the_backend_rows_typed(install) -> None:
-    row = {"name": "n", "tool": "send", "cadence": {"kind": "interval", "every": 5}, "paused": False, **_OWNED_ROW}
+    row = {
+        "name": "n",
+        "target_kind": "tool",
+        "target_name": "send",
+        "cadence": {"kind": "interval", "every": 5},
+        "paused": False,
+        **_OWNED_ROW,
+    }
     install(_FakeTools(_MARKERS, run_result=[row]))
     (listed,) = await schedules_ops.list_schedules()
     assert listed == {
@@ -846,7 +871,7 @@ async def test_list_rows_carrying_kwargs_are_a_structured_500(install) -> None:
         await schedules_ops.list_schedules()
     assert caught.value.message == (
         "the scheduling backend's backend_list_schedules returned rows that are not ScheduleListRow: "
-        "0.tool: Field required; 0: Extra inputs are not permitted"
+        "0.target_kind: Field required; 0.target_name: Field required; 0: Extra inputs are not permitted"
     )
 
 
@@ -867,6 +892,6 @@ async def test_an_export_that_is_not_schedule_records_is_a_structured_500(instal
         await schedules_ops.export_schedules_raw()
     assert caught.value.message == (
         "the scheduling backend's backend_export_schedules returned records that are not ScheduleRecord: "
-        "0.tool: Field required; 0.cadence: Field required; 0.ownership: Field required; "
-        "0: Extra inputs are not permitted"
+        "0.target_kind: Field required; 0.target_name: Field required; 0.cadence: Field required; "
+        "0.ownership: Field required; 0: Extra inputs are not permitted"
     )

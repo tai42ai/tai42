@@ -244,11 +244,11 @@ async def test_an_input_whose_write_is_held_past_its_claim_s_horizon_is_written_
     media_id = await _upload(media_store, blobs)
     write = input_seam._write_input
 
-    async def held_past_the_horizon(*args: Any) -> Any:
+    async def held_past_the_horizon(*args: Any, **kwargs: Any) -> Any:
         await media_store.make_due(media_id, now=time.time())
         await media_reaper.reap_expired_media_once()
         assert await media_store.get(media_id) is None
-        return await write(*args)
+        return await write(*args, **kwargs)
 
     monkeypatch.setattr(input_seam, "_write_input", held_past_the_horizon)
     with caplog.at_level(logging.WARNING, logger=media_claims.__name__):

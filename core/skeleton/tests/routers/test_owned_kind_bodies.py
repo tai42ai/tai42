@@ -30,7 +30,7 @@ _DOORS: list[tuple[str, _Extractor, dict[str, Any], str, tuple[str, ...]]] = [
     (
         "hook",
         hooks._extract_hook_params,
-        {"name": "h", "topic": "t", "tool": "forward"},
+        {"name": "h", "topic": "t", "target_kind": "tool", "target_name": "forward"},
         "hook params",
         _PLATFORM_FIELDS + _DERIVED_FIELDS,
     ),
@@ -44,7 +44,7 @@ _DOORS: list[tuple[str, _Extractor, dict[str, Any], str, tuple[str, ...]]] = [
     (
         "schedule",
         schedules._extract_create,
-        {"tool_name": "send_report"},
+        {"target_kind": "tool", "target_name": "send_report"},
         "schedule create params",
         _PLATFORM_FIELDS + _DERIVED_FIELDS,
     ),

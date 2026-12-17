@@ -6,9 +6,10 @@ Six doors, all AUTHED, thin adapters over operations in
 - ``GET /api/schedules`` — list schedules via ``backend_list_schedules``.
 - ``GET /api/schedules/server-datetime`` — the server's current time, read from the
   platform's own clock (independent of any scheduling backend).
-- ``POST /api/schedules`` — schedule a caller-chosen tool run; the body is the
-  contract's ``ScheduleCreate``: the base ``tool_name``, its ``tool_kwargs``, and an
-  optional typed ``cadence`` (none runs the tool once now) and ``schedule_name``.
+- ``POST /api/schedules`` — schedule a caller-chosen target's fire; the body is the
+  contract's ``ScheduleCreate``: the ``target_kind`` and ``target_name``, a tool's ``tool_kwargs``
+  or a session's or an agent's ``input``, and an optional typed ``cadence`` (none fires the
+  target once now) and ``schedule_name``.
 - ``DELETE /api/schedules/{schedule_name}`` — remove a schedule by name via
   ``backend_delete_schedule``, its owner's act.
 - ``POST /api/schedules/{schedule_name}/share`` / ``.../unshare`` — share a schedule with named
@@ -44,7 +45,7 @@ from tai42_skeleton.operations.schedules import unshare_schedule as _unshare_sch
 API_SCHEDULES_DOOR = DoorDeclaration(
     name="api:schedules",
     identity="caller",
-    thread="one-shot",
+    thread="session",
     may_start=("tool-run",),
     studio_page="scheduling",
     owner=__name__,

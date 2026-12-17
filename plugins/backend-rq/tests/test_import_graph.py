@@ -29,6 +29,7 @@ ALLOWED_THIRD_PARTY = frozenset(
         "attrs",
         "certifi",
         "click",
+        "croniter",
         "crontab",
         "cryptography",
         "dateutil",

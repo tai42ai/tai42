@@ -16,9 +16,11 @@ from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
+    SCHEDULE_INPUT_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_SUBJECT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
 
 from tai42_backend_arq import tasks
@@ -54,6 +56,7 @@ async def test_scheduled_fire_with_key_and_contract_drives_the_door(stub_app, mo
             **{
                 arg: "greet",
                 SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
                 SCHEDULE_SUBJECT_ARG: _SUBJECT,
                 SCHEDULE_RUNS_AS_ARG: "svc",
                 SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
@@ -102,3 +105,24 @@ async def test_plain_background_job_runs_the_tool_directly(stub_app) -> None:
     assert stub_app.interactions.visit_calls == []
     assert stub_app.interactions.binds == [("continuation", None, None)]
     stub_app.tools.reply.assert_awaited_once_with("greet", {"subject": _SUBJECT, "message": "hi"})
+
+
+async def test_a_scheduled_fire_at_an_agent_hands_its_input_over_under_the_arq_job_s_id(stub_app) -> None:
+    store = RecordingFireStore(
+        StoredSchedule(name="nightly", cadence=IntervalCadence(every=60), paused=False, ownership=SCHEDULE_OWNERSHIP)
+    )
+    stub_app.interactions.handed_over.clear()
+    with fire_store_on(store):
+        await tasks.tool_execution(
+            _CTX,
+            **{
+                arq_settings().tool_name_arg: "helper",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "agent",
+                SCHEDULE_INPUT_ARG: {"text": "the nightly digest", "attachments": []},
+                SCHEDULE_RUNS_AS_ARG: "svc",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+            },
+        )
+    ((fire, _),) = stub_app.interactions.handed_over
+    assert fire.input_id == _CTX["job_id"]

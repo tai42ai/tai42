@@ -13,34 +13,45 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
 
 from .surface_fakes import OWNERSHIP, FakeStore, SurfaceApp
 
 
-def test_a_writer_without_relative_intervals_refuses_a_relative_cadence() -> None:
-    writer = FakeStore(relative_intervals=False)
-    with pytest.raises(ValueError, match="the acme backend does not support relative interval schedules"):
-        check_cadence_supported(writer, IntervalCadence(every=5, relative=True), "acme")
+def test_a_cadence_the_writer_cannot_fire_is_refused_naming_the_backend_and_the_reason() -> None:
+    refusal = "the acme backend cannot fire this cadence: relative interval schedules"
+    with pytest.raises(ValueError, match=refusal) as exc:
+        check_cadence_supported(FakeStore(), IntervalCadence(every=5, relative=True), "acme")
+    assert isinstance(exc.value.__cause__, ValueError)
 
 
 @pytest.mark.parametrize("cadence", [IntervalCadence(every=5), CrontabCadence()])
-def test_a_writer_without_relative_intervals_takes_every_other_cadence(
-    cadence: IntervalCadence | CrontabCadence,
-) -> None:
-    check_cadence_supported(FakeStore(relative_intervals=False), cadence, "acme")
+def test_a_cadence_the_writer_fires_is_taken(cadence: IntervalCadence | CrontabCadence) -> None:
+    check_cadence_supported(FakeStore(), cadence, "acme")
 
 
-def test_a_writer_with_relative_intervals_takes_a_relative_cadence() -> None:
-    writer = FakeStore(relative_intervals=True)
-    check_cadence_supported(writer, IntervalCadence(every=5, relative=True), "acme")
+def test_a_relative_cadence_is_taken_by_a_writer_that_fires_it() -> None:
+    check_cadence_supported(FakeStore(fires_relative=True), IntervalCadence(every=5, relative=True), "acme")
 
 
-def test_the_fired_kwargs_carry_the_tool_and_the_schedule_s_name_as_the_door_signal() -> None:
+def test_the_fired_kwargs_carry_the_target_and_the_schedule_s_name_as_the_door_signal() -> None:
     record = ScheduleRecord(
-        name="n", tool="t", args=[], kwargs={"x": 1}, cadence=CrontabCadence(), paused=False, ownership=OWNERSHIP
+        name="n",
+        target_kind="agent",
+        target_name="helper",
+        args=[],
+        kwargs={"x": 1},
+        cadence=CrontabCadence(),
+        paused=False,
+        ownership=OWNERSHIP,
     )
-    assert fired_kwargs(record, "backend_tool_name") == {"x": 1, SCHEDULE_DOOR_ARG: "n", "backend_tool_name": "t"}
+    assert fired_kwargs(record, "backend_tool_name") == {
+        "x": 1,
+        SCHEDULE_DOOR_ARG: "n",
+        SCHEDULE_TARGET_KIND_ARG: "agent",
+        "backend_tool_name": "helper",
+    }
     assert record.kwargs == {"x": 1}
 
 

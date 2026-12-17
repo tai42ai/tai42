@@ -50,7 +50,8 @@ def _hook(subject: HookSubject | None) -> HookParams:
         owner="owner-alice",
         name="h",
         topic="t",
-        tool="noop",
+        target_kind="tool",
+        target_name="noop",
         runs_as="svc-key",
         runs_as_fingerprint="fp",
         subject=subject,
@@ -87,7 +88,11 @@ async def test_declared_subject_establishes_the_hook_door_context(make_app, monk
 @pytest.mark.parametrize(
     ("enable", "hook", "actor"),
     [
-        (False, HookParams(owner="deployment", name="h", topic="t", tool="noop"), "deployment"),
+        (
+            False,
+            HookParams(owner="deployment", name="h", topic="t", target_kind="tool", target_name="noop"),
+            "deployment",
+        ),
         (True, _hook(None), "owner-alice"),
     ],
 )
@@ -157,7 +162,8 @@ async def test_hook_deposits_its_state_binding_on_the_ambient_invocation(make_ap
         owner="owner-alice",
         name="h",
         topic="t",
-        tool="noop",
+        target_kind="tool",
+        target_name="noop",
         runs_as="svc-key",
         runs_as_fingerprint="fp",
         state_binding=binding,

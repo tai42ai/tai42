@@ -637,7 +637,15 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
     source = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: source)
     await source.register(
-        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
 
     _install(monkeypatch)
@@ -690,7 +698,8 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
                         "name": "h1",
                         "topic": "t1",
                         "owner": "svc",
-                        "tool": "mytool",
+                        "target_kind": "tool",
+                        "target_name": "mytool",
                         "runs_as": "svc",
                         "runs_as_fingerprint": "fp-svc",
                     }
@@ -1251,7 +1260,15 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1265,7 +1282,8 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
                         owner="deployment",
                         name="h1",
                         topic="t2",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as=None,
                         runs_as_fingerprint=None,
                     ).model_dump(mode="json")
@@ -1291,7 +1309,15 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(owner="deployment", name="h1", topic="t1", tool="mytool", runs_as=None, runs_as_fingerprint=None)
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1305,7 +1331,8 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
                         owner="deployment",
                         name="h1",
                         topic="t2",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as=None,
                         runs_as_fingerprint=None,
                     ).model_dump(mode="json")
@@ -1344,11 +1371,18 @@ async def test_import_webhooks_keyed_record_with_access_control_off_makes_the_im
                         owner="k-fire",
                         name="keyed",
                         topic="t1",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as="k-fire",
                         runs_as_fingerprint="fp-fire",
                     ).model_dump(mode="json"),
-                    {"name": "keyless", "topic": "t1", "owner": "deployment", "tool": "mytool"},
+                    {
+                        "name": "keyless",
+                        "topic": "t1",
+                        "owner": "deployment",
+                        "target_kind": "tool",
+                        "target_name": "mytool",
+                    },
                 ],
                 "topic_verifiers": {},
                 "trigger_links": [],
@@ -1387,7 +1421,8 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
                         owner="deployment",
                         name="first",
                         topic="t1",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as=None,
                         runs_as_fingerprint=None,
                     ).model_dump(mode="json"),
@@ -1395,7 +1430,8 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
                         owner="deployment",
                         name="broken",
                         topic="t1",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as=None,
                         runs_as_fingerprint=None,
                         condition=TemplatedText(content=".foo | ("),
@@ -1404,7 +1440,8 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
                         owner="deployment",
                         name="last",
                         topic="t1",
-                        tool="mytool",
+                        target_kind="tool",
+                        target_name="mytool",
                         runs_as=None,
                         runs_as_fingerprint=None,
                     ).model_dump(mode="json"),

@@ -31,7 +31,8 @@ async def test_hook_fired_run_is_recorded_and_listable(replicas_stack: TaiStack,
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": rkey, "value": "fired"},
         },
     )
@@ -77,7 +78,8 @@ async def test_a_hook_fired_failed_terminal_records_the_plain_message_and_its_ou
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_failed_terminal",
+            "target_kind": "tool",
+            "target_name": "e2e_failed_terminal",
             "tool_kwargs": {"reason": reason},
         },
     )

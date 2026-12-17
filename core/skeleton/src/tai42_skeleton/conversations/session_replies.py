@@ -10,7 +10,10 @@ it began, so the address reads a reply twice only where the medium accepted it t
 builds a text's parts from ``{text, structured?}`` as it builds them from a tool's result, under a ``$turn`` rebuilt
 from the route's record of the message with the session's read of its thread as of the reply: its null makes the reply
 silence, a record that names no turn, and its failure the reply's failed record, the sender reading the route's error
-line. A route that no longer exists carries no reply: the reply is logged at ERROR and nothing is sent.
+line. A reply to a structured event's input carries the event's kind: no participant sent the event, so no catalogue
+line answers it — none is owed it, its reply's failure sends none and a part the channel refuses earns no notice. A
+linked person's key goes where the person last wrote from on the route. A route that no longer exists carries no
+reply: the reply is logged at ERROR and nothing is sent.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import deliver
+from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -43,7 +48,11 @@ SESSION_REPLY_PRINCIPAL = f"{PLATFORM_PROVENANCE_PREFIX}session-reply"
 
 
 async def send_session_reply(reply: SessionReply) -> None:
-    """Mint ``reply``'s record where it is not yet, then drive its delivery; a gone route sends nothing, logged."""
+    """Mint ``reply``'s record where it is not yet, then drive its delivery.
+
+    A gone route, and a key whose address the route no longer holds, send nothing, logged at ERROR; a catalogue line
+    owed a structured event's input sends nothing, logged: no participant sent it.
+    """
     manager = cache.get_conversations_manager()
     route = await manager.get_route(reply.route_name)
     if route is None:
@@ -54,24 +63,48 @@ async def send_session_reply(reply: SessionReply) -> None:
         )
         return
     if await manager.records.get_record(reply.reply_id) is None:
-        outcome = await _reply_outcome(route, reply)
-        multichannel = await _multichannel_context(route, address=reply.address, accountable=reply.address)
+        answered = None if reply.turn_message_id is None else await manager.records.get_record(reply.turn_message_id)
+        inbound_kind = "message" if answered is None else answered.inbound_kind
+        if reply.text is None and inbound_kind == "event":
+            logger.info(
+                "conversations: session reply %s is the %r line owed the event %s on route %r; no participant sent "
+                "the event, so nothing is sent",
+                reply.reply_id,
+                reply.line,
+                reply.turn_message_id,
+                reply.route_name,
+            )
+            return
+        address = await key_address(manager.records, route.route_name, reply.address)
+        if address is None:
+            logger.error(
+                "conversations: session reply %s goes to %r on route %r, which holds no address of it; nothing is sent",
+                reply.reply_id,
+                reply.address,
+                reply.route_name,
+            )
+            return
+        outcome = await _reply_outcome(route, reply, answered, address)
+        multichannel = await _multichannel_context(route, address=address, accountable=address)
         record = _new_record(
             route=route,
             message_id=reply.reply_id,
-            thread_id=await _resolve_thread_id(route, multichannel, reply.address),
-            client_address=reply.address,
+            thread_id=await _resolve_thread_id(route, multichannel, address),
+            client_address=address,
             caller_principal=SESSION_REPLY_PRINCIPAL,
             provider_message_id=None,
             inbound_text="",
+            inbound_kind=inbound_kind,
             origin="operator",
             engine_originated=reply.engine_originated,
-            turn_message_id=None if isinstance(outcome, _SilentOutcome) else reply.turn_message_id,
+            turn_message_id=None
+            if isinstance(outcome, _SilentOutcome) or reply.text is None
+            else reply.turn_message_id,
             **_outcome_fields(
                 route.door,
                 outcome,
                 route,
-                inbound_kind="message",
+                inbound_kind=inbound_kind,
                 target_action=None,
                 target=None if reply.session_id is None else ("session", reply.session_id),
                 unseen_pending=None,
@@ -82,9 +115,12 @@ async def send_session_reply(reply: SessionReply) -> None:
 
 
 async def _reply_outcome(
-    route: ConversationRoute, reply: SessionReply
+    route: ConversationRoute, reply: SessionReply, answered: ConversationRecord | None, address: str
 ) -> _ResolvedOutcome | _SilentOutcome | _FailedOutcome:
-    """What ``reply`` sends: its text, through the route's reply program where it has one, or its catalogue line."""
+    """What ``reply`` sends: its text, through the route's reply program where it has one, or its catalogue line.
+
+    ``answered`` is the route's record of the message it answers, ``address`` where it goes.
+    """
     session_id = reply.session_id
     if reply.text is None or session_id is None:
         return _ResolvedOutcome(parts=[_text_part(owed_line_text(route, reply.line or "error"))])
@@ -93,8 +129,6 @@ async def _reply_outcome(
     value: dict[str, object] = {"text": reply.text}
     if reply.structured is not None:
         value["structured"] = reply.structured
-    records = cache.get_conversations_manager().records
-    answered = None if reply.turn_message_id is None else await records.get_record(reply.turn_message_id)
     turn = None
     if answered is not None:
         unseen = await read_session_unseen(
@@ -102,11 +136,11 @@ async def _reply_outcome(
             answered.thread_id,
             session_id=session_id,
             own=answered,
+            skip=frozenset(),
             read_queued=lambda: queued_input_messages(session_id),
-            as_of="reply",
         )
         turn = await rebuild_late_reply_turn(
-            answered, route, unseen=unseen, delivery_route=route, client_address=reply.address
+            answered, route, unseen=unseen, delivery_route=route, client_address=address
         )
     return await mapped_reply(route, value, turn=turn, asks=[], parked=[])
 

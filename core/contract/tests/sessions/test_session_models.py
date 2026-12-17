@@ -30,7 +30,7 @@ def _record(**over: object) -> dict[str, object]:
         "owner": "p-1",
         "id": "0b9e4c7e-0000-4000-8000-000000000001",
         "key": None,
-        "origin": {"route": "relay", "address": "chat-line:1"},
+        "origin": {"record": {"kind": "route", "name": "relay"}, "key": "chat-line:1"},
         "forked_from": None,
         "agent": "assistant",
         "agent_version": 2,
@@ -75,7 +75,11 @@ def test_the_state_is_one_of_the_eight_names() -> None:
 def test_a_record_reads_and_is_read_only() -> None:
     record = SessionRecord.model_validate(_record())
     assert record.origin is not None
-    assert record.origin.route == "relay"
+    assert (record.origin.record.kind, record.origin.record.name, record.origin.key) == (
+        "route",
+        "relay",
+        "chat-line:1",
+    )
     assert record.open_work == {"w-1": 1}
     with pytest.raises(ValidationError):
         record.state = "running"  # type: ignore[misc]
@@ -183,3 +187,27 @@ def test_a_session_input_carries_text_and_media_ids() -> None:
         SessionInput.model_validate({"text": "hi", "bytes": "x"})
     with pytest.raises(ValidationError):
         SessionInput.model_validate({"attachments": [""]})
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "key"),
+    [("route", "relay", "@person:p-9"), ("schedule", "daily", "daily"), ("hook", "on-event", "acct-7")],
+)
+def test_the_origin_names_the_record_whose_fire_opened_the_session(kind: str, name: str, key: str) -> None:
+    origin = {"record": {"kind": kind, "name": name}, "key": key}
+    record = SessionRecord.model_validate(_record(origin=origin))
+    assert record.origin is not None
+    assert record.origin.model_dump() == origin
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        {"route": "relay", "address": "chat-line:1"},
+        {"record": {"kind": "trigger-link", "name": "x"}, "key": "x"},
+        {"record": {"kind": "route", "name": "relay"}},
+    ],
+)
+def test_an_origin_of_another_shape_is_refused(origin: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SessionRecord.model_validate(_record(origin=origin))

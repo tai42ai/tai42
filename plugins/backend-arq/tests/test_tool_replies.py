@@ -19,7 +19,7 @@ def _seed(redis: Any, name: str = "s1", *, paused: bool = False) -> str:
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps({arq_settings().tool_name_arg: "t"}),
+        b"kwargs": orjson.dumps({arq_settings().tool_name_arg: "t", "backend_schedule_target_kind": "tool"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
         b"paused": b"true" if paused else b"false",
@@ -59,7 +59,8 @@ async def test_get_replies_the_schedule_detail_with_a_zero_next_run(stub_app, fa
     _seed(fake_redis)
     assert await stub_app.tools.registered["backend_get_schedule"]("s1") == {
         "name": "s1",
-        "tool": "t",
+        "target_kind": "tool",
+        "target_name": "t",
         "args": [],
         "kwargs": {},
         "cadence": {"kind": "interval", "every": 60.0, "relative": False},

@@ -54,7 +54,6 @@ from tai42_contract.conversations.routes import (
     CONVERSATION_DOOR_RULE,
     CONVERSATION_MODES,
     HTTPS_CALLBACK_PATTERN,
-    NON_TOOL_TARGET_NOUNS,
     ROUTE_KIND,
     ROUTE_NAME_RE,
     ApiConversationRoute,
@@ -107,6 +106,7 @@ from tai42_contract.entry_params import (
     validate_entry_params,
 )
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN
+from tai42_contract.record_target import NON_TOOL_TARGET_NOUNS
 from tai42_contract.reply_to import ReplyTo, ReplyToStatus
 
 __all__ = [

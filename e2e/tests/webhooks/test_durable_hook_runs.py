@@ -85,7 +85,8 @@ async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, t
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": tool,
+            "target_kind": "tool",
+            "target_name": tool,
             "tool_kwargs": tool_kwargs,
         },
     )
@@ -155,7 +156,8 @@ async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": key, "value": "fired"},
             "subject": {
                 "target_kind": "agent",
@@ -317,7 +319,8 @@ async def test_a_condition_that_cannot_evaluate_is_held_failed_and_an_operator_r
     hook = {
         "name": uniq("hook"),
         "topic": topic,
-        "tool": "e2e_record",
+        "target_kind": "tool",
+        "target_name": "e2e_record",
         "tool_kwargs": {"key": key, "value": "fired"},
     }
     await api.post("/api/hooks", json={**hook, "condition": {"content": _RAISING_CONDITION}})

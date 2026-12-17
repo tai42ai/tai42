@@ -38,7 +38,8 @@ def _hook(name: str, *, subject_kind: str | None) -> HookParams:
         owner="k-1",
         name=name,
         topic="alerts",
-        tool="notify",
+        target_kind="tool",
+        target_name="notify",
         runs_as="k-1",
         runs_as_fingerprint="fp-1",
         subject=subject,
@@ -70,7 +71,8 @@ def _schedule_record(name: str, subject: StateSubject | None) -> ScheduleRecord:
         kwargs[SCHEDULE_SUBJECT_ARG] = subject.model_dump()
     return ScheduleRecord(
         name=name,
-        tool="send",
+        target_kind="tool",
+        target_name="send",
         kwargs=kwargs,
         cadence=IntervalCadence(every=60),
         paused=False,

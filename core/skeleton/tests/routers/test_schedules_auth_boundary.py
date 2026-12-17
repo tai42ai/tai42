@@ -40,7 +40,7 @@ def test_list_rejected_without_auth(guarded_client):
 
 
 def test_create_rejected_without_auth(guarded_client):
-    resp = guarded_client.post("/api/schedules", json={"tool_name": "send_report"})
+    resp = guarded_client.post("/api/schedules", json={"target_kind": "tool", "target_name": "send_report"})
     assert resp.status_code in (401, 403)
 
 

@@ -23,7 +23,6 @@ from tai42_skeleton.conversations.models import PersonThreadClosedError
 from tai42_skeleton.conversations.turn import (
     ApiSubmitResult,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
@@ -405,7 +404,6 @@ def test_event_finished_turn_answers_200_with_the_answer_inline(monkeypatch):
         (ThreadNotFoundError("no such thread"), 404),
         (ThreadAddressUnknownError("no participant message to address"), 400),
         (ConversationRouteResolutionError("no such route"), 404),
-        (EventTargetNotToolError("agent target"), 409),
         (AddressRateLimitedError("over cap"), 429),
         (ThreadQueueOverflowError("full"), 503),
         (PersonThreadClosedError("bridge:@person:p-1"), 503),

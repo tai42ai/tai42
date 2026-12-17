@@ -167,7 +167,8 @@ async def test_a_model_call_through_a_schedule_fire(doors_stack: TaiStack, uniq:
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": _PROBE,
+            "target_kind": "tool",
+            "target_name": _PROBE,
             "tool_kwargs": {"record_key": record_key},
             "cadence": {"kind": "interval", "every": SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -183,7 +184,13 @@ async def test_a_model_call_through_a_schedule_fire(doors_stack: TaiStack, uniq:
 async def _register_hook(api: ApiClient, topic: str, tool: str, record_key: str) -> None:
     await api.post(
         "/api/hooks",
-        json={"name": f"{topic}-hook", "topic": topic, "tool": tool, "tool_kwargs": {"record_key": record_key}},
+        json={
+            "name": f"{topic}-hook",
+            "topic": topic,
+            "target_kind": "tool",
+            "target_name": tool,
+            "tool_kwargs": {"record_key": record_key},
+        },
     )
 
 

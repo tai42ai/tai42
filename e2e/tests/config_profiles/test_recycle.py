@@ -1129,7 +1129,8 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
                 json={
                     "name": uniq("hook"),
                     "topic": topic,
-                    "tool": "e2e_hold_until_released",
+                    "target_kind": "tool",
+                    "target_name": "e2e_hold_until_released",
                     "tool_kwargs": {"key": hook_hold},
                 },
             )

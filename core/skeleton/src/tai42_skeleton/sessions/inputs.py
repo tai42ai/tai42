@@ -1,8 +1,9 @@
 """The input record: where an input came from, who delivered it and where its answer goes, written once at enqueue.
 
-``shaped`` and ``binding`` are written where its turn starts, for an input its door shaped there. An input is a
-record kind that claims media (``INPUT_MEDIA_KIND``), naming those its own ``attachments`` name. A media its
-attachments or its shaped input name that the input owns is released with it; another record's stays that record's.
+``shaped`` and ``binding`` are written at enqueue for an input its door shaped at its fire, else where its turn starts
+for an input its door shapes there. An input is a record kind that claims media (``INPUT_MEDIA_KIND``), naming those
+its own ``attachments`` name. A media its attachments or its shaped input name that the input owns is released with
+it; another record's stays that record's.
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ INPUT_MEDIA_KIND: Final = "input"
 _COLUMNS: Final = "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding"
 
 _INSERT_SQL: Final = (
-    "INSERT INTO session_inputs (input_id, session_id, text, attachments, door, key, reply_to) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING received_at"
+    "INSERT INTO session_inputs (input_id, session_id, text, attachments, door, key, reply_to, shaped, binding) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING received_at"
 )
 
 _GET_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE input_id = %s"  # noqa: S608 -- constant fragment
@@ -96,14 +97,28 @@ async def insert_input(
     door: str,
     key: str | None,
     reply_to: dict[str, Any] | None,
+    shaped: ShapedInput | None = None,
+    binding: InputBinding | None = None,
 ) -> InputRecord:
-    """Write the input record in ``write``'s transaction."""
+    """Write the input record in ``write``'s transaction, with ``shaped`` and ``binding`` where its door shaped it."""
     cursor = await write.execute(
         _INSERT_SQL,
-        (input_id, session_id, text, Json(attachments), door, key, Json(reply_to) if reply_to is not None else None),
+        (
+            input_id,
+            session_id,
+            text,
+            Json(attachments),
+            door,
+            key,
+            None if reply_to is None else Json(reply_to),
+            None if shaped is None else Json(shaped.model_dump(mode="json")),
+            None if binding is None else Json(binding.model_dump(mode="json")),
+        ),
     )
     (received_at,) = await cursor.fetchone()
-    return InputRecord(input_id, session_id, received_at, text, list(attachments), door, key, reply_to, None)
+    return InputRecord(
+        input_id, session_id, received_at, text, list(attachments), door, key, reply_to, None, shaped, binding
+    )
 
 
 def _record_of(row: Any) -> InputRecord:

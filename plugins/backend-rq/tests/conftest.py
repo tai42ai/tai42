@@ -16,7 +16,7 @@ import os
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -337,14 +337,15 @@ def echo_schedule_job(
     job_id: str = "sched-1", *, kwargs: dict[str, Any] | None = None, meta: dict[str, Any] | None = None
 ) -> FakeScheduledJob:
     """A stored schedule firing the ``echo`` tool, ``kwargs`` beside the tool key."""
+    from tai42_kit.utils.schedule_subject import SCHEDULE_TARGET_KIND_ARG
+
     from tai42_backend_rq.settings import rq_settings
 
-    return FakeScheduledJob(job_id, kwargs={rq_settings().tool_name_arg: "echo", **(kwargs or {})}, meta=meta)
-
-
-# Fixed stand-in for "the next time the cron fires" (the fake cannot evaluate
-# a cron expression).
-_FAKE_CRON_NEXT_TS = datetime(2032, 1, 1, tzinfo=UTC).timestamp()
+    return FakeScheduledJob(
+        job_id,
+        kwargs={rq_settings().tool_name_arg: "echo", SCHEDULE_TARGET_KIND_ARG: "tool", **(kwargs or {})},
+        meta=meta,
+    )
 
 
 def _make_stateful_scheduler(
@@ -390,15 +391,9 @@ def _make_stateful_scheduler(
             return iter(list(store.values()))
 
         # ``id`` mirrors the rq-scheduler Scheduler.schedule(..., id=...) signature this fake stands in for.
-        def schedule(self, *, scheduled_time, func, args, kwargs, interval, id, meta, **rest):  # noqa: A002
+        def schedule(self, *, scheduled_time, func, args, kwargs, id, meta, **rest):  # noqa: A002
             store[id] = FakeScheduledJob(id, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
             times[id] = scheduled_time.timestamp()
-            return store[id]
-
-        # ``id`` mirrors the rq-scheduler Scheduler.cron(..., id=...) signature this fake stands in for.
-        def cron(self, cron_string, *, func, args, kwargs, id, meta, **rest):  # noqa: A002
-            store[id] = FakeScheduledJob(id, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
-            times[id] = _FAKE_CRON_NEXT_TS
             return store[id]
 
         def change_execution_time(self, job, date_time):
@@ -496,6 +491,17 @@ def failed_job(conn: Any, exc_string: str) -> Job:
     Result.create_failure(job, ttl=_RESULT_TTL, exc_string=exc_string)
     job.set_status(JobStatus.FAILED)
     return job
+
+
+def perform_tool_job(**kwargs: Any) -> Any:
+    """Run ``tool_execution`` over ``kwargs`` as a worker performs its job, the job current; what it returned."""
+    import fakeredis
+
+    from tai42_backend_rq.job_loop import PrivateLoopJob
+    from tai42_backend_rq.tasks import tool_execution
+
+    connection = fakeredis.FakeRedis(server=fakeredis.FakeServer())
+    return PrivateLoopJob.create(tool_execution, kwargs=kwargs, connection=connection).perform()
 
 
 def count_job_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:

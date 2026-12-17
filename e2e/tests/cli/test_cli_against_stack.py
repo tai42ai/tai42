@@ -288,7 +288,8 @@ def test_hooks_register_with_a_missing_condition_id_prints_the_refusal(
     params = {
         "name": uniq("cli-hook"),
         "topic": uniq("events").replace("_", "-"),
-        "tool": "generate_uuid",
+        "target_kind": "tool",
+        "target_name": "generate_uuid",
         "runs_as": _ROOT_KEY_ID,
         "condition": {"id": missing},
     }
@@ -307,7 +308,8 @@ def test_storage_delete_of_a_held_template_prints_the_refusal(
     params = {
         "name": hook,
         "topic": uniq("events").replace("_", "-"),
-        "tool": "generate_uuid",
+        "target_kind": "tool",
+        "target_name": "generate_uuid",
         "runs_as": _ROOT_KEY_ID,
         "condition": {"id": held},
     }

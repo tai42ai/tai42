@@ -19,10 +19,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, get_args
 
 from tai42_contract.backend.scheduling import SCHEDULE_NAME_KEY
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateContext, StateSubject, SubjectCandidates
 
 from tai42_kit.utils.state_context import state_context
@@ -148,6 +150,15 @@ SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 # schedule it names.
 SCHEDULE_DOOR_ARG = "backend_schedule_door"
 
+# The reserved job kwarg every scheduled job carries the kind of its target under, ``tool``, ``session`` or
+# ``agent``, stamped by the schedule writer from the record it stores beside the target's name, which rides the
+# backend's tool-name argument.
+SCHEDULE_TARGET_KIND_ARG = "backend_schedule_target_kind"
+
+# The reserved job kwarg a schedule at a session or an agent carries its stored input under, ``{text,
+# attachments}``: the input each fire delivers where no start program builds one, and the document one reads.
+SCHEDULE_INPUT_ARG = "backend_schedule_input"
+
 # The reserved job kwarg a background task's job, and the callback after it, carries its submitter's
 # deposited state context under, whole: the worker deposits it under the ``continuation`` door. Inside
 # the reserved namespace, so a caller's forged one is refused at enqueue.
@@ -181,6 +192,34 @@ def pop_schedule_door(kwargs: dict[str, Any]) -> str | None:
     if not isinstance(raw, str) or not raw:
         raise TypeError(f"{SCHEDULE_DOOR_ARG!r} must be the schedule's name when stamped, got {raw!r}")
     return raw
+
+
+def pop_schedule_target_kind(kwargs: dict[str, Any]) -> ConversationTargetKind | None:
+    """Strip :data:`SCHEDULE_TARGET_KIND_ARG` from ``kwargs``: the kind of the target the job fires, ``None`` for none.
+
+    Mutates ``kwargs`` in place so the reserved kwarg never reaches the tool. A value that names no target kind raises
+    loudly — the platform stamps nothing else.
+    """
+    raw = kwargs.pop(SCHEDULE_TARGET_KIND_ARG, None)
+    if raw is None:
+        return None
+    if raw not in get_args(ConversationTargetKind):
+        raise TypeError(f"{SCHEDULE_TARGET_KIND_ARG!r} must name a target kind when stamped, got {raw!r}")
+    return raw
+
+
+def pop_schedule_input(kwargs: dict[str, Any]) -> SessionInput | None:
+    """Strip :data:`SCHEDULE_INPUT_ARG` from ``kwargs`` and parse it into a :class:`SessionInput`.
+
+    Returns ``None`` when the job carries none. Mutates ``kwargs`` in place so the reserved kwarg never reaches the
+    tool. A malformed value raises loudly.
+    """
+    raw = kwargs.pop(SCHEDULE_INPUT_ARG, None)
+    if raw is None:
+        return None
+    if isinstance(raw, SessionInput):
+        return raw
+    return SessionInput.model_validate(raw)
 
 
 def pop_schedule_subject(kwargs: dict[str, Any]) -> StateSubject | None:
@@ -270,8 +309,9 @@ def schedule_subject_context(subject: StateSubject | None) -> Iterator[None]:
     """Enter the ``schedule``-door :func:`state_context` keyed on ``subject`` (``None``: no subject resolved).
 
     The context names no ``actor``: the fire runs bound to the schedule's ``runs_as`` key, and its
-    context records the schedule door, not that key. The schedule door's deposit,
-    entered once per fire by :func:`tai42_kit.backend.schedule_fire.fire_schedule_door`.
+    context records the schedule door, not that key. The schedule door's deposit, entered once per fire by
+    :func:`tai42_kit.backend.schedule_fire.fire_schedule_door` and
+    :func:`tai42_kit.backend.schedule_fire.fire_schedule_input`.
     """
     candidates = (
         None

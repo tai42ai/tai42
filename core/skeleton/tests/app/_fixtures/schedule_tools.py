@@ -6,7 +6,7 @@ It implements the protocol a real backend implements — the marker tools
 ``schedule_ext`` module, the ``schedule_task`` extension — over one in-memory store. Each
 stored job carries its fired tool under :data:`TOOL_NAME_KEY`, a key that is NOT the
 platform's default tool-name argument, so the platform can only learn a schedule's tool
-from the ``tool`` field the backend splits out.
+from the ``target_name`` field the backend splits out.
 
 ``demo_report`` records every invocation, so a guard that must never reach the base tool is
 proved by an empty record. ``plain_task`` has no schedule branch, so scheduling it on a
@@ -63,13 +63,23 @@ def backend_list_schedules() -> list:
     return [
         ScheduleListRow(
             name=name,
-            tool=entry["kwargs"][TOOL_NAME_KEY],
+            target_kind="tool",
+            target_name=entry["kwargs"][TOOL_NAME_KEY],
             cadence=SCHEDULE_CADENCE_ADAPTER.validate_python(entry["cadence"]),
             paused=entry["paused"],
             **_ownership_row(entry),
         ).model_dump(mode="json")
         for name, entry in store.items()
     ]
+
+
+@tai42_app.tools.tool
+def backend_get_schedule(name: str) -> dict:
+    """A stored schedule's name and kwargs, its tool split out; ``not_found`` for a name not stored."""
+    entry = store.get(name)
+    if entry is None:
+        return {"status": "not_found", "name": name}
+    return {"name": name, "kwargs": {k: v for k, v in entry["kwargs"].items() if k != TOOL_NAME_KEY}}
 
 
 @tai42_app.tools.tool
@@ -89,7 +99,8 @@ def backend_export_schedules() -> list:
         records.append(
             ScheduleRecord(
                 name=name,
-                tool=tool,
+                target_kind="tool",
+                target_name=tool,
                 args=entry["args"],
                 kwargs=kwargs,
                 cadence=SCHEDULE_CADENCE_ADAPTER.validate_python(entry["cadence"]),
@@ -118,7 +129,7 @@ def backend_import_schedules(schedules: list[dict], mode: ScheduleImportMode = "
             continue
         store[record.name] = {
             "args": record.args,
-            "kwargs": {**record.kwargs, TOOL_NAME_KEY: record.tool},
+            "kwargs": {**record.kwargs, TOOL_NAME_KEY: record.target_name},
             "cadence": record.cadence.model_dump(mode="json"),
             "paused": record.paused,
             "ownership": record.ownership.model_dump(mode="json"),

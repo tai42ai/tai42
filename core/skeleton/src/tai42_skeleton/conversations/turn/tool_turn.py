@@ -17,6 +17,7 @@ from tai42_contract.interactions import (
     LocationElement,
     MediaItem,
     RunTerminalFailed,
+    ToolHandOver,
     VisitOutcome,
     declare_caller_ask_landing,
     reset_park_completion,
@@ -49,8 +50,8 @@ from tai42_skeleton.conversations.turn.outcome import (
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.conversations.turn.route_reply import mapped_reply
+from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.interactions.parked_runs import list_parked
-from tai42_skeleton.interactions.visit import visit
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.door_run import door_arguments
 
@@ -80,7 +81,7 @@ async def _drive_visit(
     owned: Mapping[str, object],
     on_act: Callable[[VisitAct], Awaitable[None]],
 ) -> VisitOutcome:
-    """Drive the route's parkable run through the shared visit and return its :class:`VisitOutcome`.
+    """Hand the route's message to its tool through the one hand-over, which drives the shared visit; its outcome.
 
     Run under the turn's bound execution identity (its ``run_tool`` seam authorizes the
     dispatch and it is the run's fire authority a detached resume re-binds) and the bound generic
@@ -132,15 +133,17 @@ async def _drive_visit(
         # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
         # bind check, which governs only an agent target.
         with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
-            return await visit(
-                target_name=route.target_name,
-                cancel=contract.cancel,
-                resume=contract.resume,
-                start=_start if start_requested else None,
-                extras=contract.extras,
-                state_binding=route_state_binding,
-                receives_outcome=True,
-                on_act=on_act,
+            return await hand_over(
+                ToolHandOver(
+                    target_name=route.target_name,
+                    cancel=contract.cancel,
+                    resume=contract.resume,
+                    start=_start if start_requested else None,
+                    extras=contract.extras,
+                    state_binding=route_state_binding,
+                    receives_outcome=True,
+                    on_act=on_act,
+                )
             )
     finally:
         reset_park_completion(completion_token)

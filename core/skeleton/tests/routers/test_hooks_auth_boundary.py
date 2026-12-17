@@ -177,7 +177,9 @@ def test_list_rejected_without_auth(guarded_client):
 
 
 def test_register_rejected_without_auth(guarded_client):
-    resp = guarded_client.post("/api/hooks", json={"name": "a", "topic": "t", "tool": "notify"})
+    resp = guarded_client.post(
+        "/api/hooks", json={"name": "a", "topic": "t", "target_kind": "tool", "target_name": "notify"}
+    )
     assert resp.status_code in (401, 403)
 
 

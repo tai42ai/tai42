@@ -111,7 +111,8 @@ _OWNERSHIP: dict[str, Any] = {"owner": "alice", "visibility": "private", "enable
 def _record(**overrides: Any) -> dict[str, Any]:
     return {
         "name": "nightly",
-        "tool": "echo",
+        "target_kind": "tool",
+        "target_name": "echo",
         "args": [],
         "kwargs": {"text": "hi"},
         "cadence": {"kind": "interval", "every": 60},
@@ -143,9 +144,10 @@ def test_a_record_refuses_an_unknown_key() -> None:
         ScheduleRecord.model_validate(_record(schedule={"__type__": "interval", "every": 60}))
 
 
-def test_a_record_without_a_tool_is_refused() -> None:
+@pytest.mark.parametrize("member", ["target_kind", "target_name"])
+def test_a_record_without_its_target_is_refused(member: str) -> None:
     row = _record()
-    del row["tool"]
+    del row[member]
     with pytest.raises(ValidationError):
         ScheduleRecord.model_validate(row)
 
@@ -161,7 +163,8 @@ def test_a_record_carries_its_pause_and_refuses_none() -> None:
 def test_a_list_row_carries_no_kwargs() -> None:
     row = {
         "name": "n",
-        "tool": "echo",
+        "target_kind": "tool",
+        "target_name": "echo",
         "cadence": {"kind": "interval", "every": 5},
         "paused": False,
         "enabled": True,
@@ -179,7 +182,8 @@ def test_a_list_row_carries_no_kwargs() -> None:
 
 _ROW: dict[str, Any] = {
     "name": "n",
-    "tool": "echo",
+    "target_kind": "tool",
+    "target_name": "echo",
     "cadence": {"kind": "interval", "every": 5},
     "paused": False,
     "enabled": True,
@@ -232,32 +236,43 @@ def test_an_import_report_refuses_an_unknown_key() -> None:
 
 def test_create_accepts_a_base_tool_and_a_cadence() -> None:
     body = ScheduleCreate.model_validate(
-        {"tool_name": "echo", "cadence": {"kind": "crontab", "minute": "0"}, "schedule_name": "daily"}
+        {
+            "target_kind": "tool",
+            "target_name": "echo",
+            "cadence": {"kind": "crontab", "minute": "0"},
+            "schedule_name": "daily",
+        }
     )
     assert body.cadence == CrontabCadence(minute="0")
-    assert ScheduleCreate.model_validate({"tool_name": "echo"}).cadence is None
+    assert ScheduleCreate.model_validate({"target_kind": "tool", "target_name": "echo"}).cadence is None
 
 
 def test_create_refuses_a_name_without_a_cadence() -> None:
     with pytest.raises(ValidationError, match="schedule_name needs a cadence; a run-once schedule has no name"):
-        ScheduleCreate.model_validate({"tool_name": "echo", "schedule_name": "daily"})
+        ScheduleCreate.model_validate({"target_kind": "tool", "target_name": "echo", "schedule_name": "daily"})
 
 
 def test_create_refuses_runs_as_without_a_cadence() -> None:
     with pytest.raises(ValidationError, match="runs_as needs a cadence; a run-once schedule runs as its caller"):
-        ScheduleCreate.model_validate({"tool_name": "echo", "runs_as": "k-fire"})
+        ScheduleCreate.model_validate({"target_kind": "tool", "target_name": "echo", "runs_as": "k-fire"})
 
 
-def test_create_refuses_a_vehicle_tool_name() -> None:
-    with pytest.raises(ValidationError, match="tool_name names a schedule vehicle; pass the base tool and a cadence"):
+def test_create_refuses_a_vehicle_tool_target() -> None:
+    with pytest.raises(ValidationError, match="target_name names a schedule vehicle; pass the base tool and a cadence"):
         ScheduleCreate.model_validate(
-            {"tool_name": f"echo{SCHEDULE_BRANCH_SUFFIX}", "cadence": {"kind": "interval", "every": 5}}
+            {
+                "target_kind": "tool",
+                "target_name": f"echo{SCHEDULE_BRANCH_SUFFIX}",
+                "cadence": {"kind": "interval", "every": 5},
+            }
         )
 
 
 def test_create_refuses_schedule_kwargs() -> None:
     with pytest.raises(ValidationError):
-        ScheduleCreate.model_validate({"tool_name": "echo", "schedule_kwargs": {"cron": "* * * * *"}})
+        ScheduleCreate.model_validate(
+            {"target_kind": "tool", "target_name": "echo", "schedule_kwargs": {"cron": "* * * * *"}}
+        )
 
 
 def _cadence_schema(document: dict[str, Any]) -> dict[str, Any]:
@@ -274,3 +289,109 @@ def test_the_served_documents_discriminate_the_cadence_on_kind(name: str) -> Non
     cadence = _cadence_schema(document)
     assert cadence["discriminator"]["propertyName"] == "kind"
     assert set(cadence["discriminator"]["mapping"]) == {"interval", "crontab"}
+
+
+_INPUT: dict[str, Any] = {"text": "the daily digest", "attachments": ["m-1"]}
+
+
+@pytest.mark.parametrize("kind", ["session", "agent"])
+def test_create_names_a_session_or_agent_target_with_its_input(kind: str) -> None:
+    body = ScheduleCreate.model_validate(
+        {
+            "target_kind": kind,
+            "target_name": "s-1",
+            "input": _INPUT,
+            "start_expr": {"content": ".text"},
+            "cadence": {"kind": "interval", "every": 60},
+            "schedule_name": "daily",
+        }
+    )
+    assert (body.target_kind, body.target_name) == (kind, "s-1")
+    assert body.input is not None
+    assert body.input.text == "the daily digest"
+    assert ScheduleCreate.model_validate(body.model_dump(mode="json")) == body
+
+
+@pytest.mark.parametrize("kind", ["tool", "session", "agent"])
+def test_a_record_and_a_list_row_read_back_on_each_target_kind(kind: str) -> None:
+    record = ScheduleRecord.model_validate(_record(target_kind=kind, target_name="t-1"))
+    assert (record.target_kind, record.target_name) == (kind, "t-1")
+    assert ScheduleRecord.model_validate(record.model_dump(mode="json")) == record
+    row = ScheduleListRow.model_validate({**_ROW, "target_kind": kind, "target_name": "t-1"})
+    assert (row.target_kind, row.target_name) == (kind, "t-1")
+
+
+@pytest.mark.parametrize("kind", ["session", "agent"])
+def test_create_refuses_a_session_or_agent_target_without_an_input(kind: str) -> None:
+    noun = {"session": "a session", "agent": "an agent"}[kind]
+    with pytest.raises(ValidationError, match=f"schedule daily targets {noun}; it needs an input"):
+        ScheduleCreate.model_validate(
+            {
+                "target_kind": kind,
+                "target_name": "s-1",
+                "cadence": {"kind": "interval", "every": 60},
+                "schedule_name": "daily",
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("members", "named"),
+    [
+        ({"cancel_expr": {"content": "null"}}, "cancel_expr"),
+        ({"resume_expr": {"content": "null"}}, "resume_expr"),
+        ({"extras_expr": {"content": "{}"}}, "extras_expr"),
+        ({"tool_kwargs": {"text": "hi"}}, "tool_kwargs"),
+        ({"cancel_expr": {"content": "null"}, "tool_kwargs": {"text": "hi"}}, "cancel_expr and tool_kwargs"),
+    ],
+)
+@pytest.mark.parametrize("kind", ["session", "agent"])
+def test_create_refuses_a_tool_targets_member_on_a_session_or_agent(
+    kind: str, members: dict[str, Any], named: str
+) -> None:
+    noun = {"session": "a session", "agent": "an agent"}[kind]
+    with pytest.raises(
+        ValidationError, match=f"schedule daily targets {noun}; {named} can only shape a tool target's run"
+    ):
+        ScheduleCreate.model_validate(
+            {
+                "target_kind": kind,
+                "target_name": "s-1",
+                "input": _INPUT,
+                "cadence": {"kind": "interval", "every": 60},
+                "schedule_name": "daily",
+                **members,
+            }
+        )
+
+
+def test_create_refuses_an_input_on_a_tool_target() -> None:
+    with pytest.raises(ValidationError, match="schedule daily targets a tool; input can only be a session's"):
+        ScheduleCreate.model_validate(
+            {
+                "target_kind": "tool",
+                "target_name": "echo",
+                "input": _INPUT,
+                "cadence": {"kind": "interval", "every": 60},
+                "schedule_name": "daily",
+            }
+        )
+
+
+def test_a_run_once_refusal_names_no_schedule() -> None:
+    with pytest.raises(ValidationError, match="schedule targets a session; it needs an input"):
+        ScheduleCreate.model_validate({"target_kind": "session", "target_name": "s-1"})
+
+
+def test_a_vehicle_name_is_a_tool_targets_rule_alone() -> None:
+    body = ScheduleCreate.model_validate(
+        {"target_kind": "session", "target_name": f"s-1{SCHEDULE_BRANCH_SUFFIX}", "input": _INPUT}
+    )
+    assert body.target_name == f"s-1{SCHEDULE_BRANCH_SUFFIX}"
+
+
+@pytest.mark.parametrize("model", [ScheduleCreate, ScheduleRecord, ScheduleListRow])
+def test_the_target_takes_the_place_of_the_tool(model: type[Any]) -> None:
+    fields = set(model.model_fields)
+    assert {"target_kind", "target_name"} <= fields
+    assert not fields & {"tool", "tool_name"}

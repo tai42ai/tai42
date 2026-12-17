@@ -93,7 +93,8 @@ async def test_a_schedule_fire_deposits_its_door_and_no_thread(
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": _PROBE,
+            "target_kind": "tool",
+            "target_name": _PROBE,
             "tool_kwargs": {"record_key": key},
             "cadence": {"kind": "interval", "every": SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -117,7 +118,8 @@ async def test_a_hook_fire_deposits_its_door_and_no_thread(doors_stack: TaiStack
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": _PROBE,
+            "target_kind": "tool",
+            "target_name": _PROBE,
             "tool_kwargs": {"record_key": key},
         },
     )
@@ -140,7 +142,8 @@ async def test_a_trigger_link_fire_deposits_its_door_and_no_thread(
         json={
             "name": f"{topic}-hook",
             "topic": topic,
-            "tool": _PROBE,
+            "target_kind": "tool",
+            "target_name": _PROBE,
             "tool_kwargs": {"record_key": key},
         },
     )

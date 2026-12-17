@@ -2520,6 +2520,34 @@
       "title": "ScheduleRowError",
       "type": "object"
     },
+    "SessionInput": {
+      "additionalProperties": false,
+      "description": "One input: its text and its attachments; the input seam refuses one that carries neither.",
+      "properties": {
+        "attachments": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Attachments",
+          "type": "array"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        }
+      },
+      "title": "SessionInput",
+      "type": "object"
+    },
     "StateAttach": {
       "additionalProperties": false,
       "description": "One state attached by a binding.\n\nCarries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),\nan optional ``subject_expr`` (a templated text rendering to a jq over the run input → a full subject\nobject or the record KEY, its scope taken from the ambient door context and its kind from the state's\ndeclared subject kind; absent, the subject is the ambient door context's candidate of the state's\ndeclared subject kind), an optional ``scope_expr`` (a templated text rendering to a BOOLEAN predicate\nover the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud\nerror, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.",
@@ -3523,6 +3551,17 @@
             ]
           }
         },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "name": {
           "minLength": 1,
           "title": "Name",
@@ -3676,9 +3715,18 @@
           ],
           "default": null
         },
-        "tool": {
+        "target_kind": {
+          "enum": [
+            "agent",
+            "tool",
+            "session"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "target_name": {
           "minLength": 1,
-          "title": "Tool",
+          "title": "Target Name",
           "type": "string"
         },
         "tool_kwargs": {
@@ -3731,14 +3779,15 @@
         "owner",
         "name",
         "topic",
-        "tool"
+        "target_kind",
+        "target_name"
       ],
       "title": "HookParams",
       "type": "object"
     },
     "HookRegister": {
       "additionalProperties": false,
-      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\nA hook is a parkable-driving door: it carries the four :class:`ParkableDoorMixin`\njqs (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr``\nact on the run's parked interactions; ``extras_expr`` builds the started run's extras),\neach evaluated over the event payload with the run's parked interactions bound as\n``$parked``.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
+      "description": "The client-facing register-a-hook request body: the fields a caller supplies.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs`` and the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the\nrun's parked interactions; ``extras_expr`` builds the started run's extras), each evaluated\nover the event payload with the run's parked interactions bound as ``$parked``. A ``session``\nor ``agent`` target takes ``input``, the input each fire delivers where no program builds\none, optional, and ``start_expr`` alone.\n\n``runs_as_fingerprint`` is server-derived at bind and deliberately absent\nhere; :class:`HookParams` is this shape plus that one stored field. A key it does not\ndeclare — an ownership field the platform writes among them — is refused.",
       "properties": {
         "cancel_expr": {
           "anyOf": [
@@ -3828,6 +3877,17 @@
               }
             ]
           }
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "name": {
           "minLength": 1,
@@ -3942,9 +4002,18 @@
           ],
           "default": null
         },
-        "tool": {
+        "target_kind": {
+          "enum": [
+            "agent",
+            "tool",
+            "session"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "target_name": {
           "minLength": 1,
-          "title": "Tool",
+          "title": "Target Name",
           "type": "string"
         },
         "tool_kwargs": {
@@ -3961,7 +4030,8 @@
       "required": [
         "name",
         "topic",
-        "tool"
+        "target_kind",
+        "target_name"
       ],
       "title": "HookRegister",
       "type": "object"
@@ -4425,7 +4495,7 @@
     },
     "ScheduleCreate": {
       "additionalProperties": false,
-      "description": "Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.\n\n``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded\nuntouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the tool, its arguments and the cadence.\n\nA schedule is a parkable-driving door: it carries the four :class:`ParkableDoorMixin` jqs\n(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's\nparked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the\nfired tool's arguments with the run's parked interactions bound as ``$parked``.",
+      "description": "Create a schedule that fires its target on ``cadence``, or once now when no cadence is given.\n\n``target_kind`` and ``target_name`` name what each fire reaches: a ``tool`` gets a run, a\n``session`` (by its id) or an ``agent`` (by its template's name) gets an input.\n\nA ``tool`` target takes ``tool_kwargs``, the arguments each fire passes to the tool, the tool's\nalone and forwarded untouched — a tool whose OWN argument is named ``subject`` carries it here like\nany argument — and the four :class:`ParkableDoorMixin` jqs (``start_expr`` builds the fired tool's\nkwargs; ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr``\nbuilds the started run's extras), each evaluated over the fired tool's arguments with the run's\nparked interactions bound as ``$parked``. A ``session`` or ``agent`` target takes ``input``, the\ninput each fire delivers, required, and ``start_expr`` alone.\n\n``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each\nfire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and\nparks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding\nthe fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a\nrecurring schedule; without it the door derives one from the target, its arguments and the cadence.",
       "properties": {
         "cadence": {
           "anyOf": [
@@ -4451,7 +4521,7 @@
             }
           ],
           "default": null,
-          "description": "The cadence; none runs the tool once now.",
+          "description": "The cadence; none fires the target once now.",
           "title": "Cadence"
         },
         "cancel_expr": {
@@ -4525,6 +4595,18 @@
               }
             ]
           }
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionInput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The input each fire delivers to a session or agent."
         },
         "resume_expr": {
           "anyOf": [
@@ -4647,20 +4729,30 @@
           ],
           "default": null
         },
+        "target_kind": {
+          "enum": [
+            "agent",
+            "tool",
+            "session"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "target_name": {
+          "description": "The base tool, the session's id or the agent template's name.",
+          "minLength": 1,
+          "title": "Target Name",
+          "type": "string"
+        },
         "tool_kwargs": {
           "additionalProperties": true,
           "title": "Tool Kwargs",
           "type": "object"
-        },
-        "tool_name": {
-          "description": "The base tool to run.",
-          "minLength": 1,
-          "title": "Tool Name",
-          "type": "string"
         }
       },
       "required": [
-        "tool_name"
+        "target_kind",
+        "target_name"
       ],
       "title": "ScheduleCreate",
       "type": "object"
@@ -4758,8 +4850,17 @@
           ],
           "title": "Shared With"
         },
-        "tool": {
-          "title": "Tool",
+        "target_kind": {
+          "enum": [
+            "agent",
+            "tool",
+            "session"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "target_name": {
+          "title": "Target Name",
           "type": "string"
         },
         "transferred_at": {
@@ -4799,7 +4900,8 @@
       },
       "required": [
         "name",
-        "tool",
+        "target_kind",
+        "target_name",
         "cadence",
         "paused",
         "enabled",
@@ -4855,16 +4957,26 @@
           "title": "Paused",
           "type": "boolean"
         },
-        "tool": {
-          "description": "The name of the tool the schedule fires.",
+        "target_kind": {
+          "enum": [
+            "agent",
+            "tool",
+            "session"
+          ],
+          "title": "Target Kind",
+          "type": "string"
+        },
+        "target_name": {
+          "description": "The tool, session or agent template the schedule fires.",
           "minLength": 1,
-          "title": "Tool",
+          "title": "Target Name",
           "type": "string"
         }
       },
       "required": [
         "name",
-        "tool",
+        "target_kind",
+        "target_name",
         "cadence",
         "paused",
         "ownership"

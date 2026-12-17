@@ -43,7 +43,8 @@ async def register_record_hook(
     body: dict[str, Any] = {
         "name": name,
         "topic": topic,
-        "tool": "e2e_record",
+        "target_kind": "tool",
+        "target_name": "e2e_record",
         "tool_kwargs": tool_kwargs or {},
         "runs_as": runs_as,
     }

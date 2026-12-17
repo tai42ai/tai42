@@ -29,7 +29,8 @@ async def test_register_writes_hook_and_topic_map(monkeypatch, fake_redis):
                 owner="k-fire",
                 name="h1",
                 topic="events",
-                tool="forward",
+                target_kind="tool",
+                target_name="forward",
                 runs_as="k-fire",
                 runs_as_fingerprint="fp-fire",
                 condition=TemplatedText(content=".ok"),
@@ -39,7 +40,7 @@ async def test_register_writes_hook_and_topic_map(monkeypatch, fake_redis):
     )
 
     by_topic = await manager.list_hooks_by_topic("events")
-    assert by_topic["h1"].tool == "forward"
+    assert by_topic["h1"].target_name == "forward"
     assert await manager.list_hooks_by_topic("empty") == {}
 
 
@@ -53,7 +54,8 @@ async def test_register_rejects_invalid_jq(monkeypatch, fake_redis):
                 owner="k-fire",
                 name="bad",
                 topic="t",
-                tool="noop",
+                target_kind="tool",
+                target_name="noop",
                 runs_as="k-fire",
                 runs_as_fingerprint="fp-fire",
                 condition=TemplatedText(content="( not jq"),
@@ -64,10 +66,26 @@ async def test_register_rejects_invalid_jq(monkeypatch, fake_redis):
 async def test_list_hooks_aggregates_across_topics(monkeypatch, fake_redis):
     manager = _manager(monkeypatch, fake_redis)
     await manager.register(
-        HookParams(owner="k-fire", name="a", topic="t1", tool="x", runs_as="k-fire", runs_as_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="a",
+            topic="t1",
+            target_kind="tool",
+            target_name="x",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     await manager.register(
-        HookParams(owner="k-fire", name="b", topic="t2", tool="y", runs_as="k-fire", runs_as_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="b",
+            topic="t2",
+            target_kind="tool",
+            target_name="y",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
 
     listed = await manager.list_hooks()
@@ -88,7 +106,8 @@ async def test_unregister_removes_hook_and_returns_true(monkeypatch, fake_redis)
             owner="k-fire",
             name="h1",
             topic="events",
-            tool="forward",
+            target_kind="tool",
+            target_name="forward",
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
         )
@@ -115,7 +134,8 @@ async def test_reregister_under_new_topic_moves_hook(hook_runs, lua_redis, make_
             owner="k-fire",
             name="mv",
             topic="topic-a",
-            tool="mv_tool",
+            target_kind="tool",
+            target_name="mv_tool",
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
         )
@@ -125,7 +145,8 @@ async def test_reregister_under_new_topic_moves_hook(hook_runs, lua_redis, make_
             owner="k-fire",
             name="mv",
             topic="topic-b",
-            tool="mv_tool",
+            target_kind="tool",
+            target_name="mv_tool",
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
         )
@@ -168,7 +189,13 @@ async def test_register_funnels_through_single_eval_leaving_one_topic_entry(monk
 
     await manager.register(
         HookParams(
-            owner="k-fire", name="mv", topic="topic-a", tool="t", runs_as="k-fire", runs_as_fingerprint="fp-fire"
+            owner="k-fire",
+            name="mv",
+            topic="topic-a",
+            target_kind="tool",
+            target_name="t",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
 
@@ -178,7 +205,8 @@ async def test_register_funnels_through_single_eval_leaving_one_topic_entry(monk
                 owner="k-fire",
                 name="mv",
                 topic="topic-b",
-                tool="t",
+                target_kind="tool",
+                target_name="t",
                 runs_as="k-fire",
                 runs_as_fingerprint="fp-fire",
             )
@@ -188,7 +216,8 @@ async def test_register_funnels_through_single_eval_leaving_one_topic_entry(monk
                 owner="k-fire",
                 name="mv",
                 topic="topic-c",
-                tool="t",
+                target_kind="tool",
+                target_name="t",
                 runs_as="k-fire",
                 runs_as_fingerprint="fp-fire",
             )
@@ -222,7 +251,15 @@ async def test_replay_claim_accepts_first_and_answers_a_replay_already_seen(lua_
 async def test_an_already_seen_delivery_keeps_no_runs(lua_redis):
     manager = RedisHooksManager(HooksSettings())
     await manager.register(
-        HookParams(owner="k-fire", name="a", topic="events", tool="x", runs_as="k-fire", runs_as_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="a",
+            topic="events",
+            target_kind="tool",
+            target_name="x",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     first = await manager.on_event("events", {}, replay_claim=ReplayClaim("d-1", 300))
     replay = await manager.on_event("events", {}, replay_claim=ReplayClaim("d-1", 300))
@@ -248,10 +285,26 @@ async def test_list_hooks_skips_orphaned_map_entry(monkeypatch, fake_redis):
     # expired): list_hooks must skip the orphan rather than emit a null hook.
     manager = _manager(monkeypatch, fake_redis)
     await manager.register(
-        HookParams(owner="k-fire", name="live", topic="t", tool="x", runs_as="k-fire", runs_as_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="live",
+            topic="t",
+            target_kind="tool",
+            target_name="x",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     await manager.register(
-        HookParams(owner="k-fire", name="orphan", topic="t", tool="y", runs_as="k-fire", runs_as_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="orphan",
+            topic="t",
+            target_kind="tool",
+            target_name="y",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     # Drop only the hook hash field, leaving the map entry behind.
     del fake_redis._hashes["hooks:topic:t"]["orphan"]

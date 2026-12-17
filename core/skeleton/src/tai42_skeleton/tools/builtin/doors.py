@@ -174,13 +174,14 @@ async def send_conversation_event(
 ) -> dict[str, str]:
     """Deliver a structured event to an existing thread of a conversation route, under the deployment's own identity.
 
-    The event enters an EXISTING thread of ``route_name`` as a turn run AS the route's TOOL
-    target under the route's runs_as key — no key is handed to the run. Address the thread
+    The event enters an EXISTING thread of ``route_name`` as a turn of the route's target under
+    the route's runs_as key — no key is handed to the run; on an agent or a session target it is
+    an input of the thread's session. Address the thread
     by exactly one of ``thread_id`` or ``address``. The run's execution identity is the
     accountable principal the event records as its authorizer; the SAME authorization the
     HTTP event door applies is applied to this run before the door runs — an authorized
-    writer may address any existing thread of the route. The event never mints a thread and
-    never runs an agent target; its answer is delivered by the target route's own door.
+    writer may address any existing thread of the route. The event never mints a thread; its
+    answer is delivered by the target route's own door.
 
     Args:
         route_name: The conversation route the target thread belongs to.
@@ -198,7 +199,6 @@ async def send_conversation_event(
             under an enabled gate.
         PermissionDeniedError: The run's identity is not authorized to send to ``route_name``.
         ConversationRouteResolutionError: No conversation route named ``route_name``.
-        EventTargetNotToolError: The route targets an agent or a session; an event runs only a tool target.
         ThreadNotFoundError: No such thread on the route (an event never mints a thread).
         AddressRateLimitedError: The route's per-principal rate cap is exceeded.
     """

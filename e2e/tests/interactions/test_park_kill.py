@@ -462,7 +462,8 @@ async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once
         json={
             "name": uniq("lp-hook").replace("_", "-"),
             "topic": "interactions_ask_expiry_abandoned",
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {"content": f'{{key: "{probe}", value: (.interaction_id + "|" + .expiry_at)}}'},
             "runs_as": runs_as,
         },

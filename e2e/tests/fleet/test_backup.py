@@ -379,7 +379,8 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
         json={
             "name": hook_name,
             "topic": uniq("bkp-topic").replace("_", "-"),
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "state_binding": binding,
         },
     )

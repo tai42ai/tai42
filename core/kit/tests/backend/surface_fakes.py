@@ -15,6 +15,7 @@ from tai42_contract.backend import (
     ScheduleRowError,
     StoredSchedule,
 )
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.ownership import (
     SHAREE_ACTS,
     OwnedKind,
@@ -27,6 +28,7 @@ from tai42_contract.ownership import (
 )
 
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.utils.schedule_subject import SCHEDULE_TARGET_KIND_ARG
 
 #: The tool-name argument the fake backend's stored job kwargs carry the fired tool under.
 TOOL_ARG = "backend_tool_name"
@@ -138,7 +140,7 @@ class FakeStore:
     """An in-memory schedule store with the capabilities a test declares."""
 
     holds_paused: bool = True
-    relative_intervals: bool = False
+    fires_relative: bool = False
     schedules: dict[str, StoredSchedule] = field(default_factory=dict)
     ran: list[str] = field(default_factory=list)
     writes: list[ScheduleRecord] = field(default_factory=list)
@@ -151,7 +153,8 @@ class FakeStore:
         self,
         name: str,
         *,
-        tool: str = "sample_tool",
+        target_kind: ConversationTargetKind = "tool",
+        target_name: str = "sample_tool",
         args: list[Any] | None = None,
         cadence: IntervalCadence | CrontabCadence | None = None,
         paused: bool = False,
@@ -162,7 +165,7 @@ class FakeStore:
         stored = StoredSchedule(
             name=name,
             args=[1] if args is None else args,
-            kwargs={TOOL_ARG: tool, **kwargs},
+            kwargs={TOOL_ARG: target_name, SCHEDULE_TARGET_KIND_ARG: target_kind, **kwargs},
             cadence=cadence or IntervalCadence(every=60),
             paused=paused,
             ownership=ownership,
@@ -171,13 +174,18 @@ class FakeStore:
         self.schedules[name] = stored
         return stored
 
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        if isinstance(cadence, IntervalCadence) and cadence.relative and not self.fires_relative:
+            raise ValueError("relative interval schedules (relative=True) are not supported")
+
     async def write(self, record: ScheduleRecord) -> None:
         if record.name == self.fail_write:
             raise RuntimeError(f"write of {record.name} failed")
         self.writes.append(record)
         self.seed(
             record.name,
-            tool=record.tool,
+            target_kind=record.target_kind,
+            target_name=record.target_name,
             args=record.args,
             cadence=record.cadence,
             paused=record.paused,
