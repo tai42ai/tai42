@@ -11,11 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.sandbox.closed_directory_testing import make_unwritable_directory
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-
-from .bare_user_namespace import argv_without_capabilities
 
 # Removes the tree its argument names on a host that refuses every mode change.
 _REMOVAL_WITH_CHMOD_REFUSED = """\

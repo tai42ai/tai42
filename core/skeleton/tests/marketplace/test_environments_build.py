@@ -7,11 +7,14 @@ real virtual environment.
 
 from __future__ import annotations
 
-import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from tai42_kit.capability_testing import argv_without_capabilities
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._fakes.plugin_environment_dists import LayingPip
 
 from tai42_skeleton.marketplace.compat import declared_compat, running_contract_version
@@ -42,6 +45,16 @@ _SUBJECT = "cannot install tai42/toolbox 1.0.0"
 _SERVER_SUBJECT = "cannot install tai42/srv 1.0.0"
 # The server packages the install store holds once a build is in use.
 _SERVERS = ("tai42-srv", "tai42-other")
+# Builds an empty plugin layer in the plugins directory its first argument names, its refusals opened
+# by its second.
+_LAYER_BUILD = """\
+import asyncio, sys
+from pathlib import Path
+from tai42_skeleton.marketplace.environments.build import build_layer
+from tai42_skeleton.marketplace.pip import run_pip
+
+asyncio.run(build_layer(Path(sys.argv[1]), [], pip_runner=run_pip, subject=sys.argv[2]))
+"""
 
 
 def _pin(
@@ -218,14 +231,25 @@ async def test_a_github_pin_without_its_recorded_archive_raises(tmp_path: Path) 
         await build_layer(tmp_path, [_pin("a", source="github")], pip_runner=LayingPip(), subject=_SUBJECT)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through directory permissions")
-async def test_an_unwritable_plugins_directory_raises_naming_it(tmp_path: Path) -> None:
+def test_an_unwritable_plugins_directory_raises_naming_it(tmp_path: Path) -> None:
     tmp_path.chmod(0o500)
     try:
-        with pytest.raises(PluginsDirError, match=rf"plugins directory {re.escape(str(tmp_path))} is not writable"):
-            await build_layer(tmp_path, [], pip_runner=LayingPip(), subject=_SUBJECT)
+        build = subprocess.run(
+            argv_without_capabilities([sys.executable, "-c", _LAYER_BUILD, str(tmp_path), _SUBJECT]),
+            capture_output=True,
+            text=True,
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
     finally:
         tmp_path.chmod(0o700)
+
+    assert build.returncode == 1, build.stderr
+    assert re.fullmatch(
+        rf"tai42_skeleton\.marketplace\.errors\.PluginsDirError: plugins directory {re.escape(str(tmp_path))} "
+        r"is not writable: \[Errno 13\] Permission denied: .*",
+        build.stderr.splitlines()[-1],
+    )
 
 
 # -- a server package's environment --------------------------------------------------------

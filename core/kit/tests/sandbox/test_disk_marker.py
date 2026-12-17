@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from tai42_contract.sandbox import SESSION_MARKER_NAME, ExecResult, SandboxDiskLostError, SandboxError
 
+from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.sandbox.disk_marker import (
     check_markers_read,
     check_markers_written,
@@ -17,7 +18,6 @@ from tai42_kit.sandbox.disk_marker import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from .bare_user_namespace import argv_without_capabilities
 from .host_tools import host_tool
 
 _KEY = "the-key"

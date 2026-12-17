@@ -144,9 +144,11 @@ register_door(TEST_ROUTES_DOOR)
 
 # The ``file`` provider's config dir, an empty one of this process's own, set before the process
 # app is built: the app keeps the dir it is built with, and the default is the host's ``/app``.
-# A test of a config dir sets its own.
+# Its manifest is the dir's own, whatever manifest the host's ``TAI_MANIFEST_PATH`` names. A test of a
+# config dir or a manifest path sets its own.
 os.environ[CONFIG_DIR_ENV] = tempfile.mkdtemp(prefix="tai42_config_dir_")
 atexit.register(shutil.rmtree, os.environ[CONFIG_DIR_ENV], ignore_errors=True)
+os.environ.pop("TAI_MANIFEST_PATH", None)
 
 
 @pytest.fixture
