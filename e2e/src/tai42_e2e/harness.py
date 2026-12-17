@@ -15,7 +15,7 @@ from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.redisx import RedisAdmin
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.target import Target
-from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources, drop_service_db
+from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources, release_stack_resources
 from tai42_e2e.variants import resolve_variants
 
 
@@ -196,28 +196,11 @@ def allocate_resources(
 
 
 def release_resources(infra: Infra, resources: StackResources) -> None:
-    """Reap an allocation that no :class:`TaiStack` owns yet — the mirror of
-    ``TaiStack.teardown``'s resource release, for a failure between
+    """Reap an allocation that no :class:`TaiStack` owns yet, for a failure between
     ``allocate_resources`` and the stack that would otherwise reap it. Every resource
     is released even if one release raises (a flaky vhost delete must not strand the
     Postgres clone and the Redis index); failures are collected and raised together so
     they surface without displacing the error that led here (they chain under it)."""
-    errors: list[str] = []
-    if resources.broker_lease is not None:
-        try:
-            resources.broker_lease.release()
-        except Exception as exc:
-            errors.append(f"release broker lease: {exc!r}")
-    try:
-        infra.pg.drop_stack_db(resources.pg_db)
-    except Exception as exc:
-        errors.append(f"drop stack db {resources.pg_db}: {exc!r}")
-    errors.extend(drop_service_db(infra, resources))
-    if resources.checkpoint_redis_idx is not None:
-        if infra.checkpoint_redis is None:
-            errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
-        else:
-            infra.checkpoint_redis.release_db(resources.checkpoint_redis_idx)
-    infra.redis.release_db(resources.redis_idx)
+    errors = release_stack_resources(infra, resources)
     if errors:
         raise RuntimeError("releasing an unowned allocation found leaks:\n  " + "\n  ".join(errors))

@@ -1,5 +1,6 @@
 """Frozen descriptions of a stack — its shape, rendered manifest, feature env,
-per-stack resources — plus the shared session-scoped infra and its admin clients.
+per-stack resources — plus the shared session-scoped infra, its admin clients and the
+release of a stack's resources through them.
 
 :class:`StackConfig` profiles live in :mod:`tai42_e2e.manifests`; a booted
 :class:`~tai42_e2e.stack.TaiStack` consumes a config + :class:`Infra` +
@@ -145,15 +146,30 @@ class StackResources:
     classifier_base_url: str | None = None
 
 
-def drop_service_db(infra: Infra, resources: StackResources) -> list[str]:
-    """Drop the allocation's service database where it has one: the failure it met, or nothing."""
-    if resources.service_pg_db is None:
-        return []
-    try:
-        infra.pg.drop_stack_db(resources.service_pg_db)
-    except Exception as exc:
-        return [f"drop service db {resources.service_pg_db}: {exc!r}"]
-    return []
+def release_stack_resources(infra: Infra, resources: StackResources) -> list[str]:
+    """Release an allocation: reap the broker lease, drop the stack DB and its service DB,
+    and release the Redis index(es). Every release runs even where an earlier one fails; the
+    failures are returned (a leaked vhost or database is a leak, as a leaked port is)."""
+    errors: list[str] = []
+    if resources.broker_lease is not None:
+        try:
+            resources.broker_lease.release()
+        except Exception as exc:
+            errors.append(f"release broker vhost {resources.broker_lease.vhost}: {exc!r}")
+    for dbname in (resources.pg_db, resources.service_pg_db):
+        if dbname is None:
+            continue
+        try:
+            infra.pg.drop_stack_db(dbname)
+        except Exception as exc:
+            errors.append(f"drop database {dbname}: {exc!r}")
+    if resources.checkpoint_redis_idx is not None:
+        if infra.checkpoint_redis is None:
+            errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
+        else:
+            infra.checkpoint_redis.release_db(resources.checkpoint_redis_idx)
+    infra.redis.release_db(resources.redis_idx)
+    return errors
 
 
 @dataclass(frozen=True)

@@ -36,7 +36,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
-from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec, drop_service_db
+from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec, release_stack_resources
 from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
@@ -185,7 +185,7 @@ class TaiStack:
         errors.extend(self._reap_processes())
         errors.extend(self._reap_sandbox_processes())
         errors.extend(self._release_ports())
-        errors.extend(self._release_infra())
+        errors.extend(release_stack_resources(self.infra, self.resources))
         errors.extend(self._reap_relays())
 
         self.procs.clear()
@@ -235,28 +235,6 @@ class TaiStack:
             except TimeoutError:
                 errors.append(f"port {port} still bound after teardown (leak)")
             ports.release_port(port)
-        return errors
-
-    def _release_infra(self) -> list[str]:
-        """Drop the stack DB and its service DB, release the Redis index(es), and reap the broker lease
-        (a leaked vhost is a teardown error, same as a leaked database)."""
-        errors: list[str] = []
-        try:
-            self.infra.pg.drop_stack_db(self.resources.pg_db)
-        except Exception as exc:
-            errors.append(f"drop database {self.resources.pg_db}: {exc!r}")
-        errors.extend(drop_service_db(self.infra, self.resources))
-        self.infra.redis.release_db(self.resources.redis_idx)
-        if self.resources.checkpoint_redis_idx is not None:
-            if self.infra.checkpoint_redis is None:
-                errors.append("stack holds a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
-            else:
-                self.infra.checkpoint_redis.release_db(self.resources.checkpoint_redis_idx)
-        if self.resources.broker_lease is not None:
-            try:
-                self.resources.broker_lease.release()
-            except Exception as exc:
-                errors.append(f"release broker vhost {self.resources.broker_lease.vhost}: {exc!r}")
         return errors
 
     def _reap_relays(self) -> list[str]:
