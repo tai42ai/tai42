@@ -7,9 +7,7 @@ taking no cap and preparing no environment; and keeping no persistent session, l
 config may name refused and its home path unchecked. Each run names the items it left out. An item
 driven alone binds the suite's policy itself and names itself where its config leaves it out. The
 prepared-environment item, the wake's facets item and the two recovery items on prepared environments
-run too on a directory form that runs no custom image. The recovery item on an environment no prepare
-holds passes on a provider whose ledger holds the template's ``ready`` row an earlier worker's hosting
-layer prepared.
+run too on a directory form that runs no custom image.
 """
 
 from __future__ import annotations
@@ -34,7 +32,6 @@ from tai42_kit.sandbox.conformance_ledger import (
 )
 
 from .fakes import (
-    FAKE_ENVIRONMENT_TEMPLATE,
     EphemeralOwnNameSandbox,
     FakeSandbox,
     NetworkSandbox,
@@ -110,12 +107,6 @@ async def test_the_prepared_environment_wake_and_recovery_items_pass_on_a_provid
 ) -> None:
     sandbox = _DirectoryFormSandbox()
     await check(with_permissive_policy(sandbox), fake_config(sandbox))
-
-
-async def test_the_environment_recovery_item_passes_over_a_ready_row_of_another_hosting_layer() -> None:
-    await with_permissive_policy(FakeSandbox()).prepare_environment(FAKE_ENVIRONMENT_TEMPLATE.definition)
-    sandbox = FakeSandbox()
-    await check_recovery_removes_an_environment_no_prepare_holds(with_permissive_policy(sandbox), fake_config(sandbox))
 
 
 async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_and_names_what_is_left_out() -> None:

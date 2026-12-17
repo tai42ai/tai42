@@ -366,9 +366,7 @@ async def check_recovery_removes_an_environment_no_prepare_holds(
 ) -> None:
     """An environment with no row, and a ``preparing`` row whose claim lapsed, are each removed."""
     environments = sandbox.environment_ledger
-    definition = environment_template_of(config).definition
-    await free_environment_key(sandbox, definition)
-    rowless = (await sandbox.prepare_environment(definition)).cache_key
+    rowless = (await sandbox.prepare_environment(environment_template_of(config).definition)).cache_key
     async with sandbox._store.client() as redis:
         await cast("Any", redis.delete(environments._row_key(rowless)))
         await cast("Any", redis.srem(environments._rows_key(), rowless))
