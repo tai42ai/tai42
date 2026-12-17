@@ -274,7 +274,9 @@ async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     read/stream frame), so the unauthenticated callback route stays the sole ticket-bearing
     surface and no filtered stream leaks it.
     """
-    return await _answer(interaction_id, answer, _load_answerable_state)
+    # A person's typed reply to an EXTERNAL question meets the reply reader's refusal of its format.
+    load_state = _load_open_state if isinstance(answer, PersonReply) else _load_answerable_state
+    return await _answer(interaction_id, answer, load_state)
 
 
 #: How a door reads the state it answers: the gates it holds before the audience check.

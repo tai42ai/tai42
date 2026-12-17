@@ -105,18 +105,31 @@ def _judges_reply_part(exc: jsonschema.ValidationError, answer: Any) -> bool:
     return part is exc.instance
 
 
+def _without_echo(message: str, echo: str) -> str:
+    """``message`` with ``echo``, the judged part's ``repr``, put as the noun where it stands as a whole word.
+
+    jsonschema writes a judged instance into its words as a whole ``repr``: at their opening, else
+    once further on (a ``false`` schema's words end with it). Where the words open with it, a later
+    equal word is the schema's (a bound), so the opening alone is replaced.
+    """
+    if message.startswith(f"{echo} "):
+        return f"{_REPLY_NOUN}{message.removeprefix(echo)}"
+    start = message.rfind(f" {echo}")
+    end = start + 1 + len(echo)
+    if start == -1 or (end < len(message) and message[end] != " "):
+        return message
+    return f"{message[: start + 1]}{_REPLY_NOUN}{message[end:]}"
+
+
 def _person_reason(exc: Exception, answer: Any) -> str:
     """The check's words for ``exc`` worded for the person who gave ``answer``, the reply never repeated.
 
-    No head; ``at <field>: `` where the fault has a field; and where the words open with the
-    judged part of the reply, the noun in its place. jsonschema writes a judged instance into
-    its words only as their opening ``repr``, followed by a space.
+    No head; ``at <field>: `` where the fault has a field; and the noun in the place of the judged
+    part of the reply.
     """
     message = _schema_error_words(exc)
     if isinstance(exc, jsonschema.ValidationError) and _judges_reply_part(exc, answer):
-        echo = f"{exc.instance!r} "
-        if message.startswith(echo):
-            message = f"{_REPLY_NOUN} {message.removeprefix(echo)}"
+        message = _without_echo(message, repr(exc.instance))
     field = _schema_error_field(exc)
     return f"at {field}: {message}" if field is not None else message
 
@@ -284,7 +297,9 @@ def read_reply_text(question: QuestionFormat, reply: Any) -> Any:
     checked as every answer is.
     """
     if question.answer_format not in (AnswerFormat.TEXT, AnswerFormat.FREE):
-        raise AnswerMismatchError(f"a {question.answer_format.value} ask takes answer, not answer_text")
+        fmt = question.answer_format.value
+        article = "an" if fmt[0] in "aeiou" else "a"
+        raise AnswerMismatchError(f"{article} {fmt} ask takes answer, not answer_text")
     reply = _check_text(question, reply)
     if question.answer_format is AnswerFormat.TEXT:
         return reply

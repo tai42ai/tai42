@@ -151,6 +151,16 @@ async def test_a_person_s_reply_to_a_confirm_ask_is_refused_and_the_ask_stands(w
     assert state.status == "pending"
 
 
+async def test_a_person_s_reply_to_an_external_ask_is_refused_by_the_reader_and_the_ask_stands(wired):
+    await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.EXTERNAL, payload={"url": "x"}), idle_ttl=86400)
+    with pytest.raises(BadRequestError) as excinfo:
+        await ops.answer_interaction("p1", ops.PersonReply("yes"))
+    assert excinfo.value.message == "an external ask takes answer, not answer_text"
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert state.status == "pending"
+
+
 async def test_answer_form_schema_mismatch_names_the_field(wired):
     # The 400 text is the plain sentence led by the failing field's label (its title, else its
     # name), so a human on any surface can tell WHICH field failed and how.

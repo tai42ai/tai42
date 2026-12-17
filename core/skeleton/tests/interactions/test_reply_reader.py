@@ -109,18 +109,18 @@ def test_a_text_ask_s_reply_is_the_text_as_given():
 
 
 @pytest.mark.parametrize(
-    ("fmt", "payload"),
+    ("fmt", "payload", "refusal"),
     [
-        (AnswerFormat.CONFIRM, None),
-        (AnswerFormat.SELECT, {"options": ["a"]}),
-        (AnswerFormat.FORM, {"schema": {"type": "object"}}),
-        (AnswerFormat.EXTERNAL, None),
+        (AnswerFormat.CONFIRM, None, "a confirm ask takes answer, not answer_text"),
+        (AnswerFormat.SELECT, {"options": ["a"]}, "a select ask takes answer, not answer_text"),
+        (AnswerFormat.FORM, {"schema": {"type": "object"}}, "a form ask takes answer, not answer_text"),
+        (AnswerFormat.EXTERNAL, None, "an external ask takes answer, not answer_text"),
     ],
 )
-def test_a_reply_to_any_other_format_is_refused_naming_the_format(fmt, payload):
+def test_a_reply_to_any_other_format_is_refused_naming_the_format(fmt, payload, refusal):
     with pytest.raises(AnswerMismatchError) as exc:
         read_reply_text(QuestionFormat(answer_format=fmt, format_payload=payload), "yes")
-    assert str(exc.value) == f"a {fmt.value} ask takes answer, not answer_text"
+    assert str(exc.value) == refusal
     assert exc.value.field is None
 
 
@@ -204,6 +204,10 @@ def test_a_reply_admitted_in_neither_reading_is_refused_with_each_reading_s_reas
         ("1" * 4000, STRING_MAX_3, "12345"),
         ("1" * 4000, _or_null(STRING_MAX_3), "12345"),
         ("0".rjust(4000), INTEGER_MIN_1, "0"),
+        ("0".rjust(4000), _or_null(INTEGER_MIN_1), "0"),
+        ("5".rjust(4000), OPTIONAL_LITERAL, "5"),
+        ("1" * 4000, OBJECT_REQUIRING_A, "12345"),
+        (json.dumps("4" * 3998), NUMBER, '"42"'),
         (json.dumps({"m": {"b": "x" * 3990}}), NESTED_OPTIONAL_MODEL, '{"m": {"b": 1}}'),
         (json.dumps({"m": "x" * 3996}), NESTED_OPTIONAL_MODEL, '{"m": 5}'),
     ],
@@ -290,6 +294,27 @@ def test_the_reply_takes_the_place_of_every_opening_echo_and_other_words_stand(s
 
 def test_a_conforming_answer_has_no_reason():
     assert schema_mismatch_reason(3, NUMBER) is None
+
+
+@pytest.mark.parametrize(
+    ("schema", "value", "reason"),
+    [
+        ({"allOf": [False]}, "secret-token", "False schema does not allow the reply"),
+        ({"properties": {"k": False}}, {"k": "secret-token"}, "at k: False schema does not allow the reply"),
+        (
+            {"$schema": "http://json-schema.org/draft-07/schema#", "contains": {"type": "string"}},
+            [7],
+            "None of the reply are valid under the given schema",
+        ),
+    ],
+)
+def test_an_echo_of_the_reply_past_the_words_opening_is_replaced_too(schema, value, reason):
+    assert schema_mismatch_reason(value, schema) == reason
+
+
+def test_a_bound_equal_to_the_reply_keeps_its_words():
+    # ``exclusiveMinimum`` 1 refusing 1: the bound after the opening echo is the schema's, never the reply.
+    assert schema_mismatch_reason(1, {"exclusiveMinimum": 1}) == "the reply is less than or equal to the minimum of 1"
 
 
 def test_a_malformed_schema_s_words_stand_as_the_check_gives_them():
