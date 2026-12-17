@@ -262,24 +262,27 @@ async def test_a_creator_stopped_before_it_kept_the_holder_leaves_no_holder_and_
     assert sandbox.compute_dirs("unkept") == []
 
 
-async def test_the_end_of_a_root_s_processes_ends_and_names_every_holder_and_daemon_its_computes_left(
+async def test_the_end_of_a_root_s_processes_ends_them_all_and_names_those_whose_compute_was_gone(
     sandbox: Any, root: Path, tmp_path: Path, watched: list[ComputeHolder]
 ) -> None:
-    computes = [await _compute(sandbox, key) for key in ("one", "two")]
-    holders = [compute_holder(compute.ref) for compute in computes]
-    daemons = [await _daemon(compute, watched) for compute in computes]
+    standing, gone = await _compute(sandbox, "standing"), await _compute(sandbox, "gone")
+    processes = [
+        process
+        for compute in (standing, gone)
+        for process in (compute_holder(compute.ref), await _daemon(compute, watched))
+    ]
+    # The directory of a compute gone without its processes' end.
+    shutil.rmtree(gone.runtime.id)
     compute_elsewhere = str(tmp_path.parent / "elsewhere" / "compute")
     with subprocess.Popen(
         ["sleep", "600"], env={**os.environ, sandbox_compute_processes.COMPUTE_VARIABLE: compute_elsewhere}
     ) as elsewhere:
         try:
-            ended = await sandbox_compute_processes.end_processes_under(root)
-            assert [process.stands() for process in [*holders, *daemons]] == [False] * 4
-            # Each process it ended is named, with its compute.
-            assert sorted((process.holder.pid, str(process.compute)) for process in ended) == sorted(
-                (process.pid, compute.runtime.id)
-                for holder, daemon, compute in zip(holders, daemons, computes, strict=True)
-                for process in (holder, daemon)
+            named = await sandbox_compute_processes.end_processes_under(root)
+            assert [process.stands() for process in processes] == [False] * 4
+            # Each process of the gone compute is named, with its compute.
+            assert sorted((process.holder.pid, str(process.compute)) for process in named) == sorted(
+                (process.pid, gone.runtime.id) for process in processes[2:]
             )
             # A compute under another root keeps its processes.
             assert elsewhere.poll() is None

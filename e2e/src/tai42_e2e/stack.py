@@ -211,9 +211,8 @@ class TaiStack:
         return errors
 
     def _reap_sandbox_processes(self) -> list[str]:
-        """End every process the fake sandbox's computes of this stack left running, and name each as a leak: a
-        compute and every process of it, its holder among them, outlive the workers that made them, and no
-        compute's end reaches them once the workers are gone."""
+        """End every process of the fake sandbox's computes of this stack, which outlive its workers and end with it,
+        and name as a leak each whose compute was gone: no compute's end reached it."""
         root = self.config.env.get(ROOT_SETTING)
         if root is None:
             return []
@@ -224,7 +223,7 @@ class TaiStack:
         except SandboxError as exc:
             return [f"fake sandbox processes: {exc}"]
         return [
-            f"process {process.holder.pid} of the fake compute {process.compute} still ran at teardown (leak)"
+            f"process {process.holder.pid} of the gone fake compute {process.compute} still ran at teardown (leak)"
             for process in ended
         ]
 
