@@ -19,7 +19,6 @@ from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
@@ -55,7 +54,6 @@ async def real_store() -> AsyncIterator[tuple[RedisPgConnectorTokenStore, str, s
         await client.delete(store._rec_key(cid))
         await client.delete(f"{connector_store_settings().key_prefix}keep_alive:{cid}")
     refresh_mod.reset_keep_alive_stamps()
-    await release_loop_bound_resources()
 
 
 async def _seed(

@@ -27,7 +27,6 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -55,7 +54,6 @@ async def store() -> AsyncIterator[tuple[PostgresRunIndexStore, str]]:
     await execute_store_sql("DELETE FROM run_index WHERE preset_name = %s", (token,))
     yield PostgresRunIndexStore(), token
     await execute_store_sql("DELETE FROM run_index WHERE preset_name = %s", (token,))
-    await release_loop_bound_resources()
 
 
 _EVERY = RunScope(every_row=True)

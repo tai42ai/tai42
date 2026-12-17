@@ -26,7 +26,6 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
@@ -115,7 +114,6 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
             await execute("DELETE FROM state_records WHERE state = %s", (state,))
             await execute("DELETE FROM state_declarations WHERE name = %s", (state,))
             await svc.delete_template(template)
-            await release_loop_bound_resources()
 
 
 def _subject() -> StateSubject:

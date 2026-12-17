@@ -27,7 +27,7 @@ from tai42_skeleton.access_control.path_canon import under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
 from tai42_skeleton.access_control.projection_pattern_sampling import pattern_open_prefix
-from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import route_registry
@@ -366,31 +366,9 @@ async def test_templated_route_projects_with_its_methods_beside_its_pattern(env:
     assert {p.pattern for p in result.route_patterns} == {r"^/api/agents/[^/]+/runs$"}
 
 
-@pytest.fixture
-async def seeded_roles(env: _Env, bound_app) -> _Env:
-    """The seeded ``editor`` / ``viewer`` roles, with one policy holding each."""
-    import tai42_skeleton.versioning as versioning_module
-    from tai42_skeleton.access_control import role_grants as role_grants_module
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.role_surface import seed_default_roles
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
-
-    from .._fakes.memory_versioned_store import MemoryVersionedStore
-
-    bound_app.http = object()
-    mem = MemoryVersionedStore()
-    env.mp.setattr(versioning_module, "versioned_store", lambda: mem)
-    env.mp.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    role_grants_module.reset_role_grants_cache()
-    reset_route_index()
-    await seed_default_roles()
-    env.pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={ROLE_POINTER_KEY: "editor"})
-    env.pg.add_policy("vw", scopes=["*"], condition={"content": viewer_jq()}, policy_data={ROLE_POINTER_KEY: "viewer"})
-    return env
-
-
-async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(seeded_roles: _Env):
-    seeded_roles.routes(("/api/presets/{name}/versions", ["POST"]), ("/api/presets/{name}", ["DELETE"]))
+@pytest.mark.usefixtures("role_holders")
+async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(env: _Env):
+    env.routes(("/api/presets/{name}/versions", ["POST"]), ("/api/presets/{name}", ["DELETE"]))
     editor = await build_projection("ed", ["*"], {})
     assert editor.routes == [
         RouteEntry(path="/api/presets/{name}", methods=["DELETE"]),
@@ -400,8 +378,35 @@ async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(se
     assert viewer.routes == []
 
 
-async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(seeded_roles: _Env):
-    seeded_roles.routes(
+@pytest.mark.usefixtures("role_holders")
+async def test_the_agents_entries_routes_project_for_an_administrator_alone(env: _Env):
+    import tai42_skeleton.routers.manifest  # noqa: F401
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+
+    reset_route_index()
+    doors = {
+        ("POST", "/api/agents-config/entries"),
+        ("DELETE", "/api/agents-config/entries/{title}"),
+        ("POST", "/api/tools-config/entries"),
+    }
+    metas = [meta for meta in route_registry.routes() if any((m, meta.path) in doors for m in meta.methods)]
+    assert {(m, meta.path) for meta in metas for m in meta.methods} == doors
+    env.mp.setattr(projection, "_registry_routes", lambda: metas)
+    editor = await build_projection("ed", ["*"], {})
+    assert editor.routes == [RouteEntry(path="/api/tools-config/entries", methods=["POST"])]
+    env.pg.add_policy("admin1", scopes=["*"])
+    with bound_caller_identity("admin1", is_admin=True):
+        admin = await build_projection("admin1", ["*"], {})
+    assert admin.routes == [
+        RouteEntry(path="/api/agents-config/entries", methods=["POST"]),
+        RouteEntry(path="/api/agents-config/entries/{title}", methods=["DELETE"]),
+        RouteEntry(path="/api/tools-config/entries", methods=["POST"]),
+    ]
+
+
+@pytest.mark.usefixtures("role_holders")
+async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(env: _Env):
+    env.routes(
         ("/api/mcp-status/{title}/advertised-tools", ["GET"]),
         ("/api/mcp-config/entries/{title}/tool-filter", ["PUT"]),
     )

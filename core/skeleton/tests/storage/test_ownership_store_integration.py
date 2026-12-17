@@ -7,13 +7,11 @@ Postgres; the baseline migration is applied first.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.versioning.store as versioning_store
@@ -26,13 +24,12 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def token(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+async def token(monkeypatch: pytest.MonkeyPatch) -> str:
     require_real_pg("the ownership records' table")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
-    yield uuid.uuid4().hex[:12]
-    await release_loop_bound_resources()
+    return uuid.uuid4().hex[:12]
 
 
 async def test_a_versioned_document_s_ownership_column_is_written_and_read_back(token: str) -> None:

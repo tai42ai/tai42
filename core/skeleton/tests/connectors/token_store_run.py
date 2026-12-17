@@ -11,7 +11,6 @@ from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -62,4 +61,3 @@ async def real_token_store_run(token_prefix: str, *, needs: str) -> AsyncIterato
         yield run
     finally:
         await run.drop_connections()
-        await release_loop_bound_resources()

@@ -20,7 +20,6 @@ from typing import Any
 import pytest
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -46,7 +45,6 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     await _wipe(token)
     yield PostgresToolMetaStore(), token
     await _wipe(token)
-    await release_loop_bound_resources()
 
 
 async def _wipe(token: str) -> None:

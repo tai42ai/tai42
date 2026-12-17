@@ -16,7 +16,6 @@ import pytest
 from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -42,7 +41,6 @@ async def connector_id() -> AsyncIterator[str]:
     token = f"discit{uuid.uuid4().hex[:12]}"
     yield token
     await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id = %s", (token,))
-    await release_loop_bound_resources()
 
 
 @pytest.mark.parametrize("state", ["dead", "deleted"])

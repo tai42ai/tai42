@@ -15,7 +15,6 @@ import psycopg
 import pytest
 from tai42_contract.access_control import PrincipalKind
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
@@ -44,7 +43,6 @@ async def principal_id() -> AsyncIterator[str]:
     user_id = f"kind-{uuid.uuid4().hex[:12]}"
     yield user_id
     await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (user_id,))
-    await release_loop_bound_resources()
 
 
 async def test_the_domain_holds_exactly_the_contract_s_principal_kinds(principal_id: str) -> None:

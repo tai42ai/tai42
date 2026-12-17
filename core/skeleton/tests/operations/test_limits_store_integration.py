@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
 
 import psycopg
 import pytest
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import wait_reached
 
@@ -30,12 +28,11 @@ HOLD_SECONDS = 0.5
 
 
 @pytest.fixture
-async def person() -> AsyncIterator[str]:
+async def person() -> str:
     require_real_pg("the person limits' table")
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
-    yield f"person-{uuid.uuid4().hex[:12]}"
-    await release_loop_bound_resources()
+    return f"person-{uuid.uuid4().hex[:12]}"
 
 
 async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -> None:

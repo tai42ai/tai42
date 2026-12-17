@@ -41,7 +41,6 @@ from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import database_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
@@ -1159,7 +1158,6 @@ async def world(
         )
         await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
     reset_kind_registry()
-    await release_loop_bound_resources()
 
 
 __all__ = [

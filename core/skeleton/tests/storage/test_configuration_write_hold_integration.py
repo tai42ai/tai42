@@ -27,7 +27,6 @@ from psycopg.errors import DeadlockDetected
 from tai42_contract.tools import ReferenceHolder, TemplateRef
 from tai42_kit.clients import client_ctx
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
@@ -86,7 +85,6 @@ async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStor
     store = install_stored_file_ownership(monkeypatch, PostgresStoredFileOwnership())
     with lowering_reads_the_configurations(monkeypatch):
         yield store
-    await release_loop_bound_resources()
 
 
 @pytest.fixture

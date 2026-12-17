@@ -11,7 +11,6 @@ from collections.abc import AsyncIterator
 import pytest
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -36,7 +35,6 @@ async def store() -> AsyncIterator[tuple[AgentTemplateStore, str]]:
         (f"%{token}%",),
     )
     await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s", (f"%{token}%",))
-    await release_loop_bound_resources()
 
 
 async def test_a_version_stores_the_fields_it_was_given_and_reads_back_whole(

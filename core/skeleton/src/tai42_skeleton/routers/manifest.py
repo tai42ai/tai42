@@ -295,7 +295,7 @@ add_agents_entries = register_operation_route(
     path="/api/agents-config/entries",
     method="POST",
     context_extractor=_extract_agents_entries,
-    action="write",
+    action="fenced",
 )
 
 remove_agents_entry = register_operation_route(
@@ -304,7 +304,7 @@ remove_agents_entry = register_operation_route(
     door=API_MANIFEST_DOOR.name,
     path="/api/agents-config/entries/{title}",
     method="DELETE",
-    action="write",
+    action="fenced",
 )
 
 update_api_tools = register_operation_route(

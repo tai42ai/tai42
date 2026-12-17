@@ -16,7 +16,6 @@ from typing import Any
 
 import pytest
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
@@ -52,7 +51,6 @@ async def records(
     reset_all_settings()
     await apply_migrations([skeleton_entry()])
     yield PostgresStoredFileOwnership(), token
-    await release_loop_bound_resources()
 
 
 async def _claimed(store: StoredFileOwnershipStore, key: str, record: StoredFileOwnership) -> None:

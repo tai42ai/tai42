@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
@@ -34,7 +33,6 @@ async def store() -> AsyncIterator[None]:
     await apply_migrations([skeleton_entry()])
     yield
     await execute_store_sql("DELETE FROM sessions WHERE owner = %s", (_OWNER,))
-    await release_loop_bound_resources()
 
 
 async def _session(*, ended: bool = False, state: str = "idle") -> str:
