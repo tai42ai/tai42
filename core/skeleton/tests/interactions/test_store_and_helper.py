@@ -22,6 +22,7 @@ from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.origin import reset_interaction_origin, set_interaction_origin
 
+from .._deployment_settings import set_public_base_url
 from .._fakes.client_ctx import client_ctx_recording
 from .._interactions_store import await_add_event, configure_interactions_store
 from .conftest import text_request
@@ -208,17 +209,19 @@ async def test_add_denormalizes_media_ids_onto_the_state_hash(fake_redis):
     assert await fake_redis.hget(store.state_key("i2"), "media_ids") is None
 
 
-def test_media_ids_of_reads_both_relative_and_absolute_served_forms():
+def test_media_ids_of_reads_both_relative_and_absolute_served_forms(monkeypatch):
     # A channel ask stores the ABSOLUTE ``public_base_url``-minted served url, an inbox-only
     # ask stores the RELATIVE same-origin reference — ``_media_ids_of`` extracts the id from
-    # either, and returns nothing for an off-origin https image or a plain link.
+    # either, and returns nothing for another host's served form, an https image or a plain link.
     from tai42_skeleton.interactions.store.ttl import _media_ids_of
 
+    set_public_base_url(monkeypatch, "https://host.example")
     store = InteractionStore("t:")
     rel_id, abs_id = "a" * 43, "b" * 43
     refs = [
         MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + rel_id),  # inbox-only relative
         MediaItem(kind=MediaKind.IMAGE, url=f"https://host.example{MEDIA_ROUTE_PREFIX}{abs_id}"),  # channel absolute
+        MediaItem(kind=MediaKind.IMAGE, url=f"https://other.example{MEDIA_ROUTE_PREFIX}{'c' * 43}"),  # another host
         MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/p.png"),  # off-origin: no stored id
         MediaItem(kind=MediaKind.LINK, url="https://docs.example/p"),  # link: no stored id
     ]
@@ -227,11 +230,12 @@ def test_media_ids_of_reads_both_relative_and_absolute_served_forms():
     assert _media_ids_of(req) == [rel_id, abs_id]
 
 
-async def test_channel_ask_absolute_served_media_joins_index_and_extends_ttl(fake_redis):
+async def test_channel_ask_absolute_served_media_joins_index_and_extends_ttl(fake_redis, monkeypatch):
     # REGRESSION: a channel ask carries the ABSOLUTE served url. Its stored-media id must be
     # denormalized onto the state hash, joined to the group media index, and TTL-extended by a
     # later co-grouped add exactly as a relative inbox-only ask is — otherwise the bytes key
     # expires on the bootstrap idle TTL and the image 404s while the park still lives.
+    set_public_base_url(monkeypatch, "https://host.example")
     store = InteractionStore("t:")
     media_id = "c" * 43
     key = store.media_key(media_id)
