@@ -197,10 +197,8 @@ def allocate_resources(
 
 def release_resources(infra: Infra, resources: StackResources) -> None:
     """Reap an allocation that no :class:`TaiStack` owns yet, for a failure between
-    ``allocate_resources`` and the stack that would otherwise reap it. Every resource
-    is released even if one release raises (a flaky vhost delete must not strand the
-    Postgres clone and the Redis index); failures are collected and raised together so
-    they surface without displacing the error that led here (they chain under it)."""
+    ``allocate_resources`` and the stack that would otherwise reap it. The release
+    failures are raised together, chained under the error that led here."""
     errors = release_stack_resources(infra, resources)
     if errors:
         raise RuntimeError("releasing an unowned allocation found leaks:\n  " + "\n  ".join(errors))
