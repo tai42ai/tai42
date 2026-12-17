@@ -81,27 +81,6 @@ async def _extract_paging(request: Request) -> dict:
     }
 
 
-async def _extract_transcript_query(request: Request) -> dict:
-    """The transcript door's ``?thread_id=``, ``?order=`` and optional ``?q=`` on top of the shared window.
-
-    The thread id rides the QUERY, not the path: it carries the api door's percent-encoded
-    ``{principal}/{end user}`` address, which no path spelling round-trips — sent raw the
-    server decodes it before routing, sent already-encoded the access-control path
-    canonicalizer reads it as a doubly-encoded byte. A query value is decoded exactly once,
-    by the query parser, whatever it holds. A missing one is a loud 400 here; a blank or
-    unknown-order one is the operation's own 400.
-    """
-    thread_id = request.query_params.get("thread_id")
-    if thread_id is None:
-        raise BadRequestError("thread_id is required: GET /api/conversations/{route_name}/transcript?thread_id=...")
-    return {
-        **await read_page_window(request),
-        "thread_id": thread_id,
-        "order": request.query_params.get("order", "asc"),
-        "q": request.query_params.get("q"),
-    }
-
-
 async def _extract_person_locale_body(request: Request) -> dict:
     """The person-locale write body ``{locale}`` as the operation's ``locale`` field.
 

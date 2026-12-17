@@ -22,7 +22,6 @@ from ._json_body_stand_in import json_body_stand_in
 _PAGED_EXTRACTORS: dict[str, tuple[Callable[[Request], Awaitable[dict[str, Any]]], dict[str, str]]] = {
     "runs._extract_runs_query": (runs._extract_runs_query, {}),
     "conversations._extract_paging": (extractors._extract_paging, {}),
-    "conversations._extract_transcript_query": (extractors._extract_transcript_query, {"thread_id": "t-1"}),
     "conversations._extract_message_search_query": (extractors._extract_message_search_query, {"q": "widget"}),
     "hooks._extract_hook_runs_query": (hooks._extract_hook_runs_query, {}),
     "states._extract_subjects_query": (states._extract_subjects_query, {}),

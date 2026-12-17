@@ -116,27 +116,22 @@ async def test_the_transcript_serves_the_tail_order(client):
     assert response.json()["data"]["order"] == "desc"
 
 
-async def test_a_missing_thread_id_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/transcript")
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"),
+    [
+        ({}, "thread_id", "missing"),
+        ({"thread_id": ""}, "thread_id", "string_too_short"),
+        ({"thread_id": " "}, "thread_id", "string_pattern_mismatch"),
+        ({"thread_id": _THREAD, "order": "newest"}, "order", "literal_error"),
+        ({"thread_id": _THREAD, "page_size": "0"}, "page_size", "greater_than_equal"),
+        ({"thread_id": _THREAD, "page_size": "many"}, "page_size", "int_parsing"),
+    ],
+)
+async def test_a_transcript_query_its_model_refuses_is_a_422_naming_the_member(client, query, member, refusal):
+    response = client.get("/api/conversations/chat/transcript", params=query)
 
-    assert response.status_code == 400
-    assert "thread_id is required" in response.json()["error"]
-
-
-async def test_a_blank_thread_id_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/transcript", params={"thread_id": ""})
-
-    assert response.status_code == 400
-    assert "non-blank" in response.json()["error"]
-
-
-async def test_an_unknown_order_is_a_loud_400(client):
-    await _seed()
-
-    response = client.get("/api/conversations/chat/transcript", params={"thread_id": _THREAD, "order": "newest"})
-
-    assert response.status_code == 400
-    assert "order must be one of" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
 
 
 async def test_the_thread_listing_answers_the_envelope(client):

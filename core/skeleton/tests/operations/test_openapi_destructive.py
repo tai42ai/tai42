@@ -103,8 +103,8 @@ def test_declared_metadata_drives_statuses_not_ast():
         door=TEST_ROUTES_DOOR.name,
     )
     meta = next(r for r in route_registry.routes() if r.path == "/api/things/do")
-    # 409 (declared ConflictError) + 401 (authed). No AST-divined 500.
-    assert set(meta.error_statuses) == {401, 409}
+    # 409 (declared ConflictError) + 401 (authed) + the body parse's 400 and 422. No AST-divined 500.
+    assert set(meta.error_statuses) == {400, 401, 409, 422}
     assert meta.destructive is False
 
 

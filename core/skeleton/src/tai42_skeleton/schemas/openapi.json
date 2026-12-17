@@ -27372,6 +27372,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -29200,6 +29210,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -29399,6 +29419,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "503": {
             "content": {
@@ -29750,6 +29780,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -29929,6 +29969,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -30024,6 +30074,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -30119,6 +30179,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -32030,6 +32100,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -32039,6 +32119,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "503": {
             "content": {
@@ -34790,6 +34880,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -34814,7 +34914,7 @@
     },
     "/api/conversations/{route_name}/thread": {
       "delete": {
-        "description": "Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nOn each route the thread spans whose ``agent`` target opens a session per address, the delete is\nfirst, under the thread's FIFO, the close of the session the thread's address goes to, through the one close\noperation — the session's owner's act: ``404 session <id> is not yours or does not exist`` to every other\ncaller, the close's ``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed\nwith it. Every such session is checked before any is closed: nothing is closed or forgotten where a close is\nrefused. The session holds that thread's memory, so no checkpoint is deleted for it.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, so a turn admitted while the lock is being taken is refused before any teardown,\nnever left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug, or a blank ``thread_id``, is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads; closing a session the thread's address goes to is\nthat session's owner's act, a ``404`` to every other caller.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take), so an operator send already in flight on the thread within this\nworker drains BEFORE the delete rather than half-behind it; a full queue is the loud,\nretriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the\nacquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly\nHITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a\nblock past the proxy timeout.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
+        "description": "Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.\n\nA later message on the same address starts a memory the deleted turns never touched. A LINKED\nperson's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it\nspans.\n\nOn each route the thread spans whose ``agent`` target opens a session per address, the delete is\nfirst, under the thread's FIFO, the close of the session the thread's address goes to, through the one close\noperation — the session's owner's act: ``404 session <id> is not yours or does not exist`` to every other\ncaller, the close's ``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed\nwith it. Every such session is checked before any is closed: nothing is closed or forgotten where a close is\nrefused. The session holds that thread's memory, so no checkpoint is deleted for it.\n\nForgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is\nstored. An aged-out thread whose answer records already expired under the retention TTL,\nor one never seen, answers ``removed=0`` and never a 404 — and its checkpoint is deleted\nregardless, because that memory defaults to keep-forever and is otherwise left behind once\nthe records lapse. A route-keyed id MUST carry the route's ``bridge:{route_name}:`` prefix;\nan id belonging to another route is a loud 400, the sole guard stopping a delete on one\nroute from wiping another route's memory. A person ``bridge:@person:{id}`` thread whose\nperson is unknown, or whose ``route_name`` is not one of the person's routes, is a loud\n404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is\na 409: its completion re-writes checkpoint state and re-stamps the indexes behind the\ndelete, half-forgetting the memory — retry once it drains. The guard is re-checked under\nthe FIFO, so a turn admitted while the lock is being taken is refused before any teardown,\nnever left to re-create memory behind the delete. A ``route_name`` that is not a valid\nslug is a 400. Over HTTP, a query the door's model refuses (a missing or blank ``thread_id``,\na ``force`` that reads as no boolean) is a 422 naming its members; as a tool call, a blank\n``thread_id`` is a 400.\n\nCaller authority is the door's grantable write action — the SAME write grant that creates\na route deletes routes and forgets threads; closing a session the thread's address goes to is\nthat session's owner's act, a ``404`` to every other caller.\n\nThe teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its\nmemory is reachable only through the indexes once this call returns, so it must go while\nthe indexes still name the thread to bring a re-run back — then the records and the indexes\ntogether, the index being the durable marker of an owed reclamation and torn down LAST.\nIdempotent under re-run, so a partial completion is FINISHED by a retry.\n\nThe whole teardown runs under the thread's per-thread FIFO (the lock an operator send and\nan in-flight turn take), so an operator send already in flight on the thread within this\nworker drains BEFORE the delete rather than half-behind it; a full queue is the loud,\nretriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the\nacquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly\nHITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a\nblock past the proxy timeout.\n\nReturns ``{\"removed\", \"route_name\", \"thread_id\", \"states_erased\"}``, where ``removed`` counts\nthe answer records this call deleted (0 when a prior run already cleared them, when their rows\nhad expired under the retention TTL, or when the id was never stored) and ``states_erased``\ncounts the thread-subject declared-state records forgotten across the routes the thread spans\n(0 when the states feature is off or the thread held no declared state).\n\nA send still going out on the thread when this call runs is forgotten when it ends, not by\nthis call: for at most one settle deadline its ``sending`` row, in no thread index, still holds\nthe participant's address, and ``removed`` does not count it.",
         "operationId": "delete_api_conversations_route_name_thread",
         "parameters": [
           {
@@ -34907,6 +35007,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -35365,7 +35475,7 @@
     },
     "/api/conversations/{route_name}/transcript": {
       "get": {
-        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never 404s: the unknown-thread\n404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one that\nmatched nothing alike read as an EMPTY page.\n\nAn admin reads whole records; a non-admin reads the caller-safe projection, which\nwithholds the internal detail of the route key's run. An unknown ``route_name`` is a loud\n404. A thread that is absent or keyed to another route answers the uniform thread\nnot-found. A ``page_size`` below 1, a ``cursor`` no page returned, a blank ``thread_id`` or an\nunknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the\nlast page, ``unreadable`` counts the members whose row was gone or unparseable, and\n``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).",
+        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never 404s: the unknown-thread\n404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one that\nmatched nothing alike read as an EMPTY page.\n\nAn admin reads whole records; a non-admin reads the caller-safe projection, which\nwithholds the internal detail of the route key's run. An unknown ``route_name`` is a loud\n404. A thread that is absent or keyed to another route answers the uniform thread\nnot-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses\n(a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown\n``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``\nbelow 1 or an unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the\nlast page, ``unreadable`` counts the members whose row was gone or unparseable, and\n``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).",
         "operationId": "get_api_conversations_route_name_transcript",
         "parameters": [
           {
@@ -35484,6 +35594,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -36920,6 +37040,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -37260,6 +37390,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -38555,6 +38695,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -38564,6 +38714,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "summary": "Exchange a one-time claim token for its API key",
@@ -39109,6 +39269,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -39252,6 +39422,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -40100,6 +40280,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -40233,6 +40423,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "500": {
             "content": {
@@ -40810,6 +41010,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "502": {
             "content": {
@@ -41749,6 +41959,16 @@
             },
             "description": "Forbidden."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -42024,6 +42244,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -42410,6 +42640,16 @@
             },
             "description": "Resource not found."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -42741,6 +42981,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "500": {
             "content": {
@@ -43858,6 +44108,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -44623,6 +44883,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "501": {
             "content": {
@@ -45675,6 +45945,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -45704,6 +45984,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "500": {
             "content": {
@@ -45944,6 +46234,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -46027,6 +46327,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "429": {
             "content": {
@@ -46207,6 +46517,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -46263,6 +46583,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -46292,6 +46622,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -46727,6 +47067,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "429": {
             "content": {
               "application/json": {
@@ -46842,6 +47192,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -46907,6 +47267,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -46936,6 +47306,16 @@
               }
             },
             "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           }
         },
         "security": [
@@ -51154,6 +51534,16 @@
             },
             "description": "Conflict with the current resource state."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
           "501": {
             "content": {
               "application/json": {
@@ -52890,6 +53280,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -52899,6 +53299,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "503": {
             "content": {
@@ -52964,6 +53374,16 @@
             },
             "description": "Success."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
           "401": {
             "content": {
               "application/json": {
@@ -52973,6 +53393,16 @@
               }
             },
             "description": "Missing or invalid api key."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
           },
           "503": {
             "content": {

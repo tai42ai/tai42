@@ -16,10 +16,7 @@ DEFAULT_THREAD_PAGE_SIZE = 50
 
 
 class ThreadWindowQuery(BaseModel):
-    """The ``?cursor=``/``?page_size=`` window every thread read door takes.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
-    """
+    """The ``?cursor=``/``?page_size=`` window every thread read door takes."""
 
     cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
@@ -53,8 +50,9 @@ class TranscriptQuery(ThreadWindowQuery):
     """The transcript door's query on top of the shared window.
 
     ``thread_id`` is REQUIRED and holds at least one non-whitespace character — a client generated
-    without it calls the door with no thread to read, and a blank one names no thread; both are
-    answered 400.
+    without it calls the door with no thread to read, and a blank one names no thread. It rides the
+    query because it carries the api door's percent-encoded ``{principal}/{end user}`` address, which
+    no path spelling round-trips; a query value is decoded exactly once.
     """
 
     thread_id: str = Field(min_length=1, pattern=r"\S", description="The thread to read, as the send door returned it.")

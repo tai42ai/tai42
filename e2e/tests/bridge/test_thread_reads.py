@@ -173,11 +173,11 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
     await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=0", expect=400)
     await bridge.api().get(f"/api/conversations/{route_name}/threads?page_size=nine", expect=400)
     await bridge.api().get(f"/api/conversations/{route_name}/threads?cursor=not-a-cursor", expect=400)
-    # The transcript door's own required/typed parameters, each a loud 400: no thread id at
+    # A query the transcript door's model refuses is a 422 naming the member: no thread id at
     # all, a blank one, and a direction that is neither asc nor desc.
-    await bridge.api().get(f"/api/conversations/{route_name}/transcript", expect=400)
-    await bridge.api().get(transcript_path(route_name, "   "), expect=400)
-    await bridge.api().get(transcript_path(route_name, "bridge:nope", order="sideways"), expect=400)
+    await bridge.api().get(f"/api/conversations/{route_name}/transcript", expect=422)
+    await bridge.api().get(transcript_path(route_name, "   "), expect=422)
+    await bridge.api().get(transcript_path(route_name, "bridge:nope", order="sideways"), expect=422)
 
 
 @MOCK_TWILIO_ONLY

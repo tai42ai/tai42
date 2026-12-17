@@ -310,7 +310,9 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     delete, half-forgetting the memory — retry once it drains. The guard is re-checked under
     the FIFO, so a turn admitted while the lock is being taken is refused before any teardown,
     never left to re-create memory behind the delete. A ``route_name`` that is not a valid
-    slug, or a blank ``thread_id``, is a 400.
+    slug is a 400. Over HTTP, a query the door's model refuses (a missing or blank ``thread_id``,
+    a ``force`` that reads as no boolean) is a 422 naming its members; as a tool call, a blank
+    ``thread_id`` is a 400.
 
     Caller authority is the door's grantable write action — the SAME write grant that creates
     a route deletes routes and forgets threads; closing a session the thread's address goes to is

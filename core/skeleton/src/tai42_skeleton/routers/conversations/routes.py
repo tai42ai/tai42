@@ -44,7 +44,6 @@ from .extractors import (
     _extract_thread_message,
     _extract_thread_mode_body,
     _extract_thread_mode_query,
-    _extract_transcript_query,
 )
 
 #: The conversations family's door.
@@ -162,7 +161,6 @@ get_conversation_thread = register_operation_route(
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/transcript",
     method="GET",
-    context_extractor=_extract_transcript_query,
     action="read",
 )
 

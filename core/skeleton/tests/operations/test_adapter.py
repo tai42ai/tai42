@@ -34,7 +34,7 @@ class GreetRequest(BaseModel):
     name: str
 
 
-def _register(reg, method="POST", path="/api/sample/greet", **op_kwargs):
+def _register(reg, method="POST", path="/api/sample/greet", context_extractor=None, **op_kwargs):
     @operation(
         summary="Greet",
         tags=["sample"],
@@ -53,7 +53,13 @@ def _register(reg, method="POST", path="/api/sample/greet", **op_kwargs):
 
     action = "read" if method.upper() in ("GET", "HEAD", "OPTIONS") else "write"
     handler = register_operation_route(
-        SpecApp(), operation_metadata_of(greet), path=path, method=method, action=action, door=TEST_ROUTES_DOOR.name
+        SpecApp(),
+        operation_metadata_of(greet),
+        path=path,
+        method=method,
+        context_extractor=context_extractor,
+        action=action,
+        door=TEST_ROUTES_DOOR.name,
     )
     return greet, handler
 
@@ -253,6 +259,38 @@ def test_an_operation_naming_an_owed_completion_and_a_retriable_503_declares_bot
     recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/owed-or-busy")
     assert recorded.answers_completion_owed is True
     assert 503 in recorded.error_statuses
+
+
+def test_a_door_parsing_its_body_publishes_the_parse_refusals():
+    reg = OperationRegistry()
+    _register(reg, path="/api/sample/parsed-body")
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/parsed-body")
+    assert {400, 422} <= set(recorded.error_statuses)
+
+
+def test_a_door_parsing_its_query_publishes_the_422_and_no_malformed_body_400():
+    reg = OperationRegistry()
+    _register(reg, method="GET", path="/api/sample/parsed-query")
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/parsed-query")
+    assert 422 in recorded.error_statuses
+    assert 400 not in recorded.error_statuses
+
+
+def test_a_door_parsing_only_its_query_model_publishes_the_422():
+    _tagged_things_handler(path="/api/sample/query-model-only")
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/query-model-only")
+    assert 422 in recorded.error_statuses
+
+
+def test_a_door_whose_extractor_replaces_the_parse_publishes_no_parse_refusal():
+    reg = OperationRegistry()
+
+    async def extractor(request):
+        return {"name": "ann"}
+
+    _register(reg, path="/api/sample/extracted", context_extractor=extractor)
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/sample/extracted")
+    assert not {400, 422} & set(recorded.error_statuses)
 
 
 def test_path_params_passed_through():
@@ -618,7 +656,7 @@ def test_get_refuses_an_invalid_query_param_with_its_member():
     }
 
 
-def _tagged_things_handler(method: str = "GET"):
+def _tagged_things_handler(method: str = "GET", path: str = "/api/things"):
     reg = OperationRegistry()
 
     class Query(BaseModel):
@@ -642,7 +680,7 @@ def _tagged_things_handler(method: str = "GET"):
     return register_operation_route(
         SpecApp(),
         operation_metadata_of(tagged_things),
-        path="/api/things",
+        path=path,
         method=method,
         action=action,
         door=TEST_ROUTES_DOOR.name,

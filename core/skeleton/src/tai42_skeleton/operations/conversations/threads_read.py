@@ -178,8 +178,10 @@ async def get_conversation_thread(
     An admin reads whole records; a non-admin reads the caller-safe projection, which
     withholds the internal detail of the route key's run. An unknown ``route_name`` is a loud
     404. A thread that is absent or keyed to another route answers the uniform thread
-    not-found. A ``page_size`` below 1, a ``cursor`` no page returned, a blank ``thread_id`` or an
-    unknown ``order`` is a 400.
+    not-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses
+    (a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown
+    ``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``
+    below 1 or an unknown ``order`` is a 400.
 
     A thread the index still holds but whose rows have expired under the retention TTL is
     NOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune

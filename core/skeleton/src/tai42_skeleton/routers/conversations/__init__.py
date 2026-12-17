@@ -87,7 +87,6 @@ from .extractors import (
     _extract_thread_message,
     _extract_thread_mode_body,
     _extract_thread_mode_query,
-    _extract_transcript_query,
 )
 from .routes import (
     _delete_conversation_person_op,
@@ -131,7 +130,6 @@ __all__ = [
     "_extract_thread_message",
     "_extract_thread_mode_body",
     "_extract_thread_mode_query",
-    "_extract_transcript_query",
     "_list_conversation_threads_op",
     "_set_conversation_config_op",
     "acting_principal",

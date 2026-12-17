@@ -199,12 +199,16 @@ def _declared_metadata(
     authed: bool,
     success_status: int,
     request_model: type[BaseModel] | None,
+    parses_request: bool,
 ) -> DeclaredRouteMetadata:
     """The route's behavioral properties taken from the operation, not divined.
 
     ``error_statuses`` are the statuses answered with the plain ``{"error": ...}``
-    envelope this adapter renders: the operation's own typed errors, plus the ``401``
-    the auth edge answers for an authed route. Three ``503`` answers are NOT among them, each
+    envelope this adapter renders: the operation's own typed errors, the ``401``
+    the auth edge answers for an authed route, and, where the adapter parses the request
+    (``parses_request``: no context extractor replaces the parse), the parse's own refusals —
+    the ``422`` of a body or query its model refuses and, for a body read, the ``400`` of a
+    malformed body. Three ``503`` answers are NOT among them, each
     declared by its own flag so the emitter publishes what it is: the reload gate's (the
     constant-message reloading envelope with a ``Retry-After`` header), declared by
     ``reload_gated``; the leaving refusal (``{"error": …, "leaving": …}``), declared by
@@ -224,6 +228,10 @@ def _declared_metadata(
     if authed:
         statuses.add(401)
     reads_body = request_model is not None and method in _BODY_METHODS
+    if parses_request and (request_model is not None or op.query_model is not None):
+        statuses.add(422)
+    if parses_request and reads_body:
+        statuses.add(400)
     return DeclaredRouteMetadata(
         reload_gated=op.reload_gated,
         holds_writer_exit=op.holds_writer_exit,
@@ -491,7 +499,12 @@ def register_operation_route(
         no_body_reason=op.no_body_reason,
         enveloped=op.enveloped,
         declared=_declared_metadata(
-            op, method_upper, authed=authed, success_status=success_status, request_model=route_request_model
+            op,
+            method_upper,
+            authed=authed,
+            success_status=success_status,
+            request_model=route_request_model,
+            parses_request=context_extractor is None,
         ),
     )
     return decorator(handler)
