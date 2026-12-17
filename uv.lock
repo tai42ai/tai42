@@ -6167,7 +6167,7 @@ provides-extras = ["llm", "jq", "uvicorn", "anthropic", "mistral", "google", "xa
 
 [[package]]
 name = "tai42-mcp-dynamic-postgres"
-version = "0.5.0"
+version = "0.5.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -6177,9 +6177,9 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/95/d0/0fd5782c25bd33bbc0806bd4c9d6225347e0e4b11a4e00c9a7924f3b07ba/tai42_mcp_dynamic_postgres-0.5.0.tar.gz", hash = "sha256:2cfdab99cab15615a773bceef193ebd899a9de7bf4f2cf1470da9c22ab8ceb2e", size = 36889, upload-time = "2026-08-20T22:08:25.599Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/55/96eeb250834804481ce4ef6b4ae54859aaaf790da8e2d85811fa55fb7774/tai42_mcp_dynamic_postgres-0.5.11.tar.gz", hash = "sha256:2444b6969dafc277a01d4df96158a8191e298adb3ede33fe365286c57f5164b9", size = 40266, upload-time = "2026-11-11T09:41:08.201Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/94/ff5b5992d616802f4653dc3d84fdf6434a2a5c46aba6ecc8402e6f0aaf69/tai42_mcp_dynamic_postgres-0.5.0-py3-none-any.whl", hash = "sha256:804872fe2b7a47364e3cd88500acf07bc2adf78f68bb763c63d8e916173a9943", size = 49570, upload-time = "2026-08-20T22:08:24.301Z" },
+    { url = "https://files.pythonhosted.org/packages/40/a0/7f002b14efceba1114cb9899a4d82c62f3421cfd881599b473dcc9d08333/tai42_mcp_dynamic_postgres-0.5.11-py3-none-any.whl", hash = "sha256:29137c0579ee2333eebbf51b8a4ec17c3662012a3db397cdde1753988b3d30f9", size = 54252, upload-time = "2026-11-11T09:41:07.083Z" },
 ]
 
 [[package]]

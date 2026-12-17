@@ -238,13 +238,18 @@ class TaiStack:
         return errors
 
     def _release_infra(self) -> list[str]:
-        """Drop the stack DB, release the Redis index(es), and reap the broker lease
+        """Drop the stack DB and its service DB, release the Redis index(es), and reap the broker lease
         (a leaked vhost is a teardown error, same as a leaked database)."""
         errors: list[str] = []
         try:
             self.infra.pg.drop_stack_db(self.resources.pg_db)
         except Exception as exc:
             errors.append(f"drop database {self.resources.pg_db}: {exc!r}")
+        if self.resources.service_pg_db is not None:
+            try:
+                self.infra.pg.drop_stack_db(self.resources.service_pg_db)
+            except Exception as exc:
+                errors.append(f"drop database {self.resources.service_pg_db}: {exc!r}")
         self.infra.redis.release_db(self.resources.redis_idx)
         if self.resources.checkpoint_redis_idx is not None:
             if self.infra.checkpoint_redis is None:

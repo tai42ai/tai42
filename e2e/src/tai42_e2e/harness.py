@@ -80,6 +80,7 @@ def allocate_resources(
     root: Path,
     *,
     allocate_checkpoint_db: bool = False,
+    allocate_service_pg_db: bool = False,
     redis_host: str | None = None,
     redis_port: int | None = None,
     bus_redis_host: str | None = None,
@@ -97,6 +98,10 @@ def allocate_resources(
     it requires the checkpoint Redis to be configured (``connect_infra`` built
     it), raising loudly otherwise so a mis-gated fixture never silently runs the
     memory provider.
+
+    ``allocate_service_pg_db`` additionally creates an empty database on the same
+    Postgres server, ``service_pg_db``, for a service the stack runs that owns or
+    introspects its whole schema; it is dropped with the stack's clone.
 
     ``redis_host``/``redis_port`` and ``pg_host``/``pg_port`` point the SUT at
     DIFFERENT connection ENDPOINTS for the stores the harness still allocates and
@@ -129,6 +134,7 @@ def allocate_resources(
     checkpoint_idx: int | None = None
     lease = None
     dbname: str | None = None
+    service_dbname: str | None = None
     try:
         if allocate_checkpoint_db:
             assert infra.checkpoint_redis is not None
@@ -136,6 +142,9 @@ def allocate_resources(
         stack_id = uuid.uuid4().hex[:6]
         dbname = f"tai42_e2e_{stack_id}"
         infra.pg.create_stack_db(dbname)
+        if allocate_service_pg_db:
+            service_dbname = f"{dbname}_service"
+            infra.pg.create_empty_db(service_dbname)
         storage_root = root / "storage"
         storage_root.mkdir(parents=True, exist_ok=True)
         lease = infra.variants.backend.allocate_broker(infra, stack_id)
@@ -170,6 +179,7 @@ def allocate_resources(
             broker_lease=lease,
             checkpoint_redis_idx=checkpoint_idx,
             checkpoint_redis_url=checkpoint_url,
+            service_pg_db=service_dbname,
             **extra,  # type: ignore[arg-type]
         )
     except BaseException:
@@ -177,6 +187,8 @@ def allocate_resources(
             lease.release()
         if dbname is not None:
             infra.pg.drop_stack_db(dbname)
+        if service_dbname is not None:
+            infra.pg.drop_stack_db(service_dbname)
         if checkpoint_idx is not None and infra.checkpoint_redis is not None:
             infra.checkpoint_redis.release_db(checkpoint_idx)
         infra.redis.release_db(idx)
@@ -200,6 +212,11 @@ def release_resources(infra: Infra, resources: StackResources) -> None:
         infra.pg.drop_stack_db(resources.pg_db)
     except Exception as exc:
         errors.append(f"drop stack db {resources.pg_db}: {exc!r}")
+    if resources.service_pg_db is not None:
+        try:
+            infra.pg.drop_stack_db(resources.service_pg_db)
+        except Exception as exc:
+            errors.append(f"drop service db {resources.service_pg_db}: {exc!r}")
     if resources.checkpoint_redis_idx is not None:
         if infra.checkpoint_redis is None:
             errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")

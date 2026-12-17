@@ -193,14 +193,14 @@ def _redis_agent_state_env(res: StackResources) -> dict[str, str]:
     }
 
 
-def _pg_env(prefix: str, res: StackResources) -> dict[str, str]:
-    """The five ``<prefix>PG_*`` connection keys — the ``TAI_DATABASE_DEFAULT_`` named
-    database the platform binds every store to, or the external postgres-mcp's bare
-    ``PG_`` env."""
+def _pg_env(prefix: str, res: StackResources, *, dbname: str | None = None) -> dict[str, str]:
+    """The five ``<prefix>PG_*`` connection keys to the stack's database, or to ``dbname`` on
+    the same server — the ``TAI_DATABASE_DEFAULT_`` named database the platform binds every
+    store to, or the external postgres-mcp's bare ``PG_`` env."""
     return {
         f"{prefix}PG_HOST": res.pg_host,
         f"{prefix}PG_PORT": str(res.pg_port),
-        f"{prefix}PG_DB": res.pg_db,
+        f"{prefix}PG_DB": res.pg_db if dbname is None else dbname,
         f"{prefix}PG_USER": res.pg_user,
         f"{prefix}PG_PASSWORD": res.pg_password,
     }

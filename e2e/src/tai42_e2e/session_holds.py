@@ -1,7 +1,8 @@
-"""The holds a set orders a session's acts with: the fake provider's held create and held read, and the fake kind's
-held call.
+"""The holds a set orders a session's acts with: the fake provider's held create, held sleep and held read, and the fake
+kind's held call.
 
-A held create or read is ordered by the image a template's script names (``fake-switch/create-held[-after-<n>]:<tag>``,
+A held create, sleep or read is ordered by the image a template's script names
+(``fake-switch/create-held[-after-<n>]:<tag>``, ``fake-switch/sleep-held:<tag>``,
 ``fake-switch/get-held-to-release:<tag>``): the provider marks the act held under its root and goes on once the set
 releases the tag. A held call is ordered by the
 script's ``hold_call`` and ``signal_dir``: the fake kind marks the first such call held in the set's directory and
@@ -33,6 +34,12 @@ def held_create_image(uniq: Callable[[str], str], *, after: int) -> tuple[str, s
     """An image whose creates after the first ``after`` are held until released; the image and its tag."""
     tag = uniq("held").replace("_", "-")
     return switch_image(f"create-held-after-{after}", tag), tag
+
+
+def held_sleep_image(uniq: Callable[[str], str]) -> tuple[str, str]:
+    """An image whose sleeps are held, once the compute is down, until released; the image and its tag."""
+    tag = uniq("held").replace("_", "-")
+    return switch_image("sleep-held", tag), tag
 
 
 def held_read_image(uniq: Callable[[str], str]) -> tuple[str, str]:
@@ -98,6 +105,7 @@ __all__ = [
     "held_call_script",
     "held_create_image",
     "held_read_image",
+    "held_sleep_image",
     "move_written_behind_a_held_input",
     "release_held_act",
     "release_held_call",

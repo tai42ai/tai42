@@ -109,7 +109,7 @@ from tai42_e2e.seeding import (
 )
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.stack_postgres import connect_service_postgres
 from tai42_e2e.started_servers import started
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.topology import StackConfig
@@ -869,13 +869,13 @@ def shipped_connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFact
 
 
 def _seed_postgres_mcp_probe(resources: StackResources) -> None:
-    """Create the probe relation + one known row in the stack's Postgres clone. The dynamic
+    """Create the probe relation + one known row in the stack's service database. The dynamic
     Postgres MCP child introspects the LIVE schema at startup, so the table must exist BEFORE
     the stack boots (and thus before the mount's child launches) for its CRUD tools to be
     generated and discovered — the seed row is what the round-trip test reads back."""
     table = sql.Identifier(POSTGRES_MCP_PROBE_SCHEMA, POSTGRES_MCP_PROBE_TABLE)
     with (
-        connect_stack_postgres(resources) as conn,
+        connect_service_postgres(resources) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(sql.SQL("CREATE TABLE {} (id bigserial PRIMARY KEY, name text NOT NULL)").format(table))
@@ -887,10 +887,15 @@ def _seed_postgres_mcp_probe(resources: StackResources) -> None:
 def postgres_mcp_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The stack mounting the dynamic Postgres MCP server (``tai42-mcp-dynamic-postgres``) as a stdio
     child over the manifest ``mcp`` seam, exposing its generated per-table CRUD tools through
-    the harness. A known probe table is seeded into the isolated clone BEFORE boot (the child
-    introspects the schema at startup), so the mount discovers its tools when the app comes up."""
+    the harness. The child connects to the stack's own empty service database, created and dropped with
+    the stack; a known probe table is seeded there BEFORE boot (the child introspects the schema at
+    startup), so the mount discovers its tools when the app comes up."""
     with boot_seeded_stack(
-        infra, tmp_path_factory.mktemp("postgres-mcp"), build_postgres_mcp_stack, _seed_postgres_mcp_probe
+        infra,
+        tmp_path_factory.mktemp("postgres-mcp"),
+        build_postgres_mcp_stack,
+        _seed_postgres_mcp_probe,
+        allocate_service_pg_db=True,
     ) as (stack, _):
         yield stack
 

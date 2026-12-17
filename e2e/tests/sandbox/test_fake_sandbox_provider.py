@@ -489,6 +489,32 @@ async def test_an_image_switch_fails_its_counted_sleeps_then_lets_the_next_throu
         await fake_sandbox.destroy_session(session.id)
 
 
+async def test_an_image_switch_holds_the_sleep_with_the_row_asleep_until_the_test_releases_it(
+    fake_sandbox: Any,
+) -> None:
+    environment = PreparedEnvironment(image="fake-switch/sleep-held:held-sleep", home_path=_HOME)
+    ref = await fake_sandbox.prepare_environment(environment)
+    spec = fake_spec("switch-sleep-held", "persistent", prepared=ref)
+    session = await fake_sandbox.create_session(spec)
+    try:
+        sleeping = asyncio.ensure_future(fake_sandbox.sleep_session(session.id))
+
+        async def sleep_held() -> bool:
+            assert not sleeping.done(), "the held sleep ended before the test released it"
+            return act_held(fake_sandbox.root, "held-sleep")
+
+        await wait_for_async(
+            sleep_held, deadline=10.0, interval=0.05, message="the provider never marked its held sleep"
+        )
+        assert (await fake_sandbox.session_ledger.read_row(session.id)).state == "asleep"
+        assert not sleeping.done()
+        release_held(fake_sandbox.root, "held-sleep")
+        await asyncio.wait_for(sleeping, timeout=10)
+        assert not act_held(fake_sandbox.root, "held-sleep")
+    finally:
+        await fake_sandbox.destroy_session(session.id)
+
+
 async def test_an_image_switch_holds_a_read_of_its_one_file_open_and_serves_it(fake_sandbox: Any) -> None:
     environment = PreparedEnvironment(image="fake-switch/get-held:one", home_path=_HOME)
     ref = await fake_sandbox.prepare_environment(environment)

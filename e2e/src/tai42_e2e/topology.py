@@ -93,6 +93,9 @@ class StackResources:
     # that runs the in-process ``memory`` provider instead.
     checkpoint_redis_idx: int | None = None
     checkpoint_redis_url: str | None = None
+    # An empty database of its own on the stack's Postgres server, for a service the
+    # stack runs that owns or introspects its whole schema; ``None`` on every other stack.
+    service_pg_db: str | None = None
     llm_base_url: str | None = None
     # The scripted model server's root on the Anthropic Messages wire, a stack's ``ANTHROPIC_BASE_URL``.
     anthropic_base_url: str | None = None

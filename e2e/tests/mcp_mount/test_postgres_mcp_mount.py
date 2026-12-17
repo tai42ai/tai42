@@ -1,8 +1,8 @@
 """Tai42-mcp-dynamic-postgres mounted as a product-level external MCP.
 
 The manifest's single ``mcp`` entry launches the released package's ``tai42-mcp-dynamic-postgres``
-console script as a stdio child pointed at the harness postgres (see
-``manifests.build_postgres_mcp_stack``). This is the harness's FIRST manifest-``mcp`` mount —
+console script as a stdio child pointed at the stack's own empty service database on the harness
+postgres (see ``manifests.build_postgres_mcp_stack``). This is the harness's FIRST manifest-``mcp`` mount —
 NOT the ``/api/sub-mcp`` composition router, which only re-exposes already-registered tools.
 The app's boot-time MCP loader discovers the child's tools and binds them onto THIS server's
 MCP surface under the ``postgres`` title prefix.
@@ -10,7 +10,7 @@ MCP surface under the ``postgres`` title prefix.
 The child is a DYNAMIC/codegen MCP: at startup it introspects the connected schema and
 generates one tool per relation per verb (``<verb>_<schema>_<table>``) — there is no raw
 ``execute_sql`` tool. The ``postgres_mcp_stack`` fixture seeds a known probe table into the
-stack's isolated postgres clone BEFORE boot, so the child generates its CRUD tool set and the
+stack's service database BEFORE boot, so the child generates its CRUD tool set and the
 mount binds it as ``postgres_<verb>_<schema>_<table>``.
 
 Asserts (1) tool listing — the mounted server contributed the probe table's generated CRUD

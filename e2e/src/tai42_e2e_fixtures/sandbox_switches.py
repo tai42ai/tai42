@@ -3,8 +3,9 @@
 An image named ``fake-switch/<act>-<outcome>[-after-<n>|-for-<n>]:<tag>`` makes the provider's ``<act>`` (``prepare``,
 ``create``, or ``sleep`` — a session's sleep over the environment) end as ``<outcome>``: ``refused`` raises a
 :class:`~tai42_contract.sandbox.SandboxRefusedError`, ``failed`` a :class:`~tai42_contract.sandbox.SandboxError` of no
-refusal's kind, and ``held`` (a create's alone) holds the create until the test releases its tag, every later create
-over the environment going through. ``after-<n>`` (a create's alone) lets the first ``n`` creates over the environment
+refusal's kind, and ``held`` (a create's or a sleep's) holds the act until the test releases its tag, every later one
+over the environment going through; a held sleep waits once the compute is down and its row ``asleep``, before the
+sleep returns. ``after-<n>`` (a create's alone) lets the first ``n`` creates over the environment
 through, so a wake, a fork's open or a version move meets the switch after the open did not; ``for-<n>`` (a sleep's
 alone) ends the first ``n`` sleeps and lets every later one through, as a provider that was down and came back. Both
 count in the prepared environment's directory. ``fake-switch/get-held:<tag>`` holds each read of a file named
@@ -88,8 +89,10 @@ def image_switch(image: str | None) -> ImageSwitch | None:
         )
     if ends is not None and matched["act"] != "sleep":
         raise SandboxError(f"the image {image} counts a {matched['act']}: only a sleep is ended a count of times")
-    if matched["outcome"] == "held" and matched["act"] != "create":
-        raise SandboxError(f"the image {image} holds a {matched['act']}: only a create is held")
+    if matched["outcome"] == "held" and matched["act"] == "prepare":
+        raise SandboxError(f"the image {image} holds a prepare: only a create or a sleep is held")
+    if matched["outcome"] == "held" and ends is not None:
+        raise SandboxError(f"the image {image} counts a held sleep: a held sleep waits for its release, never a count")
     return ImageSwitch(
         act=_ACTS[matched["act"]],
         outcome=_OUTCOMES[matched["outcome"]],
@@ -122,15 +125,33 @@ def check_create(image: str | None, prepared_dir: str) -> None:
 def create_hold(image: str | None, prepared_dir: str) -> str | None:
     """The tag of the hold a create over ``image`` waits in, where its switch holds this create; else ``None``."""
     switch = image_switch(image)
-    if switch is None or switch.outcome != "held" or _counted(prepared_dir, "create") < switch.after:
+    if (
+        switch is None
+        or switch.act != "create"
+        or switch.outcome != "held"
+        or _counted(prepared_dir, "create") < switch.after
+    ):
         return None
-    return str(image).split(":", 1)[1]
+    return _tag(str(image))
+
+
+def sleep_hold(image: str | None) -> str | None:
+    """The tag of the hold a sleep of a session whose compute runs ``image`` waits in, once the compute is down and
+    before the sleep returns, where its switch holds the sleep; else ``None``."""
+    switch = image_switch(image)
+    if switch is None or switch.act != "sleep" or switch.outcome != "held":
+        return None
+    return _tag(str(image))
 
 
 def read_hold(image: str | None, path: str) -> str | None:
     """The tag of the hold a read of ``path`` from a session over ``image`` waits in until released; else ``None``."""
     if image is None or _RELEASED_GET.match(image) is None or Path(path).name != HELD_TRANSFER_FILE:
         return None
+    return _tag(image)
+
+
+def _tag(image: str) -> str:
     return image.split(":", 1)[1]
 
 
@@ -168,10 +189,10 @@ def release_held(root: str, tag: str) -> None:
 
 
 def check_sleep(image: str | None, prepared_dir: str) -> None:
-    """End the sleep of a session whose compute runs ``image`` where its switch names the sleep, while the sleeps
+    """End the sleep of a session whose compute runs ``image`` where its switch ends the sleep, while the sleeps
     it ended over the environment are fewer than its count."""
     switch = image_switch(image)
-    if switch is None or switch.act != "sleep":
+    if switch is None or switch.act != "sleep" or switch.outcome == "held":
         return
     if switch.ends is not None:
         ended = _counted(prepared_dir, "sleep")
@@ -222,5 +243,6 @@ __all__ = [
     "image_switch",
     "read_hold",
     "release_held",
+    "sleep_hold",
     "switch_image",
 ]

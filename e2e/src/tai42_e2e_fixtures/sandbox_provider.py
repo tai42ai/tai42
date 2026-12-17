@@ -150,6 +150,7 @@ from tai42_e2e_fixtures.sandbox_switches import (
     hold_until_released,
     holds_read,
     read_hold,
+    sleep_hold,
 )
 
 # The compute's own PATH, so a spawned subprocess never inherits the host environment.
@@ -556,14 +557,21 @@ class FakeSandbox(ManagedSandbox):
         return SandboxResourceReading(reason=_UNCAPPED_REASON), SandboxResourceReading(reason=_UNCAPPED_REASON)
 
     async def sleep_session(self, session_id: str) -> None:
-        """Sleep the session, or end its sleep as its environment's image orders.
+        """Sleep the session, or end or hold its sleep as its environment's image orders.
 
-        The order is read here: the primitive that ends a compute serves a sleep and a destroy alike.
+        The order is read here: the primitive that ends a compute serves a sleep and a destroy alike. A held sleep
+        waits after the base sleep wrote the row ``asleep``, so a reader of the row sees the compute down while the
+        sleep has not returned.
         """
         row = await self.session_ledger.read_row(session_id)
+        image: str | None = None
         if row is not None and row.state == "running" and row.cache_key is not None:
-            check_sleep(prepared_image(self._root, row.cache_key), self.prepared_dir(row.cache_key))
+            image = prepared_image(self._root, row.cache_key)
+            check_sleep(image, self.prepared_dir(row.cache_key))
         await super().sleep_session(session_id)
+        hold = sleep_hold(image)
+        if hold is not None:
+            await hold_until_released(self._root, hold)
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         # A compute another worker already removed may still have processes to end.

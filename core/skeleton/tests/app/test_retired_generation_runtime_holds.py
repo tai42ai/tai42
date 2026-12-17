@@ -286,7 +286,7 @@ def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_
 ) -> None:
     url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
     if not url:
-        pytest.skip("real-Redis pooled-connection test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL")
+        pytest.fail("the pooled-connection test needs TAI42_SKELETON_REAL_REDIS_URL at a live Redis")
     monkeypatch.setenv(POOLED_STORE_URL_ENV, url)
     served_manifest = {**manifest("none"), "routers_modules": [_POOLED_STORE_ROUTER]}
     monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: served_manifest)

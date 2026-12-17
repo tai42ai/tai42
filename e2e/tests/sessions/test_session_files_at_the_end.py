@@ -4,8 +4,8 @@ it answers the closed text from the log; a transfer the expiry ends fails ``503`
 session is listed ``expired``, woken for a read with no engine and slept again by the idle rule, ``expired`` still
 where that wake fails.
 
-The sets run on the clock stack, whose sessions sleep and expire within seconds. The fake provider holds a create or a
-read until the test releases it (``tai42_e2e.session_holds``), so the end lands while the act waits.
+The sets run on the clock stack, whose sessions sleep and expire within seconds. The fake provider holds a create, a
+sleep or a read until the test releases it (``tai42_e2e.session_holds``), so the end lands while the act waits.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from tai42_e2e.session_driving import (
 from tai42_e2e.session_holds import (
     held_create_image,
     held_read_image,
+    held_sleep_image,
     release_held_act,
     wait_for_held_act,
 )
@@ -76,11 +77,9 @@ async def test_a_wake_read_after_a_close_is_not_applied_and_its_get_answers_the_
     sessions_clock_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_clock_stack, uniq)
-    image, tag = held_create_image(uniq, after=1)
+    image, tag = held_sleep_image(uniq)
     session_id = await opened(api, await template(api, uniq, kind_settings={"image": image}))
-    await event(api, session_id, "session.asleep", deadline=SLEEP_DEADLINE)
-    # The input route waits on the holder for its answer, so it is sent beside the hold and read after it.
-    sending = asyncio.ensure_future(api.post(f"/api/sessions/{session_id}/input", json={"text": "before the close"}))
+    # The idle walk's sleep holds the holder with the compute down: the get writes its wake behind it.
     await asyncio.to_thread(wait_for_held_act, sessions_clock_stack, tag)
     getting = asyncio.ensure_future(api.request_raw("GET", f"/api/sessions/{session_id}/files/AGENTS.md"))
     await wakes_written(sessions_clock_stack, session_id)
@@ -89,16 +88,16 @@ async def test_a_wake_read_after_a_close_is_not_applied_and_its_get_answers_the_
 
     got = await getting
     assert (got.status_code, got.json()["error"]) == (409, f"session {session_id} is closed")
-    assert (await sending)["input_id"]
     refused = await event(api, session_id, "error")
     assert (refused["turn"], refused["data"]) == (
         0,
         {"code": "wake_refused", "message": f"session {session_id} is closed"},
     )
     names = await event_names(api, session_id)
-    # The input's wake alone created a compute: none is created on the closed session's key.
-    assert names.count("session.woke") == 1
-    assert names.index("turn.ended") < names.index("session.closed") < names.index("error")
+    slept = names.index("session.asleep")
+    # No compute is created on the closed session's key.
+    assert "session.woke" not in names[slept:]
+    assert slept < names.index("session.closed") < names.index("error")
 
 
 async def test_a_transfer_the_expiry_ends_fails_with_503(

@@ -32,13 +32,19 @@ def allocate_and_build(
     builder: Callable[[StackResources, Variants], StackConfig],
     resource_kwargs: Mapping[str, Any] | None,
     allocate_checkpoint_db: bool,
+    *,
+    allocate_service_pg_db: bool = False,
 ) -> tuple[StackResources, StackConfig]:
     """Allocate a stack's resources and render its config. A builder that raises
     (a profile whose prerequisite is missing) reaps the allocation instead of
     leaking the Redis index, the Postgres clone and the broker lease for the rest
     of the session."""
     resources = allocate_resources(
-        infra, root, allocate_checkpoint_db=allocate_checkpoint_db, **(resource_kwargs or {})
+        infra,
+        root,
+        allocate_checkpoint_db=allocate_checkpoint_db,
+        allocate_service_pg_db=allocate_service_pg_db,
+        **(resource_kwargs or {}),
     )
     try:
         return resources, builder(resources, infra.variants)
@@ -77,13 +83,16 @@ def boot_seeded_stack[Seeded: str | tuple[str, str] | None](
     *,
     resource_kwargs: Mapping[str, Any] | None = None,
     allocate_checkpoint_db: bool = False,
+    allocate_service_pg_db: bool = False,
 ) -> Iterator[tuple[TaiStack, Seeded]]:
     """Allocate and build a stack, run ``seed`` on its resources before it boots, boot it, and yield
     ``(stack, seeded)``; the stack is torn down at exit, or at once where ``seed`` fails.
 
     ``seed`` gives the access-control keys it wrote, or ``None``: the stack's own clients carry its one
     key, or the first of its two, and no key where it gives none."""
-    resources, config = allocate_and_build(infra, root, builder, resource_kwargs, allocate_checkpoint_db)
+    resources, config = allocate_and_build(
+        infra, root, builder, resource_kwargs, allocate_checkpoint_db, allocate_service_pg_db=allocate_service_pg_db
+    )
     stack = TaiStack(config, infra, resources, root)
     try:
         seeded = seed(resources)
