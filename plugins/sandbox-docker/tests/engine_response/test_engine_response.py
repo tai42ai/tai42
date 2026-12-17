@@ -9,6 +9,7 @@ import logging
 import socket
 import ssl
 import struct
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
@@ -34,8 +35,8 @@ _CLOSE_NOTIFY_DELAY_SECONDS = 0.5
 # How long the client waits for the engine to answer its close_notify before it drops the connection.
 _SSL_SHUTDOWN_TIMEOUT_SECONDS = 0.5
 
-# How long the caller holds the block before its cancellation: the engine has sent its first event.
-_CANCEL_AFTER_SECONDS = 0.3
+# How long one side of a test waits for the other's step before the test fails instead of hanging.
+_STEP_TIMEOUT_SECONDS = 20
 
 _ABORTIVE_END_MESSAGE = "a connection to the Docker engine its response's release closed ended abortively: "
 
@@ -52,17 +53,19 @@ def _stream_then_close_late(conn: PeerConnection) -> None:
     conn.end_output()
 
 
-def _stream_then_reset(conn: PeerConnection, *, after_seconds: float = 0) -> None:
-    """An engine that starts an event stream, then resets the connection ``after_seconds`` after the close_notify."""
+def _stream_then_reset(conn: PeerConnection, *, before_reset: Callable[[], None] = lambda: None) -> None:
+    """An engine that starts an event stream; after the close_notify and ``before_reset`` it resets the connection."""
     conn.sock.sendall(_STREAM_HEAD + _EVENT_CHUNK)
     conn.wait_for_client_end()
-    time.sleep(after_seconds)
+    before_reset()
     conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     conn.sock.close()
 
 
 # A busy engine: the close the release asked for ends after the block would have ended without waiting for it.
-_stream_then_reset_late = functools.partial(_stream_then_reset, after_seconds=_CLOSE_NOTIFY_DELAY_SECONDS)
+_stream_then_reset_late = functools.partial(
+    _stream_then_reset, before_reset=functools.partial(time.sleep, _CLOSE_NOTIFY_DELAY_SECONDS)
+)
 
 
 def _stream_then_never_close(conn: PeerConnection) -> None:
@@ -134,10 +137,11 @@ async def test_a_block_its_caller_s_anyio_scope_cancels_ends_once_its_connection
     with _engine(_stream_then_reset_late) as (engine, client_context):
         async with _client(engine.port, client_context) as docker:
             with caplog.at_level(logging.DEBUG, logger="tai42_sandbox_docker.engine_connection"):
-                with anyio.move_on_after(_CANCEL_AFTER_SECONDS) as scope:
+                with anyio.CancelScope() as scope:
                     async with engine_response(docker, "events") as response:
                         sock = response.connection.transport.get_extra_info("socket")
                         assert await response.content.readany() == b"{}\n"
+                        scope.cancel()
                         await anyio.sleep_forever()
             assert scope.cancelled_caught
             assert sock.fileno() == -1
@@ -149,23 +153,36 @@ async def test_a_block_cancelled_again_while_its_connection_closes_ends_once_it_
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     socks: list[socket.socket] = []
+    reading = asyncio.Event()
+    closing = threading.Event()
+    reset = threading.Event()
 
     async def read_events(docker: Any) -> None:
         async with engine_response(docker, "events") as response:
             socks.append(response.connection.transport.get_extra_info("socket"))
             assert await response.content.readany() == b"{}\n"
+            reading.set()
             await anyio.sleep_forever()
 
-    with _engine(_stream_then_reset_late) as (engine, client_context):
+    def reset_once_told() -> None:
+        closing.set()
+        assert reset.wait(_STEP_TIMEOUT_SECONDS), "the test did not tell the engine to reset"
+
+    with _engine(functools.partial(_stream_then_reset, before_reset=reset_once_told)) as (engine, client_context):
         async with _client(engine.port, client_context) as docker:
             with caplog.at_level(logging.DEBUG, logger="tai42_sandbox_docker.engine_connection"):
                 task = asyncio.create_task(read_events(docker))
-                await asyncio.sleep(_CANCEL_AFTER_SECONDS / 2)
-                task.cancel()
-                # The engine answers the close late: the second cancel lands in the wait for it.
-                await asyncio.sleep(_CANCEL_AFTER_SECONDS / 2)
-                assert not task.done()
-                task.cancel()
+                try:
+                    with anyio.fail_after(_STEP_TIMEOUT_SECONDS):
+                        await reading.wait()
+                    task.cancel()
+                    # The engine holds its reset: the second cancel lands in the wait for the close.
+                    assert await asyncio.to_thread(closing.wait, _STEP_TIMEOUT_SECONDS), "the release did not close"
+                    assert not task.done()
+                    task.cancel()
+                    await asyncio.sleep(0)
+                finally:
+                    reset.set()
                 await asyncio.wait([task])
             assert task.cancelled()
             [sock] = socks
