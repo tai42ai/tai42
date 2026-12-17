@@ -227,6 +227,44 @@ def test_a_package_row_and_its_submodules_row_import_the_submodule_once_per_pass
     asyncio.run(run())
 
 
+_SIDE_EFFECT_PACKAGE = "tests.app._fixtures.side_effect_pkg"
+_SIDE_EFFECT_CHILD = "tests.app._fixtures.side_effect_pkg.child"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [(_SIDE_EFFECT_PACKAGE, _SIDE_EFFECT_CHILD), (_SIDE_EFFECT_CHILD, _SIDE_EFFECT_PACKAGE)],
+    ids=["package-first", "submodule-first"],
+)
+def test_each_module_body_runs_once_per_pass_whichever_row_comes_first(rows):
+    # The probe by the absolute name the package's modules resolve it under.
+    counter_probe = importlib.import_module("tests.app._fixtures.counter_probe")
+    for name in [name for name in sys.modules if name.startswith(_SIDE_EFFECT_PACKAGE)]:
+        del sys.modules[name]
+    manifest = Manifest.model_validate({"lifecycle_modules": list(rows)})
+
+    def assert_one_run_each_and_the_tree_linked() -> None:
+        assert sorted(counter_probe.MODULE_RUNS) == [
+            "side_effect_pkg",
+            "side_effect_pkg.child",
+            "side_effect_pkg.sibling",
+        ]
+        package = sys.modules[_SIDE_EFFECT_PACKAGE]
+        child = sys.modules[_SIDE_EFFECT_CHILD]
+        assert package.child is child
+        assert child.sibling is package.sibling
+        counter_probe.MODULE_RUNS.clear()
+
+    async def run():
+        counter_probe.MODULE_RUNS.clear()
+        async with app.app_context(manifest):
+            assert_one_run_each_and_the_tree_linked()
+            await reload_with(app, manifest)
+            assert_one_run_each_and_the_tree_linked()
+
+    asyncio.run(run())
+
+
 def test_start_aborts_on_broken_additive_module():
     # An additive manifest module that fails to import aborts boot through the shared
     # abort seam, naming the module, its kind and the reason — the operator declared
@@ -248,14 +286,14 @@ def test_start_aborts_on_broken_scalar_slot_module():
 
 def _imports_recorded(mp: pytest.MonkeyPatch) -> list[str]:
     """Every module the lifecycle imports from now on, in order; each import still runs."""
-    real_import = lifecycle_module.import_or_reload_package
+    real_import = lifecycle_module.import_package_modules
     imported: list[str] = []
 
     def _spy_import(module, *args, **kwargs):
         imported.append(module)
         return real_import(module, *args, **kwargs)
 
-    mp.setattr(lifecycle_module, "import_or_reload_package", _spy_import)
+    mp.setattr(lifecycle_module, "import_package_modules", _spy_import)
     return imported
 
 
@@ -364,7 +402,7 @@ def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
         )
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_or_reload_package", _collide)
+        mp.setattr(lifecycle_module, "import_package_modules", _collide)
         with pytest.raises(CrossOwnerRouteCollisionError, match="remap the mount base to resolve"):
             _boot(manifest)
 
@@ -379,7 +417,7 @@ def test_non_collision_registration_error_is_wrapped_as_boot_abort():
         raise RuntimeError("registration blew up")
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_or_reload_package", _boom)
+        mp.setattr(lifecycle_module, "import_package_modules", _boom)
         with pytest.raises(CorePluginBootError, match=r"lifecycle plugin .* failed to import: .*registration blew up"):
             _boot(manifest)
 

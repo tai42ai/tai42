@@ -8,7 +8,7 @@ from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.loop_bound import release_loop_bound_resources
 
 from tai42_skeleton.app.epoch import is_epoch_rebuild_in_progress
-from tai42_skeleton.app.importer import import_or_reload_package
+from tai42_skeleton.app.importer import drop_package_modules, import_package_modules
 from tai42_skeleton.app.kind_status import collect_kind_status
 from tai42_skeleton.app.lifecycle.boot import BootMixin
 from tai42_skeleton.app.lifecycle.boot_manifest import BootManifestMixin
@@ -37,8 +37,9 @@ __all__ = [
     "FastMCPClient",
     "TaiMCPLifecycleMixin",
     "collect_kind_status",
+    "drop_package_modules",
     "get_monitoring",
-    "import_or_reload_package",
+    "import_package_modules",
     "is_epoch_rebuild_in_progress",
     "release_loop_bound_resources",
     "reset_identity_registry",

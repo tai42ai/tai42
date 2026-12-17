@@ -22,7 +22,7 @@ FastMCP + feature collaborators (the ``ServingCore``), the per-epoch in-flight
 accounting, and the periodic loops that must retire with it.
 
 FORK INVARIANT (canonical statement in ``tai42_kit.fork_gate``): the build's
-``rebuild`` step re-imports the manifest modules (``import_or_reload_package``), so while
+``rebuild`` step re-imports the manifest modules (``tai42_skeleton.app.importer``), so while
 a build runs no backend child may be FORKED and no in-process job may RUN — a child
 forked mid-reimport deadlocks on an inherited ``importlib`` per-module lock. Every route
 into a build goes through ``reload_gate.run(..., reimports=True)``, which holds

@@ -27,7 +27,7 @@ that one loop, so every step of the body runs there:
   body, which excludes the OTHER live consumers of this process's modules:
   a backend work loop that forks a job child, and a backend job that runs in this
   process. A re-importing body pops the manifest modules out of ``sys.modules`` and
-  re-imports them (``import_or_reload_package``); a child forked during that window
+  re-imports them (``tai42_skeleton.app.importer``); a child forked during that window
   inherits a held ``importlib`` per-module lock whose owner thread does not exist
   post-fork — it blocks forever on that import and wedges the work loop monitoring it —
   and an in-process job imports against the module table the re-import is tearing

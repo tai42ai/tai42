@@ -1,6 +1,8 @@
 """Import the manifest's plugin modules into the serving surface under the compat gate."""
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
@@ -16,6 +18,33 @@ if TYPE_CHECKING:
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 logger = logging.getLogger(__name__)
+
+_CORE_SLOT_KINDS = ("backend", "sandbox", "storage", "monitoring")
+
+
+@contextmanager
+def _module_failure_aborts_boot(module: str, kind: str) -> Iterator[None]:
+    """Raise any failure of a manifest-named module as :class:`CorePluginBootError`, naming it and its kind.
+
+    A :class:`CrossOwnerRouteCollisionError` keeps its own type: the module imports fine and the
+    collision is resolved by remapping the item's mount base, so the marketplace install door (a 409)
+    and the post-record remount reload act on it; at boot, with no remount to follow, it still
+    propagates and aborts boot. Imports are function-local to keep the app import chain free of
+    the marketplace package.
+    """
+    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
+    from tai42_skeleton.marketplace.compat import CorePluginBootError
+
+    try:
+        yield
+    except CrossOwnerRouteCollisionError:
+        raise
+    except Exception as exc:
+        raise CorePluginBootError(
+            f"{kind} plugin {module!r} failed to import: {exc}; "
+            "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
+            "remove it from the manifest, or point the manifest at a working one"
+        ) from exc
 
 
 class ComponentImportMixin(LifecycleState):
@@ -69,23 +98,26 @@ class ComponentImportMixin(LifecycleState):
         for entry in manifest.connectors:
             tai42_app.connectors.register_connector(entry)
 
-        # The pass's ledger of the module bodies its imports ran: a module that two manifest
-        # entries reach (a package entry and an entry naming one of its submodules) runs once
-        # per pass, whichever entry comes first. Local, so every pass starts empty.
-        executed: set[str] = set()
+        # Every entry's cached modules leave ``sys.modules`` before any entry imports, so each
+        # module body runs once per pass, whichever entry or import reaches it first: an entry's
+        # import runs only the modules this pass has not imported yet.
+        roles = self._manifest_role_modules()
+        for kind, modules in roles.items():
+            for module in modules:
+                self._drop_manifest_module(module, kind, installed)
 
-        self._import_additive_role(manifest.lifecycle_modules, "lifecycle", installed, executed)
+        self._import_role(roles, "lifecycle")
 
         # Import-only verifier plugins: each import runs the module's
         # ``tai42_app.webhook_verifiers.register(...)`` side-effect — the registry
         # was reset at the top of start(), so every (re)load re-registers cleanly.
-        self._import_additive_role(manifest.webhook_verifier_modules, "webhook_verifier", installed, executed)
+        self._import_role(roles, "webhook_verifier")
 
         # Import-only channel plugins: each import runs the module's
         # ``tai42_app.channels.register(...)`` side-effect and binds the plugin's
         # inbound HTTP route. Imported like the verifier modules — the registry
         # was reset at the top of start(), so every (re)load re-registers cleanly.
-        self._import_additive_role(manifest.channel_modules, "channel", installed, executed)
+        self._import_role(roles, "channel")
 
         # Import the composed effective router set (defaults + extras + a single
         # last catch-all, per default_routers). Each import runs the module's
@@ -93,20 +125,20 @@ class ComponentImportMixin(LifecycleState):
         # The epoch build rebuilds the serving ASGI app from that table and the atomic
         # swap installs it, so a router first imported on a live reload serves the
         # instant the swap completes — no restart.
-        self._import_additive_role(self._effective_router_modules(), "router", installed, executed)
+        self._import_role(roles, "router")
 
-        self._import_additive_role(manifest.middlewares_modules, "middleware", installed, executed)
+        self._import_role(roles, "middleware")
 
-        self._import_core_slots(installed, executed)
+        self._import_core_slots(roles)
 
-        self._import_extension_modules(installed, executed)
+        self._import_extension_modules(roles)
 
-        self._import_tool_modules(installed, executed)
+        self._import_role(roles, "tools")
 
         # Importing an agents-module fires its @tai42_app.agents.agent decorator, which
         # registers the agent + auto-generates its run tool. Done after tools so
         # an agent tool can reference a base tool already loaded above.
-        self._import_additive_role([cfg.module for cfg in manifest.agents], "agents", installed, executed)
+        self._import_role(roles, "agents")
 
         await self._load_manifest_mcps()
 
@@ -120,47 +152,54 @@ class ComponentImportMixin(LifecycleState):
 
         self._validate_tool_registry()
 
-    def _import_additive_role(
-        self, modules: list[str] | None, kind: str, installed: "InstalledPackages", executed: set[str]
-    ) -> None:
-        """Import one additive role group, aborting boot on the first module that cannot load.
+    def _manifest_role_modules(self) -> dict[str, list[str]]:
+        """Every module the manifest names for this pass, by kind, each kind's modules in import order.
 
-        The group is one of lifecycle/webhook_verifier/channel/router/middleware/agents. Each import runs
-        the module's registration side-effect; the registries were reset at the top of start(), so every
-        (re)load re-registers cleanly.
-        """
-        for module in modules or []:
-            self._import_manifest_module(module, kind, installed, executed)
-
-    def _import_core_slots(self, installed: "InstalledPackages", executed: set[str]) -> None:
-        """Import the four scalar-slot modules (backend/sandbox/storage/monitoring).
-
-        Each aborts boot on incompat or import failure through the shared abort seam — the server cannot
-        run without its scalar slots.
+        The kinds are the additive roles (lifecycle/webhook_verifier/channel/router/middleware/
+        extensions/tools/agents) and the scalar slots (backend/sandbox/storage/monitoring); an unset
+        slot names no module.
         """
         manifest = self._require_manifest()
-        self._import_manifest_module(manifest.backend_module, "backend", installed, executed)
-        self._import_manifest_module(manifest.sandbox_module, "sandbox", installed, executed)
-        self._import_manifest_module(manifest.storage_module, "storage", installed, executed)
-        self._import_manifest_module(manifest.monitoring_module, "monitoring", installed, executed)
+        slots = {kind: getattr(manifest, f"{kind}_module") for kind in _CORE_SLOT_KINDS}
+        return {
+            "lifecycle": list(manifest.lifecycle_modules or []),
+            "webhook_verifier": list(manifest.webhook_verifier_modules or []),
+            "channel": list(manifest.channel_modules or []),
+            "router": self._effective_router_modules(),
+            "middleware": list(manifest.middlewares_modules or []),
+            **{kind: [module] for kind, module in slots.items() if module},
+            "extensions": list(manifest.extensions_modules or []),
+            "tools": [cfg.module for cfg in manifest.tools],
+            "agents": [cfg.module for cfg in manifest.agents],
+        }
 
-    def _import_extension_modules(self, installed: "InstalledPackages", executed: set[str]) -> None:
+    def _import_role(self, roles: dict[str, list[str]], kind: str) -> None:
+        """Import the ``kind`` modules of ``roles``, aborting boot on the first module that cannot load.
+
+        Each import runs the module's registration side-effect; the registries were reset at the top of
+        start(), so every (re)load re-registers cleanly.
+        """
+        for module in roles.get(kind, []):
+            self._import_manifest_module(module, kind)
+
+    def _import_core_slots(self, roles: dict[str, list[str]]) -> None:
+        """Import the four scalar-slot modules (backend/sandbox/storage/monitoring).
+
+        Each aborts boot on import failure through the shared abort seam — the server cannot
+        run without its scalar slots.
+        """
+        for kind in _CORE_SLOT_KINDS:
+            self._import_role(roles, kind)
+
+    def _import_extension_modules(self, roles: dict[str, list[str]]) -> None:
         """Import the extensions modules, then validate the extension registry.
 
         A module that cannot load aborts boot through the shared abort seam; with every
         declared extensions module imported, a validation failure is genuine manifest
         misconfiguration and stays a loud abort.
         """
-        manifest = self._require_manifest()
-        for extension in manifest.extensions_modules or []:
-            self._import_manifest_module(extension, "extensions", installed, executed)
+        self._import_role(roles, "extensions")
         self._extension_registry.validation()
-
-    def _import_tool_modules(self, installed: "InstalledPackages", executed: set[str]) -> None:
-        """Import the tools modules, aborting boot on the first module that cannot load."""
-        manifest = self._require_manifest()
-        for cfg in manifest.tools:
-            self._import_manifest_module(cfg.module, "tools", installed, executed)
 
     async def _load_manifest_mcps(self) -> None:
         """Probe and bind the manifest's MCP servers, recording the failed ones.
@@ -198,80 +237,63 @@ class ComponentImportMixin(LifecycleState):
         """
         self._tool_registry.validation(ignore=frozenset(self._missing_tools_ignore()))
 
-    def _import_manifest_module(
-        self, module: str | None, kind: str, installed: "InstalledPackages", executed: set[str]
-    ) -> None:
-        """Import one manifest-named module under the plugin-compat gate — the shared boot-abort seam.
+    def _route_sibling_modules(self, module: str) -> frozenset[str]:
+        """The route-registering sibling modules of the mount-bound ``module``, imported again under its binding.
+
+        A bound plugin may register its routes in a SIBLING of the manifest leaf (the leaf imports the
+        sibling for the ``@custom_route`` side-effect), so the leaf's import alone leaves that sibling
+        cached and its routes drop from the rebuilt epoch. These are the modules the live epoch
+        recorded for THIS owner, never a wider set; a self-registering leaf records only itself, so
+        its set is empty. Only a route-registering module is re-fired this way, so a non-route import
+        side-effect must live in a manifest-listed module to run on reload. A bindingless
+        (core/scalar-slot) module records no owner-isolable rows and has none.
+        """
+        from tai42_skeleton.app.http import plugin_owner
+
+        binding = self._mount_map.get(module)
+        if binding is None:
+            return frozenset()
+        return _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
+
+    def _drop_manifest_module(self, module: str, kind: str, installed: "InstalledPackages") -> None:
+        """Refuse an incompatible manifest-named module, else drop its cached modules from ``sys.modules``.
+
+        A module judged INCOMPATIBLE never imports (importing it is exactly what crash-loops or
+        misbehaves): the refusal aborts the pass before any module imports, as a typed
+        :class:`CorePluginBootError` naming the module, its kind and the verdict; an unknown verdict
+        proceeds with a logged note, never a silent pass. A route-carrying item's module of the
+        package is dropped and imported by its own ``routers_modules``/``channel_modules`` entry
+        alone. The import is function-local to keep the app import chain free of the marketplace
+        package.
+        """
+        from tai42_skeleton.marketplace.compat import refuse_incompatible
+
+        refuse_incompatible(module, kind)
+        with _module_failure_aborts_boot(module, kind):
+            _lifecycle.drop_package_modules(
+                module, self._route_sibling_modules(module), modules_left_out=route_item_modules(module)
+            )
+
+    def _import_manifest_module(self, module: str, kind: str) -> None:
+        """Import one manifest-named module once its pass dropped it — the shared boot-abort seam.
 
         Every manifest-declared module — an additive role (lifecycle/webhook_verifier/
         channel/router/middleware/agents/extensions/tools) or a scalar slot
-        (backend/sandbox/storage/monitoring) — flows through here. A module judged
-        INCOMPATIBLE is never imported (importing it is exactly what crash-loops or
-        misbehaves), and an exception its import raises — not only ImportError;
-        contract drift surfaces as AttributeError/TypeError just as readily — aborts
-        boot with a typed :class:`CorePluginBootError` naming the module, its kind and
-        the reason. A manifest names a module the operator chose to load, so a module
-        that cannot load is corrupt configuration, not a degradation to serve around.
-        The ONE exception left with its own type is
-        :class:`CrossOwnerRouteCollisionError`: the module imports fine and the mount
-        collision is resolved by remapping the item's base, so the marketplace install
-        door and the post-record remount reload act on it — at boot, with no remount to
-        follow, it still propagates and aborts boot. An unknown verdict (no dist mapping
-        / no declared range) proceeds with a logged note, never a silent pass. Imports
-        are function-local to keep the app import chain free of the marketplace package.
-        ``None`` (an unset scalar slot) is a no-op.
-
-        ``executed`` is the pass's ledger of the module bodies already run: a module in it is not
-        imported again, the walk leaves every module in it out, and the modules this import ran
-        join it.
+        (backend/sandbox/storage/monitoring) — flows through here. An exception its import
+        raises — not only ImportError; contract drift surfaces as AttributeError/TypeError
+        just as readily — aborts boot with a typed :class:`CorePluginBootError` naming the
+        module, its kind and the reason: a manifest names a module the operator chose to
+        load, so a module that cannot load is corrupt configuration, not a degradation to
+        serve around. A module this pass already imported is not run again.
         """
-        if not module or module in executed:
-            return
-        from tai42_skeleton.app.http import plugin_owner
-        from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
-        from tai42_skeleton.marketplace.compat import CorePluginBootError, refuse_incompatible
-
-        refuse_incompatible(module, kind, installed)
         binding = self._mount_map.get(module)
-        try:
-            # A mount-bound module resolves its declared routes through the binding
-            # carried on the contextvar for the span of its import; the bind also
-            # verifies every declared row registered once the import completes. A bound
-            # plugin may register its routes in a SIBLING of the manifest leaf (the leaf
-            # imports the sibling for the ``@custom_route`` side-effect); re-importing
-            # the leaf alone leaves that sibling cached in ``sys.modules`` so its
-            # decorators never re-fire and its routes drop from the rebuilt epoch. Pop
-            # those sibling module(s) — the ones the live epoch recorded for THIS owner,
-            # never a wider set — so they re-fire under this same binding on reload. A
-            # self-registering leaf (its routes declared in the leaf itself) records only
-            # itself, so its extra set is empty and no other module is disturbed. Only a
-            # route-registering module is re-fired here, so a non-route import side-effect
-            # must live in a manifest-listed module to run on reload, never in a
-            # route-sibling that only the extras pop. A bindingless (core/scalar-slot)
-            # module records no owner-isolable rows, so it needs no extra set. A
-            # route-carrying item's module of the package is imported by its own
-            # ``routers_modules``/``channel_modules`` entry under its binding, and by nothing else.
-            extra = (
-                _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
-                if binding is not None
-                else ()
-            )
+        with _module_failure_aborts_boot(module, kind):
+            extra = self._route_sibling_modules(module)
+            left_out = route_item_modules(module)
+            # A mount-bound module resolves its declared routes through the binding carried on
+            # the contextvar for the span of its import; the bind also verifies every declared
+            # row registered once the import completes. A route-carrying item's module of the
+            # package is imported by its own ``routers_modules``/``channel_modules`` entry under
+            # its binding, and by nothing else.
             with bind_module(binding):
-                reloaded = _lifecycle.import_or_reload_package(
-                    module, extra, modules_left_out=route_item_modules(module) | executed
-                )
-        except CrossOwnerRouteCollisionError:
-            # A cross-owner route mount collision is a resolvable DOMAIN condition, not an
-            # import/compat failure: the module imports fine, and the remedy is remapping
-            # the item's mount base (the marketplace install door surfaces it as a 409 and
-            # the post-record remount reload applies the remap). It keeps its own type
-            # through this seam so those callers can act on it. At boot — with no remount to
-            # follow — it propagates and aborts boot loudly.
-            raise
-        except Exception as exc:
-            raise CorePluginBootError(
-                f"{kind} plugin {module!r} failed to import: {exc}; "
-                "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
-                "remove it from the manifest, or point the manifest at a working one"
-            ) from exc
-        executed.update(reloaded)
+                _lifecycle.import_package_modules(module, extra, modules_left_out=left_out)

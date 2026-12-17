@@ -54,8 +54,8 @@ def _discover_all_modules(root_pkg_name: str) -> set[str]:
     # only lists a directory's modules, whereas ``walk_packages`` imports each
     # subpackage to obtain its ``__path__`` and recurse. Subpackage search paths
     # are instead built from the filesystem, so discovery imports nothing and the
-    # caller's pop+reimport step is the sole import of each module (an ``__init__``
-    # side effect runs exactly once per start()).
+    # import step is the sole import of each module (an ``__init__`` side effect
+    # runs exactly once per start()).
     stack: list[tuple[list[str], str]] = [(list(search_locations), root_pkg_name)]
     while stack:
         paths, prefix = stack.pop()
@@ -75,6 +75,81 @@ def _within(name: str, modules: Collection[str]) -> bool:
     return any(name == module or name.startswith(f"{module}.") for module in modules)
 
 
+def _left_out_of(root_pkg_name: str, modules_left_out: Collection[str]) -> list[str]:
+    return [module for module in modules_left_out if not _within(root_pkg_name, (module,))]
+
+
+def drop_package_modules(
+    root_pkg_name: str,
+    extra_modules: Iterable[str] = (),
+    *,
+    modules_left_out: Collection[str] = (),
+) -> None:
+    """Drop the cached modules of the ``root_pkg_name`` package tree plus ``extra_modules`` from ``sys.modules``.
+
+    Each of ``modules_left_out`` that does not hold ``root_pkg_name``, with its submodules, stays cached.
+    """
+    left_out = _left_out_of(root_pkg_name, modules_left_out)
+    extras = set(extra_modules)
+    cached = [name for name in sys.modules if _within(name, (root_pkg_name,)) or name in extras]
+    for name in cached:
+        if not _within(name, left_out):
+            sys.modules.pop(name, None)
+
+
+def import_package_modules(
+    root_pkg_name: str,
+    extra_modules: Iterable[str] = (),
+    *,
+    modules_left_out: Collection[str] = (),
+) -> list[str]:
+    """Import the ``root_pkg_name`` package tree plus ``extra_modules`` in a stable dependency order.
+
+    A module still in ``sys.modules`` is not run again. Each of ``modules_left_out`` that does not hold
+    ``root_pkg_name``, with its submodules, is not imported. Returns the names walked. A manifest-named
+    module that cannot be found or imported aborts loudly; an ``extra_modules`` entry that no longer
+    resolves is skipped with a log line.
+    """
+    importlib.invalidate_caches()
+    left_out = _left_out_of(root_pkg_name, modules_left_out)
+
+    # A manifest-named package that cannot be found is corrupt configuration:
+    # the discovery failure propagates and aborts startup loudly rather than
+    # booting a server silently missing its modules.
+    managed = {name for name in _discover_all_modules(root_pkg_name) if not _within(name, left_out)}
+
+    # ``extra_modules`` are the route-registering SIBLING module(s) of a bound plugin:
+    # its manifest leaf imports them for the ``@custom_route`` side-effect, so they
+    # re-register their routes only when imported again alongside the leaf, under the
+    # caller's active binding. A stale extra (a plugin update renamed its module) that no
+    # longer resolves is skipped: the leaf's own import pulls the current module, and the
+    # epoch-build audit fails loudly if a route still went missing. ``find_spec`` answers
+    # a cached module from its in-memory spec, so an extra resolves against the filesystem
+    # only once its drop has left it uncached.
+    extras: set[str] = set()
+    for name in extra_modules:
+        if name in managed or _within(name, left_out):
+            continue
+        if importlib.util.find_spec(name) is None:
+            # A stale route-sibling of ``root_pkg_name``: notable but expected across a
+            # plugin update, so log the skip rather than pass it silently.
+            logger.info("dropping stale route-sibling extra %s of %s: no longer resolves", name, root_pkg_name)
+            continue
+        extras.add(name)
+    managed |= extras
+
+    # Import all in a stable order; imports will handle dependencies automatically
+    order = _stable_cycle_fallback(managed)
+    for name in order:
+        try:
+            importlib.import_module(name)
+        except ImportError as e:
+            # A manifest-named module that fails to import is corrupt
+            # configuration — abort startup loudly, naming the module.
+            raise ImportError(f"Failed to import module {name}: {e}") from e
+    return order
+
+
 def import_or_reload_package(
     root_pkg_name: str | None,
     extra_modules: Iterable[str] = (),
@@ -83,63 +158,13 @@ def import_or_reload_package(
 ) -> list[str]:
     """Import (or force-reload) the ``root_pkg_name`` package tree plus ``extra_modules``.
 
-    The managed package and its route-registering sibling modules are dropped from ``sys.modules``
-    and re-imported in a stable dependency order, under the caller's active mount binding.
-    Each of ``modules_left_out`` that does not hold ``root_pkg_name``, with its submodules, is
-    neither dropped nor imported by the walk.
-    Returns the names re-imported. A manifest-named module that cannot be found or imported aborts
-    loudly; a stale ``extra_modules`` entry that no longer resolves is dropped with a log line.
+    The package and the extra modules are dropped from ``sys.modules`` and imported again in a stable
+    dependency order, under the caller's active mount binding. Each of ``modules_left_out`` that does
+    not hold ``root_pkg_name``, with its submodules, is neither dropped nor imported. Returns the names
+    imported.
     """
     if not root_pkg_name:
         return []
-
-    importlib.invalidate_caches()
-    left_out = [module for module in modules_left_out if not _within(root_pkg_name, (module,))]
-
-    # A manifest-named package that cannot be found is corrupt configuration:
-    # the discovery failure propagates and aborts startup loudly rather than
-    # booting a server silently missing its modules.
-    managed = {name for name in _discover_all_modules(root_pkg_name) if not _within(name, left_out)}
-
-    # ``extra_modules`` are the route-registering SIBLING module(s) of a bound plugin:
-    # its manifest leaf imports them for the ``@custom_route`` side-effect, so re-importing
-    # the leaf alone leaves them cached and their decorators never re-fire. Pop+reimport
-    # them alongside the leaf — under the caller's active binding — so their routes
-    # re-register into the staged epoch. A stale extra (a plugin update renamed its
-    # module) that no longer resolves is dropped: the leaf's own import pulls the current
-    # module, and the epoch-build audit fails loudly if a route still went missing.
-    extras: set[str] = set()
-    for name in extra_modules:
-        if name in managed or _within(name, left_out):
-            continue
-        # ``find_spec`` short-circuits to ``sys.modules[name].__spec__`` when the module
-        # is still cached, so a sibling whose file the update removed resolves against its
-        # stale in-memory spec and dodges the staleness check. Drop the module from the
-        # cache first — the ``invalidate_caches`` above has already refreshed the finders —
-        # so resolution runs against the filesystem. Popping a dead module is correct
-        # hygiene, and a resolving extra is popped again below as a managed member.
-        sys.modules.pop(name, None)
-        if importlib.util.find_spec(name) is None:
-            # A stale route-sibling of ``root_pkg_name``: notable but expected across a
-            # plugin update, so log the drop rather than pass it silently.
-            logger.info("dropping stale route-sibling extra %s of %s: no longer resolves", name, root_pkg_name)
-            continue
-        extras.add(name)
-    managed |= extras
-
-    # Remove all managed modules from sys.modules
-    for name in managed:
-        sys.modules.pop(name, None)
-
-    # Re-import all in a stable order; imports will handle dependencies automatically
-    order = _stable_cycle_fallback(managed)
-    reloaded = []
-    for name in order:
-        try:
-            importlib.import_module(name)
-            reloaded.append(name)
-        except ImportError as e:
-            # A manifest-named module that fails to import is corrupt
-            # configuration — abort startup loudly, naming the module.
-            raise ImportError(f"Failed to import module {name}: {e}") from e
-    return reloaded
+    extras = tuple(extra_modules)
+    drop_package_modules(root_pkg_name, extras, modules_left_out=modules_left_out)
+    return import_package_modules(root_pkg_name, extras, modules_left_out=modules_left_out)

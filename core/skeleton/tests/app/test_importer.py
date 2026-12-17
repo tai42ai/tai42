@@ -98,7 +98,7 @@ def test_failing_submodule_raises_with_module_name(monkeypatch):
 
 
 def test_side_effecting_init_runs_exactly_once():
-    # The package __init__ has a side effect (appends to an out-of-tree log).
+    # Each module of the package records its body's run in an out-of-tree log.
     # Discovery must enumerate submodules WITHOUT importing the package, so the
     # pop+reimport step is the ONLY import — the __init__ runs exactly once.
     # ``walk_packages`` would import the package to recurse, then reimport it,
@@ -112,10 +112,14 @@ def test_side_effecting_init_runs_exactly_once():
     # run — a different object whose list never sees the side effect.
     counter_probe = importlib.import_module("tests.app._fixtures.counter_probe")
 
-    counter_probe.INIT_CALLS.clear()
+    counter_probe.MODULE_RUNS.clear()
     reloaded = import_or_reload_package("tests.app._fixtures.side_effect_pkg")
 
-    assert counter_probe.INIT_CALLS == ["side_effect_pkg"]
+    assert sorted(counter_probe.MODULE_RUNS) == [
+        "side_effect_pkg",
+        "side_effect_pkg.child",
+        "side_effect_pkg.sibling",
+    ]
     # The submodule was discovered (without importing the package to find it).
     assert "tests.app._fixtures.side_effect_pkg.child" in reloaded
 
