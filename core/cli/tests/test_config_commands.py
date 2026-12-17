@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import Handler, data_response, run_cli, visible
+from .remote_harness import Handler, data_response, run_cli, run_cli_under_ascii_locale, visible
 
 
 def test_config_env_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,6 +124,17 @@ def test_config_profile_set_reads_env_file(monkeypatch: pytest.MonkeyPatch, tmp_
 
     result = run_cli(monkeypatch, handler, ["config", "profile", "set", "staging", "--env-file", str(env_file)])
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("command", [["config", "env", "set"], ["config", "profile", "set", "staging"]])
+def test_an_env_file_is_read_as_utf8_whatever_the_locale(tmp_path, command: list[str]) -> None:
+    env_file = tmp_path / "band.env"
+    env_file.write_bytes(b"GREETING=caf\xc3\xa9\n")
+
+    exit_code, output, bodies = run_cli_under_ascii_locale([*command, "--env-file", str(env_file)])
+
+    assert exit_code == 0, output
+    assert [body["env"] for body in bodies] == [{"GREETING": "caf\u00e9"}]
 
 
 def test_config_profile_set_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:

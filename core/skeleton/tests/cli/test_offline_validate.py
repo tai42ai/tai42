@@ -75,7 +75,7 @@ def test_manifest_validate_rejects_broken(tmp_path) -> None:
 def test_manifest_validate_missing_file() -> None:
     result = CliRunner().invoke(app_module.app, ["manifest", "validate", "/no/such/manifest.yml"])
     assert result.exit_code != 0
-    assert "does not exist" in result.output
+    assert "manifest file not found: /no/such/manifest.yml" in result.output
 
 
 def test_offline_leaves_have_no_completion_flags() -> None:
@@ -148,7 +148,8 @@ def test_config_lint_missing_file_is_usage_error(tmp_path) -> None:
     assert "not found" in result.output
 
 
-def test_config_lint_names_the_read_error_of_a_manifest_in_a_directory_it_cannot_search(tmp_path) -> None:
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+def test_the_read_error_of_a_manifest_in_a_directory_it_cannot_search_is_named(tmp_path, command: list[str]) -> None:
     locked = tmp_path / "locked"
     locked.mkdir()
     path = locked / "manifest.yml"
@@ -157,7 +158,7 @@ def test_config_lint_names_the_read_error_of_a_manifest_in_a_directory_it_cannot
     try:
         result = subprocess.run(
             argv_without_capabilities(
-                [sys.executable, "-c", "from tai42_cli.app import app; app()", "config", "lint", str(path)]
+                [sys.executable, "-c", "from tai42_cli.app import app; app()", *command, str(path)]
             ),
             capture_output=True,
             text=True,

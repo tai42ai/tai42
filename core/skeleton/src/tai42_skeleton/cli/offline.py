@@ -93,9 +93,7 @@ def _unresolved_required_settings() -> list[str]:
 
 
 def manifest_validate(
-    file: Annotated[
-        Path, typer.Argument(exists=True, dir_okay=False, readable=True, help="Path to a manifest.yml file.")
-    ],
+    file: Annotated[Path, typer.Argument(dir_okay=False, help="Path to a manifest.yml file.")],
 ) -> None:
     """Validate a manifest file against the Manifest model, OFFLINE (no server).
 

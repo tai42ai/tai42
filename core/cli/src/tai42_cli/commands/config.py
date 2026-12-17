@@ -117,7 +117,7 @@ def set_env(
         source="command-line arguments",
     )
     if env_file is not None:
-        env_file_pairs = parse_env_lines(env_file.read_text(), source=str(env_file))
+        env_file_pairs = parse_env_lines(env_file.read_text(encoding="utf-8"), source=str(env_file))
         if not env_file_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(overrides, env_file_pairs, source="--env-file")
@@ -291,7 +291,7 @@ def set_profile(
         source="command-line arguments",
     )
     if env_file is not None:
-        env_file_pairs = parse_env_lines(env_file.read_text(), source=str(env_file))
+        env_file_pairs = parse_env_lines(env_file.read_text(encoding="utf-8"), source=str(env_file))
         if not env_file_pairs:
             raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
         merge_assignments(env, env_file_pairs, source="--env-file")

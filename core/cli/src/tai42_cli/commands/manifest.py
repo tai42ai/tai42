@@ -99,7 +99,7 @@ def replace_manifest(
     Example: ``tai manifest replace --file config/manifest.yml``
     """
     ctx_obj = app_context(ctx)
-    manifest_text = file.read_text()
+    manifest_text = file.read_text(encoding="utf-8")
     with ctx_obj.client() as client:
         data = client.post("/api/manifest/replace", json={"manifest_text": manifest_text})
     emit_result(ctx_obj, data)

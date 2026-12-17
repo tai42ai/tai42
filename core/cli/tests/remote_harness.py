@@ -9,8 +9,13 @@ errors are all exercised against controlled responses.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
+import sys
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -65,8 +70,6 @@ def error_response(message: str, status_code: int) -> httpx.Response:
 
 def sse_response(frames: Iterable[Any], *, content_type: str = "text/event-stream") -> httpx.Response:
     """An SSE response whose ``data:`` frames carry the JSON-encoded ``frames``."""
-    import json
-
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
     return httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
 
@@ -96,3 +99,42 @@ def run_cli(
     monkeypatch.setenv("TAI_SERVER_URL", "http://testserver")
     full_args = (["--json"] if json_output else []) + args
     return CliRunner().invoke(app_module.app, full_args, input=stdin, env=_PLAIN_WIDE_TERM)
+
+
+_RUN_CLI_IN_CHILD = """
+import json, sys
+import pytest
+sys.path.insert(0, sys.argv[1])
+from remote_harness import data_response, run_cli
+bodies = []
+def handler(request):
+    bodies.append(json.loads(request.content))
+    return data_response({})
+with pytest.MonkeyPatch.context() as monkeypatch:
+    result = run_cli(monkeypatch, handler, json.loads(sys.argv[2]))
+output = result.output + ("" if result.exception is None else repr(result.exception))
+print(json.dumps({"exit_code": result.exit_code, "output": output, "bodies": bodies}))
+"""
+
+
+def run_cli_under_ascii_locale(args: list[str]) -> tuple[int, str, list[Any]]:
+    """:func:`run_cli` in a child whose locale encoding is ASCII, every request answered ``{"data": {}}``.
+
+    The locale encoding is fixed at interpreter start, so only a child shows what a read
+    that leaves the encoding to the locale does. Returns the exit code, the output and
+    each request's JSON body; the output ends with the raised exception where one ended the command.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONIOENCODING", "LANG", "LC_CTYPE"}}
+    env.update(LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    child = subprocess.run(
+        [sys.executable, "-c", _RUN_CLI_IN_CHILD, str(Path(__file__).parent), json.dumps(args)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    outcome = json.loads(child.stdout)
+    return outcome["exit_code"], outcome["output"], outcome["bodies"]

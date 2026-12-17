@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli
+from .remote_harness import data_response, run_cli, run_cli_under_ascii_locale
 
 
 def test_manifest_show(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -61,6 +61,16 @@ def test_manifest_replace_posts_text_verbatim_with_markers_intact(monkeypatch: p
 
     result = run_cli(monkeypatch, handler, ["manifest", "replace", "--file", str(manifest_file)])
     assert result.exit_code == 0, result.output
+
+
+def test_manifest_replace_reads_a_utf8_manifest_whatever_the_locale(tmp_path) -> None:
+    manifest_file = tmp_path / "manifest.yml"
+    manifest_file.write_bytes(b"stored: caf\xc3\xa9\n")
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(["manifest", "replace", "--file", str(manifest_file)])
+
+    assert exit_code == 0, output
+    assert bodies == [{"manifest_text": "stored: caf\u00e9\n"}]
 
 
 def test_manifest_tools_add(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
