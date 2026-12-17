@@ -10,6 +10,9 @@ from fastmcp.utilities.types import Audio, File, Image
 from langchain.agents.middleware import ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
+from mcp.types import BlobResourceContents, EmbeddedResource, ResourceLink, TextContent
+from pydantic import AnyUrl
+from pydantic_core import to_jsonable_python
 from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientToolError
 
@@ -17,7 +20,6 @@ from tai42_kit.llm.platform_tools import (
     DuplicateToolNameError,
     UncarriedMediaResultError,
     check_unique_tool_names,
-    media_content_block,
     on_error,
     platform_tool_handle,
     preset_arguments_schema,
@@ -85,45 +87,67 @@ async def test_any_other_failure_of_the_call_leaves_the_handle_as_it_is() -> Non
         await handle.ainvoke(_tool_call("lookup", {}))
 
 
-@pytest.mark.parametrize(
-    ("media", "block"),
-    [
-        (
-            Image(data=b"png-bytes", format="png"),
-            {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
-        ),
-        (File(data=b"%PDF", format="pdf"), {"type": "file", "base64": _b64(b"%PDF"), "mime_type": "application/pdf"}),
-        (
-            File(data=b"plain words", format="txt"),
-            {"type": "file", "base64": _b64(b"plain words"), "mime_type": "text/plain"},
-        ),
-    ],
-    ids=["image", "file", "text-file"],
+def _without_ids(content: Any) -> list[dict[str, Any]]:
+    assert isinstance(content, list)
+    return [{key: value for key, value in block.items() if key != "id"} for block in content]
+
+
+_LINK = ResourceLink(type="resource_link", uri=AnyUrl("file:///a.txt"), name="a")
+_LINK_JSON = (
+    '{"name": "a", "title": null, "uri": "file:///a.txt", "description": null, "mimeType": null, '
+    '"size": null, "icons": null, "annotations": null, "_meta": null, "type": "resource_link"}'
 )
-def test_a_media_block_is_the_librarys_content_block_of_its_kind(media: Any, block: dict[str, Any]) -> None:
-    converted = dict(media_content_block(media))
-    converted.pop("id")
-
-    assert converted == block
 
 
-@pytest.mark.parametrize(
-    "media", [Image(data=b"png-bytes", format="png"), File(data=b"%PDF", format="pdf")], ids=["image", "file"]
-)
-async def test_a_media_result_reaches_the_tool_message_as_its_content_block(media: Any) -> None:
-    handle = platform_tool_handle("render", "", _RecordingCall(result=media))
+async def test_media_content_is_carried_block_by_block_in_its_order() -> None:
+    content = [
+        TextContent(type="text", text="the chart"),
+        Image(data=b"png-bytes", format="png").to_image_content(),
+        _LINK,
+        File(data=b"%PDF", format="pdf").to_resource_content(),
+        File(data=b"plain words", format="txt").to_resource_content(),
+        TextContent(type="text", text="the end"),
+    ]
+    handle = platform_tool_handle("render", "", _RecordingCall(result=content))
 
     message = await handle.ainvoke(_tool_call("render", {}))
 
-    (block,) = message.content
-    assert isinstance(block, dict)
-    assert {key: block[key] for key in ("type", "base64", "mime_type")} == {
-        key: value for key, value in media_content_block(media).items() if key in ("type", "base64", "mime_type")
-    }
+    assert _without_ids(message.content) == [
+        {"type": "text", "text": "the chart"},
+        {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
+        {"type": "text", "text": _LINK_JSON},
+        {"type": "file", "base64": _b64(b"%PDF"), "mime_type": "application/pdf"},
+        {"type": "file", "base64": _b64(b"plain words"), "mime_type": "text/plain"},
+        {"type": "text", "text": "the end"},
+    ]
 
 
-async def test_an_audio_result_raises_that_the_loop_carries_no_audio_block() -> None:
-    handle = platform_tool_handle("listen", "", _RecordingCall(result=Audio(data=b"wav-bytes", format="wav")))
+async def test_a_resource_link_reads_as_the_json_text_of_the_same_link_in_a_result_holding_no_media() -> None:
+    linked = platform_tool_handle(
+        "link", "", _RecordingCall(result=[_LINK, File(data=b"x", format="pdf").to_resource_content()])
+    )
+    plain = platform_tool_handle("link", "", _RecordingCall(result=to_jsonable_python(_LINK)))
+
+    with_media = await linked.ainvoke(_tool_call("link", {}))
+    without_media = await plain.ainvoke(_tool_call("link", {}))
+
+    assert with_media.content[0]["text"] == without_media.content == _LINK_JSON
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [Audio(data=b"wav-bytes", format="wav").to_audio_content()],
+        [
+            TextContent(type="text", text="a recording"),
+            Image(data=b"png-bytes", format="png").to_image_content(),
+            Audio(data=b"wav-bytes", format="wav").to_audio_content(),
+        ],
+    ],
+    ids=["alone", "among-others"],
+)
+async def test_content_holding_an_audio_block_raises_that_the_loop_carries_no_audio_block(content: Any) -> None:
+    handle = platform_tool_handle("listen", "", _RecordingCall(result=content))
 
     with pytest.raises(UncarriedMediaResultError) as raised:
         await handle.ainvoke(_tool_call("listen", {}))
@@ -131,6 +155,25 @@ async def test_an_audio_result_raises_that_the_loop_carries_no_audio_block() -> 
     assert str(raised.value) == "tool listen answered audio: the model loop carries no audio block in a tool message"
     assert (raised.value.tool, raised.value.kind) == ("listen", "audio")
     assert not isinstance(raised.value, ToolException)
+
+
+async def test_an_embedded_resource_with_no_mime_type_raises_the_librarys_refusal() -> None:
+    resource = EmbeddedResource(
+        type="resource", resource=BlobResourceContents(uri=AnyUrl("file:///a.bin"), blob=_b64(b"bytes"))
+    )
+    handle = platform_tool_handle("fetch", "", _RecordingCall(result=[resource]))
+
+    with pytest.raises(ValueError, match=r"^mime_type is required when using base64 data$"):
+        await handle.ainvoke(_tool_call("fetch", {}))
+
+
+async def test_mcp_content_holding_no_media_passes_as_any_other_result() -> None:
+    content = [TextContent(type="text", text="hi")]
+    handle = platform_tool_handle("say", "", _RecordingCall(result=content))
+
+    message = await handle.ainvoke(_tool_call("say", {}))
+
+    assert message.content == str(content)
 
 
 async def test_a_preset_runs_its_base_tool_with_the_fixed_kwargs_under_the_models_arguments() -> None:

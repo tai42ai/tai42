@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import pytest
@@ -11,12 +12,14 @@ from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededE
 from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic import AnyUrl
 from tai42_contract.monitoring import SpanKind, StepRole, TraceContext
 from tai42_contract.tools import ClientToolError
 
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
-from tai42_kit.llm.platform_tools import UncarriedMediaResultError, media_content_block, platform_tool_handle
+from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
 from tai42_kit.llm.stream_projection import LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
@@ -154,24 +157,35 @@ async def test_any_other_tool_failure_ends_the_run() -> None:
     assert raised.value.args == ("a platform fault",)
 
 
-async def test_a_media_result_reaches_the_model_as_its_content_block() -> None:
-    image = Image(data=b"png-bytes", format="png")
-    call = _RecordingCall(render=image)
+async def test_media_content_reaches_the_model_block_by_block_in_its_order() -> None:
+    content = [
+        TextContent(type="text", text="the chart"),
+        Image(data=b"png-bytes", format="png").to_image_content(),
+        ResourceLink(type="resource_link", uri=AnyUrl("file:///a.txt"), name="a"),
+    ]
+    call = _RecordingCall(render=content)
     model = _model(answer(tool_calls=[_call("render", {}, "c1")]), answer("A picture."))
     loop = await _loop(model, call)
 
     await loop.run([HumanMessage("draw")])
 
-    (block,) = model.sent[1][-1].content
-    assert isinstance(block, dict)
-    expected: dict[str, Any] = dict(media_content_block(image))
-    assert {key: block[key] for key in ("type", "base64", "mime_type")} == {
-        key: expected[key] for key in ("type", "base64", "mime_type")
-    }
+    carried = model.sent[1][-1]
+    assert isinstance(carried, ToolMessage)
+    blocks: Any = carried.content
+    assert [{key: value for key, value in block.items() if key != "id"} for block in blocks] == [
+        {"type": "text", "text": "the chart"},
+        {"type": "image", "base64": base64.b64encode(b"png-bytes").decode(), "mime_type": "image/png"},
+        {
+            "type": "text",
+            "text": '{"name": "a", "title": null, "uri": "file:///a.txt", "description": null, "mimeType": null, '
+            '"size": null, "icons": null, "annotations": null, "_meta": null, "type": "resource_link"}',
+        },
+    ]
 
 
-async def test_an_audio_result_ends_the_run_with_the_uncarried_media_error() -> None:
-    call = _RecordingCall(listen=Audio(data=b"wav-bytes", format="wav"))
+async def test_content_holding_an_audio_block_ends_the_run_with_the_uncarried_media_error() -> None:
+    content = [TextContent(type="text", text="a recording"), Audio(data=b"wav-bytes", format="wav").to_audio_content()]
+    call = _RecordingCall(listen=content)
     model = _model(answer(tool_calls=[_call("listen", {}, "c1")]), answer("I heard it."))
     loop = await _loop(model, call)
 
