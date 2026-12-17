@@ -100,8 +100,11 @@ def group_members(pgid: int) -> set[int]:
 
 
 # Where a process sleeps writing to an output nobody drains: a full pipe, or a full socket (uvloop's
-# child output).
-WAITS_TO_WRITE_OUTPUT = frozenset({"pipe_write", "sock_alloc_send_pskb"})
+# child output). Linux 6.15 renamed an anonymous pipe's ``pipe_write`` to ``anon_pipe_write``.
+WAITS_TO_WRITE_OUTPUT = frozenset({"pipe_write", "anon_pipe_write", "sock_alloc_send_pskb"})
+
+# Where a process sleeps reading an empty pipe; ``anon_pipe_read`` from Linux 6.15 on.
+WAITS_TO_READ_A_PIPE = frozenset({"pipe_read", "anon_pipe_read"})
 
 
 def running_program(pid: int) -> str:
@@ -113,7 +116,7 @@ def running_program(pid: int) -> str:
 
 
 def kernel_wait(pid: int) -> str:
-    """The kernel function process ``pid`` sleeps in (``pipe_write``, ``pipe_read``, …); empty once it is gone."""
+    """The kernel function process ``pid`` sleeps in, as ``/proc/<pid>/wchan`` names it; empty once it is gone."""
     try:
         return Path(f"/proc/{pid}/wchan").read_text()
     except (FileNotFoundError, ProcessLookupError):

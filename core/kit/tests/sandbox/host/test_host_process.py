@@ -47,6 +47,7 @@ from .children import (
     STDIN_CLOSED,
     STDIN_CUT,
     STDIN_HOLDER,
+    WAITS_TO_READ_A_PIPE,
     WAITS_TO_WRITE_OUTPUT,
     drain_process,
     exec_handle,
@@ -429,7 +430,7 @@ def _bootstrap_pids(marker: str) -> list[int]:
 
 def _bootstrap_waits_for_its_env(marker: str) -> bool:
     """Whether the bootstrap whose argv holds ``marker`` is blocked reading its env pipe."""
-    return any(kernel_wait(pid) == "pipe_read" for pid in _bootstrap_pids(marker))
+    return any(kernel_wait(pid) in WAITS_TO_READ_A_PIPE for pid in _bootstrap_pids(marker))
 
 
 async def _until_the_bootstrap(marker: str, *, running: bool, failure: str) -> None:
