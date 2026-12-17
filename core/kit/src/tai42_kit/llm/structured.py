@@ -100,15 +100,20 @@ def _is_title(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _one_of_leaves(node: dict[str, Any]) -> list[Any]:
-    """The leaf variants of ``node``'s ``oneOf``, a variant with a ``oneOf`` of its own walked into, in order."""
-    leaves: list[Any] = []
-    for variant in node.get("oneOf", []):
-        if isinstance(variant, dict) and "oneOf" in variant:
-            leaves.extend(_one_of_leaves(variant))
-        else:
-            leaves.append(variant)
-    return leaves
+def _is_union_node(node: Any) -> bool:
+    """A dict the tool tier walks into and binds no tool for: one holding ``oneOf`` that is no object schema."""
+    return isinstance(node, dict) and "oneOf" in node and not _is_object_schema(node)
+
+
+def _one_of_leaves(node: Any) -> list[Any]:
+    """The leaves the tool tier binds one tool each for ``node``, in order.
+
+    A union node is walked into its ``oneOf`` variants; any other node, an object schema carrying
+    a ``oneOf`` among them, is one leaf.
+    """
+    if not _is_union_node(node):
+        return [node]
+    return [leaf for variant in node["oneOf"] for leaf in _one_of_leaves(variant)]
 
 
 def resolved_response_format(response_format: dict[str, Any]) -> dict[str, Any]:
@@ -133,10 +138,10 @@ def resolved_response_format(response_format: dict[str, Any]) -> dict[str, Any]:
 def response_format_title(resolved: dict[str, Any]) -> str:
     """The structured-output name of a resolved JSON-Schema ``response_format``: its top-level ``title``.
 
-    ``resolved`` is :func:`resolved_response_format`'s result. Each ``oneOf`` leaf variant names
-    the tool the tool tier binds for it, so each needs its own title too. A missing or blank one
-    raises :class:`InvalidResponseFormatError`, a variant named by its 0-based place among the
-    leaves.
+    ``resolved`` is :func:`resolved_response_format`'s result. Each leaf the tool tier would bind
+    names its tool, so each needs its own title too; an object schema carrying a ``oneOf`` is one
+    leaf, named by its own title. A missing or blank one raises :class:`InvalidResponseFormatError`,
+    a variant named by its 0-based place among the leaves.
     """
     title = resolved.get("title")
     if not _is_title(title):
@@ -171,40 +176,50 @@ def _tool_schema(tool_source: dict[str, Any] | type[BaseModel], name: str) -> di
     """What the tool tier binds for ``tool_source`` named ``name``.
 
     A pydantic class binds itself. A dict arrives with its ``$ref``s resolved (the shape the graph
-    door sends anyway), so a root ``$ref`` into
-    ``$defs`` (what a self-referencing pydantic model's JSON schema carries) is judged by the
-    schema it names: a top-level object as authored, a top-level ``oneOf`` as authored (one tool
-    per leaf variant), a top-level ``anyOf`` presented as a ``oneOf`` fan-out whose untitled
-    variants are named ``<name>_any<i>`` (presentation only: validation stays against the
-    authored ``anyOf``). Each tool binds an object schema, so any other top level, and a
-    ``oneOf``/``anyOf`` with a leaf variant that is no object schema, is refused with
-    :class:`InvalidResponseFormatError`, the variant named by its 0-based place among the leaves.
+    door sends anyway), so a root ``$ref`` into ``$defs`` (what a self-referencing pydantic model's
+    JSON schema carries) is judged by the schema it names, its top level in this order: a union
+    node as authored (one tool per leaf); an object schema as authored (one tool); a dict with
+    ``anyOf`` presented as a flat ``oneOf`` of its variants' leaves, an untitled leaf named
+    ``<name>_any<i>`` (presentation only: validation stays against the authored ``anyOf``). Each
+    tool binds an object schema carrying no ``oneOf``, so any other top level or leaf is refused
+    with :class:`InvalidResponseFormatError`, a leaf named by its 0-based place among the leaves.
     """
-    if not isinstance(tool_source, dict) or _is_object_schema(tool_source):
+    if not isinstance(tool_source, dict):
         return tool_source
-    union = next((key for key in ("oneOf", "anyOf") if key in tool_source), None)
-    if union is None:
+    if _is_union_node(tool_source):
+        _refuse_unbound_leaves(name, "oneOf", _one_of_leaves(tool_source))
+        return tool_source
+    if _is_object_schema(tool_source):
+        if "oneOf" in tool_source:
+            raise _untiered_top_level(name, _OBJECT_CARRYING_ONE_OF)
+        return tool_source
+    if "anyOf" not in tool_source:
         raise _untiered_top_level(name, tool_source.get("type", "schema without a type"))
-    for index, variant in enumerate(_one_of_leaves({"oneOf": tool_source[union]})):
-        if not _is_object_schema(variant):
-            raise _untiered_top_level(name, f"{union} whose variant {index} is {_variant_kind(variant)}")
-    if union == "oneOf":
-        return tool_source
-    variants = [
-        {**variant, "title": variant.get("title") or f"{name}_any{index}"}
-        for index, variant in enumerate(tool_source["anyOf"])
-    ]
+    leaves = _one_of_leaves({"oneOf": tool_source["anyOf"]})
+    _refuse_unbound_leaves(name, "anyOf", leaves)
     fan_out = {key: value for key, value in tool_source.items() if key != "anyOf"}
-    return {**fan_out, "title": name, "oneOf": variants}
+    titled = [{**leaf, "title": leaf.get("title") or f"{name}_any{index}"} for index, leaf in enumerate(leaves)]
+    return {**fan_out, "title": name, "oneOf": titled}
 
 
 def _is_object_schema(node: Any) -> bool:
     return isinstance(node, dict) and (node.get("type") == "object" or "properties" in node)
 
 
+_OBJECT_CARRYING_ONE_OF = "object schema carrying a oneOf"
+
+
+def _refuse_unbound_leaves(name: str, union: str, leaves: list[Any]) -> None:
+    for index, leaf in enumerate(leaves):
+        if not (_is_object_schema(leaf) and "oneOf" not in leaf):
+            raise _untiered_top_level(name, f"{union} whose variant {index} is {_variant_kind(leaf)}")
+
+
 def _variant_kind(variant: Any) -> str:
     if isinstance(variant, bool):
         return "true" if variant else "false"
+    if _is_object_schema(variant):
+        return f"an {_OBJECT_CARRYING_ONE_OF}"
     if "type" in variant:
         return f"of type {variant['type']}"
     return "a schema without a type"

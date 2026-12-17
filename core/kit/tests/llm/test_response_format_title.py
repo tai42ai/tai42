@@ -184,6 +184,11 @@ def test_a_nested_one_of_counts_its_leaves() -> None:
         _title(schema)
 
 
+def test_an_object_schema_carrying_a_one_of_is_one_leaf_named_by_its_own_title() -> None:
+    schema = {**_object("Pick"), "oneOf": [{"required": ["v"]}, _object()]}
+    assert _title(schema) == "Pick"
+
+
 def test_a_ref_variant_takes_the_title_of_what_it_points_at() -> None:
     schema = {
         "title": "Pick",

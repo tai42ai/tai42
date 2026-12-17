@@ -278,6 +278,28 @@ def test_each_one_of_variant_is_a_tool_of_the_rail() -> None:
     assert _rail(model, schema).tool_names == ["A", "B"]
 
 
+_UNTITLED_A = {"type": "object", "properties": {"a": {"type": "string"}}}
+_UNTITLED_B = {"type": "object", "properties": {"b": {"type": "integer"}}}
+
+
+@pytest.mark.parametrize(
+    ("schema", "leaf_titles"),
+    [
+        (
+            {"title": "Pick", "oneOf": [{**_SCHEMA, "title": "A"}, {"oneOf": [{**_SCHEMA, "title": "B"}]}]},
+            ["A", "B"],
+        ),
+        (
+            {"title": "Pick", "anyOf": [{"oneOf": [_UNTITLED_A, _UNTITLED_B]}, {**_SCHEMA, "title": "A"}]},
+            ["Pick_any0", "Pick_any1", "A"],
+        ),
+    ],
+    ids=["nested oneOf", "anyOf holding a oneOf"],
+)
+def test_the_rail_binds_one_tool_per_leaf_of_the_kits_walk(schema: dict[str, Any], leaf_titles: list[str]) -> None:
+    assert _rail(_model(_TOOL_TIER), schema).tool_names == leaf_titles
+
+
 # --- the native tier -----------------------------------------------------------------------------
 
 

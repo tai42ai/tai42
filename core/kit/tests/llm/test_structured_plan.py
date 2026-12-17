@@ -666,6 +666,74 @@ def test_a_union_with_a_non_object_variant_stays_on_the_provider_tier(
     assert plan_structured_output(_llm(profile), provider, schema).mode == "native"
 
 
+def _closed(**schema: Any) -> dict[str, Any]:
+    return {**schema, "type": "object", "additionalProperties": False}
+
+
+_PICK = _closed(title="Pick", properties={"x": {"type": "string"}, "y": {"type": "string"}})
+_OBJECTS_CARRYING_A_ONE_OF = [
+    {**_PICK, "oneOf": [{"required": ["x"]}, {"required": ["y"]}]},
+    {**_PICK, "oneOf": [_closed(**_OBJECT_A), _closed(**_OBJECT_B)]},
+]
+_OBJECTS_CARRYING_A_ONE_OF_IDS = ["exclusive fields", "oneOf of objects"]
+
+
+@pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
+def test_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier(schema: dict[str, Any]) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Pick': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        "got a top-level object schema carrying a oneOf",
+    )
+
+
+@pytest.mark.parametrize(("provider", "profile"), _NATIVE_TIERS, ids=_NATIVE_TIER_IDS)
+@pytest.mark.parametrize("schema", _OBJECTS_CARRYING_A_ONE_OF, ids=_OBJECTS_CARRYING_A_ONE_OF_IDS)
+def test_an_object_schema_carrying_a_one_of_is_planned_native_on_a_native_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    plan = plan_structured_output(_llm(profile), provider, schema)
+
+    assert (plan.mode, plan.name) == ("native", "Pick")
+
+
+def test_a_one_of_leaf_that_is_an_object_schema_carrying_a_one_of_is_refused_on_the_tool_tier() -> None:
+    carrier = {"title": "W", "type": "object", "properties": {"w": {"type": "string"}}, "oneOf": [_OBJECT_B]}
+    schema = {"title": "Loose", "oneOf": [_OBJECT_A, carrier]}
+
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        "got a top-level oneOf whose variant 1 is an object schema carrying a oneOf",
+    )
+
+
+def test_an_anyof_variant_holding_a_one_of_fans_out_its_leaves_named_by_their_place() -> None:
+    untitled_a = {"type": "object", "properties": {"a": {"type": "string"}}}
+    untitled_b = {"type": "object", "properties": {"b": {"type": "integer"}}}
+    schema = {"title": "P", "anyOf": [{"oneOf": [untitled_a, untitled_b]}, _OBJECT_A]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert plan.tool_schema == {
+        "title": "P",
+        "oneOf": [{**untitled_a, "title": "P_any0"}, {**untitled_b, "title": "P_any1"}, _OBJECT_A],
+    }
+    assert plan.validation_schema is schema
+
+
+def test_an_object_schema_carrying_an_anyof_binds_as_authored() -> None:
+    schema = {"title": "P", "type": "object", "properties": {"a": {"type": "string"}}, "anyOf": [{"required": ["a"]}]}
+
+    plan = plan_structured_output(_llm({}), "openai", schema)
+
+    assert (plan.mode, plan.tool_schema) == ("tool", schema)
+
+
 _OBJECT_HOLDING_A_NON_OBJECT = {
     "title": "Holder",
     "type": "object",
