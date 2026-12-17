@@ -21,9 +21,9 @@ OFFLINE by RPUSHing a record onto a harness probe channel a spec reads back thro
 The writer declares itself recording, so the kit's monitoring callbacks are bound on
 fixture-backed stacks exactly as on real ones. ``current_trace_id`` reports an active trace
 while an activated span is open OR when the stack opts in via ``E2E_MONITOR_ACTIVE_TRACE`` —
-the attribution wrap and the cost emission are both guarded by it, so a stack that drives
-them names the knob. It stays a thin honest recorder — never a second full monitoring
-implementation. A manifest activates it via
+the cost emission is guarded by it, so a stack that drives cost names the knob; the
+attribution wrap records whether a trace is active or not. It stays a thin honest
+recorder — never a second full monitoring implementation. A manifest activates it via
 ``monitoring_module``.
 """
 
@@ -56,7 +56,7 @@ _RECORDING_TRACE_ID = "e2e-rec-trace"
 _RECORDING_SPAN_ID = "0000000000e2e000"
 
 # The opt-in that makes ``current_trace_id`` report an active trace unconditionally, so the
-# attribution wrap and the cost emission (both guarded by it) fire on a stack that drives them.
+# cost emission (guarded by it) fires on a stack that drives it.
 _ACTIVE_TRACE_ENV = "E2E_MONITOR_ACTIVE_TRACE"
 
 # The active run attribution for the current task, set while a ``trace_attributes`` block is
