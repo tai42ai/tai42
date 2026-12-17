@@ -257,6 +257,10 @@ class MediaAdmission:
             return None
         return SimpleNamespace(media_id=media_id, pending=False, owner_principal=None, kind=None)
 
+    async def score(self, media_id: str) -> float | None:
+        """A media bound to its message carries no horizon that has come."""
+        return None
+
     async def __call__(self, shaped: ShapedInput, admitted: Collection[str]) -> None:
         looked_up: list[str] = []
         self._looked_up = looked_up
