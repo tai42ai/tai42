@@ -7,8 +7,10 @@ daemon gone is told to the listener the connection was made with.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
+import logging
 import ssl
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -24,6 +26,8 @@ from tai42_kit.loop_bound.registry import CleanupFn
 from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
 from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
 from tai42_sandbox_docker.settings import DockerSandboxSettings
+
+logger = logging.getLogger(__name__)
 
 # aiodocker re-types an aiohttp connection failure raised mid-request as a ``DockerError`` of this
 # status: the daemon went away.
@@ -196,7 +200,22 @@ class EngineConnection:
 async def engine_response(docker: Any, path: str, method: str = "GET", **request: Any) -> AsyncIterator[Any]:
     """The engine's response to the request ``method`` ``path`` of the REST client ``docker``, released at the end.
 
-    The client's query leaves its response open; a release before the body's end closes the connection.
+    The client's query leaves its response open; a release before the body's end closes the connection,
+    and the block ends once that close is done, so no connection of it outlives the block. The client's
+    own close never reaches such a connection: its pool no longer holds it.
     """
-    async with docker._query(path, method, **request) as response, response:
-        yield response
+    async with docker._query(path, method, **request) as response:
+        connection = response.connection
+        protocol = None if connection is None else connection.protocol
+        try:
+            async with response:
+                yield response
+        finally:
+            if protocol is not None and not protocol.is_connected() and (closed := protocol.closed) is not None:
+                await asyncio.wait([closed])
+                # The response's outcome holds without the close: an error it ended under is only told.
+                if (error := closed.exception()) is not None:
+                    logger.warning(
+                        "a connection to the Docker engine closed under an error after its response's release: %r",
+                        error,
+                    )

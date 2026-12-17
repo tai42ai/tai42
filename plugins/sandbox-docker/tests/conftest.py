@@ -300,6 +300,9 @@ _GO_MODE_SYMLINK = 1 << 27
 class FakeArchiveResponse:
     """The engine's answer to an archive GET: the path's stat in its header, the tar a body read on demand."""
 
+    # A fake answer rides no engine connection.
+    connection = None
+
     def __init__(self, stat: dict[str, Any], body: bytes) -> None:
         self.status = 200
         self.headers = {"X-Docker-Container-Path-Stat": base64.b64encode(json.dumps(stat).encode()).decode()}
@@ -790,6 +793,9 @@ class FakeEventContent:
 
 
 class FakeEventResponse:
+    # A fake answer rides no engine connection.
+    connection = None
+
     def __init__(self) -> None:
         self.content = FakeEventContent()
         self.released = False
@@ -982,6 +988,9 @@ class FakeBuild:
 
 class FakeBuildResponse:
     """The build endpoint's answer: its output as lines, held at :attr:`FakeDocker.build_gate` where one is set."""
+
+    # A fake answer rides no engine connection.
+    connection = None
 
     def __init__(self, docker: FakeDocker, build: FakeBuild) -> None:
         self._docker = docker
