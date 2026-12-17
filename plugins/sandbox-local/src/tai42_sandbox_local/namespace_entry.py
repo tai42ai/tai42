@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.sandbox import HostProcess
+from tai42_kit.sandbox.capability_drop import command_without_capabilities
 
 from tai42_sandbox_local.computes import RecordedHolder
 
@@ -64,27 +65,19 @@ class NamespaceEntry:
     def command(self, namespaces: NamespaceFiles, *, cwd: str, argv: Sequence[str]) -> list[str]:
         """``argv`` run in the namespaces ``namespaces`` holds open, in the session's directory ``cwd``.
 
-        The command keeps the provider's ids. Only a provider running as root has a bounding set to
-        empty: any other ``setpriv`` lacks the capability to, and its command can gain none.
+        The command keeps the provider's ids and holds no capability.
         """
         joined = [
             f"--{option}=/proc/self/fd/{descriptor}"
             for (option, _name), descriptor in zip(_NAMESPACES, namespaces.descriptors, strict=True)
         ]
-        bounding = ["--bounding-set=-all"] if os.geteuid() == 0 else []
         return [
             self.nsenter,
             "--preserve-credentials",
             *joined,
             f"--wdns={cwd}",
             "--",
-            self.setpriv,
-            *bounding,
-            "--inh-caps=-all",
-            "--ambient-caps=-all",
-            "--no-new-privs",
-            "--",
-            *argv,
+            *command_without_capabilities(self.setpriv, argv),
         ]
 
     async def spawn(self, argv: Sequence[str], *, cwd: str, env: Mapping[str, str], stdin: bool) -> HostProcess:

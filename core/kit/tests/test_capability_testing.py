@@ -1,42 +1,49 @@
-"""The capability-free test process: a directory's mode bits refuse it a write its owner may not make."""
+"""The capability-free test process, read from its own capability sets as the kernel reports them."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-_WRITE = "import pathlib, sys; pathlib.Path(sys.argv[1], 'f').write_text('x')"
+_STATUS_FIELDS = ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb", "NoNewPrivs")
+_PRINT_STATUS = "import sys; sys.stdout.write(open('/proc/self/status').read())"
 
 
-def _write_into(directory: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        argv_without_capabilities([sys.executable, "-c", _WRITE, str(directory)]),
+def _status_of(text: str) -> dict[str, int]:
+    fields = dict(line.split(":\t", 1) for line in text.splitlines() if ":\t" in line)
+    return {name: int(fields[name].strip(), 16) for name in _STATUS_FIELDS}
+
+
+def test_the_process_holds_no_capability_and_can_gain_none() -> None:
+    own = _status_of(Path("/proc/self/status").read_text())
+
+    reported = subprocess.run(
+        argv_without_capabilities([sys.executable, "-c", _PRINT_STATUS]),
         capture_output=True,
         text=True,
         timeout=WAIT_TIMEOUT_S,
-        check=False,
+        check=True,
     )
 
+    assert _status_of(reported.stdout) == {
+        "CapInh": 0,
+        "CapPrm": 0,
+        "CapEff": 0,
+        "CapBnd": 0 if os.geteuid() == 0 else own["CapBnd"],
+        "CapAmb": 0,
+        "NoNewPrivs": 1,
+    }
 
-def test_a_process_without_capabilities_writes_a_directory_its_owner_may_write(tmp_path: Path) -> None:
-    written = _write_into(tmp_path)
 
-    assert written.returncode == 0, written.stderr
-    assert (tmp_path / "f").read_text() == "x"
+def test_a_host_without_setpriv_raises_naming_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
 
-
-def test_a_process_without_capabilities_is_refused_a_directory_closed_to_its_owner(tmp_path: Path) -> None:
-    closed = tmp_path / "closed"
-    closed.mkdir(mode=0o500)
-    try:
-        written = _write_into(closed)
-    finally:
-        closed.chmod(0o700)
-
-    assert written.returncode == 1
-    assert written.stderr.splitlines()[-1].startswith("PermissionError: [Errno 13] Permission denied")
-    assert not (closed / "f").exists()
+    with pytest.raises(FileNotFoundError, match=r"^setpriv is not on this host: "):
+        argv_without_capabilities(["true"])
