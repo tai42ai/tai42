@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import jsonschema
@@ -97,12 +97,30 @@ def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
 _REPLY_NOUN = "the reply"
 
 
-def _judges_reply_part(exc: jsonschema.ValidationError, answer: Any) -> bool:
-    """Whether ``exc`` judged the part of ``answer`` at its own path, not something drawn from it (a key)."""
+def _parts_of(value: Any, path: tuple[str | int, ...] = ()) -> Iterator[tuple[tuple[str | int, ...], Any]]:
+    """Every part of ``value`` — itself, then each member and item, depth first — with its path."""
+    yield path, value
+    if isinstance(value, dict):
+        for key, member in value.items():
+            yield from _parts_of(member, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _parts_of(item, (*path, index))
+
+
+def _judged_part_paths(exc: jsonschema.ValidationError, answer: Any) -> list[tuple[str | int, ...]]:
+    """The paths in ``answer`` of the part ``exc`` judged; none where it judged no part of it (a key).
+
+    The fault's own path where the part there is the judged instance; else every part that is it,
+    since a ``false`` schema's fault carries no path — more than one where the parts share one
+    object (a small number, ``true``, ``null``).
+    """
     part = answer
     for step in exc.absolute_path:
         part = part[step]
-    return part is exc.instance
+    if part is exc.instance:
+        return [tuple(exc.absolute_path)]
+    return [path for path, found in _parts_of(answer) if found is exc.instance]
 
 
 def _without_echo(message: str, echo: str) -> str:
@@ -128,9 +146,14 @@ def _person_reason(exc: Exception, answer: Any) -> str:
     part of the reply.
     """
     message = _schema_error_words(exc)
-    if isinstance(exc, jsonschema.ValidationError) and _judges_reply_part(exc, answer):
-        message = _without_echo(message, repr(exc.instance))
-    field = _schema_error_field(exc)
+    located = exc
+    if isinstance(exc, jsonschema.ValidationError):
+        paths = _judged_part_paths(exc, answer)
+        if paths:
+            message = _without_echo(message, repr(exc.instance))
+        if len(paths) == 1:
+            located = jsonschema.ValidationError(message, path=paths[0])
+    field = _schema_error_field(located)
     return f"at {field}: {message}" if field is not None else message
 
 

@@ -312,6 +312,12 @@ def test_an_echo_of_the_reply_past_the_words_opening_is_replaced_too(schema, val
     assert schema_mismatch_reason(value, schema) == reason
 
 
+def test_a_false_schema_s_part_shared_with_another_names_no_field_and_no_echo():
+    # ``1`` at ``a`` and at ``k`` is one object: the fault's place cannot be told, so no field is named.
+    schema = {"properties": {"k": False}}
+    assert schema_mismatch_reason({"a": 1, "k": 1}, schema) == "False schema does not allow the reply"
+
+
 def test_a_bound_equal_to_the_reply_keeps_its_words():
     # ``exclusiveMinimum`` 1 refusing 1: the bound after the opening echo is the schema's, never the reply.
     assert schema_mismatch_reason(1, {"exclusiveMinimum": 1}) == "the reply is less than or equal to the minimum of 1"
