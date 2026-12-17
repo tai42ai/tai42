@@ -98,7 +98,13 @@ async def test_a_model_refusal_names_the_rule_and_never_the_value(extract, what:
     [
         ("_extract_answer", b"{not json", "invalid JSON body"),
         ("_extract_answer", b"[1, 2]", "body must be a JSON object"),
-        ("_extract_answer", b"{}", "body must contain 'answer'"),
+        ("_extract_answer", b"{}", "body must contain 'answer' or 'answer_text'"),
+        (
+            "_extract_answer",
+            b'{"answer": 1, "answer_text": "1"}',
+            "body must contain one of 'answer' and 'answer_text', not both",
+        ),
+        ("_extract_answer", b'{"answer_text": 1}', "answer_text must be a string"),
         ("_extract_react", b"[1, 2]", "body must be a JSON object"),
         ("_extract_react", b'{"event": {}}', "body must contain 'event' and 'values'"),
     ],
@@ -171,3 +177,11 @@ def test_a_subject_that_is_not_an_object_is_refused_by_the_model_rule(subject: o
         _read_subject(subject)
     assert excinfo.value.status_code == 400
     assert str(excinfo.value).startswith("invalid 'subject': Input should be a valid dictionary")
+
+
+async def test_the_answer_door_hands_on_a_value_as_given_and_a_typed_reply_as_a_person_s_reply() -> None:
+    answer = importlib.import_module("tai42_skeleton.routers.interactions.answer")
+    from tai42_skeleton.operations.interactions import PersonReply
+
+    assert await answer._extract_answer(_request(b'{"answer": null}')) == {"answer": None}
+    assert await answer._extract_answer(_request(b'{"answer_text": "42"}')) == {"answer": PersonReply("42")}

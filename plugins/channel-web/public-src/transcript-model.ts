@@ -17,11 +17,13 @@ export type { JsonSchema };
 
 /** The answer shapes a channel-delivered question can take. `form` IS delivered to
  * this channel — the page advertises `supports_form_delivery` and renders a
- * schema-driven form widget for it. */
-export type AnswerFormat = 'text' | 'confirm' | 'select' | 'form' | 'external';
+ * schema-driven form widget for it. A `free` question is shown and answered as a
+ * `text` one: its reply is sent as typed, and the platform reads it. */
+export type AnswerFormat = 'text' | 'free' | 'confirm' | 'select' | 'form' | 'external';
 
 export const ANSWER_FORMATS: ReadonlySet<string> = new Set<AnswerFormat>([
   'text',
+  'free',
   'confirm',
   'select',
   'form',
@@ -160,7 +162,7 @@ export type QuestionFacet =
       readonly reactions: FormReactions | null;
     }
   | {
-      readonly answerFormat: 'text' | 'confirm' | 'select';
+      readonly answerFormat: 'text' | 'free' | 'confirm' | 'select';
       readonly callbackUrl: null;
       readonly schema: null;
       readonly formData: null;

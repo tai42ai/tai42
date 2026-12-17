@@ -9386,15 +9386,25 @@
         "type": "object"
       },
       "InteractionAnswer": {
-        "description": "An answer to a pending interaction.\n\nThe ``answer`` value is validated at runtime against the interaction's own answer schema.",
+        "description": "An answer to a pending interaction: exactly one of ``answer`` and ``answer_text``.\n\n``answer`` is a value, taken as given; ``answer_text`` is a person's typed reply, read by the\nreply reader (a ``free`` ask's by its own ``schema``, a ``text`` ask's as given). Either is then\nvalidated at runtime against the interaction's own answer schema.",
         "properties": {
           "answer": {
+            "default": null,
             "title": "Answer"
+          },
+          "answer_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer Text"
           }
         },
-        "required": [
-          "answer"
-        ],
         "title": "InteractionAnswer",
         "type": "object"
       },
@@ -37969,7 +37979,7 @@
     },
     "/api/interactions/{interaction_id}/answer": {
       "post": {
-        "description": "Answer a pending interaction through the authenticated human door.\n\nThe ask's gate (after the existence/format/status guards): only a caller who reads the ask\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) answers it; every other caller is a\nloud ``403``. This gate is sound ONLY because a caller can never obtain a question's callback\nticket — the ticket is delivered exclusively over the configured channel (never on any\nread/stream frame), so the unauthenticated callback route stays the sole ticket-bearing\nsurface and no filtered stream leaks it.",
+        "description": "Answer a pending interaction through the authenticated human door.\n\nA value is checked as given; a person's typed reply (the body's ``answer_text``) is read by the\nreply reader first.\n\nThe ask's gate (after the existence/format/status guards): only a caller who reads the ask\n(:class:`~tai42_skeleton.interactions.readers.AskReader`) answers it; every other caller is a\nloud ``403``. This gate is sound ONLY because a caller can never obtain a question's callback\nticket — the ticket is delivered exclusively over the configured channel (never on any\nread/stream frame), so the unauthenticated callback route stays the sole ticket-bearing\nsurface and no filtered stream leaks it.",
         "operationId": "post_api_interactions_interaction_id_answer",
         "parameters": [
           {

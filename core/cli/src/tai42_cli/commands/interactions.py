@@ -92,16 +92,23 @@ def stream_interactions(ctx: typer.Context) -> None:
 def answer_interaction(
     ctx: typer.Context,
     interaction_id: Annotated[str, typer.Argument(help="Interaction id.")],
-    answer: Annotated[str, typer.Option("--answer", help="The answer value as JSON (a string, bool, object, ...).")],
+    answer: Annotated[
+        str | None, typer.Option("--answer", help="The answer value as JSON (a string, bool, object, ...).")
+    ] = None,
+    text: Annotated[
+        str | None, typer.Option("--text", help="Your reply as plain text, read by the question's schema.")
+    ] = None,
 ) -> None:
-    """Answer a pending interaction. The value is validated server-side.
+    """Answer a pending question: a value as JSON with --answer, or your reply as plain text with --text.
 
     Example: ``tai interactions answer i_123 --answer '"yes"'``
     """
+    if (answer is None) == (text is None):
+        raise typer.BadParameter("give one of --answer or --text", param_hint="--answer/--text")
     ctx_obj = app_context(ctx)
-    value = parse_json_value(answer, param_hint="--answer")
+    body = {"answer": parse_json_value(answer, param_hint="--answer")} if answer is not None else {"answer_text": text}
     with ctx_obj.client() as client:
-        data = client.post(f"/api/interactions/{seg(interaction_id)}/answer", json={"answer": value})
+        data = client.post(f"/api/interactions/{seg(interaction_id)}/answer", json=body)
     emit_result(ctx_obj, data)
 
 

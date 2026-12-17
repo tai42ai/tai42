@@ -71,3 +71,36 @@ def test_interactions_list_last_page_prints_no_next_page_flag(monkeypatch: pytes
 
     assert result.exit_code == 0, result.output
     assert "Next page" not in result.output
+
+
+def test_interactions_answer_text_sends_the_reply_as_given_in_answer_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/api/interactions/i_123/answer"
+        assert json.loads(request.content) == {"answer_text": '{"a": 1} '}
+        return data_response({"interaction_id": "i_123", "status": "answered"})
+
+    result = run_cli(monkeypatch, handler, ["interactions", "answer", "i_123", "--text", '{"a": 1} '])
+    assert result.exit_code == 0, result.output
+
+
+def test_interactions_answer_refused_reply_prints_the_server_s_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = "answer does not match schema: as text, the reply is not of type 'number'"
+
+    result = run_cli(
+        monkeypatch, lambda request: error_response(refusal, 400), ["interactions", "answer", "i_123", "--text", "soon"]
+    )
+    assert result.exit_code != 0
+    assert refusal in visible(result.output)
+
+
+@pytest.mark.parametrize("options", [[], ["--answer", '"yes"', "--text", "yes"]], ids=["neither", "both"])
+def test_interactions_answer_takes_exactly_one_of_answer_and_text(
+    monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request is sent")
+
+    result = run_cli(monkeypatch, handler, ["interactions", "answer", "i_123", *options])
+    assert result.exit_code == 2
+    assert "give one of --answer or --text" in visible(result.output)

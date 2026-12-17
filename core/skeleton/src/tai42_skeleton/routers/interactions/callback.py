@@ -12,7 +12,6 @@ read frame ever carries it.
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from datetime import UTC, datetime
@@ -48,7 +47,7 @@ from tai42_skeleton.conversations.settings import conversations_settings
 # The answer check is the shared ``check_answer`` (the one check every door reaches). The
 # still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
 # claim helpers, imported from the operations module.
-from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
 from tai42_skeleton.interactions.continuation_dispatch import (
@@ -64,7 +63,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.withdrawal import withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
-from tai42_skeleton.operations.adapter import JSON_PARSE_ERRORS, parse_json_object
+from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import (
     _claim_storable_answer,
@@ -405,21 +404,6 @@ def _parse_typed_answer(raw: bytes, fmt: AnswerFormat) -> Response | _TypedAnswe
     return _TypedAnswer(parsed["answer"], answer_params, medium_message_id, reply_to_medium_message_id)
 
 
-#: The refusal of a ``free`` ask's reply that reads as no JSON value; the ask stands for the next reply.
-FREE_REPLY_NOT_JSON = "Enter a JSON value."
-
-
-def _read_free_reply(answer: Any) -> Any:
-    """A ``free`` ask's reply — the text the channel posts — read as the JSON value it is, or the ``400``."""
-    refused = callback_json({"error": FREE_REPLY_NOT_JSON, "retry_in_place": True}, 400)
-    if not isinstance(answer, str):
-        return refused
-    try:
-        return json.loads(answer)
-    except JSON_PARSE_ERRORS:
-        return refused
-
-
 async def _claim_channel_typed(
     request: Request,
     r: Any,
@@ -434,26 +418,22 @@ async def _claim_channel_typed(
 
     The plugin forwards the human's reply as ``{"answer": <value>}``, with the optional
     ``params``, ``medium_message_id`` and ``reply_to_medium_message_id`` beside it. A ``free``
-    ask's reply text is read as the JSON value it is. The value is validated against the STORED
+    ask's reply text is read by the reply reader. The value is validated against the STORED
     format (the authed door's exact rules) and the TYPED value recorded.
     """
     parsed = _parse_typed_answer(raw, state.request.answer_format)
     if isinstance(parsed, Response):
         return parsed
     value = parsed.answer
-    if state.request.answer_format is AnswerFormat.FREE:
-        value = _read_free_reply(value)
-        if isinstance(value, Response):
-            return value
+    question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
     try:
+        if question.answer_format is AnswerFormat.FREE:
+            value = read_reply_text(question, value)
         # The returned value is the answer the consumer receives — identical but for a
         # FORM, whose conditionally-hidden fields are dropped at the one facet, so the
         # channel-forwarded answer is recorded with the same effective shape the
         # authenticated door records.
-        value = check_answer(
-            QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload),
-            value,
-        )
+        value = check_answer(question, value)
     except AnswerMismatchError as exc:
         # The failing field's dotted path rides as an optional ``field`` key so a
         # channel can pin the error on the right control; absent when unlocated.

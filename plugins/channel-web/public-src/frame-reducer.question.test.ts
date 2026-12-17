@@ -19,7 +19,7 @@ describe('applyFrame: chat.question', () => {
     });
   });
 
-  it.each(['text', 'confirm', 'select'])(
+  it.each(['text', 'confirm', 'select', 'free'])(
     'folds a %s question, which the wire sends with no callback ticket at all',
     (format) => {
       const model = fold(EMPTY_MODEL, questionFrame(format));

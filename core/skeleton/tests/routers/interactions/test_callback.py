@@ -1327,10 +1327,19 @@ async def _seed_free_session_ask(wired, *, schema=None) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "value"), [("42", 42), ('{"approve": true}', {"approve": True}), ('"yes"', "yes")], ids=str
+    ("schema", "text", "value"),
+    [
+        (None, "42", 42),
+        (None, '{"approve": true}', {"approve": True}),
+        (None, "done for now", "done for now"),
+        ({"type": "string"}, "42", "42"),
+        ({"type": "string"}, '"yes"', '"yes"'),
+        ({"type": "number"}, "42", 42),
+    ],
+    ids=["no-schema-value", "no-schema-object", "no-schema-text", "string-42", "string-quoted", "number-42"],
 )
-async def test_post_a_free_ask_s_reply_text_is_recorded_as_the_json_value_it_reads_as(wired, text, value):
-    await _seed_free_session_ask(wired)
+async def test_post_a_free_ask_s_reply_text_is_recorded_as_the_reply_reader_reads_it(wired, schema, text, value):
+    await _seed_free_session_ask(wired, schema=schema)
     resp = await router.callback(
         make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": text}).encode())
     )
@@ -1341,26 +1350,27 @@ async def test_post_a_free_ask_s_reply_text_is_recorded_as_the_json_value_it_rea
     assert state.response.answer == value
 
 
-@pytest.mark.parametrize("answer", ["approve it", 42], ids=["text-that-is-no-json", "a-value-that-is-no-text"])
-async def test_post_a_free_ask_s_reply_that_reads_as_no_json_value_is_refused_and_the_ask_stands(wired, answer):
-    await _seed_free_session_ask(wired)
+@pytest.mark.parametrize(
+    ("schema", "answer", "error"),
+    [
+        ({"type": "number"}, "soon", "answer does not match schema: as text, the reply is not of type 'number'"),
+        (
+            {"type": "object", "required": ["approve"]},
+            "{}",
+            "answer does not match schema: as text, the reply is not of type 'object'; "
+            "as a value, 'approve' is a required property",
+        ),
+        ({"type": "number"}, 42, "answer must be a string"),
+    ],
+    ids=["unparsed-text", "a-value-missing-the-schema", "a-value-that-is-no-text"],
+)
+async def test_post_a_free_ask_s_reply_the_reader_refuses_is_refused_and_the_ask_stands(wired, schema, answer, error):
+    await _seed_free_session_ask(wired, schema=schema)
     resp = await router.callback(
         make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": answer}).encode())
     )
     assert resp.status_code == 400
-    assert response_json(resp) == {"error": "Enter a JSON value.", "retry_in_place": True}
-    state = await wired.store.get_state(wired.fake, "t1")
-    assert state is not None
-    assert state.status == "pending"
-
-
-async def test_post_a_free_ask_s_reply_missing_its_schema_is_refused_with_the_check_s_text(wired):
-    await _seed_free_session_ask(wired, schema={"type": "object", "required": ["approve"]})
-    resp = await router.callback(
-        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": "{}"}).encode())
-    )
-    assert resp.status_code == 400
-    assert response_json(resp)["retry_in_place"] is True
+    assert response_json(resp) == {"error": error, "retry_in_place": True}
     state = await wired.store.get_state(wired.fake, "t1")
     assert state is not None
     assert state.status == "pending"

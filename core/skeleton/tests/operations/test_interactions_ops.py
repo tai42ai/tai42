@@ -55,7 +55,7 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
 
 
-def _req(store, fmt, *, iid="p1", gid="pg", payload=None) -> InteractionRequest:
+def _req(store, fmt, *, iid="p1", gid="pg", payload=None, session=None) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
         interaction_id=iid,
@@ -66,6 +66,7 @@ def _req(store, fmt, *, iid="p1", gid="pg", payload=None) -> InteractionRequest:
         reply_to=store.reply_key(iid),
         created_at=now,
         timeout_at=now + timedelta(seconds=60),
+        session=session,
     )
 
 
@@ -91,6 +92,63 @@ async def test_answer_invalid_value_raises_bad_request(wired):
     await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.CONFIRM), idle_ttl=86400)
     with pytest.raises(BadRequestError, match="must be a boolean"):
         await ops.answer_interaction("p1", "not-a-bool")
+
+
+@pytest.mark.parametrize(
+    ("schema", "reply", "answer"),
+    [
+        (None, '{"approve": true}', {"approve": True}),
+        (None, "done for now", "done for now"),
+        ({"type": "string"}, '"yes"', '"yes"'),
+        ({"type": "number"}, "42", 42),
+    ],
+    ids=["no-schema-object", "no-schema-text", "string-quoted", "number"],
+)
+async def test_a_person_s_reply_to_a_free_ask_is_recorded_as_the_reader_reads_it(wired, schema, reply, answer):
+    payload = None if schema is None else {"schema": schema}
+    await wired.store.add(
+        wired.fake, _req(wired.store, AnswerFormat.FREE, payload=payload, session="s1"), idle_ttl=86400
+    )
+    assert await ops.answer_interaction("p1", ops.PersonReply(reply)) == {"interaction_id": "p1", "status": "answered"}
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == answer
+
+
+async def test_a_person_s_reply_the_reader_refuses_is_a_400_and_the_ask_stands(wired):
+    payload = {"schema": {"type": "object", "required": ["a"]}}
+    await wired.store.add(
+        wired.fake, _req(wired.store, AnswerFormat.FREE, payload=payload, session="s1"), idle_ttl=86400
+    )
+    with pytest.raises(BadRequestError) as excinfo:
+        await ops.answer_interaction("p1", ops.PersonReply('{"b": 1}'))
+    assert excinfo.value.message == (
+        "answer does not match schema: as text, the reply is not of type 'object'; "
+        "as a value, 'a' is a required property"
+    )
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert state.status == "pending"
+
+
+async def test_a_person_s_reply_to_a_text_ask_is_the_text_as_given(wired):
+    await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.TEXT), idle_ttl=86400)
+    await ops.answer_interaction("p1", ops.PersonReply(' "42" '))
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == ' "42" '
+
+
+async def test_a_person_s_reply_to_a_confirm_ask_is_refused_and_the_ask_stands(wired):
+    await wired.store.add(wired.fake, _req(wired.store, AnswerFormat.CONFIRM), idle_ttl=86400)
+    with pytest.raises(BadRequestError) as excinfo:
+        await ops.answer_interaction("p1", ops.PersonReply("yes"))
+    assert excinfo.value.message == "a confirm ask takes answer, not answer_text"
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert state.status == "pending"
 
 
 async def test_answer_form_schema_mismatch_names_the_field(wired):

@@ -13,13 +13,15 @@ The answer is validated through the shared ``check_answer``
 :mod:`tai42_skeleton.interactions.answer_check`), the one check every door reaches. The
 reply-TTL clamp and the serializer-guarded claim live here because the router's still-handler
 callback door shares them (the store claim, the reply TTL). The router's HTTP-edge extractor
-reads/parses the request body (the byte cap → 413, invalid JSON / missing ``answer`` → 400) and
-hands this operation the already-parsed ``answer`` value.
+reads/parses the request body (the byte cap → 413, invalid JSON, neither or both of ``answer`` and
+``answer_text`` → 400) and hands this operation the already-parsed ``answer`` value, or the
+person's typed reply as a :class:`PersonReply`, which the reply reader reads before the check.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
@@ -43,7 +45,7 @@ from tai42_kit.utils.keyset_paging import page_past
 
 from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
 from tai42_skeleton.interactions.kill import kill_park
@@ -82,12 +84,22 @@ from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 
 class InteractionAnswer(BaseModel):
-    """An answer to a pending interaction.
+    """An answer to a pending interaction: exactly one of ``answer`` and ``answer_text``.
 
-    The ``answer`` value is validated at runtime against the interaction's own answer schema.
+    ``answer`` is a value, taken as given; ``answer_text`` is a person's typed reply, read by the
+    reply reader (a ``free`` ask's by its own ``schema``, a ``text`` ask's as given). Either is then
+    validated at runtime against the interaction's own answer schema.
     """
 
-    answer: Any
+    answer: Any = None
+    answer_text: str | None = None
+
+
+@dataclass(frozen=True)
+class PersonReply:
+    """A person's typed reply to an ask, read by the reply reader before the answer check."""
+
+    text: str
 
 
 class InteractionReact(BaseModel):
@@ -252,6 +264,9 @@ def _authorize_actor(state: InteractionState) -> str:
 async def answer_interaction(interaction_id: str, answer: Any) -> dict:
     """Answer a pending interaction through the authenticated human door.
 
+    A value is checked as given; a person's typed reply (the body's ``answer_text``) is read by the
+    reply reader first.
+
     The ask's gate (after the existence/format/status guards): only a caller who reads the ask
     (:class:`~tai42_skeleton.interactions.readers.AskReader`) answers it; every other caller is a
     loud ``403``. This gate is sound ONLY because a caller can never obtain a question's callback
@@ -285,14 +300,14 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
     """Check ``answer`` against the ask ``state`` holds, claim it for the caller, and wake what waits on it."""
     interaction_id = state.request.interaction_id
     answered_by = _authorize_actor(state)
+    question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
     try:
+        if isinstance(answer, PersonReply):
+            answer = read_reply_text(question, answer.text)
         # ``check_answer`` returns the answer the consumer receives — identical to the
         # input but for a FORM, whose conditionally-hidden fields are dropped here once
         # (the single facet), so every answer door records the same effective answer.
-        answer = check_answer(
-            QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload),
-            answer,
-        )
+        answer = check_answer(question, answer)
     except AnswerMismatchError as exc:
         raise BadRequestError(_mismatch_text(exc, state.request)) from exc
     # The consumer's submit check is enforced HERE, by the server, before anything records:
