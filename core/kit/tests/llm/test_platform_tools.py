@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ from fastmcp.utilities.types import Audio, File, Image
 from langchain.agents.middleware import ToolCallRequest
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
-from mcp.types import BlobResourceContents, EmbeddedResource, ResourceLink, TextContent
+from mcp.types import Annotations, BlobResourceContents, EmbeddedResource, ResourceLink, TextContent
 from pydantic import AnyUrl
 from pydantic_core import to_jsonable_python
 from tai42_contract.presets import PresetSpec
@@ -99,13 +100,26 @@ _LINK_JSON = (
 )
 
 
+def _blob(mime: str | None, data: bytes, uri: str = "file:///a.bin") -> EmbeddedResource:
+    return EmbeddedResource(
+        type="resource", resource=BlobResourceContents(uri=AnyUrl(uri), mimeType=mime, blob=_b64(data))
+    )
+
+
+def _resource_json(uri: str, mime: str | None) -> str:
+    return (
+        f'{{"type": "resource", "resource": {{"uri": "{uri}", "mimeType": {json.dumps(mime)}, "_meta": null}}, '
+        '"annotations": null, "_meta": null}'
+    )
+
+
 async def test_media_content_is_carried_block_by_block_in_its_order() -> None:
     content = [
         TextContent(type="text", text="the chart"),
         Image(data=b"png-bytes", format="png").to_image_content(),
-        _LINK,
-        File(data=b"%PDF", format="pdf").to_resource_content(),
-        File(data=b"plain words", format="txt").to_resource_content(),
+        _blob("application/pdf", b"%PDF", "file:///a.pdf"),
+        _blob("image/png", b"png-blob", "file:///b.png"),
+        _blob(None, b"raw", "file:///c"),
         TextContent(type="text", text="the end"),
     ]
     handle = platform_tool_handle("render", "", _RecordingCall(result=content))
@@ -115,10 +129,63 @@ async def test_media_content_is_carried_block_by_block_in_its_order() -> None:
     assert _without_ids(message.content) == [
         {"type": "text", "text": "the chart"},
         {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
-        {"type": "text", "text": _LINK_JSON},
+        {"type": "text", "text": _resource_json("file:///a.pdf", "application/pdf")},
         {"type": "file", "base64": _b64(b"%PDF"), "mime_type": "application/pdf"},
-        {"type": "file", "base64": _b64(b"plain words"), "mime_type": "text/plain"},
+        {"type": "text", "text": _resource_json("file:///b.png", "image/png")},
+        {"type": "image", "base64": _b64(b"png-blob"), "mime_type": "image/png"},
+        {"type": "text", "text": _resource_json("file:///c", None)},
+        {"type": "file", "base64": _b64(b"raw"), "mime_type": "application/octet-stream"},
         {"type": "text", "text": "the end"},
+    ]
+
+
+async def test_an_annotated_image_is_led_by_its_json_without_its_data() -> None:
+    annotated = Image(data=b"png-bytes", format="png").to_image_content()
+    annotated.annotations = Annotations(priority=0.5)
+    handle = platform_tool_handle("render", "", _RecordingCall(result=[annotated]))
+
+    message = await handle.ainvoke(_tool_call("render", {}))
+
+    assert _without_ids(message.content) == [
+        {
+            "type": "text",
+            "text": '{"type": "image", "mimeType": "image/png", "annotations": {"audience": null, "priority": 0.5}, '
+            '"_meta": null}',
+        },
+        {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
+    ]
+
+
+async def test_plaintext_and_links_are_carried_as_text_blocks_of_their_json() -> None:
+    content = [
+        _LINK,
+        File(data=b"plain words", format="txt").to_resource_content(),
+        _blob("text/plain", b"plain blob", "file:///p.txt"),
+        _blob("text/csv", b"a,b", "file:///t.csv"),
+        Image(data=b"png-bytes", format="png").to_image_content(),
+    ]
+    handle = platform_tool_handle("read", "", _RecordingCall(result=content))
+
+    message = await handle.ainvoke(_tool_call("read", {}))
+
+    assert _without_ids(message.content) == [
+        {"type": "text", "text": _LINK_JSON},
+        {
+            "type": "text",
+            "text": '{"type": "resource", "resource": {"uri": "file:///resource.plain", "mimeType": "text/plain", '
+            '"_meta": null, "text": "plain words"}, "annotations": null, "_meta": null}',
+        },
+        {
+            "type": "text",
+            "text": '{"type": "resource", "resource": {"uri": "file:///p.txt", "mimeType": "text/plain", '
+            f'"_meta": null, "blob": "{_b64(b"plain blob")}"}}, "annotations": null, "_meta": null}}',
+        },
+        {
+            "type": "text",
+            "text": '{"type": "resource", "resource": {"uri": "file:///t.csv", "mimeType": "text/csv", '
+            f'"_meta": null, "blob": "{_b64(b"a,b")}"}}, "annotations": null, "_meta": null}}',
+        },
+        {"type": "image", "base64": _b64(b"png-bytes"), "mime_type": "image/png"},
     ]
 
 
@@ -134,37 +201,33 @@ async def test_a_resource_link_reads_as_the_json_text_of_the_same_link_in_a_resu
     assert with_media.content[0]["text"] == without_media.content == _LINK_JSON
 
 
+_AUDIO = Audio(data=b"wav-bytes", format="wav").to_audio_content()
+_AUDIO_BLOB = _blob("audio/wav", b"wav-bytes", "file:///a.wav")
+_BESIDE = [TextContent(type="text", text="a recording"), Image(data=b"png-bytes", format="png").to_image_content()]
+
+
 @pytest.mark.parametrize(
     "content",
-    [
-        [Audio(data=b"wav-bytes", format="wav").to_audio_content()],
-        [
-            TextContent(type="text", text="a recording"),
-            Image(data=b"png-bytes", format="png").to_image_content(),
-            Audio(data=b"wav-bytes", format="wav").to_audio_content(),
-        ],
-    ],
-    ids=["alone", "among-others"],
+    [[_AUDIO], [*_BESIDE, _AUDIO], [_AUDIO_BLOB], [*_BESIDE, _AUDIO_BLOB]],
+    ids=["audio alone", "audio among others", "audio blob alone", "audio blob among others"],
 )
-async def test_content_holding_an_audio_block_raises_that_the_loop_carries_no_audio_block(content: Any) -> None:
+async def test_content_holding_an_audio_raises_the_refusal_that_ends_the_call(content: Any) -> None:
     handle = platform_tool_handle("listen", "", _RecordingCall(result=content))
 
     with pytest.raises(UncarriedMediaResultError) as raised:
         await handle.ainvoke(_tool_call("listen", {}))
 
-    assert str(raised.value) == "tool listen answered audio: the model loop carries no audio block in a tool message"
+    assert str(raised.value) == "tool listen answered audio, which the model call does not pass to the model"
     assert (raised.value.tool, raised.value.kind) == ("listen", "audio")
     assert not isinstance(raised.value, ToolException)
 
 
-async def test_an_embedded_resource_with_no_mime_type_raises_the_librarys_refusal() -> None:
-    resource = EmbeddedResource(
-        type="resource", resource=BlobResourceContents(uri=AnyUrl("file:///a.bin"), blob=_b64(b"bytes"))
-    )
-    handle = platform_tool_handle("fetch", "", _RecordingCall(result=[resource]))
+async def test_a_presets_audio_refusal_names_its_base_tool() -> None:
+    preset = PresetSpec(name="clip", base_tool="listen", description="", fixed_kwargs={})
+    handle = preset_tool_handle(preset, _RecordingCall(result=[_AUDIO]))
 
-    with pytest.raises(ValueError, match=r"^mime_type is required when using base64 data$"):
-        await handle.ainvoke(_tool_call("fetch", {}))
+    with pytest.raises(UncarriedMediaResultError, match=r"^tool listen answered audio, "):
+        await handle.ainvoke(_tool_call("clip", {}))
 
 
 async def test_mcp_content_holding_no_media_passes_as_any_other_result() -> None:

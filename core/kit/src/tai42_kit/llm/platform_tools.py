@@ -3,10 +3,15 @@
 A handle is a ``StructuredTool`` of the tool's name whose arguments are an open object: the call
 its caller gives, ``call(name, arguments)``, validates them. The handle returns the call's result.
 A result that is MCP content holding a media block (:func:`~tai42_kit.media.holds_media_content`)
-is carried block by block, in its order: a text as the library's text block, an image or an
-embedded resource as its image or file block, a resource link as a text block of its JSON. Such
-content holding an audio block raises :class:`UncarriedMediaResultError`: the library's tool path
-carries no audio block in a tool message, turning it into JSON text. A call that raises
+is carried block by block, in its order, each block by what it holds: a text as the library's
+text block; an image's bytes, an ``ImageContent``'s or an embedded ``image/*`` blob's, as its
+image block; any other embedded blob as its file block, ``application/octet-stream`` where it
+names no mime; each such image or file led by a text block of its content block's JSON without
+its bytes where that block has a field beside its bytes, mime and type that is not null; a
+resource link, an embedded text resource and an embedded ``text/*`` blob as a text block of
+their JSON, every field with its nulls. A tool message keeps no audio and no plaintext block,
+so content holding an ``AudioContent`` or an embedded ``audio/*`` blob raises
+:class:`UncarriedMediaResultError`. A call that raises
 :class:`~tai42_contract.tools.ClientToolError` raises a ``ToolException`` with the error's text,
 which :func:`on_error` hands the library's ``ToolErrorMiddleware`` as an error tool message; every
 other exception leaves the handle as it is.
@@ -14,7 +19,6 @@ other exception leaves the handle as it is.
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
@@ -29,7 +33,7 @@ from langchain_core.messages.content import (
     create_text_block,
 )
 from langchain_core.tools import StructuredTool, ToolException
-from mcp.types import AudioContent, ContentBlock, ImageContent, ResourceLink, TextContent, TextResourceContents
+from mcp.types import AudioContent, BlobResourceContents, ContentBlock, EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientToolError
@@ -69,7 +73,12 @@ class UncarriedMediaResultError(ValueError):
         """Name the tool and the kind of media it answered."""
         self.tool = tool
         self.kind = kind
-        super().__init__(f"tool {tool} answered {kind}: the model loop carries no {kind} block in a tool message")
+        super().__init__(f"tool {tool} answered {kind}, which the model call does not pass to the model")
+
+
+_UNLABELLED_BYTES = "application/octet-stream"
+
+_ToolMessageBlock = TextContentBlock | ImageContentBlock | FileContentBlock
 
 
 def check_unique_tool_names(names: Iterable[str]) -> None:
@@ -88,22 +97,44 @@ def on_error(exc: Exception, request: ToolCallRequest) -> str | None:
     return None
 
 
-def _tool_message_block(tool: str, block: ContentBlock) -> TextContentBlock | ImageContentBlock | FileContentBlock:
-    """``block`` of ``tool``'s MCP content as the library's content block a tool message carries."""
+def _json_text_block(block: dict[str, Any]) -> TextContentBlock:
+    return create_text_block(json.dumps(block, ensure_ascii=False))
+
+
+def _mime_kind(mime: str | None) -> str | None:
+    return None if mime is None else mime.partition("/")[0].lower()
+
+
+def _carried_bytes(described: dict[str, Any], media: ImageContentBlock | FileContentBlock) -> list[_ToolMessageBlock]:
+    """``media`` led by ``described``, its content block's JSON less its bytes, where that names more than its kind."""
+    if any(value is not None for key, value in described.items() if key not in ("type", "mimeType")):
+        return [_json_text_block(described), media]
+    return [media]
+
+
+def _tool_message_blocks(tool: str, block: ContentBlock) -> list[_ToolMessageBlock]:
+    """``block`` of ``tool``'s MCP content as the library's content blocks a tool message carries."""
     if isinstance(block, TextContent):
-        return create_text_block(block.text)
-    if isinstance(block, ImageContent):
-        return create_image_block(base64=block.data, mime_type=block.mimeType)
+        return [create_text_block(block.text)]
     if isinstance(block, AudioContent):
         raise UncarriedMediaResultError(tool, "audio")
-    if isinstance(block, ResourceLink):
-        return create_text_block(json.dumps(to_jsonable_python(block), ensure_ascii=False))
+    as_json: dict[str, Any] = to_jsonable_python(block)
+    if isinstance(block, ImageContent):
+        del as_json["data"]
+        return _carried_bytes(as_json, create_image_block(base64=block.data, mime_type=block.mimeType))
+    if not isinstance(block, EmbeddedResource) or not isinstance(block.resource, BlobResourceContents):
+        return [_json_text_block(as_json)]
     resource = block.resource
-    if isinstance(resource, TextResourceContents):
-        data = base64.b64encode(resource.text.encode()).decode()
-    else:
-        data = resource.blob
-    return create_file_block(base64=data, mime_type=resource.mimeType)
+    kind = _mime_kind(resource.mimeType)
+    if kind == "text":
+        return [_json_text_block(as_json)]
+    if kind == "audio":
+        raise UncarriedMediaResultError(tool, "audio")
+    del as_json["resource"]["blob"]
+    if kind == "image":
+        return _carried_bytes(as_json, create_image_block(base64=resource.blob, mime_type=resource.mimeType))
+    mime = resource.mimeType or _UNLABELLED_BYTES
+    return _carried_bytes(as_json, create_file_block(base64=resource.blob, mime_type=mime))
 
 
 async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> Any:
@@ -112,7 +143,7 @@ async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> Any
     except ClientToolError as exc:
         raise ToolException(str(exc)) from exc
     if holds_media_content(result):
-        return [_tool_message_block(name, block) for block in result]
+        return [carried for block in result for carried in _tool_message_blocks(name, block)]
     return result
 
 

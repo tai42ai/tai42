@@ -192,7 +192,7 @@ async def test_content_holding_an_audio_block_ends_the_run_with_the_uncarried_me
     with pytest.raises(UncarriedMediaResultError) as raised:
         await loop.run([HumanMessage("listen")])
 
-    assert str(raised.value) == "tool listen answered audio: the model loop carries no audio block in a tool message"
+    assert str(raised.value) == "tool listen answered audio, which the model call does not pass to the model"
     assert len(model.sent) == 1
 
 

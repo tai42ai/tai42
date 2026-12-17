@@ -224,52 +224,99 @@ def test_anthropic_unsupported_construct_names_its_reason_when_refused(schema: d
     assert excinfo.value.provider == "anthropic"
 
 
-_MISSING = r"^response_format: Reference '#/\$defs/Missing' not found\.$"
-_EXTERNAL = r"^response_format: ref paths are expected to be URI fragments, meaning they should start with #\.$"
-_TIERS = [
+_PLANNED_TIERS = [
     ("openai", {}),
     ("anthropic", {"structured_output": True}),
     ("anthropic", {"structured_output": True, "tool_choice": False}),
 ]
-_TIER_IDS = ["tool-capable", "native with tool choice", "native, tool choice refused"]
-_UNFOLLOWABLE_REFS = [
-    ({"$ref": "#/$defs/Missing", "$defs": {}}, _MISSING),
+_PLANNED_TIER_IDS = ["tool-capable", "native with tool choice", "native, tool choice refused"]
+_TIERS = [*_PLANNED_TIERS, ("openai", {"structured_output": False, "tool_choice": False})]
+_TIER_IDS = [*_PLANNED_TIER_IDS, "neither tier"]
+
+
+def _nested(**properties: Any) -> dict[str, Any]:
+    return {
+        "title": "Nested",
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+_RULES = "response_format: JSON schema breaks the JSON Schema rules"
+_PROPERTY_X = "response_format: JSON schema property 'x' breaks the JSON Schema rules"
+_OUTSIDE = (
+    "does not resolve: it names a schema outside this one, and no schema is fetched — inline it or move it under $defs"
+)
+_RULE_BREAKS = [
     (
-        {
-            "title": "Nested",
-            "type": "object",
-            "properties": {"x": {"$ref": "#/$defs/Missing"}},
-            "required": ["x"],
-            "additionalProperties": False,
-            "$defs": {},
-        },
-        _MISSING,
+        {"$ref": "#/$defs/Missing", "$defs": {}},
+        f"{_RULES} at $ref: $ref '#/$defs/Missing' does not resolve: nothing at '/$defs/Missing'",
     ),
-    ({"$ref": "https://example.test/s"}, _EXTERNAL),
     (
-        {
-            "title": "Ext",
-            "type": "object",
-            "properties": {"x": {"$ref": "https://example.test/s"}},
-            "required": ["x"],
-            "additionalProperties": False,
-        },
-        _EXTERNAL,
+        _nested(x={"$ref": "#/$defs/Missing"}) | {"$defs": {}},
+        f"{_PROPERTY_X}: $ref '#/$defs/Missing' does not resolve: nothing at '/$defs/Missing'",
     ),
+    ({"$ref": "https://example.test/s"}, f"{_RULES} at $ref: $ref 'https://example.test/s' {_OUTSIDE}"),
+    (_nested(x={"$ref": "https://example.test/s"}), f"{_PROPERTY_X}: $ref 'https://example.test/s' {_OUTSIDE}"),
+    (
+        _nested(x={"$ref": "#/additionalProperties/x"}),
+        f"{_PROPERTY_X}: $ref '#/additionalProperties/x' does not resolve: nothing at '/additionalProperties/x'",
+    ),
+    (_nested(x={"$ref": 5}), f"{_PROPERTY_X}: 5 is not of type 'string'"),
+    (_nested() | {"type": "strng"}, f"{_RULES} at type: 'strng' is not valid under any of the given schemas"),
 ]
-_UNFOLLOWABLE_IDS = ["missing at the root", "missing nested", "external at the root", "external nested"]
+_RULE_BREAK_IDS = [
+    "missing at the root",
+    "missing nested",
+    "external at the root",
+    "external nested",
+    "through a scalar",
+    "a ref that is no string",
+    "a malformed dict with no ref",
+]
 
 
 @pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
-@pytest.mark.parametrize(("schema", "message"), _UNFOLLOWABLE_REFS, ids=_UNFOLLOWABLE_IDS)
-def test_a_ref_the_resolver_cannot_follow_is_the_kits_refusal_on_every_tier(
+@pytest.mark.parametrize(("schema", "message"), _RULE_BREAKS, ids=_RULE_BREAK_IDS)
+def test_a_dict_that_breaks_the_json_schema_rules_is_the_checks_refusal_on_every_tier(
     provider: str, profile: dict[str, Any], schema: dict[str, Any], message: str
 ) -> None:
-    with pytest.raises(InvalidResponseFormatError, match=message):
+    with pytest.raises(InvalidResponseFormatError) as raised:
         plan_structured_output(_llm(profile), provider, schema)
+
+    assert raised.value.args == (message,)
+
+
+_UNINLINABLE = (
+    "response_format: its $refs cannot be inlined: write each as a path of plain names from the root, "
+    "such as #/$defs/Item, use $ref as no property's name and no key of a value, and keep their chain short"
+)
+_DEEP_CHAIN = _nested(x={"$ref": "#/$defs/d0"}) | {
+    "$defs": {**{f"d{index}": {"$ref": f"#/$defs/d{index + 1}"} for index in range(1000)}, "d1000": {"type": "string"}}
+}
+_UNINLINABLE_REFS = [
+    _nested(x={"$ref": "#A"}) | {"$defs": {"a": {"$anchor": "A", "type": "string"}}},
+    _nested(x={"$ref": "#/$defs/a~1b"}) | {"$defs": {"a/b": {"type": "string"}}},
+    _nested(**{"$ref": {"type": "string"}}),
+    _DEEP_CHAIN,
+]
+_UNINLINABLE_IDS = ["to an anchor", "through an escaped name", "a property named $ref", "a chain too deep"]
 
 
 @pytest.mark.parametrize(("provider", "profile"), _TIERS, ids=_TIER_IDS)
+@pytest.mark.parametrize("schema", _UNINLINABLE_REFS, ids=_UNINLINABLE_IDS)
+def test_refs_the_resolver_cannot_inline_are_the_kits_one_refusal_on_every_tier(
+    provider: str, profile: dict[str, Any], schema: dict[str, Any]
+) -> None:
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm(profile), provider, schema)
+
+    assert raised.value.args == (_UNINLINABLE,)
+
+
+@pytest.mark.parametrize(("provider", "profile"), _PLANNED_TIERS, ids=_PLANNED_TIER_IDS)
 def test_a_dict_schema_is_resolved_once_per_plan(
     monkeypatch: pytest.MonkeyPatch, provider: str, profile: dict[str, Any]
 ) -> None:
@@ -377,7 +424,7 @@ def test_a_root_ref_to_an_array_is_refused_naming_the_array() -> None:
         "$ref": "#/$defs/Rows",
         "$defs": {"Rows": {"type": "array", "items": {"type": "string"}}},
     }
-    with pytest.raises(ValueError, match="got a top-level array"):
+    with pytest.raises(InvalidResponseFormatError, match=r"got a top-level array$"):
         plan_structured_output(_llm({}), "anthropic", schema)
 
 
@@ -547,8 +594,26 @@ def test_a_top_level_anyof_is_presented_as_a_oneof_fan_out_with_variant_names() 
     ],
 )
 def test_a_non_object_top_level_is_refused_at_plan_time(schema: dict[str, Any], kind: str) -> None:
-    with pytest.raises(ValueError, match=rf"the tool tier binds an object schema .* got a top-level {kind}"):
+    with pytest.raises(InvalidResponseFormatError) as raised:
         plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        f"response_format {schema['title']!r}: the tool tier binds an object schema or a oneOf/anyOf of object "
+        f"schemas; got a top-level {kind}",
+    )
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_an_any_of_with_a_true_or_false_variant_is_refused_on_the_tool_tier(flag: bool) -> None:
+    schema = {"title": "Loose", "anyOf": [{"type": "object", "properties": {"a": {"type": "string"}}}, flag]}
+
+    with pytest.raises(InvalidResponseFormatError) as raised:
+        plan_structured_output(_llm({}), "openai", schema)
+
+    assert raised.value.args == (
+        "response_format 'Loose': the tool tier binds an object schema or a oneOf/anyOf of object schemas; "
+        "got a top-level anyOf with a true or false variant",
+    )
 
 
 _OPTIONAL_SCHEMA = {"title": "Opt", "type": "object", "properties": {"s": {"type": "string"}}}
