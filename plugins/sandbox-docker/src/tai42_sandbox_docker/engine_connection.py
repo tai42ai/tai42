@@ -213,10 +213,18 @@ async def engine_response(docker: Any, path: str, method: str = "GET", **request
         finally:
             if protocol is not None and not protocol.is_connected() and (closed := protocol.closed) is not None:
                 await asyncio.wait([closed])
-                # The release itself closed the connection, so the engine may still be sending or may reset: an
-                # abortive end is still the close the release asked for, and the response holds without a clean one.
+                # The response holds without a clean close. The release itself closed the connection, so the engine
+                # may still be sending or may reset: an abortive end is still the close the release asked for. An
+                # engine that never answers the close holds the block until the TLS shutdown times out.
                 if (error := closed.exception()) is not None:
-                    logger.debug(
-                        "a connection to the Docker engine its response's release closed ended abortively: %r",
-                        error,
-                    )
+                    if isinstance(error.__cause__, TimeoutError):
+                        logger.warning(
+                            "the Docker engine did not answer the close of a connection its response's release "
+                            "closed, which was dropped once the wait for it timed out: %r",
+                            error,
+                        )
+                    else:
+                        logger.debug(
+                            "a connection to the Docker engine its response's release closed ended abortively: %r",
+                            error,
+                        )

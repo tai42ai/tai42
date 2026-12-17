@@ -45,7 +45,7 @@ def engine_certs() -> EngineCerts:
 
 
 class PeerConnection:
-    """The engine's side of one attach connection."""
+    """The engine's side of one connection: a hijacked exec stream or REST answers."""
 
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
@@ -83,21 +83,29 @@ class PeerConnection:
             raw.sendall(data)
 
     def wait_for_client_end(self) -> None:
-        """Wait, reading nothing, until the client ends its side of the connection."""
+        """Wait, reading nothing, until the client ends its writes: its close_notify over TLS, else its FIN."""
         while self.sock.recv(1 << 16):
             pass
 
+    def wait_for_client_drop(self) -> None:
+        """Wait, under any TLS layer and answering nothing, until the client drops the connection; then close it."""
+        with socket.socket(fileno=os.dup(self.sock.fileno())) as raw, contextlib.suppress(ConnectionResetError):
+            raw.settimeout(self.sock.gettimeout())
+            while raw.recv(1 << 16):
+                pass
+        self.sock.close()
+
     def wait_for_client_close(self) -> None:
-        """Wait, reading nothing, until the client ends the connection."""
+        """Wait until the client ends its writes or drops the connection, then close the engine's socket."""
         with contextlib.suppress(OSError):
             self.wait_for_client_end()
         self.sock.close()
 
     def end_output(self) -> None:
-        """End the output as the engine does once the command and its stdin are done."""
+        """End the engine's output: its close_notify over TLS, then the socket's close."""
         if isinstance(self.sock, ssl.SSLSocket):
-            # The engine's close_notify. The client answers with its own when it has not yet
-            # ended its stdin, or drops the connection at the alert, ending the stream.
+            # The client answers the close_notify with its own, or has sent its own already, or
+            # drops the connection at the alert (an OSError here).
             with contextlib.suppress(OSError):
                 self.sock = self.sock.unwrap()
         self.sock.close()
