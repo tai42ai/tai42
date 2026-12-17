@@ -268,7 +268,7 @@ class ComponentImportMixin(LifecycleState):
         """
         from tai42_skeleton.marketplace.compat import refuse_incompatible
 
-        refuse_incompatible(module, kind)
+        refuse_incompatible(module, kind, installed)
         with _module_failure_aborts_boot(module, kind):
             _lifecycle.drop_package_modules(
                 module, self._route_sibling_modules(module), modules_left_out=route_item_modules(module)

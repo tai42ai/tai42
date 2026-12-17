@@ -431,3 +431,30 @@ def test_accounts_shape_runs_each_mounted_route_module_once_per_pass(
         assert {module: _regprobe.exec_count[module] for module in expected_runs} == expected_runs
         for module, runs in expected_runs.items():
             assert (registry.match(*paths[module]) is not None) is (runs == 1)
+
+
+def test_an_import_pass_reads_the_distribution_map_once(
+    plugin_dist: RouteRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pass takes one snapshot, and every row's compat verdict reads it: a multi-row pass
+    # walks the installed distributions once, never once per row.
+    from tai42_skeleton.marketplace import compat
+
+    reads: list[None] = []
+
+    def counted_distribution_map() -> InstalledPackages:
+        reads.append(None)
+        return _NOTHING_INSTALLED
+
+    monkeypatch.setattr(compat, "distribution_map", counted_distribution_map)
+    app = TaiMCP(name="snapshot-pass")
+    app._mount_map = {}
+    installed = compat.distribution_map()
+    for module, kind in [
+        ("multi_router_plugin", "lifecycle"),
+        (_LOGIN_LEAF, "router"),
+        (_USERS_LEAF, "router"),
+        (_SIBLING_LEAF, "channel"),
+    ]:
+        app._drop_manifest_module(module, kind, installed)
+    assert len(reads) == 1
