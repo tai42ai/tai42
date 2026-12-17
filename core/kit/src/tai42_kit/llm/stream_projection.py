@@ -4,13 +4,15 @@ It reads the library's ``astream(..., stream_mode=["updates", "messages"])`` ite
 
 * ``reasoning.delta {text}`` and ``message.delta {text}`` from the ``model`` node's answers as
   they stream, their ``reasoning`` and ``text`` content blocks;
-* ``tool.call {call_id, name, arguments}`` for each tool call of a model answer, and
-  ``tool.result {call_id, name, ok, result | error}`` for each tool message;
+* ``tool.call {call_id, name, arguments}`` for each tool call of the ``model`` node's answer, and
+  ``tool.result {call_id, name, ok, result | error}`` for each tool message the ``tools`` node writes;
 * ``message.final {text, structured?}`` once the stream ends, from the last model answer and the
   structured response, unless the run stopped on an interrupt.
 
 Each event carries the id of the message it was read from. The structured-output tools the rail
-binds are no tool's call, so neither their calls nor their tool messages are an event.
+binds are no tool's call, so neither their calls nor their tool messages are an event. A write of
+any other node shapes the history and is no event; a ``model`` write may restate the history
+before its answer, so its answer is the last model message it writes.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ __all__ = ["LoopEvent", "LoopEventName", "project_loop_stream"]
 LoopEventName = Literal["reasoning.delta", "message.delta", "tool.call", "tool.result", "message.final"]
 
 _MODEL_NODE = "model"
+_TOOLS_NODE = "tools"
 _INTERRUPT_KEY = "__interrupt__"
 
 
@@ -58,15 +61,15 @@ def _chunk_events(chunk: Any) -> Iterator[LoopEvent]:
             yield LoopEvent("message.delta", {"text": block["text"]}, message.id)
 
 
-def _node_writes(chunk: Any) -> tuple[list[dict[str, Any]], bool]:
-    """The channel writes of an ``updates`` item, ``{node: write, ...}``, and whether it reports an interrupt.
+def _node_writes(chunk: Any) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
+    """The ``(node, write)`` pairs of an ``updates`` item, ``{node: write, ...}``, and whether it reports an interrupt.
 
     A node's write is a mapping, a list of mappings, or ``None`` for none. Any other shape raises
     ``ValueError``.
     """
     if not isinstance(chunk, dict):
         raise ValueError(f"an updates stream item is not a node->write mapping: {chunk!r}")  # noqa: TRY004 a malformed stream is a value error
-    writes: list[dict[str, Any]] = []
+    writes: list[tuple[str, dict[str, Any]]] = []
     for node, write in chunk.items():
         if node == _INTERRUPT_KEY:
             continue
@@ -75,7 +78,7 @@ def _node_writes(chunk: Any) -> tuple[list[dict[str, Any]], bool]:
                 continue
             if not isinstance(one, dict):
                 raise ValueError(f"the updates stream write of node {node!r} is not a mapping: {one!r}")  # noqa: TRY004 a malformed stream is a value error
-            writes.append(one)
+            writes.append((node, one))
     return writes, _INTERRUPT_KEY in chunk
 
 
@@ -88,18 +91,21 @@ class _Projection:
         self.structured: Any = None
         self.interrupted = False
 
-    def write_events(self, write: dict[str, Any]) -> Iterator[LoopEvent]:
-        if write.get("structured_response") is not None:
-            self.structured = write["structured_response"]
+    def write_events(self, node: str, write: dict[str, Any]) -> Iterator[LoopEvent]:
         messages = write.get("messages") or []
         if isinstance(messages, Overwrite):
             messages = messages.value
-        for message in messages:
-            if isinstance(message, AIMessage):
-                self.last_answer = message
-                yield from self._call_events(message)
-            elif isinstance(message, ToolMessage) and message.name not in self.structured_tool_names:
-                yield _result_event(message)
+        if node == _MODEL_NODE:
+            if write.get("structured_response") is not None:
+                self.structured = write["structured_response"]
+            answer = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+            if answer is not None:
+                self.last_answer = answer
+                yield from self._call_events(answer)
+        elif node == _TOOLS_NODE:
+            for message in messages:
+                if isinstance(message, ToolMessage):
+                    yield _result_event(message)
 
     def _call_events(self, answer: AIMessage) -> Iterator[LoopEvent]:
         for call in answer.tool_calls:
@@ -144,8 +150,8 @@ async def project_loop_stream(
         elif mode == "updates":
             writes, interrupted = _node_writes(chunk)
             projection.interrupted = projection.interrupted or interrupted
-            for write in writes:
-                for event in projection.write_events(write):
+            for node, write in writes:
+                for event in projection.write_events(node, write):
                     yield event
         else:
             raise ValueError(f"a loop stream item of mode {mode!r} is neither updates nor messages")

@@ -230,6 +230,24 @@ async def test_a_callers_middleware_runs_before_the_step_bound() -> None:
     assert caller.counts == [0, 1]
 
 
+class _RaisingMiddleware(AgentMiddleware):
+    """Raises before the first model request."""
+
+    async def abefore_model(self, state: Any, runtime: Any) -> None:
+        raise RuntimeError("the caller's hook failed")
+
+
+async def test_a_callers_middleware_that_raises_ends_the_run_with_its_error() -> None:
+    model = _model(answer("never sent"))
+    loop = await _loop(model, middlewares=[_RaisingMiddleware()])
+
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run([HumanMessage("hi")])
+
+    assert raised.value.args == ("the caller's hook failed",)
+    assert model.sent == []
+
+
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:
     model = _model(answer(tool_calls=[_call("Answer", {"value": 7}, "c1")]))
     rail = structured_output_rail(model, _PROVIDER, _SCHEMA)
@@ -265,6 +283,38 @@ async def test_a_response_with_no_figures_is_the_loops_loud_end() -> None:
 
 
 # --- the thread ----------------------------------------------------------------------------------
+
+
+class _UnreadableSaver(InMemorySaver):
+    """A saver whose every read raises."""
+
+    async def aget_tuple(self, config: Any) -> Any:
+        raise RuntimeError("the saver cannot read")
+
+
+class _UnwritableSaver(InMemorySaver):
+    """A saver whose every checkpoint write raises."""
+
+    async def aput(self, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
+        raise RuntimeError("the saver cannot write")
+
+
+@pytest.mark.parametrize(
+    ("saver", "text"),
+    [(_UnreadableSaver(), "the saver cannot read"), (_UnwritableSaver(), "the saver cannot write")],
+    ids=["read", "write"],
+)
+async def test_a_saver_that_raises_ends_the_run_with_its_error_before_any_model_request(
+    saver: InMemorySaver, text: str
+) -> None:
+    model = _model(answer("never sent"))
+    loop = await _loop(model, thread=LoopThread(saver, "t-1"))
+
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run([HumanMessage("hi")])
+
+    assert raised.value.args == (text,)
+    assert model.sent == []
 
 
 async def test_a_second_run_of_one_thread_reads_the_first() -> None:
@@ -363,6 +413,29 @@ async def test_the_stream_leaves_the_rails_call_out() -> None:
 
     assert [event.name for event in events] == ["message.final"]
     assert events[0].data["structured"] == {"value": 7}
+
+
+async def test_a_run_whose_history_is_trimmed_streams_its_own_tool_calls_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRIMMING_MIDDLEWARE_MAX_TOKENS", "160")
+    call = _RecordingCall(lookup="x w " * 40)
+    saver = InMemorySaver()
+    first = _model(answer(tool_calls=[_call("lookup", {"q": 1}, "k1")]), answer("a"))
+    await (await _loop(first, call, thread=LoopThread(saver, "t-1"))).run([HumanMessage("r1")])
+    second = _model(
+        answer(tool_calls=[_call("lookup", {"q": 2}, "k2")]),
+        answer(tool_calls=[_call("lookup", {"q": 3}, "k3")]),
+        answer("b"),
+    )
+    loop = await _loop(second, call, thread=LoopThread(saver, "t-1"))
+
+    events = [event async for event in loop.stream([HumanMessage("r2")])]
+
+    assert [(event.name, event.data.get("call_id")) for event in events if event.name.startswith("tool.")] == [
+        ("tool.call", "k2"),
+        ("tool.result", "k2"),
+        ("tool.call", "k3"),
+        ("tool.result", "k3"),
+    ]
 
 
 # --- the recording -------------------------------------------------------------------------------

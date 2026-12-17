@@ -99,6 +99,19 @@ def test_a_ref_into_an_array_index_resolves() -> None:
     assert response_format_title(schema) == "Pick"
 
 
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"title": "Pick", "oneOf": [{"$ref": "#"}]},
+        {"title": "P", "oneOf": [{"$ref": "#/$defs/U"}], "$defs": {"U": {"oneOf": [{"$ref": "#/$defs/U"}]}}},
+    ],
+    ids=["root", "defs"],
+)
+def test_a_one_of_that_refers_back_into_itself_is_refused_as_untitled(schema: dict[str, Any]) -> None:
+    with pytest.raises(UntitledResponseFormatError, match=r"^response_format oneOf variant 0 needs a non-empty title$"):
+        response_format_title(schema)
+
+
 class _Fake:
     def __init__(self) -> None:
         self.profile: dict[str, Any] = {}

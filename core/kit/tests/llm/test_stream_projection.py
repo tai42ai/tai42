@@ -7,7 +7,8 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Overwrite
 
 from tai42_kit.llm.stream_projection import LoopEvent, project_loop_stream
@@ -94,6 +95,30 @@ async def test_a_chunk_of_a_model_another_node_calls_is_no_event() -> None:
     events = await _events(("messages", (summary, {"langgraph_node": "SummarizationMiddleware.before_model"})))
 
     assert events == []
+
+
+async def test_a_middleware_nodes_restatement_of_the_history_is_no_event() -> None:
+    held_call = AIMessage("", tool_calls=[_call("lookup", {}, "c1")], id="ai-1")
+    held_result = ToolMessage("found", tool_call_id="c1", name="lookup", id="tool-1")
+    restated = [RemoveMessage(id=REMOVE_ALL_MESSAGES), held_call, held_result]
+
+    events = await _events(("updates", {"TrimmingMiddleware.before_model": {"messages": restated}}))
+
+    assert events == []
+
+
+async def test_a_model_write_that_restates_the_history_yields_only_its_answer() -> None:
+    held_call = AIMessage("", tool_calls=[_call("lookup", {}, "c1")], id="ai-1")
+    held_result = ToolMessage("found", tool_call_id="c1", name="lookup", id="tool-1")
+    asking = AIMessage("", tool_calls=[_call("lookup", {"q": "y"}, "c2")], id="ai-2")
+    restated = [RemoveMessage(id=REMOVE_ALL_MESSAGES), held_call, held_result, asking]
+
+    events = await _events(("updates", {"model": {"messages": restated}}))
+
+    assert events == [
+        LoopEvent("tool.call", {"call_id": "c2", "name": "lookup", "arguments": {"q": "y"}}, "ai-2"),
+        LoopEvent("message.final", {"text": ""}, "ai-2"),
+    ]
 
 
 async def test_a_run_that_stops_on_an_interrupt_ends_with_no_final() -> None:

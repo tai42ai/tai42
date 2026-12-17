@@ -77,6 +77,22 @@ async def test_a_write_of_no_message_raises() -> None:
         await write_thread_messages(_graph(), _THREAD, [])
 
 
+class _UnwritableSaver(InMemorySaver):
+    """A saver whose every checkpoint write raises."""
+
+    async def aput(self, config: Any, checkpoint: Any, metadata: Any, new_versions: Any) -> Any:
+        raise RuntimeError("the saver cannot write")
+
+
+async def test_a_saver_that_raises_ends_the_write_with_its_error() -> None:
+    graph = create_agent(ScriptedChatModel(script=[]), tools=[], checkpointer=_UnwritableSaver())
+
+    with pytest.raises(RuntimeError) as raised:
+        await write_thread_messages(graph, _THREAD, [HumanMessage("one")])
+
+    assert raised.value.args == ("the saver cannot write",)
+
+
 def test_a_user_line_is_a_human_message_and_an_assistant_line_an_ai_message() -> None:
     user = thread_line_message("user", [{"type": "text", "text": "hi"}])
     assistant = thread_line_message("assistant", "hello")
