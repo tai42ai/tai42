@@ -217,7 +217,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         try:
             return await self._describe_compute(row.provider_ref)
         except Exception as error:
-            reason = f"the compute the row {row.id} records could not be read: {error}"
+            reason = f"the compute the row {row.id} records could not be read: {type(error).__name__}: {error}"
             logger.warning("%s", reason)
             unread = SandboxResourceReading(reason=reason)
             return unread, unread

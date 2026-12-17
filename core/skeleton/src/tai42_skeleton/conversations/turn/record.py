@@ -80,7 +80,7 @@ def _new_record(
     and location the participant sent with it, ``inbound_reply_to`` the message it quotes as the
     door resolved it, and ``inbound_message_id`` the id the medium gave it — all stored beside
     the text, ``None`` for an ordinary text-only inbound. A ``client`` api-door record MUST name
-    the authenticated caller its thread and rate bucket are keyed by, and a ``client``
+    the acting principal its thread and rate bucket are keyed by, and a ``client``
     channel-door record names none; an ``operator`` record names the operator
     that sent it on EITHER door — it rides no rate bucket and carries no inbound to dedupe.
     ``turn_message_id`` names the turn a completion record answers.

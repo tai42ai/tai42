@@ -170,7 +170,9 @@ async def test_a_compute_a_provider_cannot_read_is_read_from_the_row_with_the_re
     sandbox = _Unreadable()
     row = await _running(_ledger(sandbox), "ws-1")
 
-    unread = SandboxResourceReading(reason=f"the compute the row {row.id} records could not be read: 'container'")
+    unread = SandboxResourceReading(
+        reason=f"the compute the row {row.id} records could not be read: KeyError: 'container'"
+    )
     for info in (
         await sandbox.session_info(row.id),
         *await sandbox.list_sessions(),
@@ -213,7 +215,7 @@ async def test_a_read_while_an_end_removes_the_compute_is_the_row_s() -> None:
     await sandbox.compute_gone.wait()
 
     gone = SandboxResourceReading(
-        reason=f"the compute the row {row.id} records could not be read: the compute own is gone"
+        reason=f"the compute the row {row.id} records could not be read: SandboxError: the compute own is gone"
     )
     for info in (await (await sandbox.get_session(row.id)).info(), await sandbox.session_info(row.id)):
         assert (info.id, info.state, info.cpu, info.memory) == (row.id, "running", gone, gone)

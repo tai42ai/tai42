@@ -244,7 +244,7 @@ async def test_api_door_caller_reads_their_own_transcript(bridge: BridgeHarness,
     (thread_id,) = threads
     assert thread_id.endswith(f":{encoded}/{end_user}")
 
-    # The proof: the owner — not an administrator — is served their own whole transcript.
+    # The proof: a key narrower than an administrator's is served its owner's whole transcript.
     transcript = await caller.get(transcript_path(route_name, thread_id))
     assert transcript["total"] == len(exchanges)
     assert [(item["inbound_text"], item["answer"]) for item in transcript["items"]] == exchanges

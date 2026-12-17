@@ -268,9 +268,8 @@ class Sandbox(ABC):
     async def get_session(self, session_id: str) -> SandboxSession:
         """The handle of the session ``session_id``, rebuilt from its ledger row on any worker.
 
-        Raise :class:`SandboxSessionNotFoundError` if the ledger holds no such row, and a
-        :class:`SandboxError` naming the row where the provider cannot read what the row records
-        of its compute.
+        Raise :class:`SandboxSessionNotFoundError` if the ledger holds no such row. The handle is
+        the row's alone: an act on a compute the provider cannot reach fails at the act.
         """
 
     @abstractmethod
