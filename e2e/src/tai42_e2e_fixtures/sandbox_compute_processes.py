@@ -73,6 +73,10 @@ class ComputeProcess:
     holder: ComputeHolder
     compute: Path
 
+    def describe_leak(self) -> str:
+        """This process named as a leak: it ran at teardown while its compute was gone."""
+        return f"process {self.holder.pid} of the gone fake compute {self.compute} still ran at teardown (leak)"
+
 
 def _processes(of: Callable[[Path], bool]) -> list[ComputeProcess]:
     """Each running process whose environment names a compute ``of`` takes, by its identity."""

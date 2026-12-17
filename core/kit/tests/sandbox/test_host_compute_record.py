@@ -975,7 +975,7 @@ async def test_a_removal_of_a_compute_path_that_is_no_directory_fails(tmp_path: 
     path = tmp_path / "file"
     path.write_text("x")
 
-    with pytest.raises(SandboxError, match=r"the compute directory .* cannot be opened"):
+    with pytest.raises(SandboxError, match=r"the directory .* cannot be opened"):
         await remove_compute_directory(path, end_holder=ends)
 
 
@@ -985,7 +985,7 @@ async def test_a_lock_the_host_refuses_fails_the_removal(
     directory = await _dead_compute(tmp_path)
     monkeypatch.setattr(fcntl, "flock", _busy)
 
-    with pytest.raises(SandboxError, match=r"the lock on the compute directory .* cannot be taken: \[Errno 16\]"):
+    with pytest.raises(SandboxError, match=r"the lock on the directory .* cannot be taken: \[Errno 16\]"):
         await remove_compute_directory(directory, end_holder=ends)
     assert (directory / RECORD_NAME).is_file()
 

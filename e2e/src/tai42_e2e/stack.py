@@ -222,10 +222,7 @@ class TaiStack:
                 ended = ending.submit(lambda: asyncio.run(end_processes_under(Path(root).resolve()))).result()
         except SandboxError as exc:
             return [f"fake sandbox processes: {exc}"]
-        return [
-            f"process {process.holder.pid} of the gone fake compute {process.compute} still ran at teardown (leak)"
-            for process in ended
-        ]
+        return [process.describe_leak() for process in ended]
 
     def _release_ports(self) -> list[str]:
         """Assert every allocated port was released. A SIGKILL closes the listen socket

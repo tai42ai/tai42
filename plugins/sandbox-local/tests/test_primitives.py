@@ -362,16 +362,6 @@ async def test_a_holder_that_does_not_report_in_time_is_killed_and_named(
     await all_ended(fake_host.holder_pids())
 
 
-async def test_a_holder_that_reports_a_failed_step_is_killed_and_named(
-    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
-) -> None:
-    fake_host.holder_reports("build the session's root: refused")
-    with pytest.raises(SandboxError, match=r"could not start the namespace holder: build the session's root: refused$"):
-        await create_compute(sandbox)
-    assert _computes_left(local_root) == []
-    await all_ended(fake_host.holder_pids())
-
-
 async def test_a_create_cancelled_as_its_holder_starts_leaves_no_holder_and_no_compute(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:

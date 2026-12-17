@@ -3,7 +3,7 @@
 It runs as :data:`HOLDER_ARGV`, its environment naming its compute, in a session of its own, so it
 outlives the worker that started it. It writes one line to its stdout, :data:`READY`, then reads one
 line from its stdin: :data:`KEEP`, after which it stands until it is killed, or the end of it (its
-creator stopped), at which it exits. Only the standard library is imported.
+creator stopped), at which it exits.
 """
 
 from __future__ import annotations

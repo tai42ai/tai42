@@ -432,7 +432,7 @@ async def hold_directory_lock(directory: Path) -> AsyncIterator[int | None]:
     except FileNotFoundError:
         directory_fd = None
     except OSError as exc:
-        raise SandboxError(f"the compute directory {directory} cannot be opened: {exc}") from exc
+        raise SandboxError(f"the directory {directory} cannot be opened: {exc}") from exc
     if directory_fd is None:
         yield None
         return
@@ -444,7 +444,7 @@ async def hold_directory_lock(directory: Path) -> AsyncIterator[int | None]:
                 await asyncio.sleep(LOCK_WAIT_SECONDS)
                 continue
             except OSError as exc:
-                raise SandboxError(f"the lock on the compute directory {directory} cannot be taken: {exc}") from exc
+                raise SandboxError(f"the lock on the directory {directory} cannot be taken: {exc}") from exc
             break
         yield directory_fd
     finally:

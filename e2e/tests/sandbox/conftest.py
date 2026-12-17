@@ -75,7 +75,8 @@ def compute_holder(ref: ProviderRef) -> ComputeHolder:
 async def fake_sandbox(infra: Infra, tmp_path: Path) -> AsyncIterator[Any]:
     """A policy-bound fake provider over its own disks directory and a ledger on its own logical DB.
 
-    Every process of its computes, each compute's holder among them, ends with it.
+    Every process of its computes, each compute's holder among them, ends with it; one whose compute was gone fails
+    the test as a leak.
     """
     from redis.asyncio import Redis
 
@@ -101,4 +102,6 @@ async def fake_sandbox(infra: Infra, tmp_path: Path) -> AsyncIterator[Any]:
         put_reach_in_force(None)
         await client.aclose()
         infra.redis.release_db(idx)
-        await end_processes_under(root.resolve())
+        leaks = await end_processes_under(root.resolve())
+        if leaks:
+            pytest.fail("; ".join(process.describe_leak() for process in leaks))
