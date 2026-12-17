@@ -93,7 +93,7 @@ _ACCEPT_OPTIONS = ("params", "form", "attachments", "locale", "form_tag")
 class _StubMedia:
     """Records ``bind_media`` calls and replays queued ``IngestedMedia`` results or raises
     a queued exception, so the message-door tests assert the bind origin/id and drive the
-    unbindable/already-bound outcomes."""
+    unbindable outcome."""
 
     def __init__(self) -> None:
         self.bind_calls: list[dict[str, Any]] = []

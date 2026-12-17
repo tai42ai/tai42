@@ -13,7 +13,7 @@ import pytest
 from starlette.responses import StreamingResponse
 from tai42_contract.channels import SendOutcome
 from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
-from tai42_contract.interactions import MediaAlreadyBoundError, MediaKind, MediaNotFoundError
+from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
@@ -693,19 +693,6 @@ async def test_an_unbindable_attachment_is_400_media_unbindable(web_env, stub_ap
     assert _body(resp)["code"] == "media_unbindable"
     assert stub_app.conversations.accept_calls == []
     assert not registered_session.streams
-
-
-async def test_an_already_bound_attachment_is_409_media_already_bound(web_env, stub_app, registered_session: FakeRedis):
-    # An id already bound to ANOTHER message is a loud 409 conflict.
-    stub_app.media.bind_error = MediaAlreadyBoundError("taken")
-    resp = await _handler(stub_app, _MESSAGES)(
-        build_request(
-            json_body={"identity": IDENTITY, "text": "look", "attachment_ids": [_ATTACHMENT_A]}, token=SESSION_TOKEN
-        )
-    )
-    assert resp.status_code == 409
-    assert _body(resp)["code"] == "media_already_bound"
-    assert stub_app.conversations.accept_calls == []
 
 
 async def test_over_the_attachment_count_cap_is_422_before_any_bind(

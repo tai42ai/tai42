@@ -66,17 +66,7 @@ class MediaNotFoundError(MediaError):
     __tai_error_kind__ = ErrorKind.NOT_FOUND
 
 
-class MediaAlreadyBoundError(MediaError):
-    """The ``media_id`` is already bound to a DIFFERENT message than the one binding it now.
-
-    A re-bind to the SAME message is idempotent (no error); a bind to a different message conflicts.
-    """
-
-    __tai_error_kind__ = ErrorKind.CONFLICT
-
-
 __all__ = [
-    "MediaAlreadyBoundError",
     "MediaError",
     "MediaNotFoundError",
     "MediaSourceReadError",

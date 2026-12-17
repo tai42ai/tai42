@@ -276,10 +276,10 @@ async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets
     elif meeting == "a second write's claim":
         assert await _claim(media_id, "n-2") is False
     else:
-        with pytest.raises(MediaNotFoundError):
-            await media_ingest.bind_media(
-                media_id, origin=MediaOrigin(channel_id="web", participant_identity="v-1", message_id="m-1")
-            )
+        held = await media_ingest.bind_media(
+            media_id, origin=MediaOrigin(channel_id="web", participant_identity="v-1", message_id="m-1")
+        )
+        assert (held.media_id, held.pending) == (media_id, False)
 
     assert await _owner(store, media_id) == (False, _NOTE, "n-1")
     assert (await _read_media(media_id)).data == _TEXT

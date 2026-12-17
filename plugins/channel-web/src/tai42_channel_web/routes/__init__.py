@@ -64,8 +64,8 @@ refusals a caller must tell apart from their status alone — ``session_missing`
 ``web_transcript_store_off`` (501), and the upload door's ingestion refusals
 ``media_too_large`` (413), ``media_type_not_allowed`` (415),
 ``media_store_unavailable`` (503), ``media_read_failed`` (400) and ``invalid_upload``
-(400), the message door's attachment-bind refusals ``media_unbindable`` (400) and
-``media_already_bound`` (409), the answer door's refusals of a forwarded answer
+(400), the message door's attachment-bind refusal ``media_unbindable`` (400), the
+answer door's refusals of a forwarded answer
 ``answer_refused`` (400, the question may be answered again), ``answer_retries_spent``
 (400, it can no longer be answered here), ``already_answered`` (409, it was answered
 elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired`` (409, its

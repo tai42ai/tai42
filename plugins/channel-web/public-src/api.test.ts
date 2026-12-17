@@ -151,19 +151,6 @@ describe('sendMessage', () => {
     expect(isAttachmentGone(error)).toBe(true);
   });
 
-  it('names an attachment already bound to another message, not an answered question', async () => {
-    fetchMock.mockResolvedValue(
-      reply(409, { error: 'attachment already used', code: 'media_already_bound' }),
-    );
-
-    const error = (await sendMessage('site-alpha', 'x', KEY, null, [MEDIA_ID]).catch(
-      (err: unknown) => err,
-    )) as ChatApiError;
-
-    expect(error.message).toBe('That attachment was already sent with another message.');
-    expect(isAttachmentGone(error)).toBe(true);
-  });
-
   it('treats every other refusal as retryable as far as the attachment goes', async () => {
     fetchMock.mockResolvedValue(reply(400, { error: 'message text is blank' }));
 
@@ -585,17 +572,12 @@ describe("the route's refusal words", () => {
   it('draws the attachment and entry-gate codes from their members', async () => {
     mountShellWithWords({
       attachment_gone: 'Attach it again.',
-      attachment_already_sent: 'Sent before.',
       entry_refused: 'Use your link.',
     });
 
     fetchMock.mockResolvedValueOnce(reply(400, { error: 'gone', code: 'media_unbindable' }));
     const gone = await sendMessage('site-alpha', 'hi', KEY).catch((err: unknown) => err);
     expect((gone as ChatApiError).message).toBe('Attach it again.');
-
-    fetchMock.mockResolvedValueOnce(reply(400, { error: 'bound', code: 'media_already_bound' }));
-    const bound = await sendMessage('site-alpha', 'hi', KEY).catch((err: unknown) => err);
-    expect((bound as ChatApiError).message).toBe('Sent before.');
 
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'entry refused', code: 'entry_refused' }));
     const refused = await rotateSession('site-alpha').catch((err: unknown) => err);

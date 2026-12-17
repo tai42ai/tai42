@@ -155,12 +155,12 @@ redis.call('HSET', KEYS[1], 'retiring', '1')
 return 1
 """
 
-# Atomic ownership + expiry + bound-state check and the pending->bound flip + re-score. Codes:
-#  -1 unknown / retiring / expired / not-owned (one uniform code, no ownership oracle);
-#  -2 already bound to a DIFFERENT message; -3 pending and claimed by records, not yet resolved (the
-#  caller asks their readers, then runs it again resolved); 0 already bound to the SAME message
-#  (re-scored, idempotent); 1 a pending record just bound. ARGV = message_id, channel_id,
-#  participant_identity, now, expiry_at, media_id, resolved ('1' or '0').
+# Atomic bind of a media to a channel's message. Codes: -1 unknown / retiring / expired / not-owned (one
+# uniform code, no ownership oracle); -3 pending and claimed by records, not yet resolved (the caller asks
+# their readers, then runs it again resolved); 0 already bound to the SAME message (re-scored, idempotent);
+# 1 a pending media just bound; 2 owned by another record, whatever its pending owner or horizon (the
+# message holds its id, nothing written). ARGV = message_id, channel_id, participant_identity, now,
+# expiry_at, media_id, resolved ('1' or '0').
 _MEDIA_BIND_LUA = (
     _HAS_CLAIM_LUA
     + """
@@ -171,19 +171,22 @@ local score = tonumber(ARGV[5])
 if score == nil then return redis.error_reply('media-meta bind: expiry score is not a number') end
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
-if ARGV[7] == '0' and redis.call('HGET', KEYS[1], 'pending') == '1' and has_claim(KEYS[1]) then return -3 end
 local exp = redis.call('ZSCORE', KEYS[2], ARGV[6])
-if (not exp) or tonumber(exp) < now then return -1 end
-if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
-   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3] then
-  return -1
-end
+local lapsed = (not exp) or tonumber(exp) < now
 if redis.call('HGET', KEYS[1], 'pending') == '0' then
-  if redis.call('HGET', KEYS[1], 'bound_record_id') == ARGV[1] then
+  if redis.call('HGET', KEYS[1], 'bound_record_kind') == ''
+     and redis.call('HGET', KEYS[1], 'bound_record_id') == ARGV[1] then
+    if lapsed then return -1 end
     redis.call('ZADD', KEYS[2], score, ARGV[6])
     return 0
   end
-  return -2
+  return 2
+end
+if ARGV[7] == '0' and has_claim(KEYS[1]) then return -3 end
+if lapsed then return -1 end
+if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
+   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3] then
+  return -1
 end
 redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_id', ARGV[1])
 redis.call('ZADD', KEYS[2], score, ARGV[6])

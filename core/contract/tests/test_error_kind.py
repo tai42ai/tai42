@@ -36,7 +36,6 @@ from tai42_contract.errors import (
     register_error_kind,
 )
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaError,
     MediaNotFoundError,
     MediaSourceReadError,
@@ -216,7 +215,6 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MediaStoreUnavailableError("x"), ErrorKind.UNAVAILABLE),
     (MediaSourceReadError("x"), ErrorKind.UPSTREAM_ERROR),
     (MediaNotFoundError("x"), ErrorKind.NOT_FOUND),
-    (MediaAlreadyBoundError("x"), ErrorKind.CONFLICT),
 ]
 
 

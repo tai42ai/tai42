@@ -109,7 +109,7 @@ async def test_put_is_atomic_leaves_nothing_on_script_fault(
     assert await store.score("m2") is None
 
 
-async def test_bind_rescores_expiry_on_idempotent_same_message(store: InboundMediaMetaStore):
+async def test_bind_rescores_the_same_message_and_writes_nothing_for_another_message(store: InboundMediaMetaStore):
     now = 2000.0
     await put_media_meta(store, "m3", pending=True, bound_record_id=None, expiry_at=now + 900)
     assert (
@@ -138,20 +138,23 @@ async def test_bind_rescores_expiry_on_idempotent_same_message(store: InboundMed
         == 0
     )
     assert await store.score("m3") == now + 999
-    # A bind to a DIFFERENT message conflicts, member unchanged.
+    # A bind to a DIFFERENT message, by any visitor, finds it held: nothing written, member unchanged.
     assert (
         await store.bind(
             "m3",
             message_id="B",
             channel_id="web",
-            participant_identity="sess-1",
+            participant_identity="other",
             now=now,
             expiry_at=now + 5,
             resolved=False,
         )
-        == -2
+        == 2
     )
     assert await store.score("m3") == now + 999
+    meta = await store.get("m3")
+    assert meta is not None
+    assert (meta.pending, meta.bound_record_id) == (False, "A")
 
 
 async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaStore):

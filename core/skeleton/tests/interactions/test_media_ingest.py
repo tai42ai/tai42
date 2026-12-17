@@ -20,7 +20,6 @@ from fakeredis import aioredis
 from pydantic import ValidationError
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaKind, MediaOrigin
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaNotFoundError,
     MediaSourceReadError,
     MediaStoreUnavailableError,
@@ -751,7 +750,8 @@ async def test_rebind_same_message_is_idempotent(provider):
     assert again.pending is False
 
 
-async def test_rebind_different_message_raises_already_bound(provider):
+@pytest.mark.parametrize("identity", ["sess-1", "other"])
+async def test_a_bind_of_a_media_another_message_holds_answers_it_held_by_its_id(provider, meta, identity):
     pending = await ingest_media(
         source=_gen(_PNG),
         kind_hint="image",
@@ -761,8 +761,13 @@ async def test_rebind_different_message_raises_already_bound(provider):
         origin=_origin(message_id=None, channel_id="web", identity="sess-1"),
     )
     await bind_media(pending.media_id, origin=_origin(message_id="m-1", channel_id="web", identity="sess-1"))
-    with pytest.raises(MediaAlreadyBoundError):
-        await bind_media(pending.media_id, origin=_origin(message_id="m-2", channel_id="web", identity="sess-1"))
+    horizon = await meta.score(pending.media_id)
+    held = await bind_media(pending.media_id, origin=_origin(message_id="m-2", channel_id="web", identity=identity))
+    assert (held.media_id, held.pending) == (pending.media_id, False)
+    stored = await meta.get(pending.media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_kind, stored.bound_record_id) == (False, None, "m-1")
+    assert await meta.score(pending.media_id) == horizon
 
 
 async def test_bind_requires_message_id(provider):

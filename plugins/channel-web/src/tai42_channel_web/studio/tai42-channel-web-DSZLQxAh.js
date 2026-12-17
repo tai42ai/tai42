@@ -6110,11 +6110,6 @@ var Ql = $({
 		description: "An attachment can no longer be sent with the message."
 	},
 	{
-		name: "attachment_already_sent",
-		label: "Attachment already sent",
-		description: "An attachment was already sent with another message."
-	},
-	{
 		name: "entry_refused",
 		label: "Entry refused",
 		description: "A new conversation was refused by the route's entry gate."

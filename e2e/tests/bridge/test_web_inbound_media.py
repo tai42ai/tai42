@@ -22,7 +22,8 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import cast
 
 import pytest
@@ -104,17 +105,30 @@ def _cid() -> str:
     return secrets.token_urlsafe(16)
 
 
-def _expiry_score(web_media: BridgeHarness, media_id: str) -> float | None:
-    """The durable pending-horizon score for ``media_id`` (epoch seconds), or ``None`` once the
-    reaper has reclaimed the record — the same expiry index the seam's bind check reads."""
+@contextmanager
+def _media_meta(web_media: BridgeHarness) -> Iterator[tuple[redis_lib.Redis, str]]:
+    """A sync client on the stack's conversations Redis and the ingest's ``media-meta`` key prefix."""
     prefix = web_media.stack.config.env["CONVERSATIONS_PREFIX"]
     client = redis_lib.Redis.from_url(web_media.stack.resources.redis_url, decode_responses=True)
     try:
-        # redis-py types every command as the sync/async union; this client is sync.
-        score = cast("float | None", client.zscore(f"{prefix}:media-meta:expiry", media_id))
+        yield client, f"{prefix}:media-meta"
     finally:
         client.close()
-    return score
+
+
+def _expiry_score(web_media: BridgeHarness, media_id: str) -> float | None:
+    """The durable pending-horizon score for ``media_id`` (epoch seconds), or ``None`` once the
+    reaper has reclaimed the record — the same expiry index the seam's bind check reads."""
+    with _media_meta(web_media) as (client, keys):
+        # redis-py types every command as the sync/async union; this client is sync.
+        return cast("float | None", client.zscore(f"{keys}:expiry", media_id))
+
+
+def _holder(web_media: BridgeHarness, media_id: str) -> tuple[str, str]:
+    """``(pending, bound_record_id)`` of ``media_id``'s stored ownership state."""
+    with _media_meta(web_media) as (client, keys):
+        pending, holder = cast("list[str]", client.hmget(f"{keys}:{media_id}", ["pending", "bound_record_id"]))
+    return pending, holder
 
 
 @pytest.mark.needs("kind:storage")
@@ -315,20 +329,31 @@ async def test_an_unknown_attachment_id_refuses_the_send_as_unbindable(
 
 
 @pytest.mark.needs("kind:storage")
-async def test_the_same_attachment_in_a_second_message_is_already_bound(
+async def test_an_attachment_a_first_message_holds_is_carried_by_a_second_by_its_id(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    identity, _probe = await _create_tool_web_route(web_media, uniq, "reuse")
+    identity, probe = await _create_tool_web_route(web_media, uniq, "reuse")
     web = await open_visitor(web_media, identity)
 
-    media_id = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]["media_id"]
+    up = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]
+    media_id, url = up["media_id"], up["url"]
     first = await web.send("first", attachment_ids=[media_id], client_message_id=_cid())
     assert first.status_code == 200, first.text
+    held = _holder(web_media, media_id)
+    assert held[0] == "0", held
 
-    # A DIFFERENT message (a fresh retry key → a fresh provider message id) cannot re-use the id.
+    # A DIFFERENT message (a fresh retry key → a fresh provider message id) carries the media by its id;
+    # the first message's record keeps holding it.
     second = await web.send("second", attachment_ids=[media_id], client_message_id=_cid())
-    assert second.status_code == 409, second.text
-    assert second.json()["code"] == "media_already_bound", second.text
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["message_id"] != first.json()["data"]["message_id"]
+    assert _holder(web_media, media_id) == held
+
+    recorded = await wait_decoded_records(web_media.stack, probe, count=2)
+    assert [json.loads(record["value"])["au"] for record in recorded] == [url, url], recorded
+    served = await web.get_media(url)
+    assert served.status_code == 200, served.text
+    assert served.content == TINY_PNG
 
 
 @pytest.mark.needs("kind:storage")

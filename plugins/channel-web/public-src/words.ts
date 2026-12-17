@@ -28,7 +28,6 @@ export const BUILT_IN_TRANSPORT_WORDS = {
   not_sent: "{subject} couldn't be sent.",
   failed: "Something went wrong — that didn't get through. Try again.",
   attachment_gone: 'That attachment is no longer available — attach it again to send it.',
-  attachment_already_sent: 'That attachment was already sent with another message.',
   entry_refused: 'This chat is private. Open it from the link you were given.',
   answer_refused: 'That answer was not accepted. {reason}',
   answer_retries_spent:

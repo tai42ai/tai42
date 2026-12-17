@@ -18,7 +18,7 @@ _CHAT_DOORS = {
     ("GET", "/assets/{file}"): (False, (404, 500), {"GET": ("application/octet-stream",)}),
     ("GET", "/stream"): (False, (400, 401, 501, 503), {"GET": ("text/event-stream",)}),
     ("POST", "/session/rotate"): (True, (400, 403, 413, 422, 501), None),
-    ("POST", "/messages"): (True, (400, 401, 403, 404, 409, 413, 422, 501, 503), None),
+    ("POST", "/messages"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/forms/{token}"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/questions/{interaction_id}/answer"): (True, (400, 401, 403, 404, 409, 413, 422, 500, 501), None),
     ("POST", "/questions/{interaction_id}/react"): (

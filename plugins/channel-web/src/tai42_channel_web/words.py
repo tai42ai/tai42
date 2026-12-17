@@ -94,9 +94,6 @@ class TransportWords(_Words):
     attachment_gone: ReplyText | None = Field(
         default=None, description="An attachment can no longer be sent with the message."
     )
-    attachment_already_sent: ReplyText | None = Field(
-        default=None, description="An attachment was already sent with another message."
-    )
     entry_refused: ReplyText | None = Field(
         default=None, description="A new conversation was refused by the route's entry gate."
     )

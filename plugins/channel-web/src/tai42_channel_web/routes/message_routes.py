@@ -17,7 +17,6 @@ from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
 from tai42_contract.interactions import (
     IngestedMedia,
-    MediaAlreadyBoundError,
     MediaNotFoundError,
     MediaOrigin,
 )
@@ -122,16 +121,16 @@ async def _bind_attachments(
     """Bind each referenced media id to the owning message BEFORE ``accept`` sees the items.
 
     Every id binds to the one ``pmid`` under the visitor's ownership key, so an accepted
-    turn never references unbound media and a retry re-binds idempotently. Returns the
+    turn never references unbound media and a retry re-binds idempotently; a media a
+    record already holds stays that record's, the message holding its id. Returns the
     bound items, or a loud typed refusal on the first bind that fails: an unknown /
-    expired / not-owned id → 400 ``media_unbindable``; an id already bound to another
-    message → 409 ``media_already_bound``.
+    expired / not-owned id → 400 ``media_unbindable``.
 
-    A bind is never undone. Items bound before a later id's refusal (400/409), the
+    A bind is never undone. Items bound before a later id's refusal (400), the
     merged-param 422, or an ``accept`` fault stay bound to ``pmid`` until the media record
     ages out at its retention horizon; a retry with the same ``client_message_id`` derives
     the same ``pmid`` and re-binds those items idempotently rather than duplicating them.
-    So a 400/409/422 return is a refusal of the message, never a rollback of the binds.
+    So a 400/422 return is a refusal of the message, never a rollback of the binds.
     """
     origin = MediaOrigin(channel_id="web", participant_identity=address, message_id=pmid)
     bound: list[IngestedMedia] = []
@@ -140,8 +139,6 @@ async def _bind_attachments(
             bound.append(await tai42_app.media.bind_media(media_id, origin=origin))
         except MediaNotFoundError:
             return bound, _error("attachment is no longer available", 400, "media_unbindable")
-        except MediaAlreadyBoundError:
-            return bound, _error("attachment already used", 409, "media_already_bound")
     return bound, None
 
 
@@ -275,7 +272,7 @@ async def _bridge_inbound_message(
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 403, 404, 409, 413, 422, 501, 503),
+        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
         success_status=200,
         rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
         rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,

@@ -80,21 +80,15 @@ export function isStoreOff(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === STORE_OFF_CODE;
 }
 
-/** The message door's codes for an attachment it can no longer bind to the message:
- * its pending record expired or was never this visitor's, or it is already bound to
- * another message. */
-const ATTACHMENT_GONE_CODES: ReadonlySet<string> = new Set([
-  'media_unbindable',
-  'media_already_bound',
-]);
+/** The message door's code for an attachment it can no longer bind to the message:
+ * its pending record expired or was never this visitor's. */
+const ATTACHMENT_GONE_CODE = 'media_unbindable';
 
 /** True when a send was refused because one of its attachments can no longer be
  * bound. Terminal for that one message: re-sending the same ids can only be refused
  * again, so the bubble says the attachment is gone instead of offering a retry. */
 export function isAttachmentGone(error: unknown): boolean {
-  return (
-    error instanceof ChatApiError && error.code !== null && ATTACHMENT_GONE_CODES.has(error.code)
-  );
+  return error instanceof ChatApiError && error.code === ATTACHMENT_GONE_CODE;
 }
 
 /**
@@ -131,7 +125,6 @@ const CODE_MEMBERS: ReadonlyMap<string, TransportMember> = new Map(
     // An attachment the door can no longer bind is refused on every re-send of the
     // same ids: the sentence names the one thing that changes the outcome.
     media_unbindable: 'attachment_gone',
-    media_already_bound: 'attachment_already_sent',
     // The rotate door refuses a new conversation on a gated route without a live code.
     entry_refused: 'entry_refused',
     // The answer door refused the answer's content; the door's reason fills `{reason}`.

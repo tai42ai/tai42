@@ -233,7 +233,7 @@ is optional, and a member left unset draws the built-in English:
   `already_answered` (409), `question_closed` (409), `question_expired` (409),
   `question_gone` (404, the question doors), `busy` (429 or 503), `not_switched_on` (501),
   `too_long` (413) and `not_sent` (400 or 422), each of these two with `{subject}`,
-  `failed` (anything else), `attachment_gone`, `attachment_already_sent`, `entry_refused`,
+  `failed` (anything else), `attachment_gone`, `entry_refused`,
   and `answer_refused` (with `{reason}`) / `answer_retries_spent`, drawn when the
   question set no `answer.rejected` / `answer.rejected_final`. `subject_message`,
   `subject_answer`, `subject_form` and `subject_request` are the words `{subject}` is

@@ -141,7 +141,6 @@ from tai42_contract.interactions.models import (
     validate_action_url,
 )
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaError,
     MediaNotFoundError,
     MediaSourceReadError,
@@ -270,7 +269,6 @@ __all__ = [
     "LineWording",
     "LocationElement",
     "MalformedParkMarkerError",
-    "MediaAlreadyBoundError",
     "MediaError",
     "MediaItem",
     "MediaKind",

@@ -50,17 +50,18 @@ class AppMedia(Protocol):
         ...
 
     async def bind_media(self, media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
-        """Promote a PENDING ingested media to the owning conversation record's retention horizon.
+        """Bind a ``media_id`` to the conversation message ``origin.message_id`` names.
 
         Called when a message finally references a ``media_id`` ingested with no ``origin.message_id``
-        (``origin.message_id`` is REQUIRED here). Idempotent when the item is already bound to the
-        SAME message. Raises loudly, never silently:
+        (``origin.message_id`` is REQUIRED here). A PENDING item of the caller is promoted to the
+        message's retention horizon; a re-bind to the SAME message is idempotent. An item a record
+        already holds stays that record's, its life the holder's, and the message holds its id.
+        Raises loudly, never silently:
         :class:`~tai42_contract.interactions.MediaNotFoundError` — one uniform error for an unknown,
-        an expired-pending, or a ``media_id`` NOT owned by the caller's
+        an expired-pending, or a pending ``media_id`` NOT owned by the caller's
         ``(origin.channel_id, origin.participant_identity)`` (no ownership oracle — the three cases
-        are indistinguishable to the caller);
-        :class:`~tai42_contract.interactions.MediaAlreadyBoundError` — the item is already bound to a
-        DIFFERENT message. Returns the now-bound :class:`IngestedMedia` (``pending == False``).
+        are indistinguishable to the caller). Returns the bound :class:`IngestedMedia`
+        (``pending == False``).
         """
         ...
 

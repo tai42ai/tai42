@@ -31,7 +31,6 @@ from tai42_contract.interactions import (
     MediaOrigin,
 )
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaError,
     MediaNotFoundError,
     MediaSourceReadError,
@@ -437,12 +436,13 @@ async def ingest_principal_media(
 
 
 async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
-    """Promote a PENDING ingested media to the owning record's retention horizon (the two-phase attach).
+    """Bind a media to the message ``origin.message_id`` names (the two-phase attach).
 
-    ``origin.message_id`` is REQUIRED. Idempotent on a re-bind to the same message. Raises
-    :class:`MediaNotFoundError` (unknown / expired / not-owned — one uniform error) or
-    :class:`MediaAlreadyBoundError` (bound to a different message). A pending media a written record
-    claims is first settled to that record (:func:`settle_written_claims`).
+    ``origin.message_id`` is REQUIRED. A pending media of the caller is promoted to the message's
+    retention horizon; a re-bind to the same message is idempotent. A media a record already holds
+    stays that record's, the message holding its id. A pending media a written record claims is first
+    settled to that record (:func:`settle_written_claims`). Raises :class:`MediaNotFoundError` for any
+    other id (unknown / expired / not-owned — one uniform error).
     """
     if origin.message_id is None:
         raise ValueError("bind_media requires origin.message_id")
@@ -469,8 +469,6 @@ async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
         code = await bind(resolved=True)
     if code == -1:
         raise MediaNotFoundError(f"no pending media {media_id!r} to bind")
-    if code == -2:
-        raise MediaAlreadyBoundError(f"media {media_id!r} is already bound to a different message")
     meta = await meta_store.get(media_id)
     if meta is None:
         raise MediaNotFoundError(f"no pending media {media_id!r} to bind")

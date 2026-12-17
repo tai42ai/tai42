@@ -5,7 +5,6 @@ from __future__ import annotations
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     IngestedMedia,
-    MediaAlreadyBoundError,
     MediaError,
     MediaItem,
     MediaKind,
@@ -52,7 +51,6 @@ def test_media_error_family_derives_from_base():
         MediaStoreUnavailableError,
         MediaSourceReadError,
         MediaNotFoundError,
-        MediaAlreadyBoundError,
     ):
         assert issubclass(cls, MediaError)
 
@@ -67,7 +65,6 @@ def test_media_errors_importable_from_public_path():
         "MediaStoreUnavailableError",
         "MediaSourceReadError",
         "MediaNotFoundError",
-        "MediaAlreadyBoundError",
     ]
     for name in names:
         assert hasattr(interactions, name)
@@ -81,4 +78,3 @@ def test_media_error_kinds():
     assert MediaStoreUnavailableError("x").__tai_error_kind__ is ErrorKind.UNAVAILABLE
     assert MediaSourceReadError("x").__tai_error_kind__ is ErrorKind.UPSTREAM_ERROR
     assert MediaNotFoundError("x").__tai_error_kind__ is ErrorKind.NOT_FOUND
-    assert MediaAlreadyBoundError("x").__tai_error_kind__ is ErrorKind.CONFLICT
