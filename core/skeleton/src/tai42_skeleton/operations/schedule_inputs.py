@@ -46,6 +46,7 @@ from tai42_skeleton.operations.schedule_creation import (
 from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.sessions.input_binding import InputBindingError
+from tai42_skeleton.sessions.input_step_refusal import step_failure_text
 from tai42_skeleton.tools.binding_save import binding_save
 
 
@@ -139,9 +140,9 @@ async def _fire_run_once(
             contract=contract,
         )
     except StartProgramError as exc:
-        raise BadRequestError(str(exc), extra={"field": "start_expr"}) from exc
+        raise BadRequestError(step_failure_text(exc), extra={"field": "start_expr"}) from exc
     except InputBindingError as exc:
-        raise BadRequestError(str(exc), extra={"field": "state_binding"}) from exc
+        raise BadRequestError(step_failure_text(exc), extra={"field": "state_binding"}) from exc
     except BadRequestError as exc:
         exc.extra.setdefault("field", "input")
         raise

@@ -3,9 +3,9 @@
 A ``session`` target names a session of the record's owner; an ``agent`` target a template the owner may use, which is
 enabled. A stored input is one the input act would take for a session of the target's kind, its media taken by the
 media claim rule for the record, a record kind that claims media under its kind and its name: claimed before the write,
-dropped where the write is refused or fails, settled once it is written, so a pending upload of the owner takes the
-record's life; a media the record no longer names once written is released. Each refusal names its member under
-``field``.
+the claims the write made dropped where it is refused or fails, its record's claims settled once it is written, so a
+pending upload of the owner takes the record's life; a media the record no longer names once written is released. Each
+refusal names its member under ``field``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,12 @@ from tai42_contract.sessions import SessionInput, SessionOriginKind
 from tai42_skeleton.interactions.media_claims import release_owned_media
 from tai42_skeleton.operations.conversations.target_reference import owned_session_target
 from tai42_skeleton.sessions.input_admission import refuse_empty_input
-from tai42_skeleton.sessions.input_media import claim_record_media, drop_record_claims, settle_record_claims
+from tai42_skeleton.sessions.input_media import (
+    RecordClaims,
+    claim_record_media,
+    drop_record_claims,
+    settle_record_claims,
+)
 from tai42_skeleton.sessions.template_reach import template_reached_by
 from tai42_skeleton.sessions.template_store import agent_template_store
 
@@ -49,11 +54,11 @@ async def checked_record_target(target_kind: Literal["session", "agent"], target
 
 async def claim_record_input(
     record_kind: SessionOriginKind, record_name: str, session_kind: str, stored_input: SessionInput, *, owner: str
-) -> list[str]:
+) -> RecordClaims:
     """Refuse a stored input no input act would take for a session of ``session_kind``; claim its media for the record.
 
-    Returns the media the claims took, which :func:`settle_record_input` settles once the record is written; where it
-    is not, :func:`drop_record_input` drops the claims.
+    Returns the record's claims, which :func:`settle_record_input` settles once the record is written; where it is
+    not, :func:`drop_record_input` drops those the write made.
     """
     with _refused_under("input"):
         refuse_empty_input(stored_input)
@@ -62,20 +67,20 @@ async def claim_record_input(
         )
 
 
-async def drop_record_input(record_kind: SessionOriginKind, record_name: str, stored_input: SessionInput) -> None:
-    """Drop the record's claims on ``stored_input``'s media: the record was not written."""
-    await drop_record_claims(record_kind, record_name, stored_input.attachments)
+async def drop_record_input(record_kind: SessionOriginKind, record_name: str, claims: RecordClaims) -> None:
+    """Drop the claims the record's write made: the record was not written."""
+    await drop_record_claims(record_kind, record_name, claims)
 
 
 async def settle_record_input(
     record_kind: SessionOriginKind,
     record_name: str,
-    claimed: Sequence[str],
+    claims: RecordClaims,
     held: Sequence[str],
     named: Sequence[str],
 ) -> None:
-    """Settle the written record's ``claimed`` media, then release those of ``held`` that ``named`` no longer holds."""
-    await settle_record_claims(record_kind, record_name, claimed)
+    """Settle the written record's ``claims``, then release the media of ``held`` that ``named`` no longer holds."""
+    await settle_record_claims(record_kind, record_name, claims)
     await release_unnamed_record_media(record_kind, record_name, held, named)
 
 
@@ -101,23 +106,22 @@ async def record_input_written(
 ) -> AsyncIterator[None]:
     """Check the record's target and stored input, claiming its media for the record, while the block writes the record.
 
-    A ``tool`` target is checked by its own write. Where the block raises, the claims are dropped; where it returns,
-    they are settled and the media of ``held``, what the record's previous definition held, the stored input no longer
-    names are released.
+    A ``tool`` target is checked by its own write. Where the block raises, the claims the write made are dropped; where
+    it returns, the record's claims are settled and the media of ``held``, what the record's previous definition held,
+    the stored input no longer names are released.
     """
-    claimed: list[str] = []
+    claims = RecordClaims()
     if target_kind != "tool":
         session_kind = await checked_record_target(target_kind, target_name, owner=owner)
         if stored_input is not None:
-            claimed = await claim_record_input(record_kind, record_name, session_kind, stored_input, owner=owner)
+            claims = await claim_record_input(record_kind, record_name, session_kind, stored_input, owner=owner)
     try:
         yield
     except BaseException:
-        if stored_input is not None:
-            await drop_record_input(record_kind, record_name, stored_input)
+        await drop_record_input(record_kind, record_name, claims)
         raise
     named = [] if stored_input is None else stored_input.attachments
-    await settle_record_input(record_kind, record_name, claimed, held, named)
+    await settle_record_input(record_kind, record_name, claims, held, named)
 
 
 __all__ = [

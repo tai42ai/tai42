@@ -16,7 +16,7 @@ from tai42_contract.interactions import MediaKind
 
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions import media_claims
-from tai42_skeleton.interactions.media_claims import media_refusal
+from tai42_skeleton.interactions.media_claims import MediaClaimed, media_refusal
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions import input_media
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
@@ -41,16 +41,25 @@ def _meta(media_id: str, *, kind: MediaKind = MediaKind.DOCUMENT, **over: Any) -
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"metas": {}, "held": set(), "refused": set(), "calls": [], "settle_fails": False}
+    state: dict[str, Any] = {
+        "metas": {},
+        "held": set(),
+        "refused": set(),
+        "standing": set(),
+        "calls": [],
+        "settle_fails": False,
+    }
 
     async def get(media_id: str) -> InboundMediaMeta | None:
         return state["metas"].get(media_id)
 
-    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> MediaClaimed:
         state["calls"].append(("claim", media_id, kind, record_id, principal))
         if media_id in state["refused"]:
             raise media_refusal(media_id)
-        return media_id not in state["held"]
+        if media_id in state["held"]:
+            return MediaClaimed.HELD
+        return MediaClaimed.STANDING if media_id in state["standing"] else MediaClaimed.MADE
 
     async def drop(media_id: str, *, kind: str, record_id: str) -> None:
         state["calls"].append(("drop", media_id, kind, record_id))
@@ -106,7 +115,21 @@ async def test_an_attachment_no_claim_takes_refuses_the_write_dropping_the_claim
     world["refused"].add("m2")
     with pytest.raises(BadRequestError, match=r"^media m2 is unknown, expired or not yours$"):
         await _written(["m1", "m2"])
-    assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("drop", "m1"), ("drop", "m2")]
+    assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("drop", "m1")]
+
+
+async def test_a_claim_its_record_already_held_stands_where_the_write_fails_and_is_settled_where_it_is_written(
+    world: dict[str, Any],
+) -> None:
+    world["standing"].add("m1")
+    with pytest.raises(ConnectionError, match=r"^the database is gone$"):
+        async with input_media.claimed_input_media(_RECORD, "in-1", ["m1", "m2"], principal="alice"):
+            raise ConnectionError("the database is gone")
+    assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("drop", "m2")]
+
+    world["calls"].clear()
+    await _written(["m1"])
+    assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("settle", "m1")]
 
 
 async def test_a_settle_that_fails_after_the_write_is_logged_and_the_input_stands(

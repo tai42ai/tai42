@@ -54,7 +54,7 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     """An input seam whose attachments ``m1`` and ``m3`` the claim takes and ``m2`` it refuses."""
     from types import SimpleNamespace
 
-    from tai42_skeleton.interactions.media_claims import media_refusal
+    from tai42_skeleton.interactions.media_claims import MediaClaimed, media_refusal
     from tai42_skeleton.sessions import input_media
 
     calls: list[tuple[str, str, str]] = []
@@ -62,11 +62,11 @@ def media_world(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
     async def reached(session_id: str, *, delivering: bool = False) -> object:
         return SimpleNamespace(id=session_id, kind="scripted")
 
-    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
+    async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> MediaClaimed:
         calls.append(("claim", media_id, record_id))
         if media_id == "m2":
             raise media_refusal(media_id)
-        return True
+        return MediaClaimed.MADE
 
     async def drop(media_id: str, *, kind: str, record_id: str) -> None:
         calls.append(("drop", media_id, record_id))
@@ -102,7 +102,6 @@ async def test_an_input_whose_later_attachment_is_refused_drops_the_earlier_clai
         ("claim", "m1", input_id),
         ("claim", "m2", input_id),
         ("drop", "m1", input_id),
-        ("drop", "m2", input_id),
     ]
 
 

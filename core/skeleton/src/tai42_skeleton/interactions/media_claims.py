@@ -15,6 +15,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from enum import Enum
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
@@ -23,8 +24,6 @@ from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 logger = logging.getLogger(__name__)
 
-_CLAIMED = (0, 1)
-_HELD = 2
 _ASK_READERS = -3
 _REMOVED = -1
 
@@ -32,8 +31,16 @@ REFUSED = -1
 """The code a claim or bind script answers for an id it refuses: unknown, retiring, expired or not the caller's."""
 
 
+class MediaClaimed(Enum):
+    """What a write's claim found: a claim it made, its record's claim already standing, or a media a record owns."""
+
+    STANDING = 0
+    MADE = 1
+    HELD = 2
+
+
 class MediaRefusedError(BadRequestError):
-    """A write naming a media it cannot take: unknown, expired or not the writer's."""
+    """A write or a step naming a media it cannot take: unknown, expired, not its own, or a step's pending upload."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,11 +76,13 @@ def media_refusal(media_id: str) -> MediaRefusedError:
     return MediaRefusedError(f"media {media_id} is unknown, expired or not yours")
 
 
-async def claim_media(media_id: str, *, kind: str, record_id: str, principal: str) -> bool:
-    """Claim ``principal``'s pending media for the record before its write; ``False`` where a record owns it.
+async def claim_media(media_id: str, *, kind: str, record_id: str, principal: str) -> MediaClaimed:
+    """Claim ``principal``'s pending media for the record before its write; what the claim found.
 
-    A media owned by a record stays that record's, the writing record holding its id. Raises the write's refusal
-    (:func:`media_refusal`) for an id that is unknown, expired or pending under another owner.
+    A claim the record already holds (an earlier write of it, unsettled) stands, the write adding none. A media owned
+    by a record stays that record's, the writing record holding its id. Raises the write's refusal
+    (:func:`media_refusal`) for an id that is unknown, expired (an owned one its record released among them) or
+    pending under another owner.
     """
     store = get_conversations_manager().media_meta
     now = time.time()
@@ -87,9 +96,10 @@ async def claim_media(media_id: str, *, kind: str, record_id: str, principal: st
     code = await run_resolving_claims(media_id, claim)
     if code == REFUSED:
         raise media_refusal(media_id)
-    if code not in (*_CLAIMED, _HELD):
-        raise RuntimeError(f"media claim script answered {code}")
-    return code != _HELD
+    try:
+        return MediaClaimed(code)
+    except ValueError:
+        raise RuntimeError(f"media claim script answered {code}") from None
 
 
 async def run_resolving_claims(media_id: str, run: Callable[[bool], Awaitable[int]]) -> int:
@@ -141,13 +151,17 @@ async def admit_added_media(media_id: str, *, principal: str) -> InboundMediaMet
     """Admit a media a start program or a binding's injection adds: one a record holds, the step claiming nothing.
 
     Raises the pending-upload refusal for ``principal``'s own pending upload before its horizon, which stays as it
-    was, and the write's refusal (:func:`media_refusal`) for any other id.
+    was, and the write's refusal (:func:`media_refusal`) for any other id, an owned one past its horizon (its record
+    released it) among them.
     """
     meta = await read_settled_media(media_id)
     if meta is None:
         raise media_refusal(media_id)
     if meta.pending:
         raise await _pending_refusal(meta, principal)
+    horizon = await get_conversations_manager().media_meta.score(media_id)
+    if horizon is not None and horizon <= time.time():
+        raise media_refusal(media_id)
     return meta
 
 
@@ -161,13 +175,13 @@ async def refuse_added_pending_media(media_id: str, *, principal: str) -> None:
         raise await _pending_refusal(meta, principal)
 
 
-async def _pending_refusal(meta: InboundMediaMeta, principal: str) -> BadRequestError:
+async def _pending_refusal(meta: InboundMediaMeta, principal: str) -> MediaRefusedError:
     if meta.retiring or meta.owner_principal != principal:
         return media_refusal(meta.media_id)
     horizon = await get_conversations_manager().media_meta.score(meta.media_id)
     if horizon is None or horizon < time.time():
         return media_refusal(meta.media_id)
-    return BadRequestError(
+    return MediaRefusedError(
         f"media {meta.media_id} is a pending upload no record holds: "
         "a start program and a state binding add only a media a record holds"
     )
@@ -195,6 +209,7 @@ async def release_owned_media(media_id: str, *, kind: str, record_id: str) -> No
 __all__ = [
     "REFUSED",
     "ClaimingKind",
+    "MediaClaimed",
     "MediaRefusedError",
     "admit_added_media",
     "claim_media",

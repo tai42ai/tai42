@@ -27,7 +27,7 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta, InboundMediaMetaStore
 from tai42_skeleton.interactions import media_claims
-from tai42_skeleton.interactions.media_claims import ClaimingKind, claim_media, settle_media_claim
+from tai42_skeleton.interactions.media_claims import ClaimingKind, MediaClaimed, claim_media, settle_media_claim
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.input_binding import InputBinding
@@ -103,7 +103,7 @@ async def _pending_file(store: InboundMediaMetaStore, *, owner: str = _PRINCIPAL
 async def _noted_file(store: InboundMediaMetaStore, notes: _Notes, *, settled: bool) -> str:
     """A file a note claimed and was written naming; its settle run where ``settled``."""
     media_id = await _pending_file(store)
-    assert await claim_media(media_id, kind=_NOTE, record_id="n-1", principal=_PRINCIPAL)
+    assert await claim_media(media_id, kind=_NOTE, record_id="n-1", principal=_PRINCIPAL) is MediaClaimed.MADE
     notes.written["n-1"] = {media_id}
     if settled:
         await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")

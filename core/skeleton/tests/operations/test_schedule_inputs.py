@@ -35,6 +35,7 @@ from tai42_skeleton.interactions import media_claims, record_input
 from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.sessions.input_binding import InputBindingError
+from tai42_skeleton.sessions.input_media import RecordClaims
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -96,15 +97,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     async def claimed(
         session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> list[str]:
+    ) -> RecordClaims:
         state.claimed.append((session_kind, kind, record_id, list(media_ids), principal))
-        return list(media_ids)
+        return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
-    async def dropped(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.dropped.append((kind, record_id, list(media_ids)))
+    async def dropped(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.dropped.append((kind, record_id, list(claims.made)))
 
-    async def settled(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.settled.append((kind, record_id, list(media_ids)))
+    async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.settled.append((kind, record_id, list(claims.settles)))
 
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
@@ -290,7 +291,10 @@ def shaping(world, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 _BINDING = StateBinding(states=[StateAttach(state="status")])
-_PENDING_UPLOAD = r"media up-1 is a pending upload no record holds: a start program and a state binding add only a"
+_PENDING_UPLOAD = (
+    r"media up-1 is a pending upload no record holds: a start program and a state binding add only a media a record "
+    r"holds$"
+)
 
 
 def _upload(media_id: str, owner: str) -> InboundMediaMeta:
@@ -395,7 +399,7 @@ async def test_a_run_once_schedule_whose_start_program_adds_a_media_no_record_ho
 
     refused = await _refused_run_once(start_expr=TemplatedText(content=program))
 
-    assert re.search(rf"^start_expr built an input the session does not take: {text}", refused.message)
+    assert re.search(rf"^{text}", refused.message)
     assert refused.extra["field"] == "start_expr"
     assert shaping.written == []
 
@@ -408,7 +412,7 @@ async def test_a_run_once_schedule_whose_injection_adds_the_caller_s_upload_is_r
 
     refused = await _refused_run_once(state_binding=_BINDING)
 
-    assert re.search(rf"^state binding left an input the session does not take: {_PENDING_UPLOAD}", refused.message)
+    assert re.search(rf"^{_PENDING_UPLOAD}", refused.message)
     assert refused.extra["field"] == "state_binding"
     assert shaping.written == []
 

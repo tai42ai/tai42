@@ -36,8 +36,8 @@ from tai42_kit.utils.state_context import state_context
 from tests._held_door import held_door
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.interactions.media_claims import claim_media, settle_media_claim
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, MediaClaim
+from tai42_skeleton.interactions.media_claims import MediaClaimed, claim_media, settle_media_claim
 from tai42_skeleton.interactions.record_input import hand_over_record_input
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.record_target import record_input_written
@@ -187,7 +187,7 @@ async def _owner(store: InboundMediaMetaStore, media_id: str) -> tuple[bool, str
 async def _held_by_the_hook(store: InboundMediaMetaStore) -> str:
     """A file another principal uploaded, which the hook ``beacon``'s create claimed and settled."""
     media_id = await _upload(store, owner="alice")
-    assert await claim_media(media_id, kind="hook", record_id="beacon", principal="alice")
+    assert await claim_media(media_id, kind="hook", record_id="beacon", principal="alice") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind="hook", record_id="beacon")
     return media_id
 
@@ -285,6 +285,30 @@ async def test_a_stored_input_naming_an_expired_media_is_refused_and_an_edit_lea
     with pytest.raises(BadRequestError, match=rf"^media {b} is unknown, expired or not yours$"):
         await written([a, b], [a])
     assert await _owner(media_store, a) == (False, "hook", "beacon")
+
+
+@pytest.mark.parametrize("ending", ["refused", "failed"])
+async def test_a_write_not_written_leaves_the_claim_its_record_s_written_unsettled_definition_made(
+    world: SessionWorld, media_store: InboundMediaMetaStore, ending: str
+) -> None:
+    session_id = await world.opened()
+    a, b = await _upload(media_store), await _upload(media_store, life=-1)
+    assert await claim_media(a, kind="hook", record_id="beacon", principal=_PRINCIPAL) is MediaClaimed.MADE
+    stored = [a, b] if ending == "refused" else [a]
+
+    with pytest.raises((BadRequestError, ConnectionError)):
+        async with record_input_written(
+            "hook",
+            "beacon",
+            "session",
+            session_id,
+            SessionInput(text="hi", attachments=stored),
+            owner=_PRINCIPAL,
+            held=[],
+        ):
+            raise ConnectionError("the backend went away")
+
+    assert (await media_store.get(a)).claims == (MediaClaim(kind="hook", record_id="beacon"),)  # type: ignore[union-attr]
 
 
 async def test_a_run_once_schedule_at_an_agent_is_the_caller_s_input_at_its_door_with_no_origin(

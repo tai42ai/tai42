@@ -25,6 +25,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import media_claims, media_ingest
 from tai42_skeleton.interactions.media_claims import (
     ClaimingKind,
+    MediaClaimed,
     admit_added_media,
     claim_media,
     drop_media_claim,
@@ -143,13 +144,13 @@ async def _upload(principal: str = "alice") -> str:
     return ingested.media_id
 
 
-async def _claim(media_id: str, record_id: str, principal: str = "alice") -> bool:
+async def _claim(media_id: str, record_id: str, principal: str = "alice") -> MediaClaimed:
     return await claim_media(media_id, kind=_NOTE, record_id=record_id, principal=principal)
 
 
 async def _written(notes: _Notes, record_id: str, media_id: str) -> None:
     """The note's claim, then its record written; its settle never runs."""
-    assert await _claim(media_id, record_id)
+    assert await _claim(media_id, record_id) is MediaClaimed.MADE
     notes.written[record_id] = {media_id}
 
 
@@ -174,10 +175,10 @@ async def _reap(clock: _Clock, at: float) -> int:
 async def test_a_claim_moves_the_upload_s_horizon_and_a_second_claim_of_the_record_adds_none(store, notes, clock):
     media_id = await _upload()
     clock.now += 100
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     assert await store.score(media_id) == clock.now + _TTL
     clock.now += 50
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.STANDING
     meta = await store.get(media_id)
     assert meta is not None
     assert meta.claims == (MediaClaim(kind=_NOTE, record_id="n-1"),)
@@ -196,8 +197,8 @@ async def test_an_id_no_claim_takes_is_refused_with_the_write(store, notes, case
 
 async def test_the_first_settle_owns_the_media_and_a_later_one_holds_its_id(store, notes):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
-    assert await _claim(media_id, "n-2")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
+    assert await _claim(media_id, "n-2") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-2")
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     assert await _owner(store, media_id) == (False, _NOTE, "n-2")
@@ -209,27 +210,27 @@ async def test_the_first_settle_owns_the_media_and_a_later_one_holds_its_id(stor
 
 async def test_a_media_a_record_owns_is_held_by_its_id_by_any_writer(store, notes):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
-    assert await _claim(media_id, "n-2", principal="bob") is False
+    assert await _claim(media_id, "n-2", principal="bob") is MediaClaimed.HELD
     assert await _owner(store, media_id) == (False, _NOTE, "n-1")
 
 
 async def test_a_dropped_claim_leaves_the_upload_pending_to_its_horizon_for_the_next_write(store, notes):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     horizon = await store.score(media_id)
     await drop_media_claim(media_id, kind=_NOTE, record_id="n-1")
     meta = await store.get(media_id)
     assert meta is not None
     assert (meta.pending, meta.claims) == (True, ())
     assert await store.score(media_id) == horizon
-    assert await _claim(media_id, "n-2")
+    assert await _claim(media_id, "n-2") is MediaClaimed.MADE
 
 
 async def test_a_settle_finding_its_media_removed_is_logged_with_the_record_and_the_id(store, notes, caplog):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await store.delete(media_id)
     with caplog.at_level(logging.WARNING, logger=media_claims.__name__):
         await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
@@ -239,13 +240,36 @@ async def test_a_settle_finding_its_media_removed_is_logged_with_the_record_and_
 
 async def test_a_record_s_release_makes_the_media_it_owns_due_for_the_reaper(store, notes, clock):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     await release_owned_media(media_id, kind=_NOTE, record_id="n-2")
     await release_owned_media(media_id, kind="other", record_id="n-1")
     assert await store.score(media_id) is None
     await release_owned_media(media_id, kind=_NOTE, record_id="n-1")
     assert await store.score(media_id) == clock.now
+
+
+@pytest.mark.parametrize("principal", ["alice", "bob"])
+async def test_a_record_named_again_is_refused_the_media_its_namesake_released(store, notes, clock, principal):
+    media_id = await _upload()
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
+    await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
+    await release_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    for record_id in ("n-1", "n-2"):
+        with pytest.raises(BadRequestError, match=rf"^media {media_id} is unknown, expired or not yours$"):
+            await _claim(media_id, record_id, principal=principal)
+    assert await _owner(store, media_id) == (False, _NOTE, "n-1")
+    assert await store.score(media_id) == clock.now
+
+
+@pytest.mark.parametrize("principal", ["alice", "bob"])
+async def test_a_step_is_refused_the_media_its_record_released(store, notes, principal):
+    media_id = await _upload()
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
+    await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
+    await release_owned_media(media_id, kind=_NOTE, record_id="n-1")
+    with pytest.raises(BadRequestError, match=rf"^media {media_id} is unknown, expired or not yours$"):
+        await admit_added_media(media_id, principal=principal)
 
 
 # -- a written record's claim settled where the ingest first meets the media ------------------------
@@ -289,7 +313,7 @@ async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets
     elif meeting == "the served route":
         assert await _served(media_id) == _TEXT
     elif meeting == "a second write's claim":
-        assert await _claim(media_id, "n-2") is False
+        assert await _claim(media_id, "n-2") is MediaClaimed.HELD
     elif meeting == "the catch-up's held check":
         assert await held_media_ids({media_id}) == {media_id}
     elif meeting == "a step's admission":
@@ -308,7 +332,7 @@ async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets
 
 async def test_a_claim_whose_record_is_not_yet_written_is_still_refused_as_pending(store, notes):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     with pytest.raises(MediaNotFoundError):
         await _read_media(media_id)
     with pytest.raises(BadRequestError):
@@ -319,7 +343,7 @@ async def test_a_claim_whose_record_is_not_yet_written_is_still_refused_as_pendi
 
 async def test_a_claim_of_a_kind_no_reader_is_registered_for_raises_where_it_is_met(store, notes, monkeypatch):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     monkeypatch.setattr(media_claims, "_KINDS", {})
     with pytest.raises(LookupError, match="no reader is registered"):
         await _read_media(media_id)
@@ -350,7 +374,7 @@ async def test_the_principal_s_own_pending_upload_a_step_adds_is_refused_unclaim
         await admission(media_id, principal="alice")
     assert str(refused.value) == f"media {media_id} {_PENDING_ADDED}"
     await _unchanged_pending(store, media_id, horizon)
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     assert await _owner(store, media_id) == (False, _NOTE, "n-1")
 
@@ -382,7 +406,7 @@ async def test_a_media_a_record_holds_is_admitted_to_any_step_past_the_pending_l
     store, notes, clock
 ):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     clock.now += _TTL * 3
     assert (await admit_added_media(media_id, principal="bob")).media_id == media_id
@@ -396,7 +420,7 @@ async def test_a_media_a_record_holds_is_admitted_to_any_step_past_the_pending_l
 
 async def test_the_held_check_leaves_out_a_pending_upload_no_written_record_claims(store, notes):
     unclaimed, claimed = await _upload(), await _upload()
-    assert await _claim(claimed, "n-1")
+    assert await _claim(claimed, "n-1") is MediaClaimed.MADE
     assert await held_media_ids({unclaimed, claimed}) == frozenset()
     assert await _owner(store, claimed) == (True, None, None)
 
@@ -406,7 +430,7 @@ async def test_the_held_check_leaves_out_a_pending_upload_no_written_record_clai
 
 async def test_the_reaper_removes_a_claimed_upload_whose_write_never_ran(store, notes, storage, clock):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     assert await _reap(clock, at=time.time() + _TTL + 1) == 1
     assert await store.get(media_id) is None
     assert storage.blobs == {}
@@ -428,7 +452,7 @@ async def test_a_claim_made_late_in_the_upload_s_life_moves_its_horizon_past_the
     upload_horizon = await store.score(media_id)
     assert upload_horizon is not None
     clock.now = upload_horizon - 1
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     assert await _reap(clock, at=upload_horizon + 1) == 0
     notes.written["n-1"] = {media_id}
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
@@ -439,7 +463,7 @@ async def test_a_media_claimed_again_between_the_reaper_s_read_and_its_removal_i
     store, notes, storage, monkeypatch, clock
 ):
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     due = time.time() + _TTL + 1
     names_media = notes.names_media
 
@@ -447,7 +471,7 @@ async def test_a_media_claimed_again_between_the_reaper_s_read_and_its_removal_i
         if not notes.asked:
             await names_media(record_id, asked_media_id)
             clock.now = due - 1
-            assert await _claim(asked_media_id, "n-2")
+            assert await _claim(asked_media_id, "n-2") is MediaClaimed.MADE
             clock.now = due
             return False
         return await names_media(record_id, asked_media_id)
@@ -466,7 +490,7 @@ async def test_a_kind_with_a_retention_gives_its_settled_media_that_horizon(stor
     monkeypatch.setattr(media_claims, "_KINDS", {})
     register_claiming_kind(ClaimingKind(name=_NOTE, names_media=notes.names_media, retention_seconds=90))
     media_id = await _upload()
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     assert await store.score(media_id) == clock.now + 90
 
@@ -486,7 +510,7 @@ async def test_the_claim_and_the_settle_of_a_fresh_upload_are_one_script_each_an
         return await run(r, script, *args)
 
     monkeypatch.setattr(media_meta_module, "eval_script", counted)
-    assert await _claim(media_id, "n-1")
+    assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     assert scripts == ["claim", "settle"]
     assert notes.asked == []

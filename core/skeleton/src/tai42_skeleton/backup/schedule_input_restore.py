@@ -3,8 +3,8 @@
 A row at a session or an agent names a target its owner may fire at and a stored input the input act would take, its
 media claimed for the schedule; a row the platform cannot read as a schedule record is the backend's to judge. Once the
 backend reports which rows it wrote, each written row's claims are settled and the media a stored schedule it was
-written over held that its stored input no longer names are released; a row it did not write drops its claims (every
-row, where the write raises).
+written over held that its stored input no longer names are released; a row it did not write drops the claims it
+made (every row, where the write raises), a claim of a stored schedule of its name standing.
 """
 
 from __future__ import annotations
@@ -26,19 +26,20 @@ from tai42_skeleton.operations.record_target import (
     settle_record_input,
 )
 from tai42_skeleton.operations.schedule_inputs import stored_schedule_input
+from tai42_skeleton.sessions.input_media import RecordClaims
 
 
 @dataclass(frozen=True, slots=True)
 class _HandedRow:
-    """A row handed to the backend: its schedule's name, its stored input and the media its claims took."""
+    """A row handed to the backend: its schedule's name, its stored input and its claims."""
 
     name: str | None
     stored_input: SessionInput
-    claimed: list[str]
+    claims: RecordClaims
 
 
 class ScheduleInputRestore:
-    """The rows a restore hands the backend, in order, each with the media its stored input claimed."""
+    """The rows a restore hands the backend, in order, each with its stored input's claims."""
 
     def __init__(self, stored: Sequence[ScheduleRecord]) -> None:
         """``stored``: the schedules stored before the restore, whose media a row written over one releases."""
@@ -50,10 +51,10 @@ class ScheduleInputRestore:
         try:
             record = ScheduleRecord.model_validate(row)
         except ValidationError:
-            self._handed.append(_HandedRow(name=None, stored_input=SessionInput(), claimed=[]))
+            self._handed.append(_HandedRow(name=None, stored_input=SessionInput(), claims=RecordClaims()))
             return None
         if record.target_kind == "tool":
-            self._handed.append(_HandedRow(name=record.name, stored_input=SessionInput(), claimed=[]))
+            self._handed.append(_HandedRow(name=record.name, stored_input=SessionInput(), claims=RecordClaims()))
             return None
         try:
             stored_input = stored_schedule_input(record.kwargs) or SessionInput()
@@ -62,29 +63,29 @@ class ScheduleInputRestore:
         owner = record.ownership.owner
         try:
             session_kind = await checked_record_target(record.target_kind, record.target_name, owner=owner)
-            claimed = await claim_record_input("schedule", record.name, session_kind, stored_input, owner=owner)
+            claims = await claim_record_input("schedule", record.name, session_kind, stored_input, owner=owner)
         except OperationError as exc:
             return str(exc)
-        self._handed.append(_HandedRow(name=record.name, stored_input=stored_input, claimed=claimed))
+        self._handed.append(_HandedRow(name=record.name, stored_input=stored_input, claims=claims))
         return None
 
     async def abandon(self) -> None:
-        """No row was written: drop every handed row's claims."""
+        """No row was written: drop the claims every handed row made."""
         for row in self._handed:
             if row.name is not None:
-                await drop_record_input("schedule", row.name, row.stored_input)
+                await drop_record_input("schedule", row.name, row.claims)
 
     async def settle(self, report: ScheduleImportReport) -> None:
-        """Settle each written row's claims and release what it replaced; drop the others' claims."""
+        """Settle each written row's claims and release what it replaced; drop the claims the others made."""
         unwritten = set(report.skipped_existing) | {error.index for error in report.errors}
         for index, row in enumerate(self._handed):
             if row.name is None:
                 continue
             if index in unwritten:
-                await drop_record_input("schedule", row.name, row.stored_input)
+                await drop_record_input("schedule", row.name, row.claims)
             else:
                 await settle_record_input(
-                    "schedule", row.name, row.claimed, self._held.get(row.name, []), row.stored_input.attachments
+                    "schedule", row.name, row.claims, self._held.get(row.name, []), row.stored_input.attachments
                 )
 
 

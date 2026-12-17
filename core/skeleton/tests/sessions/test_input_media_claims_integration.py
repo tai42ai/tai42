@@ -163,7 +163,7 @@ async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_s
     both_claimed = asyncio.Barrier(2)
     claim = input_media.claim_media
 
-    async def claimed_together(media: str, **kwargs: Any) -> bool:
+    async def claimed_together(media: str, **kwargs: Any) -> media_claims.MediaClaimed:
         taken = await claim(media, **kwargs)
         await asyncio.wait_for(both_claimed.wait(), WAIT_TIMEOUT_S)
         return taken
@@ -204,7 +204,10 @@ async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_an
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
     lost_input = str(uuid.uuid4())
-    assert await media_claims.claim_media(media_id, kind=INPUT_MEDIA_KIND, record_id=lost_input, principal=_PRINCIPAL)
+    assert (
+        await media_claims.claim_media(media_id, kind=INPUT_MEDIA_KIND, record_id=lost_input, principal=_PRINCIPAL)
+        is media_claims.MediaClaimed.MADE
+    )
     reader = media_claims._KINDS[INPUT_MEDIA_KIND]
     asked: list[tuple[str, bool]] = []
 

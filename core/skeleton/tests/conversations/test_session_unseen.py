@@ -28,7 +28,7 @@ from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.interactions import media_claims
-from tai42_skeleton.interactions.media_claims import ClaimingKind, claim_media
+from tai42_skeleton.interactions.media_claims import ClaimingKind, MediaClaimed, claim_media
 
 from .conftest import FakeManager, _channel_route, _store, _wire, media_meta_on_fakeredis, put_media_meta
 from .session_route_wiring import SESSION
@@ -579,7 +579,7 @@ async def test_a_missed_line_s_file_whose_record_is_written_unsettled_is_settled
         expiry_at=time.time() + 1000,
         owner_principal="alice",
     )
-    assert await claim_media(_PHOTO_ID, kind="note", record_id="n-1", principal="alice")
+    assert await claim_media(_PHOTO_ID, kind="note", record_id="n-1", principal="alice") is MediaClaimed.MADE
     noted.add(("n-1", _PHOTO_ID))
     await seed(
         _started("c0", THREAD_BASE_EPOCH),

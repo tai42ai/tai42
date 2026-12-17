@@ -21,6 +21,7 @@ from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.operations import record_target
 from tai42_skeleton.sessions import template_reach
+from tai42_skeleton.sessions.input_media import RecordClaims
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.ownership_check import set_ownership_gate
@@ -30,8 +31,11 @@ _OWNERSHIP = {"owner": "alice", "visibility": "private", "enabled": True, "share
 
 @pytest.fixture
 def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Every target the owner's to fire at; each claim, drop, settle and release recorded, ``lost`` ones refused."""
-    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[], lost=set())
+    """Every target the owner's to fire at; each claim, drop, settle and release recorded, ``lost`` ones refused.
+
+    A media of ``standing`` is one its record's earlier written definition claimed: the write's claim makes none.
+    """
+    state = SimpleNamespace(checked=[], claimed=[], dropped=[], settled=[], released=[], lost=set(), standing=set())
 
     async def checked(target_kind: str, target_name: str, *, owner: str) -> str:
         state.checked.append((target_kind, target_name, owner))
@@ -39,18 +43,19 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     async def claimed(
         session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> list[str]:
+    ) -> RecordClaims:
         for media_id in media_ids:
             if media_id in state.lost:
                 raise media_refusal(media_id)
         state.claimed.append((kind, record_id, list(media_ids)))
-        return list(media_ids)
+        made = tuple(media_id for media_id in media_ids if media_id not in state.standing)
+        return RecordClaims(made=made, settles=tuple(media_ids))
 
-    async def dropped(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.dropped.append((kind, record_id, list(media_ids)))
+    async def dropped(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.dropped.append((kind, record_id, list(claims.made)))
 
-    async def settled(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.settled.append((kind, record_id, list(media_ids)))
+    async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.settled.append((kind, record_id, list(claims.settles)))
 
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
@@ -250,6 +255,18 @@ async def test_a_restored_schedule_settles_its_claims_only_where_the_backend_wro
     assert report.created == 1
 
 
+async def test_a_restored_schedule_the_backend_did_not_write_leaves_the_claim_its_stored_namesake_made(
+    backend: _ScheduleBackend, media: SimpleNamespace
+) -> None:
+    backend.outcome = {0: "existing"}
+    media.standing.add("m-stored")
+
+    await sections._import_schedules([_schedule("existing", **_held("m-stored", "m-new"))])
+
+    assert media.dropped == [("schedule", "existing", ["m-new"])]
+    assert media.settled == []
+
+
 async def test_a_schedule_restore_whose_backend_write_fails_drops_every_row_s_claims(
     backend: _ScheduleBackend, media: SimpleNamespace
 ) -> None:
@@ -301,8 +318,8 @@ def restoring_admin(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Templates]:
 
     async def claimed(
         session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> list[str]:
-        return list(media_ids)
+    ) -> RecordClaims:
+        return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
     async def passed(*args: object, **kwargs: object) -> None:
         return None

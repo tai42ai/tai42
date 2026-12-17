@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from tai42_kit.interactions.start_program import StartProgramError
 
+from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.sessions.input_binding import InputBindingError
 
@@ -32,4 +33,10 @@ def refused_as_binding_failure() -> Iterator[None]:
         raise InputBindingError(f"state binding left an input the session does not take: {exc}") from exc
 
 
-__all__ = ["refused_as_binding_failure", "refused_as_start_program_failure"]
+def step_failure_text(failure: StartProgramError | InputBindingError) -> str:
+    """The step's failure as a create answers it: the media refusal's own text where a media refused its input."""
+    refusal = failure.__cause__
+    return str(refusal) if isinstance(refusal, MediaRefusedError) else str(failure)
+
+
+__all__ = ["refused_as_binding_failure", "refused_as_start_program_failure", "step_failure_text"]

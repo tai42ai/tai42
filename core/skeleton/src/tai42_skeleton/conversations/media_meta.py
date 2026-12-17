@@ -85,10 +85,11 @@ redis.call('ZADD', KEYS[2], score, ARGV[12])
 return 1
 """
 
-# Atomic claim of a principal's pending media for one record. Codes: -1 unknown, retiring, expired or
-# not the principal's (one uniform code); -3 claimed by other records and not yet resolved (the caller
-# asks their readers, then runs it again resolved); 0 already claimed by this record (nothing added);
-# 1 claimed, the horizon moved to ARGV[4]; 2 owned by a record (the writing record holds its id).
+# Atomic claim of a principal's pending media for one record. Codes: -1 unknown, retiring, expired (an
+# owned one too, once due: its record released it) or not the principal's (one uniform code); -3 claimed
+# by other records and not yet resolved (the caller asks their readers, then runs it again resolved);
+# 0 already claimed by this record (nothing added); 1 claimed, the horizon moved to ARGV[4]; 2 owned by a
+# record and not due (the writing record holds its id).
 # ARGV = claim field, principal, now, horizon, media_id, resolved ('1' or '0').
 _MEDIA_CLAIM_LUA = (
     _CLAIM_FIELDS_LUA
@@ -100,11 +101,14 @@ local horizon = tonumber(ARGV[4])
 if horizon == nil then return redis.error_reply('media-meta claim: horizon is not a number') end
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
 if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
-if redis.call('HGET', KEYS[1], 'pending') == '0' then return 2 end
+local exp = redis.call('ZSCORE', KEYS[2], ARGV[5])
+if redis.call('HGET', KEYS[1], 'pending') == '0' then
+  if exp and tonumber(exp) <= now then return -1 end
+  return 2
+end
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then return 0 end
 if ARGV[6] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
 if redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[2] then return -1 end
-local exp = redis.call('ZSCORE', KEYS[2], ARGV[5])
 if (not exp) or tonumber(exp) < now then return -1 end
 redis.call('HSET', KEYS[1], ARGV[1], redis.call('HINCRBY', KEYS[1], 'claim_seq', 1))
 redis.call('ZADD', KEYS[2], horizon, ARGV[5])

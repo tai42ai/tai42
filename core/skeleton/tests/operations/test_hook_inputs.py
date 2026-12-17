@@ -16,6 +16,7 @@ from tai42_contract.sessions import SessionInput
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.operations import BadRequestError, record_target
 from tai42_skeleton.operations import hooks as hooks_ops
+from tai42_skeleton.sessions.input_media import RecordClaims
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -30,15 +31,15 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     async def claimed(
         session_kind: str, kind: str, record_id: str, media_ids: list[str], *, principal: str
-    ) -> list[str]:
+    ) -> RecordClaims:
         state.claimed.append((kind, record_id, list(media_ids)))
-        return list(media_ids)
+        return RecordClaims(made=tuple(media_ids), settles=tuple(media_ids))
 
-    async def dropped(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.dropped.append((kind, record_id, list(media_ids)))
+    async def dropped(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.dropped.append((kind, record_id, list(claims.made)))
 
-    async def settled(kind: str, record_id: str, media_ids: list[str]) -> None:
-        state.settled.append((kind, record_id, list(media_ids)))
+    async def settled(kind: str, record_id: str, claims: RecordClaims) -> None:
+        state.settled.append((kind, record_id, list(claims.settles)))
 
     async def released(media_id: str, *, kind: str, record_id: str) -> None:
         state.released.append((kind, record_id, media_id))
