@@ -8,7 +8,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 from tai42_kit.llm import ToolNameTooLongError
 
 from tai42_skeleton.app import server as server_module

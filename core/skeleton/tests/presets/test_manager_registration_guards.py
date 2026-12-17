@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.presets.errors import PresetNameConflictError
 
 from tai42_skeleton.app.instance import app

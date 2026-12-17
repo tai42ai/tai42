@@ -47,6 +47,7 @@ from tai42_contract.tools.meta import (
     UndeclaredPauseError,
     declared_run_kind,
 )
+from tai42_contract.tools.name_limit import TOOL_NAME_MAX_LEN
 from tai42_contract.tools.retry import (
     DEFAULT_RETRYABLE_KINDS,
     MAX_ATTEMPTS_CEILING,
@@ -567,6 +568,7 @@ __all__ = [
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
     "TOOL_META_RUN_KIND",
+    "TOOL_NAME_MAX_LEN",
     "AppTools",
     "ClientTool",
     "ClientToolError",

@@ -1,22 +1,18 @@
 """Agent contract: the :class:`Agent` ABC + its neutral streamed-event vocabulary.
 
-Re-exports the ``Agent`` interface (its ``PresetSpec`` input, ``AddressedMemory`` answer, the
-``TOOL_NAME_MAX_LEN`` / ``PRESET_NAME_PATTERN`` laws and ``AgentInterruptedError`` error)
-alongside the ``StreamEvent`` types an agent's ``astream`` yields and ``run`` drains, and the
+Re-exports the ``Agent`` interface (its ``AddressedMemory`` answer and ``AgentInterruptedError``
+error) alongside the ``StreamEvent`` types an agent's ``astream`` yields and ``run`` drains, and the
 terminal rule (``AgentTerminals``) that picks a run's answer from them.
 """
 
 from __future__ import annotations
 
 from tai42_contract.agent.base import (
-    PRESET_NAME_PATTERN,
-    TOOL_NAME_MAX_LEN,
     AddressedMemory,
     Agent,
     AgentInterruptedError,
     AgentTerminals,
     AnswerEvent,
-    PresetSpec,
 )
 from tai42_contract.agent.events import (
     AsksFinal,
@@ -46,8 +42,6 @@ from tai42_contract.agent.session_thread import (
 )
 
 __all__ = [
-    "PRESET_NAME_PATTERN",
-    "TOOL_NAME_MAX_LEN",
     "AddressedMemory",
     "Agent",
     "AgentInterruptedError",
@@ -57,7 +51,6 @@ __all__ = [
     "InterruptFinal",
     "MessageDelta",
     "MessageFinal",
-    "PresetSpec",
     "ReasoningStep",
     "RecursionLimitFinal",
     "RunUsage",

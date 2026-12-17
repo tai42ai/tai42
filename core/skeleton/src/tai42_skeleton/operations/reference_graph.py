@@ -13,8 +13,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
-from tai42_contract.agent.base import PresetSpec
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PresetBody, PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_refs

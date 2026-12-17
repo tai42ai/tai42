@@ -31,9 +31,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetStore
+from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetSpec, PresetStore
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,

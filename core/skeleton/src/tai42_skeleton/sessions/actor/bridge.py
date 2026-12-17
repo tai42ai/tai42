@@ -349,7 +349,7 @@ class SessionBridge:
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         """The reach's tools ranked by a match of ``query`` over their names and descriptions."""
         if max_results is not None and max_results < 1:
-            raise ValueError(f"max_results must be at least 1, got {max_results}")
+            raise ActRefusedError(f"max_results must be at least 1, got {max_results}")
         limit = max_results if max_results is not None else tool_search_settings().search_max_results
         words = [word for word in query.lower().split() if word]
         scored: list[tuple[int, BridgeTool]] = []

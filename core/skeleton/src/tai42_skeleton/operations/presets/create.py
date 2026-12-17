@@ -11,9 +11,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed
+from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed, PresetSpec
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,

@@ -333,8 +333,8 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
 
 
 def test_preset_spec_is_reexported():
-    # PresetSpec keeps its single home in agent.base and its re-export here.
-    from tai42_contract.agent.base import PresetSpec as SpecHome
+    # PresetSpec keeps its single home in presets.spec and its re-export here.
     from tai42_contract.presets import PresetSpec
+    from tai42_contract.presets.spec import PresetSpec as SpecHome
 
     assert PresetSpec is SpecHome

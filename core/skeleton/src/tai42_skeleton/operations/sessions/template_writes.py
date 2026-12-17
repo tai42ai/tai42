@@ -13,8 +13,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
 from tai42_contract.ownership import OwnershipAct
+from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sandbox.models import SandboxNetwork
 from tai42_contract.sessions import (
     AGENT_TEMPLATE_KIND,

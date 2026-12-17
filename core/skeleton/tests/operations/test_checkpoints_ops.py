@@ -26,6 +26,7 @@ from tai42_kit.llm.checkpoint import (
     CheckpointProvider,
     CheckpointProviderFacts,
     CheckpointResource,
+    CheckpointThreadNotClearedError,
     MsgpackValueEncoding,
     ThreadRetention,
     checkpoint_providers,
@@ -323,7 +324,9 @@ async def test_a_thread_that_survives_every_delete_round_raises(monkeypatch, sto
     ledger = _Ledger(["stuck"])
     _install_store(monkeypatch, store_env, "redis", store, ledger)
 
-    with pytest.raises(checkpoints_ops.CheckpointSweepError, match="thread stuck still holds checkpoints after 100"):
+    with pytest.raises(
+        CheckpointThreadNotClearedError, match=r"^thread stuck still holds checkpoints after 100 delete rounds$"
+    ):
         await checkpoints_ops.sweep_checkpoints()
     assert len(store.deletes) == 100
     assert ledger.forgotten == []

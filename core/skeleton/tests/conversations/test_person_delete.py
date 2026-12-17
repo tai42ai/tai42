@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 
 import pytest
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from tai42_contract.conversations import Person, PersonAddress
 from tai42_kit.clients.testing import client_ctx_yielding
 
@@ -310,13 +311,17 @@ async def test_delete_person_is_a_loud_501_without_a_checkpoint_deleter(fake, mo
     _seed_person(fake, person)
     fake.seed_route("chat-a")
 
-    class _NoDeleteSaver:
-        pass  # exposes no adelete_thread
+    class _BaseDeleteSaver(BaseCheckpointSaver):
+        """Keeps the base's ``adelete_thread``, which raises ``NotImplementedError``."""
 
-    answer_checkpoints_with(monkeypatch, _NoDeleteSaver())
+    answer_checkpoints_with(monkeypatch, _BaseDeleteSaver())
 
-    with pytest.raises(NotSupportedError, match="adelete_thread"):
+    with pytest.raises(NotSupportedError) as raised:
         await ops.delete_conversation_person(_PERSON_ID)
+    assert str(raised.value) == (
+        "checkpoint provider 'memory' exposes no adelete_thread, so a conversation thread's memory "
+        "cannot be forgotten on it"
+    )
 
 
 async def test_delete_person_501_without_a_backend(monkeypatch):

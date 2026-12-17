@@ -227,10 +227,11 @@ def _not_a_thread_of(thread_id: str, route_name: str) -> BadRequestError:
 async def _delete_thread_checkpoint(thread_id: str) -> None:
     """Delete ``thread_id``'s agent checkpoint on the configured provider.
 
-    The run's actual memory, reached the way the retention sweep reaches it. Every provider's saver
-    must expose ``adelete_thread``; one that does not is a loud 501, never a silent skip that would
-    leave the forgotten thread's memory behind.
+    The run's actual memory, deleted by the kit's one delete of a checkpoint thread. A provider whose
+    saver does not implement the delete is a loud 501, never a silent skip that would leave the
+    forgotten thread's memory behind.
     """
+    from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, delete_checkpoint_thread
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
     from tai42_kit.llm.settings import llm_provider_settings
 
@@ -238,13 +239,10 @@ async def _delete_thread_checkpoint(thread_id: str) -> None:
     saver = await checkpoint_registry().get_checkpointer(
         provider=settings.checkpoint, conn_string=settings.checkpoint_conn_string
     )
-    adelete_thread = getattr(saver, "adelete_thread", None)
-    if adelete_thread is None:
-        raise NotSupportedError(
-            f"checkpoint provider {settings.checkpoint!r} exposes no adelete_thread, so a conversation "
-            "thread's memory cannot be forgotten on it"
-        )
-    await adelete_thread(thread_id)
+    try:
+        await delete_checkpoint_thread(saver, thread_id, provider=settings.checkpoint)
+    except CheckpointDeleteNotSupportedError as exc:
+        raise NotSupportedError(str(exc)) from exc
 
 
 async def _tear_down_thread(

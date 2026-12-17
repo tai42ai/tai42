@@ -1,6 +1,7 @@
 """The presets contract: the ``PresetSpec`` model, ``PresetBody`` shape, errors, and store.
 
-Covers the :class:`~tai42_contract.agent.base.PresetSpec` data model, the
+Covers the :class:`~tai42_contract.presets.spec.PresetSpec` data model and its
+:data:`~tai42_contract.presets.spec.PRESET_NAME_PATTERN` name law, the
 :class:`PresetBody` persisted shape, the preset-specific errors, and the
 :class:`PresetStore` Protocol.
 
@@ -18,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol, runtime_checkable
 
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.preset_stages import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.presets.errors import (
@@ -41,6 +41,7 @@ from tai42_contract.presets.models import (
     PresetSeedToolMeta,
 )
 from tai42_contract.presets.ownership import PRESET_KIND, PresetOwnership
+from tai42_contract.presets.spec import PRESET_NAME_PATTERN, PresetSpec
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
@@ -218,6 +219,7 @@ __all__ = [
     "CARRY_FORWARD",
     "PRESET_INPUT_MAP_ANNOTATION",
     "PRESET_KIND",
+    "PRESET_NAME_PATTERN",
     "PRESET_OUTPUT_MAP_ANNOTATION",
     "CarryForward",
     "PresetBody",

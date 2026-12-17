@@ -30,11 +30,11 @@ by :func:`adapt_native_schema`), because a native grammar needs a concrete carri
 For a caller judging a schema against a specific grammar's own documented contract,
 :func:`iter_schema_nodes` walks every node with its JSON path, :func:`find_ref_cycle`
 reports a recursive ``$ref``, the ``has_*`` predicates test one node for a single
-construct (an external ``$ref``, ``allOf`` with ``$ref``, a numeric constraint, a string
-length/pattern, an array constraint, a complex ``enum`` member, an open
-``additionalProperties``), and :func:`count_union_or_type_array_nodes` /
-:func:`count_optional_properties` tally the whole tree. The caller composes them and owns
-the named reasons; these report generic schema facts and name no grammar.
+construct (``allOf`` with ``$ref``, a numeric constraint, a string length/pattern, an
+array constraint, a complex ``enum`` member, an open ``additionalProperties``), and
+:func:`count_union_or_type_array_nodes` / :func:`count_optional_properties` tally the
+whole tree. The caller composes them and owns the named reasons; these report generic
+schema facts and name no grammar.
 """
 
 from __future__ import annotations
@@ -381,12 +381,6 @@ def iter_schema_nodes(schema: Any, path: str = "$") -> Iterator[tuple[dict[str, 
         sub = schema.get(keyword)
         if isinstance(sub, dict):
             yield from iter_schema_nodes(sub, f"{path}.{keyword}")
-
-
-def has_external_ref(node: dict[str, Any]) -> bool:
-    """Whether ``node`` carries a ``$ref`` whose target is not a local pointer (not ``#...``)."""
-    ref = node.get("$ref")
-    return isinstance(ref, str) and not ref.startswith("#")
 
 
 def has_ref_with_allof(node: dict[str, Any]) -> bool:

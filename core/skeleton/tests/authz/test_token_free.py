@@ -422,7 +422,9 @@ _PAST_THE_LENGTH_BOUND = [
     "+".join(["1"] * 900),
     "-" * 900 + "1",
     '"\\(' + "+".join(["1"] * 1000) + ')" == "x"',
-    '"' + "\\(1+1)" * 2000 + '" | length > 0',
+    # Few holes, each well under the bound alone: libjq's compile, which runs before the
+    # bound, slows steeply with their count.
+    '"' + "\\(1+1)" * 100 + '" | length > 0',
 ]
 
 # Past the NESTING bound: each is short enough to pass the length bound, so only the depth

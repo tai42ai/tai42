@@ -9,8 +9,8 @@ on a live app; the preset-engine tests import ``_fixtures`` (which decorates too
 from __future__ import annotations
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.app import tai42_app
+from tai42_contract.presets import PresetSpec
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.app import instance
