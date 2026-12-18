@@ -7,11 +7,12 @@ a person.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 
 import typer
 
-from tai42_cli.commands._common import app_context, compact, covers, emit_result, seg
+from tai42_cli.commands._common import app_context, covers, emit_result, seg
 
 app = typer.Typer(
     name="limits",
@@ -24,6 +25,30 @@ _PERSON_HELP = "A member id, or any principal id of the person."
 #: The largest value the server admits for a limit.
 _LIMIT_MAX = 2**63 - 1
 
+_LIMIT_METAVAR = "N|default"
+
+
+def _counts_as_text(limits: Mapping[str, Any]) -> dict[str, Any]:
+    """The figures with each counted limit, ``{limit, used}``, as ``<used> of <limit>``."""
+    return {
+        name: f"{figure['used']} of {figure['limit']}" if isinstance(figure, Mapping) else figure
+        for name, figure in limits.items()
+    }
+
+
+def _limit_override(value: str, *, option: str) -> int | None:
+    """The override ``value`` names: its number, or ``None`` for ``default``."""
+    if value == "default":
+        return None
+    refusal = typer.BadParameter(f"must be a whole number from 1 to {_LIMIT_MAX}, or default", param_hint=option)
+    try:
+        limit = int(value)
+    except ValueError as exc:
+        raise refusal from exc
+    if not 1 <= limit <= _LIMIT_MAX:
+        raise refusal
+    return limit
+
 
 @app.command("me")
 @covers(("GET", "/api/me/limits"))
@@ -35,7 +60,7 @@ def my_limits(ctx: typer.Context) -> None:
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/me/limits")
-    emit_result(ctx_obj, data)
+    emit_result(ctx_obj, data if ctx_obj.json_output else _counts_as_text(data))
 
 
 @app.command("get")
@@ -57,23 +82,35 @@ def set_limits(
     ctx: typer.Context,
     person: Annotated[str, typer.Argument(help=_PERSON_HELP)],
     max_open_sessions: Annotated[
-        int | None,
-        typer.Option("--max-open-sessions", min=1, max=_LIMIT_MAX, help="The most sessions the person may hold open."),
+        str | None,
+        typer.Option(
+            "--max-open-sessions",
+            metavar=_LIMIT_METAVAR,
+            help="The most sessions the person may hold open, or default to clear the override.",
+        ),
     ] = None,
     max_agents: Annotated[
-        int | None,
-        typer.Option("--max-agents", min=1, max=_LIMIT_MAX, help="The most agent templates the person may own."),
+        str | None,
+        typer.Option(
+            "--max-agents",
+            metavar=_LIMIT_METAVAR,
+            help="The most agent templates the person may own, or default to clear the override.",
+        ),
     ] = None,
     max_lifetime_seconds: Annotated[
-        int | None,
+        str | None,
         typer.Option(
-            "--max-lifetime-seconds", min=1, max=_LIMIT_MAX, help="The longest a session may run in total, in seconds."
+            "--max-lifetime-seconds",
+            metavar=_LIMIT_METAVAR,
+            help="The longest a session may run in total, in seconds, or default to clear the override.",
         ),
     ] = None,
     idle_shutdown_seconds: Annotated[
-        int | None,
+        str | None,
         typer.Option(
-            "--idle-shutdown-seconds", min=1, max=_LIMIT_MAX, help="How long a session may sit idle, in seconds."
+            "--idle-shutdown-seconds",
+            metavar=_LIMIT_METAVAR,
+            help="How long a session may sit idle, in seconds, or default to clear the override.",
         ),
     ] = None,
     network_reach: Annotated[
@@ -88,14 +125,17 @@ def set_limits(
 
     Example: ``tai limits set usr-abc123 --max-open-sessions 3 --network-reach tools-only``
     """
-    body: dict[str, Any] = compact(
-        {
-            "max_open_sessions": max_open_sessions,
-            "max_agents": max_agents,
-            "max_lifetime_seconds": max_lifetime_seconds,
-            "idle_shutdown_seconds": idle_shutdown_seconds,
-        }
-    )
+    limits = {
+        "max_open_sessions": max_open_sessions,
+        "max_agents": max_agents,
+        "max_lifetime_seconds": max_lifetime_seconds,
+        "idle_shutdown_seconds": idle_shutdown_seconds,
+    }
+    body: dict[str, Any] = {
+        name: _limit_override(value, option=f"--{name.replace('_', '-')}")
+        for name, value in limits.items()
+        if value is not None
+    }
     if network_reach is not None:
         body["network_reach"] = None if network_reach == "default" else network_reach
     if not body:

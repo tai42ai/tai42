@@ -336,6 +336,18 @@ def test_schedules_add_reads_tool_kwargs_file(monkeypatch: pytest.MonkeyPatch, t
     assert seen["tool_kwargs"] == {"token": "secret"}
 
 
+def test_schedules_add_sends_inline_tool_kwargs_with_its_pairs(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    result = run_cli(
+        monkeypatch,
+        _capture_schedule_add(seen),
+        ["schedules", "add", "t", "--tool-kwargs", '{"a":1,"b":"x"}', "--tool-kw", "a=2", "--tool-kw", "c=now"],
+    )
+    assert result.exit_code == 0, result.output
+    assert (seen["target_kind"], seen["target_name"]) == ("tool", "t")
+    assert seen["tool_kwargs"] == {"a": 2, "b": "x", "c": "now"}
+
+
 def test_schedules_add_reads_tool_kwargs_from_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
     result = run_cli(

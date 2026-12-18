@@ -1,4 +1,4 @@
-"""``tai conversations`` thread commands — list, read, send into, set the mode of and forget a thread."""
+"""``tai conversations`` thread commands — list, read, send into, set the mode of and delete a thread."""
 
 from __future__ import annotations
 
@@ -180,23 +180,12 @@ def delete_thread(
         typer.Option("--force", help="Close the thread's session even while a turn runs or waits or work is open."),
     ] = False,
 ) -> None:
-    """Forget one conversation thread so a later message on the same address starts afresh.
+    """Delete one thread of a route.
 
-    What goes with the thread follows the route's target. An agent target's thread is closed with
-    its session, as ``tai session close`` does — only the session's owner may, the close refused
-    while a turn runs or waits or work is open unless ``--force``; a person thread's session on
-    every route it spans is checked before any is closed, and nothing is closed or forgotten where
-    a close is refused. A session target's thread is forgotten and the session stays open. A tool
-    target's thread is forgotten, and with it the thread memory of a target that exposes
-    ``thread``, as a model call does. Forgetting clears the thread's answer records and its thread
-    indexes. It is absolute: a valid id on its own route always succeeds, reporting
-    ``removed: 0`` when nothing was left to clear, never a 404. An id of another route is refused
-    (400); a person thread not on the named route is a 404. A turn in flight on the thread is
-    refused (409, retry once it drains). The same write grant that creates a route lets you delete
-    routes and forget threads.
-
-    The thread id rides the query string, so an api-door id — which carries a percent-encoded
-    principal — reaches the door spelled exactly as the listing showed it.
+    An agent's thread is closed with its session: the workspace is removed, the history stays, and a
+    running turn or open background work refuses the close unless --force. Where the route names an
+    existing session, the thread is forgotten and the session stays open. A tool's thread is
+    forgotten; any other memory of the conversation may stay.
 
     Example: ``tai conversations delete-thread chat-line <thread id> --force``
     """

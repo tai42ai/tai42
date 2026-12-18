@@ -199,6 +199,46 @@ def test_conversations_create_with_tool_target_maps_exprs(monkeypatch: pytest.Mo
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("kind", ["agent", "session"])
+def test_conversations_create_sends_the_start_and_reply_programs_of_an_agent_and_a_session_target(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return data_response({"created": True})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        [
+            "conversations",
+            "create",
+            "chat",
+            "--door",
+            "api:conversations-messages",
+            "--target-kind",
+            kind,
+            "--target-name",
+            "relay",
+            "--runs-as",
+            "svc",
+            "--callback-url",
+            "https://cb.example",
+            "--start-expr",
+            "{text: .text}",
+            "--reply-expr",
+            ".text",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (body,) = bodies
+    assert (body["target_kind"], body["target_name"]) == (kind, "relay")
+    assert body["start_expr"] == {"content": "{text: .text}"}
+    assert body["reply_expr"] == {"content": ".text"}
+
+
 def test_conversations_create_sets_turns_per_hour_override(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -611,7 +651,7 @@ def test_conversations_delete_thread(monkeypatch: pytest.MonkeyPatch) -> None:
         # The thread id rides the query, so an api-door id carrying a ``/`` reaches the door
         # spelled exactly as it was given.
         assert request.url.path == "/api/conversations/chat/thread"
-        assert request.url.params["thread_id"] == "bridge:chat:+15550001111/user-7"
+        assert dict(request.url.params) == {"thread_id": "bridge:chat:+15550001111/user-7"}
         return data_response({"removed": 1, "route_name": "chat", "thread_id": "bridge:chat:+15550001111/user-7"})
 
     result = run_cli(
@@ -620,6 +660,41 @@ def test_conversations_delete_thread(monkeypatch: pytest.MonkeyPatch) -> None:
         ["conversations", "delete-thread", "chat", "bridge:chat:+15550001111/user-7"],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_conversations_delete_thread_force_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert dict(request.url.params) == {"thread_id": "bridge:chat:t-1", "force": "true"}
+        return data_response({"removed": 1, "route_name": "chat", "thread_id": "bridge:chat:t-1"})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "chat", "bridge:chat:t-1", "--force"])
+    assert result.exit_code == 0, result.output
+
+
+def test_conversations_delete_thread_prints_the_close_s_refusal_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = "a turn is running; close with force to stop it"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response(refusal, 409)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "chat", "bridge:chat:t-1"])
+    assert result.exit_code == 1, result.output
+    assert refusal in result.stderr
+    assert result.stdout == ""
+
+
+def test_conversations_delete_thread_help_says_what_goes_and_what_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "--help"])
+    assert result.exit_code == 0, result.output
+    assert (
+        "Delete one thread of a route. An agent's thread is closed with its session: the workspace is removed, "
+        "the history stays, and a running turn or open background work refuses the close unless --force. "
+        "Where the route names an existing session, the thread is forgotten and the session stays open. "
+        "A tool's thread is forgotten; any other memory of the conversation may stay."
+    ) in visible(result.output)
 
 
 def test_conversations_delete_person_of_an_absorbed_id_surfaces_the_409_and_exits_non_zero(
