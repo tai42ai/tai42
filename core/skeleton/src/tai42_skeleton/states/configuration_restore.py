@@ -19,8 +19,9 @@ fixpoint, each refusal naming its reason or the row it fell with; every row the 
 reach lands. The surviving rows are written in one transaction under the declaration locks.
 
 Under the ``skip`` import mode a template or declaration the target holds is left as stored, with
-every attachment on such a state: the closure reads it as unchanged, and its rows are proven as
-every row is, so the mode changes only which stored rows stay untouched, never which rows refuse.
+every attachment on such a state. A kept template whose body equals the payload's is unchanged to the
+closure; one whose body differs refuses every attachment the restore would write on it, and so every
+payload state attaching it, since the backup's composition of that state is not the one the target keeps.
 """
 
 from __future__ import annotations
@@ -79,7 +80,7 @@ class _Rows:
 
 @dataclass
 class _Kept:
-    """The payload rows the ``skip`` mode leaves as the target stores them; the closure reads them unchanged."""
+    """The payload rows the ``skip`` mode leaves as the target stores them."""
 
     templates: dict[str, StateTemplateDocument] = field(default_factory=dict)
     """Each kept template's stored document, by name."""
@@ -104,6 +105,8 @@ class _Decision:
     rows: _Rows = field(default_factory=_Rows)
     kept: _Kept = field(default_factory=_Kept)
     refused: _Refusals = field(default_factory=_Refusals)
+    differing_templates: set[str] = field(default_factory=set)
+    """The payload templates the target holds whose stored document differs from the payload's."""
 
 
 async def restore_configuration(
@@ -146,7 +149,7 @@ async def _decide(
     await _check_templates(service, payload, decision, overwrite=overwrite, stored_with_it=stored_with_it)
     await _check_declarations(service, payload, decision, overwrite=overwrite)
     await _check_attachments(service, payload, decision)
-    await _close_compositions(service, decision.rows, decision.refused, decision.kept)
+    await _close_compositions(service, decision)
     return decision
 
 
@@ -182,9 +185,12 @@ async def _check_templates(
         except _ROW_ERRORS as exc:
             decision.refused.templates[str(name)] = str(exc)
             continue
-        held = None if overwrite else await service._store.get_template(doc.name)
-        if held is not None:
-            decision.kept.templates[doc.name] = StateTemplateDocument.model_validate(held["body"])
+        held = await service._store.get_template(doc.name)
+        stored = None if held is None else StateTemplateDocument.model_validate(held["body"])
+        if stored is not None and stored != doc:
+            decision.differing_templates.add(doc.name)
+        if stored is not None and not overwrite:
+            decision.kept.templates[doc.name] = stored
         else:
             decision.rows.templates[doc.name] = (doc, entry)
 
@@ -295,21 +301,23 @@ def _check_refs(check: TemplatedText) -> list[TemplateRef]:
     return [TemplateRef(id=resource_id, site="declarations.check") for resource_id in stored_ids_named(check)]
 
 
-async def _close_compositions(service: StatesService, rows: _Rows, refused: _Refusals, kept: _Kept) -> None:
-    """Refuse every row whose composition a refused or missing row enters, to a fixpoint."""
+async def _close_compositions(service: StatesService, decision: _Decision) -> None:
+    """Refuse every row whose composition a refused, missing or differently kept row enters, to a fixpoint."""
+    rows, refused = decision.rows, decision.refused
     target_attached: dict[str, set[str]] = {
         state: {row["template"] for row in await service._store.list_attachments_for_state(state)}
         for state in rows.declarations
     }
-    changed_templates: dict[str, set[str]] = {}
-    for name, (doc, _entry) in rows.templates.items():
-        held = await service._store.get_template(name)
-        if held is not None and StateTemplateDocument.model_validate(held["body"]) != doc:
-            changed_templates[name] = {row["state"] for row in await service._store.list_attachments_of_template(name)}
+    changed_templates: dict[str, set[str]] = {
+        name: {row["state"] for row in await service._store.list_attachments_of_template(name)}
+        for name in rows.templates
+        if name in decision.differing_templates
+    }
+    kept_differing = {name for name in decision.kept.templates if name in decision.differing_templates}
     while (
         _refuse_incomplete_states(rows, refused, target_attached)
         | _refuse_changed_templates(rows, refused, changed_templates)
-        | _refuse_orphaned_attachments(rows, refused, kept)
+        | _refuse_orphaned_attachments(rows, refused, decision.kept, kept_differing)
     ):
         pass
 
@@ -345,13 +353,15 @@ def _refuse_changed_templates(rows: _Rows, refused: _Refusals, changed: dict[str
     return moved
 
 
-def _refuse_orphaned_attachments(rows: _Rows, refused: _Refusals, kept: _Kept) -> bool:
-    """Refuse each attachment whose state or template is refused."""
+def _refuse_orphaned_attachments(rows: _Rows, refused: _Refusals, kept: _Kept, kept_differing: set[str]) -> bool:
+    """Refuse each attachment whose state or template is refused, or whose template is kept with another body."""
     moved = False
     for key in list(rows.attachments):
         state, template = key
         if state not in rows.declarations:
             reason = f"its state {state!r} is refused"
+        elif template in kept_differing:
+            reason = f"its template {template!r} is kept with a body differing from the backup's"
         elif template not in rows.templates and template not in kept.templates:
             reason = f"its template {template!r} is refused"
         else:

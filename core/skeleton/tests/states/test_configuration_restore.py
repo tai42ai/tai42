@@ -441,6 +441,37 @@ async def test_a_skip_restore_lands_a_new_state_on_a_kept_template(gated: States
     assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
 
 
+async def test_a_skip_restore_refuses_a_new_state_on_a_template_kept_with_a_body_differing_from_the_backup_s(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+    with bound_caller_identity("x"):
+        await fresh.put_template(
+            _template_doc(
+                "frag-by-id",
+                schema={"type": "object", "properties": {"z": {"type": "string"}}},
+                declarations={"schema": {"type": "object"}, "check": {"id": "x/check"}},
+            ),
+            replace=False,
+        )
+    kept = dict(_rows(fresh).templates)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+
+    assert report.errors == [
+        "declaration 'alerts': its attachment of 'frag-by-id' is refused",
+        "attachment 'alerts' ← 'frag-by-id': its template 'frag-by-id' is kept with a body differing from the backup's",
+    ]
+    assert report.details["templates"]["skipped_existing"] == 1
+    assert report.details["declarations"]["failed"] == 1
+    assert report.details["attachments"]["failed"] == 1
+    assert "alerts" not in _rows(fresh).declarations
+    assert dict(_rows(fresh).attachments) == {}
+    assert dict(_rows(fresh).templates) == kept
+
+
 async def test_the_restored_templates_are_the_documents_the_import_in_progress_writes(gated: StatesService) -> None:
     payload = await _source(gated)
     payload["templates"].append(_inline_program_template("added", ".items"))
