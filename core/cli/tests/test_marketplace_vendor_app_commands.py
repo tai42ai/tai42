@@ -4,16 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-import click
 import httpx
 import pytest
-import typer
-from typer.main import get_command
-
-from tai42_cli import app as app_module
-from tai42_cli.commands import marketplace_vendor_app
 
 from .remote_harness import Handler, data_response, error_response, run_cli, visible
 
@@ -31,19 +25,6 @@ _DISCOVERY = {
     "redirect_uri": "https://tai.example.com/callback",
     "client_set": False,
 }
-
-
-@pytest.fixture(autouse=True)
-def _mounted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A root with the real callback and the group mounted at its path under ``marketplace``."""
-    marketplace = typer.Typer(name="marketplace")
-    marketplace.add_typer(marketplace_vendor_app.app, name="connector")
-    root = typer.Typer(name="tai", cls=app_module.TaiCLIGroup)
-    root.callback()(app_module.main)
-    root.add_typer(marketplace, name="marketplace")
-    command = cast(click.Group, get_command(root))
-    app_module.inject_json_flag(command)
-    monkeypatch.setattr(app_module, "app", command)
 
 
 def _capture(seen: dict[str, Any], answer: dict[str, Any]) -> Handler:

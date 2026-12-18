@@ -1,8 +1,9 @@
 """``tai marketplace`` — browse and install marketplace plugins.
 
-Thin wrappers over the ten ``/api/marketplace/*`` routes: the six reads
-(``search``, ``info``, ``categories``, ``kinds``, ``installed``, ``advisories``)
-and the four environment-mutating flows (``install``, ``uninstall``, ``update``,
+Thin wrappers over the ``/api/marketplace/*`` routes: the six reads
+(``search``, ``info``, ``categories``, ``kinds``, ``installed``, ``advisories``),
+the look-up of an MCP server's address (``discover``) and the four
+environment-mutating flows (``install``, ``uninstall``, ``update``,
 ``upgrade --all``). Each command declares the exact registered route it invokes
 via ``@covers`` so the CLI↔route parity gate proves every marketplace route is
 reachable from the terminal.
@@ -25,6 +26,7 @@ from typing import Annotated, Any, Protocol
 import typer
 from tai42_contract.plugins import LISTING_SLUG_RE, PluginSpec
 
+from tai42_cli.commands import marketplace_vendor_app
 from tai42_cli.commands._common import (
     app_context,
     compact,
@@ -42,6 +44,13 @@ app = typer.Typer(
     name="marketplace",
     help="Browse and install marketplace plugins.",
     no_args_is_help=True,
+)
+app.add_typer(marketplace_vendor_app.app, name="connector")
+
+_DISCOVER_HELP = (
+    "Look up an MCP server by its address before installing it: where it signs in and what an install from it "
+    "takes.\n\n"
+    "Example: ``tai marketplace discover https://mcp.example.com/mcp``"
 )
 
 
@@ -158,6 +167,16 @@ def installed(ctx: typer.Context) -> None:
     emit_records(ctx_obj, data, route=("GET", "/api/marketplace/installed"))
 
 
+@app.command("discover", help=_DISCOVER_HELP)
+@covers(("POST", "/api/marketplace/discover"))
+def discover(ctx: typer.Context, url: Annotated[str, typer.Argument(help="The MCP server's address.")]) -> None:
+    """Look up an MCP server by its address before installing it."""
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post("/api/marketplace/discover", json={"address": url})
+    emit_result(ctx_obj, data)
+
+
 def _mount_overrides(mount: list[str] | None) -> dict[str, str]:
     """Parse repeated ``--mount item=base`` pairs into a ``{item: base}`` map.
 
@@ -239,19 +258,6 @@ def _render_preview_table(preview: dict[str, Any]) -> None:
             typer.echo(f"  {methods} {row.get('full_path')}")
 
 
-def _preview_body(ref: str, version: str | None, overrides: dict[str, str]) -> dict[str, Any]:
-    """The ``install/preview`` request body: ref, optional pinned version, route-mount overrides.
-
-    Shared by ``install`` and ``update``.
-    """
-    body: dict[str, Any] = {"ref": ref}
-    if version is not None:
-        body["version"] = version
-    if overrides:
-        body["route_mounts"] = overrides
-    return body
-
-
 def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:
     """POST the preview and render it (``print_json`` under ``--json``, else the human table).
 
@@ -266,33 +272,6 @@ def _run_dry_run(ctx_obj: AppContext, preview_body: dict[str, Any]) -> None:
         _render_preview_table(preview)
     if isinstance(preview, dict) and preview.get("collisions"):
         raise typer.Exit(code=1)
-
-
-def _install_body(
-    ref: str,
-    version: str | None,
-    overrides: dict[str, str],
-    accept_public_routes: bool,
-    env_values: dict[str, str],
-    secret: list[str] | None,
-) -> dict[str, Any]:
-    """The ``install`` request body.
-
-    Carries the ref, optional version/route-mounts, the public-route acknowledgement,
-    and any supplied env values / secret keys.
-    """
-    body: dict[str, Any] = {"ref": ref}
-    if version is not None:
-        body["version"] = version
-    if overrides:
-        body["route_mounts"] = overrides
-    if accept_public_routes:
-        body["accept_public_routes"] = True
-    if env_values:
-        body["env"] = env_values
-    if secret:
-        body["secret_keys"] = list(secret)
-    return body
 
 
 def _update_body(
@@ -319,63 +298,107 @@ def _update_body(
 @covers(("POST", "/api/marketplace/install"), ("POST", "/api/marketplace/install/preview"))
 def install(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")],
-    version: Annotated[str | None, typer.Option("--version", help="Pin a specific version; omit for latest.")] = None,
+    ref_or_address: Annotated[
+        str, typer.Argument(help="Plugin ref 'namespace/name', or an MCP server's address (an https URL).")
+    ],
+    version: Annotated[
+        str | None, typer.Option("--version", help="Ref only: pin a specific version; omit for latest.")
+    ] = None,
     mount: Annotated[
         list[str] | None,
-        typer.Option("--mount", help="Remap a route-carrying item's mount base as item=base (repeatable)."),
+        typer.Option("--mount", help="Ref only: remap a route-carrying item's mount base as item=base (repeatable)."),
     ] = None,
     accept_public_routes: Annotated[
         bool,
-        typer.Option("--accept-public-routes", help="Acknowledge routes that answer without authentication."),
+        typer.Option("--accept-public-routes", help="Ref only: acknowledge routes that answer without authentication."),
     ] = False,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Show the resolved routes, delivery, and required env without installing."),
     ] = False,
-    # New in 3.3.0: appended after ``dry_run`` so every pre-existing parameter keeps
-    # its original positional index — a typer option binds by its annotation, not by
-    # call order, so this is a purely additive (minor) surface change.
     env: Annotated[
         list[str] | None,
-        typer.Option("--env", help="Store an env value with the plugin as KEY=VALUE (repeatable)."),
+        typer.Option("--env", help="Ref only: store an env value with the plugin as KEY=VALUE (repeatable)."),
     ] = None,
     secret: Annotated[
         list[str] | None,
-        typer.Option("--secret", help="Mark an env KEY secret (repeatable); the server auto-marks schema-known ones."),
+        typer.Option(
+            "--secret", help="Ref only: mark an env KEY secret (repeatable); the server auto-marks schema-known ones."
+        ),
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option("--name", help="Address only: the connector's id (default: the one ``discover`` suggests)."),
+    ] = None,
+    display_name: Annotated[
+        str | None, typer.Option("--display-name", help="Address only: the name people see.")
+    ] = None,
+    description: Annotated[
+        str | None, typer.Option("--description", help="Address only: what the server is for.")
+    ] = None,
+    icon_url: Annotated[str | None, typer.Option("--icon-url", help="Address only: the address of its icon.")] = None,
+    category: Annotated[
+        str | None, typer.Option("--category", help="Address only: the category it is listed under.")
+    ] = None,
+    scope: Annotated[
+        list[str] | None,
+        typer.Option("--scope", help="Address only: a scope its sign-in requests (repeatable)."),
     ] = None,
 ) -> None:
-    """Install a marketplace plugin by ref, optionally pinning a version.
+    """Install a marketplace plugin by ref, or an MCP server by its address.
 
-    ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE`` and
-    ``--secret KEY`` store env values together with the plugin: the settings it reads
-    or an mcp entry's ``!ENV`` markers (a ``--secret`` one marked secret);
-    ``--dry-run`` previews the resolved routes, delivery, and required env (exiting
-    non-zero on any collision) without installing; and
+    By ref, ``--mount`` remaps a route-carrying item's base prefix; ``--env KEY=VALUE``
+    and ``--secret KEY`` store env values together with the plugin: the settings it reads
+    or an mcp entry's ``!ENV`` markers (a ``--secret`` one marked secret); and
     ``--accept-public-routes`` is required when the plugin declares routes that
-    answer without authentication.
+    answer without authentication. Before installing, the server's preview reports which
+    required env is still missing; an unresolved var not passed via ``--env`` fails the
+    command before any install is posted.
 
-    Before installing, the server's preview reports which required env is still
-    missing; an unresolved var not passed via ``--env`` fails the command before any
-    install is posted.
+    By address, the server is looked up and installed as an item with a connector;
+    ``tai marketplace discover`` shows beforehand what the install takes.
+
+    ``--dry-run`` previews the resolved routes, delivery, and required env (exiting
+    non-zero on any collision) without installing.
 
     Example: ``tai marketplace install tai42/toolbox``
+
+    Example: ``tai marketplace install https://mcp.example.com/mcp --name team_tools``
     """
     ctx_obj = app_context(ctx)
-    overrides = _mount_overrides(mount)
+    from_address = "://" in ref_or_address
     env_values = _env_map(env)
-    preview_body = _preview_body(ref, version, overrides)
+    # An option of the other form is sent too: the server refuses it in its own words.
+    body = compact(
+        {
+            "address" if from_address else "ref": ref_or_address,
+            "version": version,
+            "route_mounts": _mount_overrides(mount) or None,
+            "accept_public_routes": accept_public_routes or None,
+            "env": env_values or None,
+            "secret_keys": secret or None,
+            "name": name,
+            "display_name": display_name,
+            "description": description,
+            "icon_url": icon_url,
+            "category": category,
+            "scopes": scope or None,
+        }
+    )
     if dry_run:
-        _run_dry_run(ctx_obj, preview_body)
+        _run_dry_run(ctx_obj, body)
         return
-    body = _install_body(ref, version, overrides, accept_public_routes, env_values, secret)
     with ctx_obj.client() as client:
-        # The preview reports the server-computed ``missing_env`` (required minus the
-        # store and process env); refuse before posting when a name is still unsupplied.
-        preview = client.post("/api/marketplace/install/preview", json=preview_body)
-        _refuse_missing_env(preview, set(env_values))
+        if not from_address:
+            # The preview reports the server-computed ``missing_env`` (required minus the
+            # store and process env); refuse before posting when a name is still unsupplied.
+            preview = client.post("/api/marketplace/install/preview", json=body)
+            _refuse_missing_env(preview, set(env_values))
         data = client.post("/api/marketplace/install", json=body)
     emit_result(ctx_obj, data)
+    if from_address and not ctx_obj.json_output:
+        # An item installed from an address and the connector it ships share one name, the answer's ``ref``.
+        typer.echo(f"Next: tai connections connect {data['ref']}")
 
 
 class OfflineUninstallHandler(Protocol):
@@ -404,7 +427,10 @@ def register_offline_uninstall(handler: OfflineUninstallHandler) -> None:
 @covers(("POST", "/api/marketplace/uninstall"))
 def uninstall(
     ctx: typer.Context,
-    ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")],
+    ref: Annotated[
+        str,
+        typer.Argument(help="Plugin ref 'namespace/name', or the name of an MCP server added by its address."),
+    ],
     offline: Annotated[
         bool,
         typer.Option(
@@ -415,7 +441,7 @@ def uninstall(
         ),
     ] = False,
 ) -> None:
-    """Uninstall a marketplace-installed plugin by ref.
+    """Uninstall an installed plugin, or an MCP server added by its address.
 
     Against the running server by default; with ``--offline``, on the deployment host with no
     server (the way out when the server cannot start because of the plugin).
@@ -475,7 +501,7 @@ def update(
     """
     ctx_obj = app_context(ctx)
     env_values = _env_map(env)
-    preview_body = _preview_body(ref, version, {})
+    preview_body = compact({"ref": ref, "version": version})
     if dry_run:
         _run_dry_run(ctx_obj, preview_body)
         return

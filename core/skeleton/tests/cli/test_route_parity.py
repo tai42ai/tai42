@@ -49,12 +49,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("GET", "/api/manifest/preserved"),  # studio manifest-screen MCP editor read
     ("GET", "/api/manifest/mcp-env-refs"),  # studio mcp !ENV-refs checklist (names/booleans only)
     ("POST", "/api/mcp-config/secret-env"),  # studio combined env+manifest secret write
-    # The administrator's connector doors of the marketplace; no CLI command covers them.
-    ("POST", "/api/marketplace/discover"),  # look-up of an MCP server address
-    ("PUT", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),  # set a connector's vendor app
-    ("GET", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),  # read a connector's vendor app
-    ("DELETE", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),  # remove a connector's vendor app
-    ("GET", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery"),  # its sign-in discovery
     # The agent-template doors ``tai agents`` carries no command for (its verbs: list, get, create, versions,
     # rollback, rename, delete, share, unshare, defaults, kinds).
     ("POST", "/api/agents/{name}/versions"),  # a template's new version
