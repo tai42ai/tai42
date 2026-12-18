@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from fastmcp.tools import Tool
-from pydantic import ValidationError
+from pydantic import SecretStr, TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
     SCHEDULE_CADENCE_KEY,
@@ -21,10 +21,13 @@ from tai42_contract.backend import (
     TaskWaitTimeoutError,
 )
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.secrets import SecretValue
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY
 
 from tai42_kit.backend import ASYNC_TASK_EXTENSION, BACKEND_TASK_OPTS, SYNC_TASK_EXTENSION, register_task_branches
+from tai42_kit.backend.job_arguments import JobArgumentError
 from tai42_kit.backend.job_context import running_job
+from tai42_kit.utils.data import json_schema_to_pydantic_model
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_EXECUTION_FINGERPRINT_ARG,
@@ -136,6 +139,90 @@ async def test_a_submit_hands_the_door_the_timing_options_read(
 
     [submitted] = door.submitted
     assert submitted.options == {"eta": datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC), "expires": 90.0}
+
+
+_SCHEMA_INPUT = json_schema_to_pydantic_model(
+    {
+        "type": "object",
+        "properties": {
+            "target": {
+                "type": "object",
+                "title": "Target",
+                "properties": {"label": {"type": "string"}, "item-count": {"type": "integer", "default": 1}},
+                "required": ["label"],
+            }
+        },
+        "required": ["target"],
+    },
+    "InputModel",
+)
+_Target = _SCHEMA_INPUT.model_fields["target"].annotation
+
+
+async def schema_tool(target: _Target) -> str:  # type: ignore[valid-type]
+    """A tool whose parameter is a model built at run time from a JSON schema."""
+    return target.label
+
+
+async def test_a_submit_hands_the_door_a_schema_built_model_argument_as_json_data(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    await branch(ASYNC_TASK_EXTENSION, schema_tool)(target=_Target(label="a", **{"item-count": 3}))
+
+    [submitted] = door.submitted
+    # The model names no importable class, so it ships as its JSON form, keyed by its aliases.
+    assert submitted.kwargs["target"] == {"label": "a", "item-count": 3}
+    json.dumps(submitted.kwargs)
+    # The worker's validation against the tool's signature gives the parameter its model back.
+    assert TypeAdapter(_Target).validate_python(submitted.kwargs["target"]) == _Target(label="a", **{"item-count": 3})
+
+
+async def test_the_schedule_branch_writes_a_schema_built_model_argument_as_json_data(
+    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+) -> None:
+    with schedule_create_fire():
+        await branch(SCHEDULE_EXTENSION, schema_tool)(
+            target=_Target(label="a"), backend_schedule_name="nightly", backend_schedule=_HOURLY
+        )
+
+    [record] = writer.written
+    assert record.kwargs["target"] == {"label": "a", "item-count": 1}
+    json.dumps(record.kwargs)
+
+
+async def test_a_submit_refuses_an_argument_with_no_json_form_and_queues_nothing(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor
+) -> None:
+    with pytest.raises(JobArgumentError, match="'x' has no JSON form"):
+        await branch(ASYNC_TASK_EXTENSION)(SecretValue(3))
+
+    assert door.submitted == []
+
+
+async def secret_tool(token: SecretStr) -> str:
+    """A tool whose parameter is a pydantic secret."""
+    return token.get_secret_value()
+
+
+@pytest.mark.parametrize("extension", [SYNC_TASK_EXTENSION, ASYNC_TASK_EXTENSION])
+async def test_a_task_branch_refuses_a_secret_its_json_form_would_mask_and_queues_nothing(
+    branch: Callable[..., Callable[..., Any]], door: FakeTaskDoor, extension: str
+) -> None:
+    with pytest.raises(JobArgumentError, match="'token'"):
+        await branch(extension, secret_tool)(token=SecretStr("hunter2"))
+
+    assert door.submitted == []
+
+
+async def test_the_schedule_branch_refuses_a_secret_its_json_form_would_mask_and_writes_nothing(
+    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+) -> None:
+    with schedule_create_fire(), pytest.raises(JobArgumentError, match="'token'"):
+        await branch(SCHEDULE_EXTENSION, secret_tool)(
+            token=SecretStr("hunter2"), backend_schedule_name="nightly", backend_schedule=_HOURLY
+        )
+
+    assert writer.written == []
 
 
 async def test_a_submit_without_a_callback_hands_none(

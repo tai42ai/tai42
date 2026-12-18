@@ -18,7 +18,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import SuspendedInteraction
@@ -62,6 +62,45 @@ class NullDefaultFieldsAgent(MemorylessTestAgent):
 
     async def run(self, **kwargs) -> str:
         return ",".join(sorted(kwargs))
+
+
+class ShapedInput(BaseModel):
+    """A ``ToolInput`` whose own validation shapes its input: an aliased field, a field a
+    before-validator splits from a comma-separated string, a field an after-validator doubles
+    (so a second validation would show), an aliased field whose default is ``None``, and a model
+    validator refusing a negative ``fooBar``."""
+
+    prompt: str
+    foo_bar: int = Field(default=0, alias="fooBar")
+    tags: list[str] = Field(default_factory=list)
+    level: int = 1
+    note_text: str | None = Field(default=None, alias="noteText")
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def _split_tags(cls, value: Any) -> Any:
+        return value.split(",") if isinstance(value, str) else value
+
+    @field_validator("level")
+    @classmethod
+    def _double_level(cls, value: int) -> int:
+        return value * 2
+
+    @model_validator(mode="after")
+    def _non_negative_foo_bar(self) -> ShapedInput:
+        if self.foo_bar < 0:
+            raise ValueError("fooBar must not be negative")
+        return self
+
+
+@tai42_app.agents.agent("shaped_fields")
+class ShapedFieldsAgent(MemorylessTestAgent):
+    tool_name = "shaped_fields"
+    tool_description = "Echo the run kwargs its input validated to."
+    ToolInput = ShapedInput
+
+    async def run(self, **kwargs) -> dict[str, Any]:
+        return kwargs
 
 
 # The contract ``AppAgents.agent`` carries the generic ``meta`` passthrough, so a

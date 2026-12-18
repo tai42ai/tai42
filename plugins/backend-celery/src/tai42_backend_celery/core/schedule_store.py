@@ -15,7 +15,6 @@ import json
 from contextlib import AbstractAsyncContextManager
 from typing import Any
 
-from pydantic_core import to_jsonable_python
 from redbeat import RedBeatSchedulerEntry
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord, StoredSchedule
@@ -92,8 +91,8 @@ class CeleryScheduleStore:
             name=record.name,
             task="celery.tool_execution",
             schedule=to_celery_schedule(record.cadence),
-            args=to_jsonable_python(record.args),
-            kwargs=to_jsonable_python(fired_kwargs(record, celery_settings().tool_name_arg)),
+            args=record.args,
+            kwargs=fired_kwargs(record, celery_settings().tool_name_arg),
             enabled=record.enabled,
             app=celery_app,
         )

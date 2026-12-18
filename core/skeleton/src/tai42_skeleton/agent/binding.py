@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast
 
 from makefun import create_function
-from pydantic import BaseModel
+from pydantic import BaseModel, SkipValidation
 from pydantic_core import PydanticUndefined
 from tai42_contract.agent import Agent
 from tai42_contract.interactions import (
@@ -53,23 +53,25 @@ _AGENT_RESULT_SCHEMA: dict[str, Any] = {
 
 
 def _run_tool_signature(tool_input: type[BaseModel]) -> inspect.Signature:
-    """A concrete keyword-only signature mirroring ``tool_input``'s fields.
+    """A keyword-only signature binding ``tool_input``'s fields, which leaves validation to the model.
 
-    Each field becomes a keyword-only parameter annotated ``Annotated[<field
-    annotation>, <a copy of the field's FieldInfo with its default cleared>]`` —
-    the copy-and-clear keeps every schema-affecting attribute (description,
-    constraints, alias, title, examples) while removing the model default so it
-    cannot clash with the parameter default. A required field gets no parameter
-    default; an optional field defaults to :data:`~tai42_kit.utils.unset.UNSET`, the omitted-value marker the
-    body strips before validation. Extensions derive their branch schema from this
-    signature, so it carries the agent's real input contract.
+    Each field becomes a keyword-only parameter annotated ``Annotated[<field annotation>, <a copy
+    of the field's FieldInfo with its default cleared>, SkipValidation]``. The FieldInfo copy
+    keeps every schema-affecting attribute (description, constraints, alias, title, examples), so
+    a schema derived from the signature shows the field as the model does and an aliased field
+    binds under its alias; ``SkipValidation`` passes each value through as given, because the
+    model's own validators and model validators only run on the whole model, which the body
+    validates once. A required field gets no parameter default; an optional field defaults to
+    :data:`~tai42_kit.utils.unset.UNSET`, the omitted-value marker the body strips before
+    validation. Extensions derive their branch schema from this signature, so it carries the
+    agent's real input contract.
     """
     params: list[inspect.Parameter] = []
     for field_name, field_info in tool_input.model_fields.items():
         stripped = copy.deepcopy(field_info)
         stripped.default = PydanticUndefined
         stripped.default_factory = None
-        annotation = Annotated[field_info.annotation, stripped]
+        annotation = Annotated[field_info.annotation, stripped, SkipValidation]
         if field_info.is_required():
             params.append(inspect.Parameter(field_name, inspect.Parameter.KEYWORD_ONLY, annotation=annotation))
         else:
@@ -200,7 +202,9 @@ class AgentBinding:
         base itself is registered as a prebuilt ``FunctionTool`` whose advertised
         ``parameters`` is set explicitly to the model's JSON schema — exact by
         construction — while the concrete signature exists FOR the branch composition,
-        not for base-schema derivation.
+        not for base-schema derivation. The signature binds the arguments and validates
+        none of them, so the body's ``model_validate`` is the one validation of the input
+        at every door, the model's aliases, validators and model validators included.
         """
         agent = self._agents[name]
         tool_input = agent.ToolInput
@@ -208,26 +212,32 @@ class AgentBinding:
 
         signature = _run_tool_signature(tool_input)
 
-        # Fields whose advertised JSON-schema default is ``null``. A transformed-tool
-        # caller (a preset is a fastmcp transformed tool) fills every omitted optional
-        # argument with the schema default before forwarding, so these arrive as an
-        # explicit ``None`` even when the caller passed nothing — indistinguishable from
-        # omission and stripped alongside the ``UNSET`` marker below. A field whose default is
-        # NOT ``null`` keeps an explicit ``None`` (there it is a real, caller-chosen value).
-        # Computed once per binding; the closure only reads it.
+        # Fields whose default is ``None`` (advertised as a ``null`` default), by field name as
+        # the arguments arrive. A transformed-tool caller (a preset is a fastmcp transformed
+        # tool) fills every omitted optional argument with the schema default before
+        # forwarding, so these arrive as an explicit ``None`` even when the caller passed
+        # nothing — indistinguishable from omission and stripped alongside the ``UNSET`` marker
+        # below. A field whose default is NOT ``null`` keeps an explicit ``None`` (there it is a
+        # real, caller-chosen value). Computed once per binding; the closure only reads it.
         null_default_fields = frozenset(
-            field_name
-            for field_name, prop in tool_input.model_json_schema().get("properties", {}).items()
-            if isinstance(prop, dict) and "default" in prop and prop["default"] is None
+            field_name for field_name, field_info in tool_input.model_fields.items() if field_info.default is None
         )
+        # The arguments arrive keyed by field name, whatever key the caller bound them by. Each is
+        # handed to the model under its string validation alias where it has one, the key the
+        # advertised schema names it by, so a refusal names the argument as the schema does. A
+        # field aliased otherwise (``AliasChoices``, ``AliasPath``) is validated by its name.
+        input_keys = {
+            field_name: field_info.validation_alias if isinstance(field_info.validation_alias, str) else field_name
+            for field_name, field_info in tool_input.model_fields.items()
+        }
 
         async def run_impl(**arguments: Any) -> Any:
             supplied = {
-                key: value
+                input_keys[key]: value
                 for key, value in without_unset(arguments).items()
                 if not (value is None and key in null_default_fields)
             }
-            validated = tool_input.model_validate(supplied)
+            validated = tool_input.model_validate(supplied, by_name=True)
             run_kwargs = run_kwargs_from_tool_input(agent, validated)
             # FAIL FAST where the run's tool set is EXACT (the preset transform has already filled
             # every omitted argument): if the run WILL bind the caller-ask tool and the door that

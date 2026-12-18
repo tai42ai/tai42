@@ -1,10 +1,10 @@
 """The omitted-value marker of a synthesized signature, and the helper that drops it.
 
 :data:`UNSET` is the default of every optional parameter of a synthesized signature that a
-caller may leave out (an agent run tool's per-field signature, the typed runner of a branch over
-a preset whose input is an authored schema). The bodies that receive it drop it, and a wrapper
-that records or ships the caller's kwargs passes them through :func:`without_unset`, so no tool
-body, job payload, worker or monitoring record sees it.
+caller may leave out (an agent run tool's per-field signature, a mounted MCP tool's signature, the
+typed runner of a branch over a preset whose input is an authored schema). The bodies that receive
+it drop it, and a wrapper that records or ships the caller's kwargs passes them through
+:func:`without_unset`, so no tool body, job payload, worker or monitoring record sees it.
 """
 
 from __future__ import annotations

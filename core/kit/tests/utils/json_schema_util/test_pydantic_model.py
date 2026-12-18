@@ -6,8 +6,11 @@ oneOf, enum/const, nullable unions, additionalProperties maps, name sanitization
 model and checking it validates as the schema describes.
 """
 
+from typing import Any
+
 import pytest
 from pydantic import BaseModel, ValidationError
+from pydantic.experimental.missing_sentinel import MISSING
 
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model as build
 
@@ -42,17 +45,219 @@ def test_object_required_and_optional_fields():
     # attributes are not statically known.
     inst: Any = model(name="ada")
     assert inst.name == "ada"
-    assert inst.age is None
+    # 'age' is optional (absent from required) and its type admits no null, so an
+    # omitted 'age' is the MISSING sentinel and is excluded from every dump.
+    assert inst.age is MISSING
+    assert inst.model_dump() == {"name": "ada"}
+    assert inst.model_dump(exclude_unset=True) == {"name": "ada"}
     with pytest.raises(ValidationError):
         model()  # missing required 'name'
 
 
-def test_object_default_value_used_for_optional():
+def test_optional_non_nullable_property_refuses_explicit_null():
+    # The property's authored type admits no null, so an explicit null is refused —
+    # the contract the model is shown (bare type, no null member) is the one enforced.
     model = build(
-        {"type": "object", "properties": {"n": {"type": "integer", "default": 7}}},
+        {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}},
+        "Optional",
+    )
+    prop = model.model_json_schema()["properties"]["tags"]
+    assert prop == {"type": "array", "items": {"type": "string"}, "title": "Tags"}
+    assert "tags" not in model.model_json_schema().get("required", [])
+    with pytest.raises(ValidationError) as excinfo:
+        model(tags=None)
+    # The refusal names the property and its authored type alone.
+    assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [(("tags",), "list_type")]
+
+
+def test_optional_nullable_property_keeps_its_null_member():
+    # A property whose authored type DOES admit null stays nullable and accepts null.
+    model = build(
+        {"type": "object", "properties": {"note": {"type": ["string", "null"]}}},
+        "Nullable",
+    )
+    prop = model.model_json_schema()["properties"]["note"]
+    assert {"type": "null"} in prop["anyOf"]
+    assert "default" not in prop
+    assert model(note=None).note is None
+    assert model().model_dump() == {}
+
+
+def test_optional_property_constraint_survives_without_a_null_member():
+    model = build(
+        {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}, "minItems": 2}}},
+        "Constrained",
+    )
+    prop = model.model_json_schema()["properties"]["tags"]
+    assert prop["minItems"] == 2
+    assert "anyOf" not in prop
+    with pytest.raises(ValidationError):
+        model(tags=["only-one"])
+
+
+def test_optional_ref_property_resolves_and_refuses_null():
+    model = build(
+        {
+            "type": "object",
+            "properties": {"inner": {"type": "object", "properties": {"a": {"type": "integer"}}}},
+        },
+        "Ref",
+    )
+    assert model(inner={"a": 1}).inner.a == 1
+    with pytest.raises(ValidationError):
+        model(inner=None)
+
+
+def test_an_authored_default_its_type_admits_is_the_fields_default():
+    model = build(
+        {"type": "object", "properties": {"n": {"type": "integer", "default": 7, "minimum": 1}}},
         "WithDefault",
     )
-    assert model().n == 7
+    inst: Any = model()
+    assert inst.n == 7
+    assert inst.model_fields_set == set()
+    assert inst.model_dump(exclude_unset=True) == {}
+    assert model.model_json_schema()["properties"]["n"] == {"type": "integer", "default": 7, "minimum": 1, "title": "N"}
+
+
+def test_a_value_given_equal_to_an_authored_default_is_kept_as_supplied():
+    model = build({"type": "object", "properties": {"n": {"type": "integer", "default": 7}}}, "GivenDefault")
+    assert model(n=7).model_dump(exclude_unset=True) == {"n": 7}
+
+
+def test_a_null_authored_default_on_a_nullable_property_is_its_default():
+    model = build({"type": "object", "properties": {"note": {"type": ["string", "null"], "default": None}}}, "Note")
+    assert model().note is None
+    assert model.model_json_schema()["properties"]["note"]["default"] is None
+    assert model(note=None).model_dump(exclude_unset=True) == {"note": None}
+
+
+@pytest.mark.parametrize(
+    ("prop", "given"),
+    [
+        pytest.param({"type": "string", "default": None}, None, id="null-on-a-string"),
+        pytest.param({"type": "integer", "default": "auto"}, "auto", id="string-on-an-integer"),
+        pytest.param({"type": "integer", "default": 0, "minimum": 1}, 0, id="value-below-its-minimum"),
+    ],
+)
+def test_an_authored_default_its_type_refuses_is_neither_advertised_nor_admitted(prop: dict[str, Any], given: Any):
+    model = build({"type": "object", "properties": {"p": prop}}, "MisfitDefault")
+    advertised = model.model_json_schema()["properties"]["p"]
+    assert "default" not in advertised
+    assert advertised == {key: value for key, value in prop.items() if key != "default"} | {"title": "P"}
+    # Omitted, the property holds no value at all and stays out of every dump.
+    inst: Any = model()
+    assert inst.p is MISSING
+    assert inst.model_dump() == {}
+    # The refused default given explicitly is refused like any other value of the wrong type.
+    with pytest.raises(ValidationError):
+        model(p=given)
+
+
+def test_a_property_with_a_refused_authored_default_validates_every_other_value_by_its_type():
+    model = build({"type": "object", "properties": {"n": {"type": "integer", "default": "auto"}}}, "MisfitOther")
+    assert model(n="7").model_dump(exclude_unset=True) == {"n": 7}
+    with pytest.raises(ValidationError) as excinfo:
+        model(n="other")
+    assert [(e["loc"], e["type"]) for e in excinfo.value.errors()] == [(("n",), "int_parsing")]
+
+
+def test_a_refused_authored_default_leaves_the_given_schema_as_authored():
+    schema = {"type": "object", "properties": {"s": {"type": "string", "default": None}}}
+    build(schema, "Untouched")
+    assert schema == {"type": "object", "properties": {"s": {"type": "string", "default": None}}}
+
+
+def test_a_root_object_named_by_its_title_resolves_a_reference_to_itself():
+    schema = {
+        "title": "Loop",
+        "type": "object",
+        "properties": {"child": {"anyOf": [{"$ref": "#/$defs/Loop"}, {"type": "null"}], "default": None}},
+    }
+    model = build(schema)
+    inst: Any = model(child={"child": {}})
+    assert model.__name__ == "Loop"
+    assert isinstance(inst.child, model)
+    assert inst.child.child.child is None
+    assert model().child is None
+
+
+_MODEL_DEFAULTS = {
+    "type": "object",
+    "properties": {
+        "ob": {"type": "object", "properties": {"x": {"type": "integer"}}, "default": {"x": 1}},
+        "items": {
+            "type": "array",
+            "items": {"type": "object", "properties": {"x": {"type": "integer"}}},
+            "default": [{"x": 1}],
+        },
+        "ref": {"$ref": "#/$defs/Pair", "default": {"k": "a"}},
+    },
+    "$defs": {"Pair": {"type": "object", "properties": {"k": {"type": "string"}}}},
+}
+
+
+def test_a_property_given_a_value_equal_to_its_object_default_keeps_the_value_supplied():
+    model = build(_MODEL_DEFAULTS, "ModelDefaults")
+    inst: Any = model(ob={"x": "1"}, items=[{"x": 1}], ref={"k": "a"})
+    assert inst.model_dump(exclude_unset=True) == {"ob": {"x": 1}, "items": [{"x": 1}], "ref": {"k": "a"}}
+    assert model().model_dump(exclude_unset=True) == {}
+
+
+def test_a_property_given_a_value_other_than_its_object_default_holds_the_validated_value():
+    model = build(_MODEL_DEFAULTS, "ModelOthers")
+    inst: Any = model(ob={"x": "2"}, items=[], ref={"k": "b"})
+    assert inst.ob.x == 2
+    assert inst.model_dump(exclude_unset=True) == {"ob": {"x": 2}, "items": [], "ref": {"k": "b"}}
+
+
+def test_a_property_with_an_object_default_advertises_the_default_as_authored():
+    schema = build(_MODEL_DEFAULTS, "ModelSchema").model_json_schema()
+    assert {name: prop["default"] for name, prop in schema["properties"].items()} == {
+        "ob": {"x": 1},
+        "items": [{"x": 1}],
+        "ref": {"k": "a"},
+    }
+
+
+# ``Node`` refers to itself and ``Edge`` to ``Node`` defined around it, so their defaults are
+# checked against models that exist only once the whole schema is converted.
+_RECURSIVE_DEFAULTS = {
+    "type": "object",
+    "$defs": {
+        "Edge": {
+            "type": "object",
+            "properties": {
+                "to": {"$ref": "#/$defs/Node", "default": None},
+                "via": {"type": "array", "items": {"$ref": "#/$defs/Node"}, "default": []},
+            },
+        },
+        "Node": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "default": "root"},
+                "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}, "default": [{"name": 5}]},
+                "parent": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}], "default": None},
+                "edges": {"type": "array", "items": {"$ref": "#/$defs/Edge"}, "default": [{}]},
+            },
+        },
+    },
+    "properties": {"root": {"$ref": "#/$defs/Node"}},
+}
+
+
+def test_authored_defaults_in_recursive_definitions_are_checked_against_the_finished_models():
+    model = build(_RECURSIVE_DEFAULTS, "Tree")
+    defs = model.model_json_schema()["$defs"]
+    node, edge = defs["Node"]["properties"], defs["Edge"]["properties"]
+    assert (node["name"]["default"], node["parent"]["default"], node["edges"]["default"]) == ("root", None, [{}])
+    assert edge["via"]["default"] == []
+    # A child named by an integer and a null for a non-nullable ``Node`` are refused defaults.
+    assert "default" not in node["children"]
+    assert "default" not in edge["to"]
+    inst: Any = model(root={"children": [{"name": "a"}]})
+    assert inst.root.name == "root"
+    assert inst.root.children[0].parent is None
 
 
 def test_array_of_objects():
