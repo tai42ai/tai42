@@ -147,7 +147,8 @@ def test_a_field_file_sends_the_stripped_text_of_a_file_or_of_stdin_beside_the_f
         (["--field", "a=1", "--field", "a=2"], "key 'a' was given more than once (via --field)"),
         (["--field-file", "a=-", "--field-file", "a=x"], "key 'a' was given more than once (via --field-file)"),
         (["--field", "a=1", "--field-file", "a=-"], "key 'a' was given more than once (via --field-file)"),
-        (["--field-file", "a"], "expected KEY=VALUE, got 'a'"),
+        (["--field-file", "a"], "expected KEY=PATH, got 'a'"),
+        (["--field", "a"], "expected KEY=VALUE, got 'a'"),
         (["--field-file", "a=missing/file"], "cannot read 'missing/file'"),
     ],
 )

@@ -211,11 +211,11 @@ def _split_assignment(text: str) -> tuple[str, str] | None:
     return key, value
 
 
-def parse_assignment_arg(token: str, *, param_hint: str) -> tuple[str, str]:
-    """One ``KEY=VALUE`` command-line token, raising a usage error otherwise."""
+def parse_assignment_arg(token: str, *, param_hint: str, form: str = "KEY=VALUE") -> tuple[str, str]:
+    """One ``KEY=VALUE`` command-line token, raising a usage error naming ``form`` otherwise."""
     pair = _split_assignment(token)
     if pair is None:
-        raise typer.BadParameter(f"expected KEY=VALUE, got {token!r}", param_hint=param_hint)
+        raise typer.BadParameter(f"expected {form}, got {token!r}", param_hint=param_hint)
     return pair
 
 

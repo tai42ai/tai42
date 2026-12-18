@@ -51,7 +51,7 @@ def _fields(field: list[str] | None, field_file: list[str] | None) -> dict[str, 
     merge_assignments(
         fields, (parse_assignment_arg(token, param_hint="--field") for token in field or []), source="--field"
     )
-    sources = [parse_assignment_arg(token, param_hint="--field-file") for token in field_file or []]
+    sources = [parse_assignment_arg(token, param_hint="--field-file", form="KEY=PATH") for token in field_file or []]
     merge_assignments(fields, sources, source="--field-file")
     reject_double_stdin(*(source for _, source in sources), param_hint="--field-file")
     fields.update((key, read_file_or_stdin(source, param_hint="--field-file").strip()) for key, source in sources)
