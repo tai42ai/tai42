@@ -686,7 +686,7 @@ async def test_the_route_door_renders_and_compiles_a_stored_program_as_its_owner
     stage_stored_file(gated, "x/reply", ".[", owner="x")
     route = _api_route("door", "x").model_copy(update={**_TOOL_TARGET, "reply_expr": TemplatedText(id="x/reply")})
 
-    with bound_caller_identity("x"), pytest.raises(RouteWriteRefusedError, match=r"^invalid reply_expr: "):
+    with bound_caller_identity("x"), pytest.raises(RouteWriteRefusedError, match=r"^reply_expr is refused: "):
         await write_route(route, manager=wired)
     assert wired.rows == {}
 
