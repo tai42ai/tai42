@@ -15,6 +15,8 @@ from tai42_e2e.manifests import build_auth_stack, build_bare_stack, build_channe
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import resolve_variants
 
+from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
+
 pytestmark = pytest.mark.needs("no-stack")
 
 
@@ -105,24 +107,15 @@ async def test_fake_twilio_records_mints_and_fails_loud() -> None:
 
 
 def _sentinel() -> StackResources:
-    return StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        telegram_api_base_url="http://127.0.0.1:1",
-        slack_api_base_url="http://127.0.0.1:1/api",
-        twilio_api_base_url="http://127.0.0.1:1",
+    return never_booted_resources(
+        telegram_api_base_url=UNSERVED_URL,
+        slack_api_base_url=f"{UNSERVED_URL}/api",
+        twilio_api_base_url=UNSERVED_URL,
         # A fully-allocated stack carries a per-stack broker_url; the celery
         # backend variant's feature_env reads it. This sentinel renders the
         # manifest only (it never connects), so a placeholder AMQP vhost URL
         # completes it across every backend variant.
-        broker_url="amqp://tai42:tai42@127.0.0.1:5672/tai42_e2e_probe",
+        broker_url=UNSERVED_BROKER_URL,
     )
 
 

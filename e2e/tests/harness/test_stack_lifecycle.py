@@ -34,6 +34,8 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants, resolve_variants
 
+from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
+
 # Every ``build_*_stack`` in ``manifests``: the multiproc-env sweep below asserts the
 # no-``PROMETHEUS_MULTIPROC_DIR`` rule for EVERY profile the harness can render, so a
 # profile that leaked it could not slip past by not being listed.
@@ -96,33 +98,24 @@ def test_harness_never_sets_multiproc_env() -> None:
     # only some backends/profiles read (a broker URL for celery, the checkpoint
     # Redis for the agents-redis profile, the Studio dist) — so the sweep renders
     # all thirteen profiles on every backend leg rather than erroring on one.
-    sentinel = StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        llm_base_url="http://127.0.0.1:1/v1",
+    sentinel = never_booted_resources(
+        llm_base_url=f"{UNSERVED_URL}/v1",
         gh_webhook_secret="x",
         connectors_kek="k",
         connectors_state_hmac_key="h",
-        idp_base_url="http://127.0.0.1:1",
+        idp_base_url=UNSERVED_URL,
         langfuse_host="http://127.0.0.1:3000",
         langfuse_public_key="pk",
         langfuse_secret_key="sk",
-        otel_traces_endpoint="http://127.0.0.1:1/v1/traces",
-        broker_url="amqp://tai42:tai42@127.0.0.1:5672/tai42_e2e_probe",
+        otel_traces_endpoint=f"{UNSERVED_URL}/v1/traces",
+        broker_url=UNSERVED_BROKER_URL,
         checkpoint_redis_idx=1,
         checkpoint_redis_url="redis://127.0.0.1:6380/1",
         studio_dist_path="/tmp/e2e-studio-dist",
-        telegram_api_base_url="http://127.0.0.1:1",
-        slack_api_base_url="http://127.0.0.1:1/api",
-        twilio_api_base_url="http://127.0.0.1:1",
-        oauth_mcp_base_url="http://127.0.0.1:1",
+        telegram_api_base_url=UNSERVED_URL,
+        slack_api_base_url=f"{UNSERVED_URL}/api",
+        twilio_api_base_url=UNSERVED_URL,
+        oauth_mcp_base_url=UNSERVED_URL,
     )
     variants = resolve_variants(HarnessSettings())
     for builder in _ALL_BUILDERS:

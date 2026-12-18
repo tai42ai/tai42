@@ -21,6 +21,8 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Topology
 from tai42_e2e.variants import resolve_variants
 
+from ._resources_support import never_booted_resources
+
 if TYPE_CHECKING:
     from tai42_e2e import Infra
     from tai42_e2e.topology import _ProcSpec
@@ -29,19 +31,7 @@ pytestmark = pytest.mark.needs("no-stack")
 
 
 def _resources() -> StackResources:
-    return StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        connectors_kek="k",
-        connectors_state_hmac_key="h",
-    )
+    return never_booted_resources(connectors_kek="k", connectors_state_hmac_key="h")
 
 
 def _spawned_unstarted(stack: TaiStack, spec: _ProcSpec) -> None:

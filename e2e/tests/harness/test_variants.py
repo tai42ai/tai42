@@ -9,7 +9,6 @@ import json
 
 import pytest
 
-from tai42_e2e import StackResources
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.topology import InfraUnavailableError
 from tai42_e2e.variants import (
@@ -23,21 +22,11 @@ from tai42_e2e.variants import (
 )
 from tai42_e2e.variants.backends import GreenPoolWorker, LivenessProcess
 
+from ._resources_support import UNSERVED_BROKER_URL, never_booted_resources
+
 pytestmark = pytest.mark.needs("no-stack")
 
-_RES = StackResources(
-    redis_idx=1,
-    redis_url="redis://127.0.0.1:6379/1",
-    probe_redis_url="redis://127.0.0.1:6379/0",
-    pg_host="127.0.0.1",
-    pg_port=5432,
-    pg_user="postgres",
-    pg_password="postgres",
-    pg_db="tai42_e2e_probe",
-    storage_root="/tmp/e2e-storage",
-    broker_url="amqp://tai42:tai42@127.0.0.1:5672/tai42_e2e_probe",
-    bus_namespace="tai42_e2e_probe",
-)
+_RES = never_booted_resources(broker_url=UNSERVED_BROKER_URL, bus_namespace="tai42_e2e_probe")
 
 
 def test_default_selection_resolves_to_the_arq_redis_local_triple() -> None:
