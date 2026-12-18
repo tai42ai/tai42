@@ -2,16 +2,14 @@
 
 The pure draft 2020-12 validators the template document parser and the states service
 both lean on: an object-rooted schema check, the document rules every schema a record or a
-value is validated against holds (:func:`check_document_rules`), full-document validation
-against an effective schema, and the conservative narrowing comparison two schemas are
-compared with. :class:`RecordValidator` is the public face over these validators for a caller
-with no store bound. Depends only on the standard library, ``jsonschema``/``referencing``, the
+value is validated against holds (:func:`check_document_rules`), and full-document validation
+against an effective schema. :class:`RecordValidator` is the public face over these validators
+for a caller with no store bound. Depends only on the standard library, ``jsonschema``/``referencing``, the
 kit's JSON Schema rules and the contract's states models.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any
 from urllib.parse import unquote
 
@@ -21,11 +19,6 @@ from referencing.jsonschema import DRAFT202012
 from tai42_contract.states.errors import SchemaValidationError, ValueValidationError
 from tai42_contract.states.validation import RecordValidation, ValidationReason
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS, evaluated_subschemas, json_pointer_array_index
-
-
-def _canonical(value: Any) -> str:
-    """A byte-stable canonical form for comparing two field schemas for equality."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def validate_schema(schema: Any) -> None:
@@ -85,7 +78,7 @@ def check_document_rules(schema: Any, *, subject: str) -> None:
 def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
     """``root``'s subschemas and every node a ``#/…`` pointer ref among them reaches, each once.
 
-    ``root``'s subschemas (:func:`_subschemas`), closed over the target of every ``#/…`` pointer
+    ``root``'s subschemas (:func:`subschemas`), closed over the target of every ``#/…`` pointer
     ref among them (an absolute ref is not followed): jsonschema evaluates a pointer's target as a
     schema wherever it sits (under an unknown or a data keyword too) and follows the refs inside
     it, so the target's subschemas join the set, to a fixpoint (a node already in the set is not
@@ -94,7 +87,7 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
     which ``root``'s own ``check_schema`` does not cover — is checked once as a draft 2020-12
     schema, so the walk stays linear in the schema's size and its ref count.
     """
-    checked = {id(node) for node in _subschemas(root)}
+    checked = {id(node) for node in subschemas(root)}
     seen: dict[int, dict[str, Any]] = {}
 
     def visit(node: Any) -> None:
@@ -106,7 +99,7 @@ def schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]:
             target = _resolve_pointer(root, ref)
             if id(target) not in seen and id(target) not in checked:
                 _check_pointer_target(ref, target)
-                checked.update(id(sub) for sub in _subschemas(target))
+                checked.update(id(sub) for sub in subschemas(target))
             visit(target)
         for child in DRAFT202012.subresources_of(node):
             visit(child)
@@ -150,7 +143,7 @@ def _check_pointer_target(ref: str, target: Any) -> None:
         ) from exc
 
 
-def _subschemas(schema: Any):
+def subschemas(schema: Any):
     """Yield ``schema`` and every subschema within it, as draft 2020-12 itself locates them.
 
     The positions come from the ``referencing`` library's draft 2020-12 specification — the
@@ -162,7 +155,7 @@ def _subschemas(schema: Any):
         return
     yield schema
     for child in DRAFT202012.subresources_of(schema):
-        yield from _subschemas(child)
+        yield from subschemas(child)
 
 
 def iter_refs(node: Any):
@@ -231,31 +224,14 @@ class RecordValidator:
         return RecordValidation(fits=not reasons, reasons=reasons)
 
 
-def is_narrowing(old_schema: dict[str, Any], new_schema: dict[str, Any]) -> bool:
-    """Whether ``new_schema`` removes or changes any top-level property of ``old_schema``.
-
-    Also true when it changes any ROOT keyword outside ``properties``.
-    Deliberately conservative: any property-subtree edit or root-keyword edit
-    registers as narrowing.
-    """
-    old_props = old_schema.get("properties", {}) if isinstance(old_schema, dict) else {}
-    new_props = new_schema.get("properties", {})
-    for fname, fschema in old_props.items():
-        if fname not in new_props or _canonical(new_props[fname]) != _canonical(fschema):
-            return True
-    old_root = {k: v for k, v in old_schema.items() if k != "properties"} if isinstance(old_schema, dict) else {}
-    new_root = {k: v for k, v in new_schema.items() if k != "properties"}
-    return _canonical(old_root) != _canonical(new_root)
-
-
 __all__ = [
     "DRAFT_2020_12",
     "RecordValidator",
     "check_document_rules",
     "document_reasons",
-    "is_narrowing",
     "iter_refs",
     "schema_nodes",
+    "subschemas",
     "validate_document",
     "validate_schema",
 ]

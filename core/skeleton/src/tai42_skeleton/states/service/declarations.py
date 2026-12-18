@@ -1,12 +1,14 @@
 """The state-declaration lifecycle: list, get, create/re-declare, delete, and stats.
 
-A re-declare accepts only ADDITIVE schema changes while records exist and refuses removing a
-subject kind still present in records; ``retention_days`` is metadata, never gated.
+While records exist a re-declare accepts only a schema that narrows nothing and that every record
+fits, and refuses removing a subject kind still present in records; ``retention_days`` is
+metadata, never gated.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
 from time import monotonic
 from typing import Any
 
@@ -22,10 +24,11 @@ from tai42_contract.states.pending import HeldPendingSave, StateDeclarationSaved
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 
+from tai42_skeleton.states.compatibility import canonical, narrowing_reasons
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state, held_subjects
 from tai42_skeleton.states.outbox.models import HeldRecord
-from tai42_skeleton.states.schema import is_narrowing, validate_document, validate_schema
+from tai42_skeleton.states.schema import validate_document, validate_schema
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
@@ -55,16 +58,16 @@ class _DeclarationMixin(_StatesServiceBase):
     async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
         """Create or plain re-declare a state.
 
-        With records present, a re-declare accepts only ADDITIVE schema changes; a removal
-        or change of an existing property is refused while records exist
-        (:class:`NonAdditiveRedeclareError`), and removing a subject kind still present in
-        records raises :class:`DeclarationInUseError`. ``retention_days`` is metadata, not
-        schema, so changing it alone is never gated. The state's pending saves are applied
-        first; a save held by a failed save or by a reply's outcome counts as records
-        present: a re-declare that would
-        refuse a held save's document, or remove a subject kind it writes, raises
-        :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema``
-        given by an id the store lacks raises :class:`ValueValidationError` before any render.
+        With records present, a re-declare is refused (:class:`NonAdditiveRedeclareError`) when its
+        effective schema narrows the stored one
+        (:func:`~tai42_skeleton.states.compatibility.narrowing_reasons`) or when a record does not
+        fit it, and removing a subject kind still present in records raises
+        :class:`DeclarationInUseError`. ``retention_days`` is metadata, not schema, so changing it
+        alone is never gated. The state's pending saves are applied first; a save held by a failed
+        save or by a reply's outcome counts as records present: a re-declare that would refuse a
+        held save's document, or remove a subject kind it writes, raises
+        :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema`` given
+        by an id the store lacks raises :class:`ValueValidationError` before any render.
         """
         self._ensure_available()
         from tai42_skeleton.app import instance
@@ -79,10 +82,10 @@ class _DeclarationMixin(_StatesServiceBase):
         if decl.updated_at is not None:
             raise ValueError("updated_at is set by the platform")
         # The base ``schema`` is the ``TemplatedText | dict`` union: resolve it ONCE here — the
-        # save-and-use door — to its schema dict for validation, effective composition and the
-        # narrowing check. An unfetchable by-id schema (or one that does not render to a JSON
-        # object) fails the save loudly, naming the field, never a silently empty schema. The
-        # UNION is stored as-is (baseline), so a read serves the by-id reference back.
+        # save-and-use door — to its schema dict for validation and effective composition. An
+        # unfetchable by-id schema (or one that does not render to a JSON object) fails the save
+        # loudly, naming the field, never a silently empty schema. The UNION is stored as-is
+        # (baseline), so a read serves the by-id reference back.
         resolved_schema = await _resolve_state_schema(f"state {decl.name!r} schema", decl.schema_)
         validate_schema(resolved_schema)
         effective_schema = await self._compose_effective(decl.name, resolved_schema)
@@ -90,19 +93,20 @@ class _DeclarationMixin(_StatesServiceBase):
         deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
         held_saves = await drain_state(self, decl.name, deadline, held="count", scan="re-declare")
 
-        async def decide(existing: dict[str, Any] | None, per_kind: dict[str, int], held: list[HeldRecord]) -> None:
+        async def decide(
+            existing: dict[str, Any] | None,
+            per_kind: dict[str, int],
+            held: list[HeldRecord],
+            records: AsyncIterator[dict[str, Any]],
+        ) -> None:
             if existing is None:
                 return
-            total = sum(per_kind.values())
-            if total > 0:
-                # Resolve the CURRENT stored base schema under the guard's lock so a by-id
-                # narrowing comparison sees the live schema, never a pre-read stale one.
-                existing_schema = await _resolve_state_schema(f"state {decl.name!r} stored schema", existing["schema"])
-                if is_narrowing(existing_schema, resolved_schema):
-                    raise NonAdditiveRedeclareError(
-                        f"state {decl.name!r} has records: removing or changing a field is refused while records "
-                        f"exist — erase them first"
-                    )
+            changed = bool(per_kind) and canonical(existing["effective_schema"]) != canonical(effective_schema)
+            if changed and (reasons := narrowing_reasons(existing["effective_schema"], effective_schema)):
+                raise NonAdditiveRedeclareError(
+                    f"state {decl.name!r} has records and the new schema narrows it ({'; '.join(reasons)}) — "
+                    f"erase the records first"
+                )
             removed = set(existing["subject_kinds"]) - set(decl.subject_kinds)
             in_use = sorted(k for k in removed if per_kind.get(k, 0) > 0)
             if in_use:
@@ -110,6 +114,8 @@ class _DeclarationMixin(_StatesServiceBase):
                     f"state {decl.name!r} still has records under subject kind(s) {in_use}; erase them before "
                     f"removing the kind(s)"
                 )
+            if changed:
+                await _refuse_for_records(decl.name, records, effective_schema)
             _refuse_for_held(decl, removed, held, held_saves, effective_schema)
 
         saved_held = await self._store.upsert_declaration_guarded(
@@ -170,6 +176,21 @@ class _DeclarationMixin(_StatesServiceBase):
             "consumers": len([c for c in consumers if c.unavailable is None]),
             "held": [h.model_dump(mode="json") for h in held],
         }
+
+
+async def _refuse_for_records(
+    name: str, records: AsyncIterator[dict[str, Any]], effective_schema: dict[str, Any]
+) -> None:
+    """Refuse a re-declare whose effective schema a stored record does not fit, naming the first such record."""
+    validator = Draft202012Validator(effective_schema, registry=SCHEMA_REFS)
+    async for row in records:
+        target = f"{row['target_kind']}/{row['target_name']}"
+        try:
+            validate_document(validator, row["data"], where=f"{target} {row['subject_kind']}/{row['subject_key']}")
+        except ValueValidationError as exc:
+            raise NonAdditiveRedeclareError(
+                f"state {name!r} has a record the new schema refuses ({exc}) — erase or correct the record first"
+            ) from exc
 
 
 def _refuse_for_held(

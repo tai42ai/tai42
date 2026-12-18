@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -99,6 +100,55 @@ async def test_narrowing_redeclare_refused_with_records(svc: StatesService) -> N
     )
     with pytest.raises(NonAdditiveRedeclareError):
         await svc.put_declaration(narrower)
+
+
+def _with_properties(properties: dict[str, Any], **root: Any) -> StateDeclaration:
+    return _STATE.model_copy(update={"schema_": {"type": "object", "properties": properties, **root}})
+
+
+async def test_a_compatible_redeclare_is_accepted_with_records(svc: StatesService) -> None:
+    await svc.put_declaration(_with_properties({"level": {"enum": ["low", "high"], "description": "how loud"}}))
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store.records[("alerts", "agent", "a", "thread", "t1")] = {"level": "low"}
+    wider = {"level": {"enum": ["low", "mid", "high"], "description": "how urgent"}, "note": {"type": "string"}}
+    await svc.put_declaration(_with_properties(wider, title="Alerts"))
+    got = await svc.get_declaration("alerts")
+    assert got is not None
+    assert got.schema_ == {"type": "object", "properties": wider, "title": "Alerts"}
+
+
+async def test_a_narrowing_redeclare_names_every_place_it_narrows(svc: StatesService) -> None:
+    await svc.put_declaration(_with_properties({"n": {"type": "integer"}, "level": {"enum": ["low", "high"]}}))
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store.records[("alerts", "agent", "a", "thread", "t1")] = {"level": "high"}
+    with pytest.raises(NonAdditiveRedeclareError) as refused:
+        await svc.put_declaration(_with_properties({"level": {"enum": ["high"]}}))
+    assert str(refused.value) == (
+        "state 'alerts' has records and the new schema narrows it ($.n: the field is removed; "
+        '$.level: accepted value(s) ["low"] removed) — erase the records first'
+    )
+
+
+async def test_a_compatible_schema_a_stored_record_does_not_fit_is_refused(svc: StatesService) -> None:
+    # The old schema left ``m`` open, so a record may already hold any value there.
+    await svc.put_declaration(_STATE)
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1, "m": "text"}
+    store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 1, "m": 5}
+    added = _with_properties({"n": {"type": "integer"}, "m": {"type": "string"}})
+    with pytest.raises(NonAdditiveRedeclareError, match=r"agent/a thread/t2: .* at \$\.m: 5 is not of type 'string'"):
+        await svc.put_declaration(added)
+    assert store.declarations["alerts"]["schema"] == _STATE.schema_
+    store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 1, "m": "text"}
+    await svc.put_declaration(added)
+
+
+async def test_a_redeclare_that_leaves_the_schema_alone_reads_no_record(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": "not an integer"}
+    await svc.put_declaration(_STATE.model_copy(update={"retention_days": 7}))
+    assert store.declarations["alerts"]["retention_days"] == 7
 
 
 async def test_kind_removal_refused_with_records(svc: StatesService) -> None:

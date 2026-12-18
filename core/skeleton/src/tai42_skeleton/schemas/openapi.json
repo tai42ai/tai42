@@ -39781,7 +39781,7 @@
         ]
       },
       "put": {
-        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present only additive schema changes are accepted — a narrowing is refused\nwhile records exist. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.",
+        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present the new schema must be compatible: an added optional field, an added\nchoice value, a loosened limit or a reworded description is accepted; a removed or renamed\nfield, a tightened type, a new required field or a removed choice value is refused, and so is\nany schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.",
         "operationId": "put_api_states_name",
         "parameters": [
           {
