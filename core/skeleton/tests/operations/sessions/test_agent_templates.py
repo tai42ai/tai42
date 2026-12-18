@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from click.testing import CliRunner, Result
 from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_cli import app as cli_app
+from tai42_cli.client import ApiClient
+from tai42_cli.context import AppContext
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sandbox import SandboxPolicy
@@ -1018,5 +1024,54 @@ def test_each_save_door_over_http_resolves_an_installed_skill_its_body_names_by_
             400,
             {"error": "skill help: version is the platform's; a save resolves it", "field": "skills"},
         )
+
+    _in_app(body, _INSTALLED_SKILLS_MANIFEST)
+
+
+@pytest.mark.usefixtures("installed_skill_files")
+def test_the_body_the_get_version_command_prints_goes_back_through_the_save_version_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    routes = {
+        ("GET", "/api/agents/assistant/versions/1"): (agents_router.get_agent_version, {"version": "1"}),
+        ("POST", "/api/agents/assistant/versions"): (agents_router.save_agent_version, {}),
+    }
+
+    async def body() -> None:
+        loop = asyncio.get_running_loop()
+
+        def serve(request: httpx.Request) -> httpx.Response:
+            handler, path_params = routes[request.method, request.url.path]
+            sent = json.loads(request.content) if request.content else None
+            served = json_request(request.method, request.url.path, body=sent, name="assistant", **path_params)
+            answer = asyncio.run_coroutine_threadsafe(_as("alice", lambda: handler(served)), loop).result()
+            return httpx.Response(answer.status_code, json=response_json(answer))
+
+        def client(_: AppContext) -> ApiClient:
+            return ApiClient("http://testserver", "test-key", transport=httpx.MockTransport(serve))
+
+        monkeypatch.setattr(AppContext, "client", client)
+
+        async def tai(*args: str) -> Result:
+            # Off the loop: the command waits on answers the loop serves.
+            return await asyncio.to_thread(CliRunner().invoke, cli_app.app, ["--json", "agents", *args])
+
+        await _create(
+            "alice",
+            "assistant",
+            skills=[{"name": "help", "item": "helper"}, {"name": "guide", "source": "guides"}],
+            kind_folders=[{"name": "notes", "source": "notes"}],
+        )
+        printed = await tai("get-version", "assistant", "1")
+        assert printed.exit_code == 0, printed.output
+        first = json.loads(printed.output)["body"]
+        file = tmp_path / "assistant.json"
+        file.write_text(json.dumps(first))
+
+        saved = await tai("save-version", "assistant", "--body-file", str(file))
+        assert saved.exit_code == 0, saved.output
+        assert json.loads(saved.output)["version"] == 2
+        second = await _as("alice", lambda: template_reads.get_agent_version("assistant", "2"))
+        assert second["body"].model_dump(mode="json") == first
 
     _in_app(body, _INSTALLED_SKILLS_MANIFEST)

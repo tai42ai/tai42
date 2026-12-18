@@ -94,7 +94,7 @@ def set_limits(
         typer.Option(
             "--max-agents",
             metavar=_LIMIT_METAVAR,
-            help="The most agent templates the person may own, or default to clear the override.",
+            help="The most agents the person may own, or default to clear the override.",
         ),
     ] = None,
     max_lifetime_seconds: Annotated[

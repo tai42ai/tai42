@@ -87,7 +87,7 @@ def list_agents(ctx: typer.Context) -> None:
 @app.command("get")
 @covers(("GET", "/api/agents/{name}"))
 def get_agent(ctx: typer.Context, name: _AgentName) -> None:
-    """Show an agent's newest version.
+    """Show an agent's active version.
 
     Example: ``tai agents get assistant``
     """
@@ -139,6 +139,8 @@ def create_agent(ctx: typer.Context, body: _Body = None, body_file: _BodyFile = 
 @covers(("POST", "/api/agents/{name}/versions"))
 def save_version(ctx: typer.Context, name: _AgentName, body: _Body = None, body_file: _BodyFile = None) -> None:
     """Save a new version of an agent.
+
+    Start from the ``body`` that ``tai agents get-version <name> <version> --json`` prints.
 
     Exactly one of ``--body`` or ``--body-file`` is required. The document's name may be left out; one that differs
     from the agent named is refused.
@@ -194,7 +196,7 @@ def rollback_agent(
     name: _AgentName,
     version: Annotated[int, typer.Argument(help="The version to make active.")],
 ) -> None:
-    """Make an older version the newest.
+    """Make an older version of an agent the active one.
 
     Example: ``tai agents rollback assistant 2``
     """

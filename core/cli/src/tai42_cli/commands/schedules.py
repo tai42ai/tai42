@@ -73,7 +73,7 @@ def create_schedule(
     target_name: Annotated[
         str,
         typer.Argument(
-            help="What each fire reaches: the tool's name, the session's id or the agent template's name.",
+            help="What each fire reaches: the tool's name, the session's id or the agent's name.",
             metavar="TARGET",
         ),
     ],
