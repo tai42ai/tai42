@@ -198,7 +198,7 @@ async def test_a_stop_ends_the_running_turn_and_a_close_under_it_takes_force(
     assert (await event(api, session_id, "session.closed"))["data"]["forced"] is True
 
 
-async def test_a_version_move_goes_to_the_newest_and_back_to_the_version_named(
+async def test_a_version_move_goes_to_the_active_version_and_back_to_the_version_named(
     sessions_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
     api, cli = person_cli(sessions_stack, uniq, tmp_path)
