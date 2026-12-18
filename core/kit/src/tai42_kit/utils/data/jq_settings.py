@@ -21,13 +21,15 @@ class JqSettings(TaiBaseSettings):
             "a compute worker takes it up; past it the worker is killed and the call fails."
         ),
     )
-    compiled_cache_size: int = Field(
-        default=512,
+    compiled_cache_source_bytes: int = Field(
+        default=8 * 1024 * 1024,
         ge=1,
         description=(
-            "How many compiled jq programs each compute-pool worker process keeps, the least recently used "
-            "dropped first; the calling process keeps as many program digests. A worker reads it from the "
-            "environment it was started with, so a change converges through a process recycle."
+            "The most bytes of compiled jq program source (UTF-8) one compute worker process holds, the least "
+            "recently used program dropped first; the calling process holds at most as many bytes of composed "
+            "program text, and a jq library provider as many bytes of library source. A program larger than the "
+            "bound is refused. A worker reads it from the environment it was started with, so a change converges "
+            "through a process recycle."
         ),
         json_schema_extra={"reload": "recycle"},
     )

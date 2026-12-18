@@ -11,10 +11,14 @@ from types import ModuleType
 from typing import cast
 
 import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
+from pydantic import ValidationError
 from pydantic.json_schema import PydanticJsonSchemaWarning
 from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.tools import ClientToolError
 
 from tai42_skeleton.agent.session_thread import agent_session_thread
 from tai42_skeleton.agent.thread_reservation import ReservedThreadNamespaceError
@@ -161,10 +165,89 @@ def test_client_tool_advertises_agent_tool_input_schema_and_runs():
             # carries sentinel defaults a JSON schema cannot carry).
             assert set(client_tool.input_schema["properties"]) == {"text", "times", "note"}
 
-            # And it still executes end-to-end through the handle: the permissive call
-            # forwards the supplied keys only (``times`` omitted → not forwarded), so the
-            # body reports only ``text``.
+            # And it still executes end-to-end through the handle: an omitted ``times`` is not
+            # forwarded, so the body reports only ``text``.
             assert await client_tool.invoke({"text": "hi"}) == "text"
+
+    asyncio.run(run())
+
+
+def _shaped_manifest() -> Manifest:
+    return Manifest.model_validate(
+        {"agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["shaped_fields"]}]}
+    )
+
+
+async def _shaped_through_run_tool(arguments: dict) -> object:
+    return await app.tools.run_tool("shaped_fields", arguments)
+
+
+async def _shaped_through_a_client_tool(arguments: dict) -> object:
+    [client_tool] = await app.tools.get_client_tools(["shaped_fields"])
+    return await client_tool.invoke(arguments)
+
+
+async def _shaped_through_the_mcp_edge(arguments: dict) -> object:
+    async with Client(app._fast_mcp) as client:
+        return (await client.call_tool("shaped_fields", arguments)).data
+
+
+_SHAPED_DOORS = [
+    pytest.param(_shaped_through_run_tool, id="run_tool"),
+    pytest.param(_shaped_through_a_client_tool, id="client-tool"),
+    pytest.param(_shaped_through_the_mcp_edge, id="mcp-edge"),
+]
+
+
+@pytest.mark.parametrize("door", _SHAPED_DOORS)
+def test_the_run_tool_takes_its_input_as_the_tool_input_model_validates_it(door):
+    async def run() -> None:
+        async with app.app_context(_shaped_manifest()):
+            # The aliased field arrives under its alias, the before-validator splits the string,
+            # and the after-validator runs once.
+            assert await door({"prompt": "p", "fooBar": 3, "tags": "a,b", "level": 2}) == {
+                "prompt": "p",
+                "foo_bar": 3,
+                "tags": ["a", "b"],
+                "level": 4,
+            }
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("door", _SHAPED_DOORS)
+def test_the_run_tool_refuses_what_the_tool_input_model_refuses(door):
+    async def run() -> None:
+        async with app.app_context(_shaped_manifest()):
+            with pytest.raises((ValidationError, ClientToolError, ToolError), match="fooBar must not be negative"):
+                await door({"prompt": "p", "fooBar": -1})
+            with pytest.raises((ValidationError, ClientToolError, ToolError), match="fooBar"):
+                await door({"prompt": "p", "fooBar": "x"})
+
+    asyncio.run(run())
+
+
+def test_explicit_none_is_unset_for_an_aliased_null_default_field():
+    async def run() -> None:
+        async with app.app_context(_shaped_manifest()):
+            # A preset forwards an omitted ``noteText`` as its ``null`` default.
+            assert await app.tools.run_tool("shaped_fields", {"prompt": "p", "noteText": None}) == {"prompt": "p"}
+            assert await app.tools.run_tool("shaped_fields", {"prompt": "p", "noteText": "n"}) == {
+                "prompt": "p",
+                "note_text": "n",
+            }
+
+    asyncio.run(run())
+
+
+def test_the_run_tool_advertises_its_aliased_field_under_the_alias():
+    async def run() -> None:
+        async with app.app_context(_shaped_manifest()):
+            from tests.agent._fixtures import ShapedInput
+
+            tool = await app.tools.get_tool("shaped_fields")
+            assert tool.parameters == ShapedInput.model_json_schema()
+            assert "fooBar" in tool.parameters["properties"]
 
     asyncio.run(run())
 

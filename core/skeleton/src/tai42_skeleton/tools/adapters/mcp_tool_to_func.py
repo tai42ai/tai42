@@ -9,9 +9,8 @@ from inspect import Parameter, Signature
 from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
-import pydantic_core
 from makefun import create_function
-from pydantic import BaseModel, TypeAdapter
+from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.errors import ClientDisconnectedError
@@ -27,6 +26,7 @@ from tai42_kit.utils.data.mcp_output_util import (
 )
 from tai42_kit.utils.data.secret_argument import SecretArgument, validate_revealed
 from tai42_kit.utils.data.string_util import makefun_func_name
+from tai42_kit.utils.unset import UNSET, without_unset
 
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
@@ -87,7 +87,12 @@ def _build_signature(
 ) -> Signature:
     """One keyword parameter per declared field and, for an open root, a trailing ``**extra``.
 
-    Every such parameter takes a platform-marked secret value itself (:data:`SecretArgument`).
+    Each field's parameter carries its field's type with the field's metadata (value constraints) and
+    takes a platform-marked secret value itself (:data:`SecretArgument`). A required field's
+    parameter has no default; every optional one defaults to :data:`UNSET`, the omitted-value
+    marker the callable's body drops before it validates the call, so an argument nobody
+    supplied is never validated nor sent. A field's authored default is advertised on its
+    parameter's schema (``json_schema_extra``), not used as the parameter's value.
     ``connection_parameter``, where given, stands as it is before the ``**extra``, which is named
     apart from it too.
     """
@@ -95,13 +100,15 @@ def _build_signature(
 
     params = []
     for name, field in shape.fields.items():
-        default = Parameter.empty if field.default is pydantic_core.PydanticUndefined else field.default
+        metadata = list(field.metadata)
+        if not field.is_required() and field.default is not MISSING:
+            metadata.append(Field(json_schema_extra={"default": field.default}))
         params.append(
             Parameter(
                 name=_exposed_name(name, field),
                 kind=Parameter.KEYWORD_ONLY,
-                default=default,
-                annotation=Annotated[field.annotation, SecretArgument],
+                default=Parameter.empty if field.is_required() else UNSET,
+                annotation=Annotated[field.annotation, *metadata, SecretArgument],
             )
         )
     if connection_parameter is not None:
@@ -199,9 +206,9 @@ def _build_input_value(root: Any, arguments: Mapping[str, Any]) -> tuple[dict[st
         data[wire_key] = value
     marked = contains_secrets(data)
     validated = validate_revealed(adapter.validate_python, data) if marked else adapter.validate_python(data)
-    # Only fields still at their default stay off the wire (the child fills them); an
-    # explicitly-passed ``None`` that differs from the default is forwarded as ``null``.
-    wire = adapter.dump_python(validated, exclude_defaults=True, by_alias=True)
+    # What the caller supplied is sent as validated, an explicit ``null`` or a value equal to a
+    # default included; a field nobody supplied stays off the wire (the child fills it).
+    wire = adapter.dump_python(validated, exclude_unset=True, by_alias=True)
     return (wire, _remark(wire, data)) if marked else (wire, wire)
 
 
@@ -455,7 +462,9 @@ def mcp_tool_to_func(
 
     async def func_impl(**kwargs):
         connection = None if connection_parameter is None else kwargs.pop(connection_parameter.name, None)
-        output = await mcp_tool_call_wrapper(config, tool_name, tool_input_model, kwargs, connection=connection)
+        output = await mcp_tool_call_wrapper(
+            config, tool_name, tool_input_model, without_unset(kwargs), connection=connection
+        )
         return _unwrap_result_envelope(output) if wraps_result else output
 
     safe_name = makefun_func_name(name)

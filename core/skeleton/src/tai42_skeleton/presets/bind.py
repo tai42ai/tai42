@@ -111,7 +111,7 @@ async def preset_bind(
     Each schema and map is a ``TemplatedText`` union: this bind is the single point every
     preset builds its live tool through (the live rehydrate/reload AND the save-time dry-run
     bake), so it is where a by-id body is RESOLVED before use. An unfetchable stored id, a
-    schema body that does not render to a JSON-object schema, a map that does not compile and
+    schema body that does not render to a JSON-object schema, a map the jq compile check refuses and
     an input map without an input schema fail LOUDLY here, so a bad body is a 400 at the
     save's dry-run bake, never a live tool bound on it.
     """

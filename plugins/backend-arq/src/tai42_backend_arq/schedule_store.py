@@ -16,7 +16,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import orjson
-from pydantic_core import to_jsonable_python
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
@@ -108,8 +107,8 @@ class ArqScheduleStore:
         defer_by, last_scheduled_ts = next_run_after(cron_or_interval, datetime.now(UTC))
         mapping_updates = {
             "target": "tool_execution",
-            "args": orjson.dumps(to_jsonable_python(record.args)),
-            "kwargs": orjson.dumps(to_jsonable_python(fired_kwargs(record, arq_settings().tool_name_arg))),
+            "args": orjson.dumps(record.args),
+            "kwargs": orjson.dumps(fired_kwargs(record, arq_settings().tool_name_arg)),
             "schedule": record.cadence.model_dump_json(),
             "cron_or_interval": str(cron_or_interval),
             "paused": "true" if record.paused else "false",

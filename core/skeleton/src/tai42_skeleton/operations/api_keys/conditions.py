@@ -66,7 +66,8 @@ async def validate_condition(
             )
     except (JqProgramError, TemplateRenderError) as exc:
         # AUTHOR errors only — the jq seam's ``JqProgramError`` (the condition does not
-        # compile, raised while it ran, ran past its budget, or emitted nothing) and the render
+        # compile, raised while it ran, ran past its budget, is over the compiled cache's
+        # bound, or emitted nothing) and the render
         # seam's ``TemplateRenderError`` for a condition that cannot be rendered as
         # authored (a missing stored ``id`` included). Their message is the actionable feedback
         # the author needs, surfaced verbatim as a 400. Any other exception (an

@@ -8,17 +8,17 @@ stored text as the user whose program composes with it; the renders run at once,
 that principal refuses that use, loudly, and is held by nothing. The rendered texts build one
 :class:`~tai42_kit.utils.data.jq_library.JqLibrary`, proved once per text on the fleet through
 :func:`~tai42_skeleton.jq_library.proof.ensure_proven` and memoized by the rendered texts' digest, so uses whose renders
-are equal share it. Loads and evictions may run on different threads (each event loop has its own), so the loads' watch
-lists, a load's decision to be held and the memo share one lock with the eviction that drops the texts. The files are
-also holders of the stored texts they read: :func:`any_file_reads` answers whether one reads a text, and
-:func:`library_candidate` builds the library a write leaves from the files' texts, which :func:`library_texts`
-reads with the write's changes applied.
+are equal share it; the memo holds up to ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of rendered library source, the least
+recently used library dropped first, or the newest library alone where it is larger. Loads and evictions may run on
+different threads (each event loop has its own), so the loads' watch lists, a load's decision to be held and the memo
+share one lock with the eviction that drops the texts. The files are also holders of the stored texts they read:
+:func:`any_file_reads` answers whether one reads a text, and :func:`library_candidate` builds the library a write leaves
+from the files' texts, which :func:`library_texts` reads with the write's changes applied.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import threading
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -28,7 +28,7 @@ from typing import Final
 from tai42_contract.template import TemplatedText, TemplateEviction, TemplateRenderError
 from tai42_kit.states.template_jq import TEMPLATE_PROGRAM_PREFIX
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library, library_sources_digest
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.single_flight import SingleFlight
 
@@ -43,6 +43,15 @@ __all__ = ["StoredJqLibrary", "any_file_reads", "library_candidate", "library_te
 
 # Def names the library refuses: the platform's template programs are named with this prefix.
 _RESERVED_PREFIXES: Final = (TEMPLATE_PROGRAM_PREFIX,)
+
+
+@dataclass(frozen=True, slots=True)
+class _Built:
+    """A memoized build: the library, or the error refusing it, and its weight in the memo."""
+
+    outcome: JqLibrary | JqLibraryError
+    weight: int
+    """The UTF-8 length of the rendered texts the build stands for."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -68,8 +77,10 @@ class StoredJqLibrary:
         self._bus = bus
         self._loaded: _Loaded | None = None
         self._flights: SingleFlight[int, _Loaded] = SingleFlight()
-        # The built library, or the error refusing its build, by the digest of the rendered texts it was built from.
-        self._built: OrderedDict[str, JqLibrary | JqLibraryError] = OrderedDict()
+        # The built library, or the error refusing its build, by the digest of the rendered texts it was built from,
+        # least recently used first; ``_built_weight`` is the sum of its entries' weights.
+        self._built: OrderedDict[str, _Built] = OrderedDict()
+        self._built_weight = 0
         self._builds: SingleFlight[str, JqLibrary | JqLibraryError] = SingleFlight()
         # The evictions each load in flight has seen since it started.
         self._watching: list[list[TemplateEviction]] = []
@@ -82,8 +93,9 @@ class StoredJqLibrary:
         are loaded on the first call after an eviction; the error refusing their read is raised until an eviction
         reaches the directory. A file that does not render for the acting principal raises
         :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming it, held by nothing. The library built from
-        the rendered texts, or the ``JqLibraryError`` refusing it, is memoized by their digest, up to
-        ``compiled_cache_size`` entries. A proof that ran out of budget
+        the rendered texts, or the ``JqLibraryError`` refusing it, is memoized by their digest, the memo holding up to
+        ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of rendered texts, the least recently used dropped first, or the newest
+        alone where it is larger. A proof that ran out of budget
         (:class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError`) is memoized by nothing, and any other
         failure propagates.
         """
@@ -91,13 +103,15 @@ class StoredJqLibrary:
         if not manager.has_provider:
             return NO_LIBRARY
         rendered = await _rendered(await self._held_texts(manager), manager.render_templated_text)
-        key = _digest(rendered)
+        key = library_sources_digest(rendered)
         with self._lock:
-            built = self._built.get(key)
-            if built is not None:
+            memoized = self._built.get(key)
+            if memoized is not None:
                 self._built.move_to_end(key)
-        if built is None:
+        if memoized is None:
             built = await self._builds.run(key, lambda: self._build(key, rendered))
+        else:
+            built = memoized.outcome
         if isinstance(built, JqLibraryError):
             raise JqLibraryError(str(built)) from built
         return built
@@ -164,10 +178,17 @@ class StoredJqLibrary:
             await ensure_proven(built, self._bus())
         except JqLibraryError as exc:
             built = exc
+        weight = sum(len(text.encode("utf-8", "surrogatepass")) for text in rendered.values())
         with self._lock:
-            self._built[key] = built
-            while len(self._built) > jq_settings().compiled_cache_size:
-                self._built.popitem(last=False)
+            replaced = self._built.pop(key, None)
+            if replaced is not None:
+                self._built_weight -= replaced.weight
+            self._built[key] = _Built(built, weight)
+            self._built_weight += weight
+            bound = jq_settings().compiled_cache_source_bytes
+            while self._built_weight > bound and len(self._built) > 1:
+                _, dropped = self._built.popitem(last=False)
+                self._built_weight -= dropped.weight
         return built
 
 
@@ -251,17 +272,6 @@ async def _rendered(texts: Mapping[str, str], render: Callable[[TemplatedText], 
             raise outcome
         rendered[file_id] = outcome
     return rendered
-
-
-def _digest(rendered: Mapping[str, str]) -> str:
-    """The digest of ``rendered``'s file ids and texts, in file id order."""
-    digest = hashlib.sha256()
-    for file_id, text in sorted(rendered.items()):
-        for part in (file_id, text):
-            encoded = part.encode("utf-8")
-            digest.update(len(encoded).to_bytes(8, "big"))
-            digest.update(encoded)
-    return digest.hexdigest()
 
 
 async def _file_text(manager: ResourceManager, file_id: str, changes: Mapping[str, str | None]) -> str:

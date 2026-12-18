@@ -7,7 +7,7 @@ compiles every expression that loads a stored file; the restore asks only the re
 none of those; both compile the expressions that load no stored file.
 Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
-(an expression that does not compile, an ``our_identity`` that is not an address or is already
+(an expression the jq compile check refuses, an ``our_identity`` that is not an address or is already
 routed), and :class:`DoorFlipRefusedError` from the store's own write. Anything else is not a
 refusal of the route and propagates.
 """
@@ -96,7 +96,7 @@ async def _assert_expr_compiles(field: str, text: TemplatedText, variables: tupl
     try:
         await compile_check(program, variables=variables)
     except JqProgramError as exc:
-        raise RouteWriteRefusedError(f"invalid {field}: {exc}") from exc
+        raise RouteWriteRefusedError(f"{field} is refused: {exc}") from exc
 
 
 async def _assert_stored_exprs_compile(route: ConversationRoute) -> None:

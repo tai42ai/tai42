@@ -112,7 +112,7 @@ class BaseHooksManager(ABC):
 
     @staticmethod
     async def validate_jq_fields(params: HookParams) -> None:
-        """Reject an inline expression that does not render or compile, at write time, as its fire does.
+        """Reject an inline expression that does not render or that the jq compile check refuses, as its fire does.
 
         A broken condition or door-contract expression would otherwise surface only as a hook
         that never fires (indistinguishable from a false condition). The fire renders each
@@ -138,7 +138,7 @@ class BaseHooksManager(ABC):
             try:
                 await compile_check(program, variables=variables)
             except JqProgramError as exc:
-                raise ValueError(f"hook {params.name!r}: {field} is not valid jq: {exc}") from exc
+                raise ValueError(f"hook {params.name!r}: {field} is refused: {exc}") from exc
 
     @staticmethod
     async def _condition_holds(hook: HookParams, payload: dict[str, Any]) -> bool:

@@ -81,6 +81,27 @@ def test_branch_advertises_the_configured_schema():
     assert advertised["properties"]["name"] == {"type": "string", "minLength": 3}
 
 
+def test_branch_advertises_an_optional_property_as_authored():
+    # A property absent from ``required`` is advertised with its authored type alone: a null
+    # member or a null default appears only where the configured schema admits null.
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": ["string", "null"]},
+        },
+        "required": ["name"],
+    }
+    branch = output_schema(_get_user, "get_user", "desc", {"schema": schema})
+    advertised = _advertised_output_schema(branch)
+
+    assert advertised is not None
+    assert advertised["required"] == ["name"]
+    assert advertised["properties"]["tags"] == {"type": "array", "items": {"type": "string"}}
+    assert advertised["properties"]["note"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
 def test_conforming_result_passes_through_unchanged():
     branch = output_schema(_get_user, "get_user", "desc", {"schema": _USER_SCHEMA})
     assert asyncio.run(branch(user_id=1)) == {"name": "Alice"}

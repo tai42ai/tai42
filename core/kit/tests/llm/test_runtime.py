@@ -187,9 +187,9 @@ def test_dict_schema_emits_a_basemodel_value_as_a_plain_dict():
 
 
 def test_dict_schema_keeps_an_omitted_optional_absent_not_null():
-    """The tool tier binds a pydantic model whose optional fields default to None; an
-    optional property the model omits must stay ABSENT in the emitted dict, never surfacing
-    as an explicit ``null`` that the authored (optional, non-nullable) schema would reject."""
+    """An optional property the model omits stays ABSENT in the emitted dict, never
+    surfacing as an explicit ``null`` that the authored (optional, non-nullable) schema
+    would reject."""
     schema = {"title": "Opt", "type": "object", "properties": {"s": {"type": "string"}}}
     model_cls = json_schema_to_pydantic_model(inject_int64_bounds(schema), model_name="Opt")
     omitted = model_cls.model_validate({})

@@ -2,8 +2,8 @@
 
 A referee is called with every file a library write names (id under the place -> text, or ``None`` for a file
 left out; a file named with its stored text included), while the library that write would produce is pinned as the
-current library, and answers one line per stored jq program its owner holds that does not compile
-against it; it changes nothing. :meth:`JqLibraryRefereeRegistry.reports` is the gather the checked write reads.
+current library, and answers one line per stored jq program its owner holds that the jq compile check
+refuses against it; it changes nothing. :meth:`JqLibraryRefereeRegistry.reports` is the gather the checked write reads.
 Reset on every ``start()``: the platform's referees re-register from their startup and reload handlers and a
 plugin's from its module import. A second registration of one referee raises.
 """

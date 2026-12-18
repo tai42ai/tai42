@@ -144,7 +144,7 @@ async def test_declarations_check_compiles() -> None:
     assert template.declarations is not None
     assert template.declarations.check == TemplatedText(content=".n > 0")
     bad = _doc(declarations={"schema": {"type": "object"}, "check": {"content": "this is (not jq"}})
-    with pytest.raises(TemplateValidationError, match="not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="declarations check is refused"):
         await _compiled(bad)
 
 
@@ -623,7 +623,7 @@ async def test_input_programs_parse_with_params_and_description() -> None:
 async def test_input_declared_params_ride_the_single_params_object() -> None:
     # Decision 3: a declared param arrives as ``$params.<key>``, never a bare ``$<name>``.
     # A body reading the bare ``$run`` references an undeclared variable and is refused.
-    with pytest.raises(TemplateValidationError, match="not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="template_jq 'v' is refused"):
         await _compiled(
             _planner_doc(template_jq={"v": {"purpose": "input", "params": ["run"], "jq": {"content": "{run: $run}"}}})
         )
@@ -647,7 +647,7 @@ async def test_input_program_may_call_a_sibling_by_name_in_dependency_order() ->
 
 
 async def test_input_program_reference_cycle_is_a_loud_refusal() -> None:
-    with pytest.raises(TemplateValidationError, match="not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="template_jq 'a' is refused"):
         await _compiled(
             _planner_doc(
                 template_jq={
@@ -659,7 +659,7 @@ async def test_input_program_reference_cycle_is_a_loud_refusal() -> None:
 
 
 async def test_non_compiling_program_jq_is_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="template_jq 'bad' is not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="template_jq 'bad' is refused"):
         await _compiled(_planner_doc(template_jq={"bad": {"purpose": "input", "jq": {"content": "this is (not jq"}}}))
 
 
@@ -768,7 +768,7 @@ async def test_update_may_write_any_regime_including_single() -> None:
 
 
 async def test_non_compiling_update_jq_is_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="template_jq 'bad' is not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="template_jq 'bad' is refused"):
         await _compiled(
             _planner_doc(
                 template_jq={"bad": {"purpose": "update", "writes": [["ledger"]], "jq": {"content": "this is (not jq"}}}
@@ -825,7 +825,7 @@ async def test_reconcile_missing_a_program_is_refused() -> None:
 
 
 async def test_reconcile_non_compiling_jq_is_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="reconcile orphans is not a valid jq"):
+    with pytest.raises(TemplateValidationError, match="reconcile orphans is refused"):
         await _compiled(
             _planner_doc(
                 reconcile={

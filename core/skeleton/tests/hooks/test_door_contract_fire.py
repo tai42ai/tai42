@@ -97,7 +97,7 @@ async def test_null_start_expr_starts_nothing(make_app) -> None:
 
 @pytest.mark.usefixtures("process_app_bound")
 async def test_validate_jq_fields_refuses_a_bad_door_jq() -> None:
-    with pytest.raises(ValueError, match="start_expr is not valid jq"):
+    with pytest.raises(ValueError, match="start_expr is refused"):
         await InMemoryHooksManager.validate_jq_fields(_hook(start_expr=TemplatedText(content="this is ( not jq")))
 
 

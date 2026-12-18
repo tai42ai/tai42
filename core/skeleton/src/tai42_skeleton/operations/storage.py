@@ -283,12 +283,12 @@ async def upload_resource(
     everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
     An id under the platform's reserved prefix or the jq library's place is a ``400``, writing
     nothing. A stored object that uses the text and refuses the new content (a state template whose
-    program body the writer reaches is the text or includes it at any depth, when the content does
-    not compile there) refuses the write with a ``409`` naming it and why, storing nothing; a holder
-    that cannot be read fails it with a ``500``. The write runs under the owner's standing read; a
-    create claims the record before its object and leaves none when the object write fails. A
-    record's key the provider refuses is a ``500``, the object removed, nothing stored, the refusal
-    in the log.
+    program body the writer reaches is the text or includes it at any depth, when the jq compile
+    check refuses the content there) refuses the write with a ``409`` naming it and why, storing
+    nothing; a holder that cannot be read fails it with a ``500``. The write runs under the owner's
+    standing read; a create claims the record before its object and leaves none when the object
+    write fails. A record's key the provider refuses is a ``500``, the object removed, nothing
+    stored, the refusal in the log.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")

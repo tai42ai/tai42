@@ -15,6 +15,7 @@ from tai42_kit.utils.data.env_markers import (
 from tai42_kit.utils.data.form_text import render_form_text
 from tai42_kit.utils.data.jq_errors import (
     JqBudgetExceededError,
+    JqCacheBoundError,
     JqCompileError,
     JqEvaluationError,
     JqNoOutputError,
@@ -43,6 +44,7 @@ __all__ = [
     "EnvMarkerRef",
     "EnvRef",
     "JqBudgetExceededError",
+    "JqCacheBoundError",
     "JqCompileError",
     "JqEvaluationError",
     "JqNoOutputError",

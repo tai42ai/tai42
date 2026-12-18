@@ -24,6 +24,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         "_openssl",
         "annotated_types",
         "anyio",
+        # tai42_kit's jq caches.
+        "cachetools",
         # certifi/h11/httpcore/sniffio are the httpx backend closure the inbound media
         # fetch (``open_media_stream``) pulls in eagerly at import.
         "certifi",

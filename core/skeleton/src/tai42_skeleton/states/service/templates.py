@@ -246,10 +246,10 @@ class _TemplateMixin(_StatesServiceBase):
         Called with the written library pinned as the current one, every stored template's programs compile again
         as its save compiled them, by the acting principal, except the templates whose own jq file the write names:
         the door that names a template's file installs or removes that template's document in the same write. A
-        template whose program does not compile is one line naming it and its first failing program; a template
-        whose body or by-id ``schema`` fragment meets a stored text out of the acting principal's reach is not judged
-        by this write (:func:`judged_at_use`), but where it renders, as its user; any other failure raises. ``[]``
-        when the states feature is off.
+        template whose program the jq compile check refuses is one line naming it and its first refused program; a
+        template whose body or by-id ``schema`` fragment meets a stored text out of the acting principal's reach is not
+        judged by this write (:func:`judged_at_use`), but where it renders, as its user; any other failure raises.
+        ``[]`` when the states feature is off.
         """
         from tai42_skeleton.jq_library import template_name
         from tai42_skeleton.states import service as _pkg

@@ -168,8 +168,19 @@ async def _erase_a_linked_person(bridge: BridgeHarness, uniq: Callable[[str], st
     assert marker in [item["inbound_text"] for item in transcript["items"]], transcript["items"]
 
     # Erase the person: the aggregated thread across both routes, the person row, its index
-    # mappings. The removed count spans the routes the person wrote under.
-    erased = await bridge.api().delete(f"/api/conversations/persons/{survivor}")
+    # mappings. The removed count spans the routes the person wrote under. The turn that wrote
+    # the marker may still be finishing, and the erase refuses a person with a turn in flight
+    # (409, retry once it drains).
+    async def erase_once_drained() -> dict[str, Any] | None:
+        response = await bridge.api().request_raw("DELETE", f"/api/conversations/persons/{survivor}")
+        if response.status_code == 409:
+            return None
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    erased = await wait_for_async(
+        erase_once_drained, deadline=15.0, message=f"the turn of {survivor} never drained for the erase"
+    )
     assert erased["person_id"] == survivor
     assert erased["erased"] is True
     assert erased["removed"] >= 1

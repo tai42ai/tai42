@@ -114,7 +114,7 @@ def template_jq_prelude(rendered_inputs: Mapping[str, str]) -> str:
 
 
 class TemplateJqCompileError(JqProgramError):
-    """A ``template_jq`` program that does not compile; ``program`` names it, the message is jq's."""
+    """A ``template_jq`` program the jq compile check refuses; ``program`` names it, the message is the refusal's."""
 
     def __init__(self, program: str, cause: JqProgramError) -> None:
         """Name the ``program`` that failed and carry ``cause``'s jq message."""
@@ -132,8 +132,8 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
     not compile — as the program or as its sibling def — fails its own program, never a sibling.
     Every other program then compiles over the full sibling prelude (:func:`template_jq_prelude`),
     as its evaluation runs it. A reference cycle among input programs (which jq cannot express)
-    fails the compile. The first program that does not compile raises
-    :class:`TemplateJqCompileError` naming it, chained to jq's error.
+    fails the compile. The first program the jq compile check refuses raises
+    :class:`TemplateJqCompileError` naming it, chained to the refusal.
     """
     inputs = {name: bodies[name] for name, p in programs.items() if p.purpose == "input"}
     order = input_order(inputs)

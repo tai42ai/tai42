@@ -51,7 +51,7 @@ async def test_register_rejects_invalid_jq(monkeypatch, fake_redis):
     import pytest
 
     manager = _manager(monkeypatch, fake_redis)
-    with pytest.raises(ValueError, match="not valid jq"):
+    with pytest.raises(ValueError, match="condition is refused"):
         await manager.register(
             HookParams(
                 owner="k-fire",

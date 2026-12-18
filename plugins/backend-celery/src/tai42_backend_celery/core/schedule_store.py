@@ -20,7 +20,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery.schedules import ParseException
-from pydantic_core import to_jsonable_python
 from redbeat import RedBeatSchedulerEntry
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import (
@@ -150,8 +149,8 @@ class CeleryScheduleStore:
             name=record.name,
             task="celery.tool_execution",
             schedule=to_celery_schedule(record.cadence),
-            args=to_jsonable_python(record.args),
-            kwargs=to_jsonable_python(fired_kwargs(record, celery_settings().tool_name_arg)),
+            args=record.args,
+            kwargs=fired_kwargs(record, celery_settings().tool_name_arg),
             enabled=not record.paused,
             app=celery_app,
         )

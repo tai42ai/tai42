@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from typing import Any
 
 import pytest
 
@@ -16,11 +17,13 @@ pytest.importorskip("jq")
 
 from tai42_contract.template import TemplatedText, TemplateEviction
 from tai42_kit.compute import compute_pool
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 from tai42_kit.utils.data import jq_library as kit_jq_library
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import (
     NO_LIBRARY,
+    JqLibrary,
     JqLibraryProvider,
     bind_library_provider,
     compose_prelude,
@@ -443,6 +446,74 @@ async def test_uses_whose_renders_are_equal_share_one_library_and_a_differing_re
     await stored.manager.upload_template("parts/mark.txt", "loud ")
     assert await stored.holder.current() is first
     assert pool.compiles == 2
+
+
+_MARK_INCLUDE = '{% include "parts/mark.txt" %}'
+
+
+def _rendered_bytes(mark: str) -> int:
+    """The UTF-8 bytes of the library files' texts rendered with ``mark`` as the included text."""
+    return sum(len(_FILES[file_id].replace(_MARK_INCLUDE, mark).encode()) for file_id in _LIBRARY_FILES)
+
+
+def _count_builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The rendered text of the state template file at each build the holder starts, in order."""
+    builds: list[str] = []
+    real = holder_module.build_library
+
+    def _counting(files: Mapping[str, str], **kwargs: Any) -> JqLibrary:
+        builds.append(files["jq-library/state-templates/words.jq"])
+        return real(files, **kwargs)
+
+    monkeypatch.setattr(holder_module, "build_library", _counting)
+    return builds
+
+
+def _bound_built_to(monkeypatch: pytest.MonkeyPatch, source_bytes: int) -> None:
+    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(source_bytes))
+    reset_all_settings()
+
+
+async def _use_with_mark(stored: _Stored, mark: str) -> JqLibrary:
+    await stored.manager.upload_template("parts/mark.txt", mark)
+    return await stored.holder.current()
+
+
+async def test_the_built_libraries_hold_at_most_the_bound_in_bytes_of_rendered_source_the_least_recent_dropped(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marks = ("loud ", "soft ", "calm ")
+    _bound_built_to(monkeypatch, _rendered_bytes(marks[0]) * 2)
+    builds = _count_builds(monkeypatch)
+    for mark in ("loud ", "soft ", "loud ", "calm ", "loud ", "soft "):
+        await _use_with_mark(stored, mark)
+    assert [build.split('"')[1] for build in builds] == ["loud ", "soft ", "calm ", "soft "]
+
+
+async def test_a_library_larger_than_the_bound_is_held_alone(stored: _Stored, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound_built_to(monkeypatch, 1)
+    builds = _count_builds(monkeypatch)
+    first = await _use_with_mark(stored, "loud ")
+    assert await stored.holder.current() is first
+    second = await _use_with_mark(stored, "soft ")
+    assert await stored.holder.current() is second
+    assert await _use_with_mark(stored, "loud ") is not first
+    assert [build.split('"')[1] for build in builds] == ["loud ", "soft ", "loud "]
+
+
+async def test_a_memoized_refusal_is_dropped_by_its_weight_as_a_library_is(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refusing = '";\n.a | .b #'
+    _bound_built_to(monkeypatch, max(_rendered_bytes(refusing), _rendered_bytes("loud ")))
+    builds = _count_builds(monkeypatch)
+    for _ in range(2):
+        with pytest.raises(JqLibraryError, match=r"jq-library/state-templates/words\.jq"):
+            await _use_with_mark(stored, refusing)
+    await _use_with_mark(stored, "loud ")
+    with pytest.raises(JqLibraryError, match=r"jq-library/state-templates/words\.jq"):
+        await _use_with_mark(stored, refusing)
+    assert len(builds) == 3
 
 
 async def test_a_refused_library_is_not_remembered(stored: _Stored) -> None:

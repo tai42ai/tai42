@@ -28,6 +28,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         # through tai42_kit.utils.data, the package that exports the form-text renderer.
         "attr",
         "attrs",
+        # tai42_kit's jq caches.
+        "cachetools",
         "click",
         "cryptography",
         "dotenv",

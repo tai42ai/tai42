@@ -572,7 +572,7 @@ async def test_a_restored_route_with_an_uncompilable_reply_expr_is_refused_per_r
 
     assert report.skipped == 1
     assert len(report.errors) == 1
-    assert report.errors[0].startswith("route 'bad': invalid reply_expr: ")
+    assert report.errors[0].startswith("route 'bad': reply_expr is refused: ")
     assert set(wired.rows) == {"good"}
 
 

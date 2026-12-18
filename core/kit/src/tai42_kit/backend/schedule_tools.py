@@ -42,6 +42,7 @@ from tai42_contract.ownership import (
     sharing_act,
 )
 
+from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.schedule_fire import SCHEDULE_FEATURE
 from tai42_kit.backend.schedule_writes import (
     check_cadence_supported,
@@ -407,15 +408,16 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         read, nothing written.
 
         Each entry is validated as a ``ScheduleRecord``, its ownership and ``runs_as`` pair as the
-        one ownership check reads them, and written as the schedule of its name. Under
-        ``mode="skip"`` (the default) a name already stored is left untouched and its row's index
-        listed in ``skipped_existing``; under ``overwrite`` it is replaced. A new name is created
-        under both.
+        one ownership check reads them, and written as the schedule of its name, its ``args`` and
+        ``kwargs`` as the JSON data a job carries. Under ``mode="skip"`` (the default) a name already
+        stored is left untouched and its row's index listed in ``skipped_existing``; under
+        ``overwrite`` it is replaced. A new name is created under both.
 
         A record the backend cannot represent is refused as an error row before any write: a
         cadence its scheduler cannot fire, and a paused record on a backend that holds no paused
-        schedule (counted in ``skipped`` too). A record that fails validation or
-        its write is an error row with its reason; the other records still import.
+        schedule (counted in ``skipped`` too). A record that fails validation, whose arguments have
+        no faithful JSON form, or whose write fails is an error row with its reason; the other
+        records still import.
 
         Replies a ``ScheduleImportReport`` dump: ``created``, ``updated``, ``skipped``,
         ``skipped_existing`` and ``errors`` (each ``{"index", "name", "error"}``).
@@ -430,6 +432,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             try:
                 record = ScheduleRecord.model_validate(entry)
                 owned_schedule(record)
+                job_args, job_kwargs = job_arguments(record.args, record.kwargs)
+                record = record.model_copy(update={"args": job_args, "kwargs": job_kwargs})
                 check_cadence_supported(store, record.cadence, label)
                 if record.paused and not store.holds_paused:
                     skipped += 1

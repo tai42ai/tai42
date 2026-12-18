@@ -319,7 +319,7 @@ _OPEN_SCHEMA = {"type": "object", "properties": {"where": {"type": "string"}}, "
             "false",
         ),
         ({"input_map": "{payload: .}"}, "an input map needs an input schema that describes what the caller sends"),
-        ({"output_map": "{"}, "output_map does not compile: "),
+        ({"output_map": "{"}, "output_map is refused: "),
         (
             {"output_map": {"id": "no-such-program"}},
             "preset 'stored' output_map references stored id 'no-such-program', which could not be fetched",

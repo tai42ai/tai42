@@ -188,7 +188,8 @@ async def upload_template(path: str, content: str) -> dict:
     upload whose ``path`` collides with such a directory is refused with a ``409``
     naming the templates in the way, so the caller deletes them first. A stored object
     that uses the text and refuses ``content`` (a state template whose program body the writer
-    reaches is the text or includes it at any depth, when the content does not compile there) refuses the
+    reaches is the text or includes it at any depth, when the jq compile check refuses the content
+    there) refuses the
     write with a ``409`` naming it and why, storing nothing; a holder that cannot be read
     fails the write with a ``500``.
 

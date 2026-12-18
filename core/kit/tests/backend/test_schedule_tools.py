@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import SecretStr
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_KIND, CrontabCadence, IntervalCadence, ScheduleOwnership, ScheduleRowError
 from tai42_contract.ownership import ExistenceQuery, OwnerRewrite, RecordDisabledError, RecordOutOfReachError
@@ -374,6 +375,37 @@ async def test_a_row_whose_runs_as_pair_the_check_cannot_read_is_an_error_row(
     assert "runs_as_fingerprint is present exactly where runs_as is" in report["errors"][0]["error"]
     assert store.writes == []
     assert store.schedules == {}
+
+
+async def test_import_writes_each_records_arguments_as_json_data(
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+) -> None:
+    store.seed("s1")
+    (record,) = await tools["backend_export_schedules"]()
+    store.schedules.clear()
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    record = {**record, "args": [at], "kwargs": {**record["kwargs"], "window": IntervalCadence(every=5)}}
+    report = await tools["backend_import_schedules"]([record])
+    assert report["created"] == 1
+    (written,) = store.writes
+    assert written.args == ["2026-01-02T03:04:05Z"]
+    assert written.kwargs["window"] == {"kind": "interval", "every": 5.0, "relative": False}
+
+
+async def test_import_refuses_a_record_whose_argument_has_no_faithful_json_form(
+    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+) -> None:
+    store.seed("s1")
+    (record,) = await tools["backend_export_schedules"]()
+    store.schedules.clear()
+    record = {**record, "kwargs": {**record["kwargs"], "token": SecretStr("plain-value")}}
+    report = await tools["backend_import_schedules"]([record])
+    (error,) = report["errors"]
+    assert error["name"] == "s1"
+    assert "JobArgumentError" in error["error"]
+    assert "'token'" in error["error"]
+    assert "plain-value" not in error["error"]
+    assert store.writes == []
 
 
 # -- ownership: every tool that names a schedule asks the one check ------------------------------

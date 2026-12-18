@@ -721,13 +721,17 @@ async def test_a_kind_s_write_begun_as_the_hold_releases_is_refused_as_the_hold_
     assert record.holder is None
 
 
+def _runs_the_renewal(task: asyncio.Task[Any] | None) -> bool:
+    coro = None if task is None else task.get_coro()
+    return coro is not None and coro.__qualname__ == "Holder._renew"
+
+
 def _in_a_renewal() -> bool:
-    task = asyncio.current_task()
-    return task is not None and task.get_coro().__qualname__ == "Holder._renew"
+    return _runs_the_renewal(asyncio.current_task())
 
 
 def _renewal_task() -> asyncio.Task[Any]:
-    (renewal,) = [task for task in asyncio.all_tasks() if task.get_coro().__qualname__ == "Holder._renew"]
+    (renewal,) = [task for task in asyncio.all_tasks() if _runs_the_renewal(task)]
     return renewal
 
 

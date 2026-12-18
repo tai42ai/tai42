@@ -191,10 +191,10 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
 
 
 async def test_a_binding_whose_jq_does_not_compile_is_a_per_row_refusal(store, monkeypatch):
-    patch_saved_binding(monkeypatch, lambda b: ValueError("subject_expr is not valid jq"))
+    patch_saved_binding(monkeypatch, lambda b: ValueError("subject_expr is refused"))
 
     report = await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
 
-    assert report.errors == ["config ('tool', 'lookup'): subject_expr is not valid jq"]
+    assert report.errors == ["config ('tool', 'lookup'): subject_expr is refused"]
     assert report.skipped == 1
     assert await store.get("tool", "lookup") is None

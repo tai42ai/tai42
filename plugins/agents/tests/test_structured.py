@@ -16,7 +16,7 @@ from typing import Any, cast
 from langchain.agents.structured_output import AutoStrategy, ProviderStrategy, ToolStrategy
 from langchain_core.language_models import BaseChatModel
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel
 from tai42_kit.llm.models import native_structured_output_kwargs
 from tai42_kit.utils.data.json_schema_util import to_portable_schema
 
@@ -105,8 +105,10 @@ def test_pydantic_class_tool_tier_is_bound_under_the_class_name() -> None:
     strategy, _rail = structured_output_stack(_llm({}), "openai", _Model)
     assert isinstance(strategy, ToolStrategy)
     assert getattr(strategy.schema, "__name__", None) == "_Model"
-    parsed = TypeAdapter(strategy.schema).validate_python({"value": 7})
-    assert isinstance(parsed, BaseModel)
+    schema = strategy.schema
+    assert isinstance(schema, type)
+    assert issubclass(schema, BaseModel)
+    parsed = schema.model_validate({"value": 7})
     assert parsed.model_dump()["value"] == 7
 
 

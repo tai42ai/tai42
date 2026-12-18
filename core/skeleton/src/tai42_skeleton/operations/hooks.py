@@ -329,7 +329,7 @@ async def register_hook(
             "hook", name, register.target_kind, target_name, register.input, owner=ownership["owner"], held=held
         ):
             # The stored record adds only server-composed fields to the validated body, so a refusal here
-            # is a fault. The write service runs inside the definition mapping: a jq that does not compile
+            # is a fault. The write service runs inside the definition mapping: a jq the compile check refuses
             # and a binding the states store refuses are each a 4xx that stores no hook; a store or
             # transport failure stays unmapped (a 500).
             params = HookParams(**dict(register), **ownership, runs_as_fingerprint=runs_as_fingerprint)

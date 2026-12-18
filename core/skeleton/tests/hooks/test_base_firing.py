@@ -372,7 +372,7 @@ async def test_validate_jq_rejects_bad_expr():
         runs_as_fingerprint="fp-fire",
         start_expr=TemplatedText(content="this is ( not jq"),
     )
-    with pytest.raises(ValueError, match="expr is not valid jq"):
+    with pytest.raises(ValueError, match="expr is refused"):
         await BaseHooksManager.validate_jq_fields(bad)
 
 

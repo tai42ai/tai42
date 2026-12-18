@@ -29,6 +29,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         "argon2",
         "attr",
         "attrs",
+        # tai42_kit's jq caches.
+        "cachetools",
         "cryptography",
         "dotenv",
         "idna",

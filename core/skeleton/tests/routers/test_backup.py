@@ -1510,7 +1510,7 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
     section = data["sections"]["webhooks"]
     assert section["created"] == 2
     assert section["skipped"] == 1
-    assert any("broken" in err and "not valid jq" in err for err in section["errors"])
+    assert any("broken" in err and "condition is refused" in err for err in section["errors"])
     assert set(await manager.list_hooks()) == {"first", "last"}
 
 

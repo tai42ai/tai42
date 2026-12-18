@@ -52,14 +52,14 @@ async def test_an_input_map_needs_an_input_schema(manager: FakeTemplateRenderer)
 
 
 async def test_an_input_map_that_does_not_compile(manager: FakeTemplateRenderer) -> None:
-    with pytest.raises(PresetMapError, match=r"^input_map does not compile: .*\$nope is not defined"):
+    with pytest.raises(PresetMapError, match=r"^input_map is refused: .*\$nope is not defined"):
         await resolve_preset_maps("p", ".a + $nope", None, has_input_schema=True)
-    with pytest.raises(PresetMapError, match=r"^input_map does not compile: "):
+    with pytest.raises(PresetMapError, match=r"^input_map is refused: "):
         await resolve_preset_maps("p", "{a: ", None, has_input_schema=True)
 
 
 async def test_an_output_map_cannot_read_fixed(manager: FakeTemplateRenderer) -> None:
-    with pytest.raises(PresetMapError, match=r"^output_map does not compile: .*\$fixed is not defined"):
+    with pytest.raises(PresetMapError, match=r"^output_map is refused: .*\$fixed is not defined"):
         await resolve_preset_maps("p", None, ".a + $fixed.b", has_input_schema=False)
 
 

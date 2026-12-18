@@ -5,17 +5,18 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqEvaluationError
+from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.data import jq_worker
+from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
 from tai42_kit.utils.data.jq_worker import (
     JqSource,
+    check_compile_job,
     compile_and_evaluate_job,
     compile_job,
     compile_jq,
     envelope,
     evaluate_cached_job,
 )
-
-pytestmark = pytest.mark.usefixtures("empty_jq_compile_cache")
 
 
 def _compile(expression: str, prelude: str = "", variables: tuple[str, ...] = ()):
@@ -450,25 +451,108 @@ class TestJobs:
             evaluate_cached_job("k", _text(1))
         assert str(exc.value) == 'Cannot index number with string ("a")'
 
-    def test_the_least_recently_used_program_leaves_a_full_cache(self, monkeypatch):
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "2")
-        compile_job("one", JqSource("1", "", ()))
-        compile_job("two", JqSource("2", "", ()))
-        assert evaluate_cached_job("one", _text(None)) == [1]
-        compile_job("three", JqSource("3", "", ()))
-        assert evaluate_cached_job("two", _text(None)) is None
-        assert evaluate_cached_job("one", _text(None)) == [1]
-        assert evaluate_cached_job("three", _text(None)) == [3]
 
-    def test_the_cache_holds_512_programs_by_default(self):
-        for n in range(513):
-            compile_job(f"k{n}", JqSource(str(n), "", ()))
+def _bound_cache_to(monkeypatch, source_bytes: int) -> None:
+    """Start the worker's compiled cache afresh, bounded to ``source_bytes``."""
+    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(source_bytes))
+    reset_all_settings()
+
+
+def _weight(source: JqSource) -> int:
+    """The weight ``source`` takes in a fresh compiled cache; the cache is dropped again after."""
+    reset_all_settings()
+    compile_job("weighed", source)
+    weight = jq_worker._compiled_cache().currsize
+    reset_all_settings()
+    return int(weight)
+
+
+class TestCompiledCacheBound:
+    """The worker's compiled cache holds at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program source."""
+
+    def test_a_programs_weight_is_the_utf8_length_of_its_bounded_text(self, compiles):
+        compile_job("k", JqSource('"héllo ✓"', "", ()))
+        bounded = compiles[-1]
+        assert len(bounded.encode("utf-8")) > len(bounded)
+        assert jq_worker._compiled_cache().currsize == len(bounded.encode("utf-8"))
+
+    def test_the_least_recently_used_program_leaves_a_cache_over_its_bytes(self, monkeypatch, compiles):
+        a, b = JqSource('"a"', "", ()), JqSource('"b" | ascii_downcase', "", ())
+        _bound_cache_to(monkeypatch, _weight(a) + _weight(b) - 1)
+        compile_job("a", a)
+        compile_job("b", b)
+        assert evaluate_cached_job("a", _text(None)) is None
+        assert evaluate_cached_job("b", _text(None)) == ["b"]
+        compiles.clear()
+        assert compile_and_evaluate_job("a", a, _text(None)) == ["a"]
+        assert len(compiles) == 2
+        assert evaluate_cached_job("b", _text(None)) is None
+
+    def test_a_hit_makes_a_program_the_most_recently_used(self, monkeypatch):
+        a, b, c = JqSource('"a"', "", ()), JqSource('"b"', "", ()), JqSource('"c"', "", ())
+        _bound_cache_to(monkeypatch, _weight(a) + _weight(b) + _weight(c) - 1)
+        compile_job("a", a)
+        compile_job("b", b)
+        assert evaluate_cached_job("a", _text(None)) == ["a"]
+        compile_job("c", c)
+        assert evaluate_cached_job("b", _text(None)) is None
+        assert evaluate_cached_job("a", _text(None)) == ["a"]
+        assert evaluate_cached_job("c", _text(None)) == ["c"]
+
+    @pytest.mark.parametrize("job", ["compile", "compile_and_evaluate"])
+    def test_a_program_heavier_than_the_whole_bound_is_refused_before_its_bounded_compile(
+        self, monkeypatch, compiles, job
+    ):
+        small, large = JqSource('"s"', "", ()), JqSource('"' + "x" * 4096 + '"', "", ())
+        large_weight = _weight(large)
+        bound = _weight(small) + 1024
+        _bound_cache_to(monkeypatch, bound)
+        compile_job("small", small)
+        held = jq_worker._compiled_cache().currsize
+        compiles.clear()
+        jobs = {
+            "compile": lambda: compile_job("large", large),
+            "compile_and_evaluate": lambda: compile_and_evaluate_job("large", large, _text(None)),
+        }
+        with pytest.raises(JqCacheBoundError) as exc:
+            jobs[job]()
+        assert str(exc.value) == (
+            f"jq program source is {large_weight} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES={bound}; "
+            "raise the bound or shrink the program"
+        )
+        assert len(compiles) == 1
+        assert "limit(" not in compiles[0]
+        assert jq_worker._compiled_cache().currsize == held
+        assert evaluate_cached_job("large", _text(None)) is None
+        assert evaluate_cached_job("small", _text(None)) == ["s"]
+
+    def test_the_bound_leaves_the_bare_check_compile_unbounded(self, monkeypatch):
+        large = JqSource('"' + "x" * 4096 + '"', "", ())
+        _bound_cache_to(monkeypatch, 1024)
+        check_compile_job(large)
+
+    def test_a_byte_bound_bounds_the_count_of_small_programs(self, monkeypatch):
+        sources = [JqSource(f'"{"p" * 200}" | {n} | tostring', "", ()) for n in range(1000, 1600)]
+        weight = _weight(sources[0])
+        bound = 64 * 1024
+        _bound_cache_to(monkeypatch, bound)
+        cache = None
+        for n, source in enumerate(sources):
+            compile_job(f"k{n}", source)
+            cache = jq_worker._compiled_cache()
+            assert cache.currsize <= bound
+            assert len(cache) <= bound // weight
+        assert cache is not None
+        assert len(cache) == bound // weight
         assert evaluate_cached_job("k0", _text(None)) is None
-        assert evaluate_cached_job("k1", _text(None)) == [1]
-        assert evaluate_cached_job("k512", _text(None)) == [512]
+        assert evaluate_cached_job(f"k{len(sources) - 1}", _text(None)) == ["1599"]
+
+    def test_the_cache_holds_8_mib_of_program_source_by_default(self):
+        compile_job("k", JqSource("1", "", ()))
+        assert jq_worker._compiled_cache().maxsize == 8 * 1024 * 1024
 
     @pytest.mark.parametrize("size", ["0", "-1"])
-    def test_a_non_positive_cache_size_refuses_the_job(self, monkeypatch, size):
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", size)
-        with pytest.raises(ValidationError, match="compiled_cache_size"):
+    def test_a_non_positive_cache_bound_refuses_the_job(self, monkeypatch, size):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", size)
+        with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
             compile_job("k", JqSource("1", "", ()))

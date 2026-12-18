@@ -496,7 +496,7 @@ async def test_a_save_time_compile_past_its_budget_is_the_author_s_refusal(
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(template, replace=False)
     assert str(excinfo.value) == (
-        "template 'byid' template_jq 'any_due' is not a valid jq expression: "
+        "template 'byid' template_jq 'any_due' is refused: "
         "jq compile exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed"
     )
 
@@ -586,9 +586,7 @@ async def test_input_program_naming_input_variable_is_refused(svc: StatesService
         }
     )
     await svc.put_declaration(_STATE)
-    with pytest.raises(
-        TemplateValidationError, match=r"^template 'byid' template_jq 'peek' is not a valid jq expression: "
-    ):
+    with pytest.raises(TemplateValidationError, match=r"^template 'byid' template_jq 'peek' is refused: "):
         await svc.put_template(template, replace=False)
 
 
@@ -610,7 +608,7 @@ async def test_a_by_id_input_program_rendering_empty_is_refused_at_save_naming_i
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(_BY_ID_WITH_A_SECOND_INPUT, replace=False)
     assert str(excinfo.value) == (
-        "template 'byid' template_jq 'second' is not a valid jq expression: jq: the expression is empty (try \".\")"
+        "template 'byid' template_jq 'second' is refused: jq: the expression is empty (try \".\")"
     )
 
 
@@ -619,9 +617,7 @@ async def test_a_by_id_input_program_rendering_a_syntax_error_is_refused_at_save
     await svc.put_declaration(_STATE)
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(_BY_ID_WITH_A_SECOND_INPUT, replace=False)
-    assert str(excinfo.value).startswith(
-        "template 'byid' template_jq 'second' is not a valid jq expression: jq: error: syntax error"
-    )
+    assert str(excinfo.value).startswith("template 'byid' template_jq 'second' is refused: jq: error: syntax error")
 
 
 async def test_an_inline_input_program_with_a_syntax_error_is_refused_at_upload_naming_it(svc: StatesService) -> None:
@@ -639,9 +635,7 @@ async def test_an_inline_input_program_with_a_syntax_error_is_refused_at_upload_
     with pytest.raises(TemplateValidationError) as excinfo:
         await svc.put_template(template, replace=False)
     # The same refusal the save door gives a by-id program.
-    assert str(excinfo.value).startswith(
-        "template 'inline' template_jq 'b' is not a valid jq expression: jq: error: syntax error"
-    )
+    assert str(excinfo.value).startswith("template 'inline' template_jq 'b' is refused: jq: error: syntax error")
 
 
 async def test_a_sibling_input_program_rendering_empty_at_run_time_leaves_the_others_running(

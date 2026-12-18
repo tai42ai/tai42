@@ -226,7 +226,7 @@ def test_the_handles_of_an_input_schema_preset_and_its_branch_run_the_preset(pre
             assert await branch.invoke({"where": "xy"}) == "xy:3:t1|a"
             with pytest.raises(
                 ClientToolError,
-                match=r"^Error calling tool 'routed_exta': .*missing 1 required keyword-only argument: 'where'",
+                match=r"^Error calling tool 'routed_exta': invalid arguments: (?s:.*)\nwhere\n  Missing required",
             ):
                 await branch.invoke({})
 

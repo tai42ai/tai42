@@ -310,8 +310,11 @@ def _resolve_type(schema: dict[str, Any], defs: dict[str, Any], visited: frozens
 
 def _field_schema(name: str, field_info: FieldInfo) -> dict[str, Any]:
     """The JSON schema of a scalar field annotation; raises with the field name when pydantic builds none."""
+    annotation = field_info.annotation
+    if annotation is None:
+        raise ValueError(f"cannot build the JSON schema of field {name!r}: it has no annotation")
     try:
-        return TypeAdapter(field_info.annotation).json_schema()
+        return TypeAdapter(annotation).json_schema()
     except Exception as exc:
         raise ValueError(f"cannot build the JSON schema of field {name!r}") from exc
 

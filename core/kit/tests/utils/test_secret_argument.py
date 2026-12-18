@@ -49,9 +49,17 @@ def test_marks_inside_a_container_stay_on_the_returned_value() -> None:
     assert validated[0] is secret
 
 
-@pytest.mark.parametrize("plain", [str, int, list[str], dict[str, Any]])
-def test_the_json_schema_is_the_plain_types(plain: Any) -> None:
-    assert TypeAdapter(Annotated[plain, SecretArgument]).json_schema() == TypeAdapter(plain).json_schema()
+@pytest.mark.parametrize(
+    ("marked", "plain"),
+    [
+        (Annotated[str, SecretArgument], str),
+        (Annotated[int, SecretArgument], int),
+        (Annotated[list[str], SecretArgument], list[str]),
+        (Annotated[dict[str, Any], SecretArgument], dict[str, Any]),
+    ],
+)
+def test_the_json_schema_is_the_plain_types(marked: Any, plain: Any) -> None:
+    assert TypeAdapter(marked).json_schema() == TypeAdapter(plain).json_schema()
 
 
 def test_accepts_secrets_reads_the_marker_off_an_annotation() -> None:
@@ -77,15 +85,20 @@ def _shown(exc: ValidationError) -> str:
 
 
 @pytest.mark.parametrize(
-    ("annotation", "plain", "error_type"),
+    ("marked", "plain", "error_type"),
     [
-        pytest.param(int, "plain-secret-text", "int_parsing", id="declared-type"),
-        pytest.param(Annotated[str, Field(max_length=3)], "plain-secret-text", "string_too_long", id="constraint"),
-        pytest.param(int, "brace{0}secret", "int_parsing", id="braces"),
+        pytest.param(dict[str, Annotated[int, SecretArgument]], "plain-secret-text", "int_parsing", id="declared-type"),
+        pytest.param(
+            dict[str, Annotated[str, Field(max_length=3), SecretArgument]],
+            "plain-secret-text",
+            "string_too_long",
+            id="constraint",
+        ),
+        pytest.param(dict[str, Annotated[int, SecretArgument]], "brace{0}secret", "int_parsing", id="braces"),
     ],
 )
-def test_a_marked_value_is_refused_without_its_value(annotation: Any, plain: str, error_type: str) -> None:
-    adapter = TypeAdapter(dict[str, Annotated[annotation, SecretArgument]])
+def test_a_marked_value_is_refused_without_its_value(marked: Any, plain: str, error_type: str) -> None:
+    adapter: TypeAdapter[dict[str, Any]] = TypeAdapter(marked)
 
     with pytest.raises(ValidationError) as excinfo:
         adapter.validate_python({"token": SecretValue(plain)})
