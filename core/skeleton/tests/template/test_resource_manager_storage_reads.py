@@ -1,8 +1,8 @@
 """The provider reads the resource manager makes: how many, and how much of the store they cover.
 
 A stored object read with its type is one ``load_object``; a storage-id file load reads at
-most one byte past the ``FILE_LOADING_MAX_BYTES`` cap; listing or deleting a directory lists
-only that directory from the provider. The store is a recording in-memory double.
+most one byte past the ``FILE_LOADING_MAX_BYTES`` cap; a directory delete lists no directory, only
+the jq library's place for its held check. The store is a recording in-memory double.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.jq_library import LIBRARY_DIR_ID
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager, file_loading
 from tai42_skeleton.template.errors import ContentNotLoadableError
@@ -68,9 +69,11 @@ async def test_a_storage_id_file_load_over_the_cap_is_refused_without_a_whole_re
     assert store.calls == [("load_range", "notes/big.txt", 0, 65)]
 
 
-async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_nothing(manager, store) -> None:
+async def test_a_directory_delete_deletes_exactly_the_ids_it_is_given_listing_only_the_library_place(
+    manager, store
+) -> None:
     await manager.delete_template_dir("dir", ["dir/a.j2", "dir/sub/b.j2"], standing=nullcontext())
-    assert not [call for call in store.calls if call[0] == "list"]
+    assert [call for call in store.calls if call[0] == "list"] == [("list", LIBRARY_DIR_ID)]
     assert sorted(store.objects) == ["dirx/c.j2", "top.j2"]
 
 

@@ -6,15 +6,15 @@ the render meets a text out of the writer's reach, which is judged at use. A del
 is refused naming the library. The checked library write, the one writer of the library's own files, commits a
 removed file another included. A storage restore row is judged against the library the same restore leaves; where
 that library refuses, the restore leaves the held one, which judges the row, and the library restore reports its
-refusal. A read of the held texts that is refused, and a store fault, raise as themselves. One write lists and reads
-the library's files once, and one delete walks their includes once.
+refusal. A read of the held texts that is refused, and a store fault, raise as themselves. One write or delete lists
+and reads the library's files once, and one delete walks their includes once.
 """
 
 from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import nullcontext
 from typing import Any
 
@@ -276,6 +276,24 @@ async def test_a_write_judged_by_the_library_lists_and_reads_its_files_once(reco
     assert [calls.count(("load", file_id)) for file_id in (_LIBRARY_FILE, "jq-library/files/other.jq")] == [1, 1]
 
 
+async def test_a_delete_lists_the_library_s_place_once_and_reads_each_library_file_once(
+    records: MemoryStoredFileOwnership,
+) -> None:
+    stage_stored_file(records, "b/mark", "loud", owner="b")
+    stage_stored_file(records, "b/loose", "free", owner="b")
+    _provider().put("jq-library/files/other.jq", b"def y: 1;")
+    _library_reading('{% include "b/mark" %}')
+    _provider().calls.clear()
+
+    with bound_caller_identity("b"):
+        await tai42_app.storage.resource_manager.delete_object("b/loose", standing=nullcontext())
+
+    calls = _provider().calls
+    assert "b/loose" not in _provider().objects
+    assert calls.count(("list", "jq-library")) == 1
+    assert [calls.count(("load", file_id)) for file_id in (_LIBRARY_FILE, "jq-library/files/other.jq")] == [1, 1]
+
+
 async def test_a_directory_delete_walks_the_library_s_includes_once(
     records: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -286,8 +304,8 @@ async def test_a_directory_delete_walks_the_library_s_includes_once(
     walked: list[frozenset[str]] = []
     reached_from = manager.reached_from
 
-    async def counted(roots: frozenset[str]) -> frozenset[str]:
-        walked.append(roots)
+    async def counted(roots: Mapping[str, str]) -> frozenset[str]:
+        walked.append(frozenset(roots))
         return await reached_from(roots)
 
     monkeypatch.setattr(manager, "reached_from", counted)

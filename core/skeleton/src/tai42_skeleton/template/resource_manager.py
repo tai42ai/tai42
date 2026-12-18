@@ -591,12 +591,13 @@ class ResourceManager:
         """
         return await roots_reaching(roots, targets, lambda template_id: self._references_of(template_id, {}))
 
-    async def reached_from(self, roots: frozenset[str]) -> frozenset[str]:
-        """Every id the texts ``roots`` include, extend or import by a literal name, at any depth.
+    async def reached_from(self, roots: Mapping[str, str]) -> frozenset[str]:
+        """Every id the texts ``roots`` give by id include, extend or import by a literal name, at any depth.
 
-        Reads only the texts ``roots`` reach, never a listing of the store.
+        Each root's given text is read in place of the stored one; nothing else is read but what they reach,
+        never a listing of the store.
         """
-        return await reached_from(roots, lambda template_id: self._references_of(template_id, {}))
+        return await reached_from(frozenset(roots), lambda template_id: self._references_of(template_id, roots))
 
     async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
         """Render ``text`` — its stored resource by ``id``, else its inline ``content``.

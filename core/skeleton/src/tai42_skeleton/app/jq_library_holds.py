@@ -85,7 +85,7 @@ async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
     manager = instance.app.storage.resource_manager
     if not targets or not manager.has_provider:
         return []
-    reached = await manager.reached_from(frozenset(await instance.app._jq_library.texts()))
+    reached = await manager.reached_from(await instance.app._jq_library.texts())
     kind = holder_kinds.JQ_LIBRARY
     return [
         kind.holder(
