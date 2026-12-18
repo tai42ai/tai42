@@ -413,10 +413,10 @@ def emit_records(
     declared response model: pass ``route=(METHOD, PATH)`` (the command's ``@covers``
     route) and the shape is read from the generated :data:`ROUTE_TABLE_SHAPES`. A
     command passes ``columns`` (and any ``items_key``) explicitly instead where the full
-    row is too wide for a terminal, each name one of the route's derived columns, or
-    where the route has no single-list model to tabulate — a bare/opaque body, a
-    multi-list envelope, or a locally reshaped payload; the two forms are mutually
-    exclusive.
+    row is too wide for a terminal, each name one of the route's derived columns and
+    ``items_key`` the route's derived one, or where the route has no single-list model
+    to tabulate — a bare/opaque body, a multi-list envelope, or a locally reshaped
+    payload; the two forms are mutually exclusive.
 
     ``items_key`` pulls the row list out of an ``{items, total}``-style envelope for
     the table while the ``--json`` form still emits the whole payload. A row that is

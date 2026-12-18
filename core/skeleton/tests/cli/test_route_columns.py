@@ -12,9 +12,10 @@ BOTH packages are importable — keeps that table honest:
   table entry (no orphan route), and names a route the command actually ``@covers``.
 * **No silent hand-fallback** — a command whose route HAS a derivable model derives
   from it, or passes the columns it prints as an explicit list whose every name is one
-  of the derived columns, so a renamed field reds here. Any other hand-written
-  ``columns=`` is allowed only where the route yields no single-list table (an opaque
-  body, a multi-list envelope, a locally reshaped payload).
+  of the derived columns, with the derived ``items_key``, so a renamed field or envelope
+  key reds here. Any other hand-written ``columns=`` is allowed only where the route
+  yields no single-list table (an opaque body, a multi-list envelope, a locally
+  reshaped payload).
 """
 
 from __future__ import annotations
@@ -60,12 +61,14 @@ def test_committed_table_matches_the_live_derivation() -> None:
 
 
 class _EmitCall:
-    __slots__ = ("columns", "route")
+    __slots__ = ("columns", "items_key", "route")
 
-    def __init__(self, route: tuple[str, str] | None, columns: tuple[str, ...] | None) -> None:
+    def __init__(self, route: tuple[str, str] | None, columns: tuple[str, ...] | None, items_key: str | None) -> None:
         self.route = route
         #: The hand-written column names; ``None`` where the call derives them from its route.
         self.columns = columns
+        #: The hand-written envelope key; ``None`` where the call passes none.
+        self.items_key = items_key
 
 
 def _route_tuple(node: ast.AST) -> tuple[str, str] | None:
@@ -78,14 +81,16 @@ def _route_tuple(node: ast.AST) -> tuple[str, str] | None:
     return None
 
 
+def _literal_name(node: ast.expr) -> str:
+    """The string a literal holds; any other expression stands as its source text, which no
+    derived shape names."""
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ast.unparse(node)
+
+
 def _column_names(node: ast.expr) -> tuple[str, ...]:
-    """The names of a ``columns=`` argument; a part that is no string literal stands as its
-    source text, which is no derived column's name."""
+    """The names of a ``columns=`` argument."""
     elements = node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
-    return tuple(
-        element.value if isinstance(element, ast.Constant) and isinstance(element.value, str) else ast.unparse(element)
-        for element in elements
-    )
+    return tuple(_literal_name(element) for element in elements)
 
 
 def _covers_routes(func: ast.FunctionDef) -> set[tuple[str, str]]:
@@ -112,7 +117,8 @@ def _emit_calls(func: ast.FunctionDef) -> list[_EmitCall]:
             route = (route[0].upper(), route[1])
         given = node.args[2] if len(node.args) >= 3 else keywords.get("columns")
         columns = _column_names(given) if given is not None and route is None else None
-        calls.append(_EmitCall(route=route, columns=columns))
+        key = keywords.get("items_key")
+        calls.append(_EmitCall(route=route, columns=columns, items_key=_literal_name(key) if key is not None else None))
     return calls
 
 
@@ -161,8 +167,8 @@ def test_derived_calls_name_a_covered_route() -> None:
 
 def _hand_fallbacks(func: ast.FunctionDef, shapes: Mapping[tuple[str, str], _route_columns.RouteShape]) -> list[str]:
     """The hand-written ``emit_records`` column lists of ``func`` that mask a derivable model: the
-    command covers a derivable route no ``route=`` call of it consumes, and the list is not made
-    of one such route's derived columns."""
+    command covers a derivable route no ``route=`` call of it consumes, and no one such route's
+    shape holds the list's columns under the call's ``items_key``."""
     # A command that also renders with emit_result covers a route it shows as a whole
     # object, not a table; that derivable route is not the one the hand-written
     # emit_records masks, so it must not count as an unconsumed model (fail-closed:
@@ -175,9 +181,14 @@ def _hand_fallbacks(func: ast.FunctionDef, shapes: Mapping[tuple[str, str], _rou
     if not unconsumed:
         return []
     return [
-        f"hand-written columns {list(call.columns)} are not all derived columns of {sorted(unconsumed)}"
+        f"hand-written columns {list(call.columns)} under items_key {call.items_key!r} "
+        f"are not of the derived shape of {sorted(unconsumed)}"
         for call in calls
-        if call.columns is not None and not any(set(call.columns) <= set(shapes[route].columns) for route in unconsumed)
+        if call.columns is not None
+        and not any(
+            call.items_key == shapes[route].items_key and set(call.columns) <= set(shapes[route].columns)
+            for route in unconsumed
+        )
     ]
 
 
@@ -198,10 +209,13 @@ def test_no_silent_hand_fallback_where_a_model_exists() -> None:
         ('emit_records(ctx, data, columns=("label",), items_key="items")', False),
         ('emit_records(ctx, data, ["id", "title"], items_key="items")', True),
         ('emit_records(ctx, data, columns=["title"], items_key="items")', True),
-        ("emit_records(ctx, data, COLUMNS)", True),
+        ('emit_records(ctx, data, COLUMNS, items_key="items")', True),
+        ('emit_records(ctx, data, ["id", "label"], items_key="rows")', True),
+        ('emit_records(ctx, data, ["id", "label"], items_key=ITEMS_KEY)', True),
+        ('emit_records(ctx, data, ["id", "label"])', True),
     ],
 )
-def test_a_hand_written_list_on_a_derivable_route_names_only_its_derived_columns(call: str, refused: bool) -> None:
+def test_a_hand_written_list_on_a_derivable_route_keeps_to_its_derived_shape(call: str, refused: bool) -> None:
     shapes = {
         ("GET", "/api/widgets"): _route_columns.RouteShape(items_key="items", columns=("id", "label", "created_at"))
     }
