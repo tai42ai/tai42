@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 import fakeredis
@@ -10,10 +9,7 @@ import pytest
 from rq.job import Job, JobStatus
 from tai42_contract.backend import TaskWaitTimeoutError
 from tai42_kit.backend import CallbackSchema
-from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.settings import reset_all_settings
 
-from tai42_backend_rq import task_door
 from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.task_door import RqTaskDoor
 from tai42_backend_rq.tasks import callback_job, tool_execution
@@ -76,19 +72,6 @@ async def test_wait_running_out_on_an_unfinished_job_raises_the_wait_timeout(con
     job = job_in(conn, JobStatus.STARTED)
     with pytest.raises(TaskWaitTimeoutError, match=rf"^job {job.id} still started after 0 seconds$"):
         await RqTaskDoor().wait(job, timeout=0)
-
-
-@pytest.fixture
-def redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[fakeredis.FakeStrictRedis]:
-    """An in-memory Redis the door enqueues into, under the default settings queue."""
-    monkeypatch.delenv("RQ_QUEUE_NAME", raising=False)
-    reset_all_settings()
-    conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
-    monkeypatch.setattr(task_door, "client_ctx", client_ctx_yielding(conn))
-    try:
-        yield conn
-    finally:
-        reset_all_settings()
 
 
 async def test_submit_enqueues_the_tool_execution_job_with_its_arguments(redis: Any) -> None:

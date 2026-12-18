@@ -7,19 +7,13 @@ which the tool's validation turns back into the model.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
 from typing import Any
 
-import fakeredis
-import pytest
 from pydantic import TypeAdapter
-from rq.job import Job
-from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import json_schema_to_pydantic_model
 
-from tai42_backend_rq import task_door, tasks
-
-from .conftest import make_client_ctx
+from tai42_backend_rq.job_loop import PrivateLoopJob
 
 _INPUT = json_schema_to_pydantic_model(
     {
@@ -44,26 +38,14 @@ async def schema_tool(target: Target) -> str:  # type: ignore[valid-type]
     return target.label
 
 
-@pytest.fixture
-def redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[fakeredis.FakeStrictRedis]:
-    """An in-memory Redis the door enqueues into, under the default settings queue."""
-    monkeypatch.delenv("RQ_QUEUE_NAME", raising=False)
-    reset_all_settings()
-    conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
-    monkeypatch.setattr(task_door, "client_ctx", make_client_ctx(conn))
-    try:
-        yield conn
-    finally:
-        reset_all_settings()
+def test_the_worker_runs_the_tool_with_the_schema_built_models_data(app: Any, redis: Any) -> None:
+    _kind, factory = app.extensions.registered["async_task"]
+    # The submit runs on a loop of its own; the job then runs on its job class's, as on a worker.
+    reply = asyncio.run(factory(schema_tool, "schema_tool", "doc")(target=Target(label="a", **{"item-count": 3})))
 
-
-async def test_the_worker_runs_the_tool_with_the_schema_built_models_data(app: Any, redis: Any) -> None:
-    branch = app.extensions.factories["async_task"](schema_tool, "schema_tool", "doc")
-    reply = await branch(target=Target(label="a", **{"item-count": 3}))
-
-    stored = Job.fetch(reply["task_id"], connection=redis)
+    stored = PrivateLoopJob.fetch(reply["task_id"], connection=redis)
     app.tools.run_result = "ran"
-    assert await tasks.tool_execution(*stored.args, **stored.kwargs) == "ran"
+    assert stored.perform() == "ran"
 
     [(tool_name, arguments)] = app.tools.run_calls
     assert (tool_name, arguments) == ("schema_tool", {"target": {"label": "a", "item-count": 3}})

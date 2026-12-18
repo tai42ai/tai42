@@ -451,6 +451,24 @@ def rq_server(monkeypatch: pytest.MonkeyPatch) -> Any:
     return clients[SyncRedisClient]
 
 
+@pytest.fixture
+def redis(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """An in-memory Redis the task door enqueues into, under the default settings queue."""
+    import fakeredis
+    from tai42_kit.settings import reset_all_settings
+
+    from tai42_backend_rq import task_door
+
+    monkeypatch.delenv("RQ_QUEUE_NAME", raising=False)
+    reset_all_settings()
+    conn = fakeredis.FakeStrictRedis(server=fakeredis.FakeServer())
+    monkeypatch.setattr(task_door, "client_ctx", client_ctx_yielding(conn))
+    try:
+        yield conn
+    finally:
+        reset_all_settings()
+
+
 # -- RQ jobs put into each state the way RQ itself records it ---------------------------
 
 #: Seconds a result written by these builders stays readable.
