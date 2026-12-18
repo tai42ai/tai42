@@ -28,6 +28,7 @@ from ._claude_support import (
     BASH_ALLOWED,
     CLAUDE_CODE,
     assert_engine_code_written,
+    claude_code_running,
     engine_home,
     files_under,
     session_workspace,
@@ -105,6 +106,7 @@ async def test_a_copy_is_made_on_the_source_s_home_alone_and_leaves_nothing_ther
     stack = claude_agent_stack
     api, source = await conversing(stack, uniq)
     await said(api, llm_stub, source, "one", "two")
+    claude_code_running(stack, source, 0)
     home = engine_home(stack, source)
     workspace = files_under(session_workspace(stack, source))
     store = {path: path.read_bytes() for path in transcripts(home)}

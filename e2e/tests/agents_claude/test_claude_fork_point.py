@@ -37,6 +37,7 @@ from ._claude_conversation import (
     auto_compacted_after_a_silent_hook,
     backgrounded,
     call_texts,
+    claude_code_died,
     cleared,
     coded_error,
     compacted,
@@ -57,7 +58,6 @@ from ._claude_home import conversation, copied, copied_entries, hook_entry, kept
 from ._claude_support import (
     BASH_ALLOWED,
     CLAUDE_CODE,
-    claude_code_killed,
     content_blocks,
     content_texts,
     engine_home,
@@ -170,7 +170,7 @@ async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_goe
     await said(api, llm_stub, source, "one", "two")
     assert await rewound(api, source, 2) is False
     await said(api, llm_stub, source, "three")
-    claude_code_killed(stack, source)
+    await claude_code_died(stack, api, source)
     fork = await forked(api, source)
     await said(api, llm_stub, fork, "next")
     assert asked(llm_stub, "next", (*SAID, "next")) == ["one", "reply to one", "three", "reply to three", "next"]

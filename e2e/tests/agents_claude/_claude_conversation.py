@@ -24,6 +24,7 @@ from tai42_e2e.waiting import wait_for, wait_for_async
 from ._claude_home import conversation, hook_entry, kept_entries, spoken
 from ._claude_support import (
     BASH_ALLOWED,
+    claude_code_killed,
     claude_session,
     content_texts,
     engine_home,
@@ -300,6 +301,13 @@ async def engine_died(api: ApiClient, session_id: str) -> None:
     """Return once the session's engine was found gone and the session is idle again."""
     await coded_error(api, session_id, "engine_gone")
     await state(api, session_id, "idle")
+
+
+async def claude_code_died(stack: TaiStack, api: ApiClient, session_id: str) -> None:
+    """Kill the session's Claude Code between turns and return once its engine was found gone and the session is idle
+    again: an input sent before the engine's end is read is dropped with it."""
+    claude_code_killed(stack, session_id)
+    await engine_died(api, session_id)
 
 
 async def coded_error(
