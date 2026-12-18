@@ -58,7 +58,7 @@ dependencies = [
     "python-dotenv>=1.2",
     "makefun>=1.16",
     "pydantic-settings>=2.15.0",
-    "pydantic>=2.12",
+    "pydantic>=2.14",
     "pydantic-core>=2",
     "cachetools>=7.2.8",
     # The tool-result surrogate check encodes the result once in C before any Python walk.

@@ -17,8 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import Annotated, Any, ForwardRef, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, create_model
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field, TypeAdapter, create_model
 from pydantic_core import ValidationError
 
 from tai42_kit.utils.data.json_schema_util.constraints import _map_json_type, _value_constraint_metadata
