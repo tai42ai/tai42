@@ -69,15 +69,15 @@ class _Server:
         self.resumed_from: list[str | None] = []
         self.stop: Callable[[], httpx.Response] = lambda: data_response({"turn": 1})
         self.stops = 0
-        self.record: httpx.Response | Exception = data_response({"id": _ID, "state": "idle"})
+        self.record: Callable[[], httpx.Response] | httpx.Response | Exception = data_response(
+            {"id": _ID, "state": "idle"}
+        )
         self.take_input: Callable[[str], httpx.Response] = lambda _: data_response({"input_id": "i1", "turn": None})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == f"{_ROUTE}/events":
             self.resumed_from.append(request.headers.get("last-event-id"))
             answer = self.connections.pop(0)
-            if callable(answer):
-                answer = answer()
         elif request.url.path == f"{_ROUTE}/stop":
             self.stops += 1
             answer = self.stop()
@@ -86,6 +86,8 @@ class _Server:
         else:
             assert (request.method, request.url.path) == ("GET", _ROUTE)
             answer = self.record
+        if callable(answer):
+            answer = answer()
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -399,6 +401,23 @@ def test_a_connection_open_for_the_interval_resets_the_count(
 
     assert result.stderr == "connection lost after 2 attempts\n"
     assert len(server.resumed_from) == connections
+
+
+def test_the_read_of_the_session_is_no_part_of_the_connection_s_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+    monkeypatch.setattr(session_attach, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: now[0]))
+    server = _Server(*[lambda: _sse(iter([]))] * 3, _sse(iter([_CLOSED])))
+
+    def slow_read() -> httpx.Response:
+        now[0] += 5
+        return error_response("away", 503)
+
+    server.record = slow_read
+
+    result = _attach(monkeypatch, server, "--reconnect-interval", "2", "--reconnect-attempts", "2")
+
+    assert result.stderr == "connection lost after 2 attempts\n"
+    assert len(server.resumed_from) == 3
 
 
 # --- the typed lines --------------------------------------------------------

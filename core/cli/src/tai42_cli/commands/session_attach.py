@@ -186,11 +186,14 @@ class _Attach:
         except (httpx.TransportError, ApiError) as exc:
             if not (self._connected and _is_server_away(exc)):
                 raise
+            ended_whole = False
         else:
-            if self._closed or self._session_is_closed():
-                self._acts.put(self._finish)
-                return
-        self._acts.put(partial(self._reconnect, time.monotonic() - opened))
+            ended_whole = True
+        open_seconds = time.monotonic() - opened
+        if ended_whole and (self._closed or self._session_is_closed()):
+            self._acts.put(self._finish)
+        else:
+            self._acts.put(partial(self._reconnect, open_seconds))
 
     def _session_is_closed(self) -> bool:
         """Whether the session whose stream ended is closed; a refusal raises.
