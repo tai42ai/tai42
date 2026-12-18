@@ -27,7 +27,7 @@ from tai42_kit.utils.single_flight import SingleFlight
 from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, check_library_file_ids
 from tai42_skeleton.jq_library.proof import ensure_proven
-from tai42_skeleton.jq_library.reads import stored_ids, stored_text
+from tai42_skeleton.jq_library.reads import listed_file_text, stored_ids
 from tai42_skeleton.template.reads import record_template_read
 from tai42_skeleton.template.resource_manager import ResourceManager
 
@@ -164,10 +164,4 @@ async def _file_text(manager: ResourceManager, file_id: str, changes: Mapping[st
     text = changes.get(file_id)
     if text is not None:
         return text
-    try:
-        stored = await stored_text(manager, file_id)
-    except UnicodeDecodeError as exc:
-        raise JqLibraryError(f"jq library file {file_id!r} is not UTF-8 text") from exc
-    if stored is None:
-        raise JqLibraryError(f"jq library file {file_id!r} is not stored")
-    return stored
+    return await listed_file_text(manager, file_id)

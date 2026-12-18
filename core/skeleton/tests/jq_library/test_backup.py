@@ -97,6 +97,13 @@ async def test_an_export_of_a_place_holding_a_file_that_is_not_a_jq_file_is_refu
         await export_jq_library()
 
 
+async def test_an_export_of_a_listed_file_the_store_no_longer_holds_is_refused(place: LibraryPlace) -> None:
+    place.store.failures["jq-library/files/a.jq"] = FileNotFoundError("jq-library/files/a.jq")
+
+    with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/a\.jq' is not stored$"):
+        await export_jq_library()
+
+
 async def test_the_section_restores_every_archived_file_as_one_write(place: LibraryPlace) -> None:
     payload = _unit({"files/u.jq": "def g: t_one + 1;", "state-templates/tee.jq": "def t_one: 1;"})
 
