@@ -3,9 +3,10 @@
 The authed ``POST /api/conversations/{route}/messages`` door: the sync-wait carrying the
 answer inline in a ``200`` (callback suppressed), a caller that hangs up during the sync
 wait whose finished answer is NOT claimed inline but delivered by the route's callback, the
-async ``202`` whose permanently undeliverable callback lands ``failed`` on the admin list
-door, and the grant-gated read door (any grant-holder reads the caller-safe projection,
-which withholds the route key's internal detail; only an admin reads that detail).
+async ``202`` whose permanently undeliverable callback lands ``failed`` on the route owner's
+failed listing, and the read door's readers (the invoking caller reads its own record as the
+caller-safe projection, which withholds the route key's internal detail; the route's owner
+reads that detail; another principal reads nothing).
 
 Each route targets a tool, whose turn's answer the door carries: the echo tool, or the sleep
 tool where the turn must outlast the caller.
@@ -125,7 +126,7 @@ async def test_async_callback_permanent_failure_marks_failed(bridge: BridgeHarne
     record = await wait_record_status(bridge, route_name, message_id, {"failed"}, deadline=20.0)
     assert record["answer_status"] == "answered"
 
-    # The admin failed-delivery listing surfaces it.
+    # The route owner's failed-delivery listing surfaces it.
     failed = await bridge.list_failed()
     assert any(item["message_id"] == message_id for item in failed["items"])
 
@@ -135,7 +136,8 @@ async def test_read_door_scoping(bridge: BridgeHarness, uniq: Callable[[str], st
 
     caller_one_id = await create_service_owner(bridge.api(), uniq, role="admin")
     _caller_one_key, caller_one = await mint_key_for(bridge.api(), uniq, caller_one_id, scopes=["e2e-all"])
-    caller_two = await bridge.mint_key(user_id=uniq("l3-int-two"), scopes=["e2e-all"])
+    caller_two_id = await create_service_owner(bridge.api(), uniq, role="admin")
+    _caller_two_key, caller_two = await mint_key_for(bridge.api(), uniq, caller_two_id, scopes=["e2e-all"])
 
     data = await bridge.api(token=caller_one).post(
         f"/api/conversations/{route_name}/messages",
@@ -149,15 +151,15 @@ async def test_read_door_scoping(bridge: BridgeHarness, uniq: Callable[[str], st
     assert own["caller_principal"] == caller_one_id
     assert "error" not in own  # the caller projection withholds the route-key run's detail
 
-    # The read door is grant-gated, not caller-scoped: a SECOND integration's key reads the
-    # record too — served the same caller-safe projection, naming the record's own turn and
-    # withholding the route key's detail.
-    other = await bridge.api(token=caller_two).get(f"/api/conversations/{route_name}/messages/{message_id}")
-    assert other["message_id"] == message_id
-    assert other["caller_principal"] == caller_one_id
-    assert "error" not in other
+    # A SECOND integration, neither the route's owner, its sharee nor the record thread's own
+    # principal, reads the route's own not-found, an administrator though it is.
+    other = await bridge.api(token=caller_two).request_raw(
+        "GET", f"/api/conversations/{route_name}/messages/{message_id}"
+    )
+    assert other.status_code == 404
+    assert other.json() == {"error": f"route {route_name} is not yours or does not exist"}, other.text
 
-    # Admin (root) reads the full record including the internal bookkeeping.
-    admin_view = await bridge.get_record(route_name, message_id)
-    assert admin_view["caller_principal"] == caller_one_id
-    assert "error" in admin_view
+    # The route's owner (root) reads the whole record including the internal bookkeeping.
+    owner_view = await bridge.get_record(route_name, message_id)
+    assert owner_view["caller_principal"] == caller_one_id
+    assert "error" in owner_view

@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.principals import create_principal, disable_principal, display_name_of
 from tai42_e2e.stack import TaiStack
@@ -109,14 +110,17 @@ def _ran(record: dict[str, Any]) -> bool:
     return record["answer_status"] != "error" and record["error"] is None
 
 
-async def _route_turn(stack: TaiStack, route: str, uniq: Callable[[str], str]) -> dict[str, Any]:
-    """The record of one message the stack's root key sends ``route``, its turn waited for inline."""
+async def _route_turn(stack: TaiStack, route: str, uniq: Callable[[str], str], owner: ApiClient) -> dict[str, Any]:
+    """The record of one message the stack's root key sends ``route``, its turn waited for inline.
+
+    ``owner`` is a client of the route's owner, whose read is the whole record.
+    """
     sent = await stack.api().post(
         f"/api/conversations/{route}/messages",
         json={"external_user_id": uniq("route-user"), "text": uniq("route-text"), "wait_seconds": 20},
         expect=200,
     )
-    return await stack.api().get(f"/api/conversations/{route}/messages/{sent['message_id']}")
+    return await owner.get(f"/api/conversations/{route}/messages/{sent['message_id']}")
 
 
 @pytest.mark.needs("store:redis", "setting:conversations:redis")
@@ -128,15 +132,15 @@ async def test_a_route_transferred_away_from_its_live_owner_runs_no_turn_until_i
     maker = seed_principal(stack, uniq)
     route = slug(uniq, "moved-route")
     await create_owned(stack, ROUTES, maker, route, extra=_silent_probe_route(route))
-    assert _ran(await _route_turn(stack, route, uniq))
+    assert _ran(await _route_turn(stack, route, uniq, as_key(stack, maker)))
 
     await act_on_team_thing(admin.key, ROUTES.kind_key, route, "transfer")
 
-    refused = await _route_turn(stack, route, uniq)
+    refused = await _route_turn(stack, route, uniq, admin.key)
     assert refused["answer_status"] == "error", refused
     assert f"door's identity cannot be bound: {RUNS_AS_NOT_HELD}" in refused["error"], refused
     await ROUTES.create(admin.key, route, admin.key_id, _silent_probe_route(route), 200)
-    assert _ran(await _route_turn(stack, route, uniq))
+    assert _ran(await _route_turn(stack, route, uniq, admin.key))
 
 
 async def test_a_member_s_second_principal_receives_a_transfer(

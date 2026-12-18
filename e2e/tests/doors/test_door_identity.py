@@ -31,6 +31,7 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_key_for
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
 from tai42_e2e.seeding import ROOT_KEY_ID, ROOT_OWNER_ID, SeededKey, remint_key, seed_editor_principal
@@ -411,6 +412,9 @@ async def test_a_tool_route_whose_key_cannot_be_bound_answers_unavailable_with_i
         our_identity=None,
         runs_as=acting.key_id,
     )
+    # Another key of the route's owner reads the whole record once the route's own key is gone.
+    _reader_id, reader_token = await mint_key_for(stack.api(), uniq, acting.owner_id)
+    owner = stack.api().with_token(reader_token)
     await stack.api().delete(f"/api/auth/api-keys/{acting.key_id}")
 
     sent = await stack.api().post(
@@ -419,6 +423,6 @@ async def test_a_tool_route_whose_key_cannot_be_bound_answers_unavailable_with_i
         expect=200,
     )
 
-    record = await stack.api().get(f"/api/conversations/{route_name}/messages/{sent['message_id']}")
+    record = await owner.get(f"/api/conversations/{route_name}/messages/{sent['message_id']}")
     assert (record["answer_status"], record["answer"]) == ("error", UNAVAILABLE_TEXT)
     assert record["error"].startswith("turn denied: the api:conversations-messages door's identity cannot be bound")

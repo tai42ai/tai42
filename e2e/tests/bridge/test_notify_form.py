@@ -839,7 +839,7 @@ async def _refusing_reply_route(
 
 
 async def _assert_failed_on_route(bridge: BridgeHarness, route_name: str) -> None:
-    """The route's one reply record is listed by the admin failed-delivery listing."""
+    """The route's one reply record is listed by the route owner's failed-delivery listing."""
     (record,) = await wait_failed_records(bridge, route_name)
     assert record["delivery_status"] == "failed"
 

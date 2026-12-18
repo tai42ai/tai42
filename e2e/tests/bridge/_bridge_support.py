@@ -831,7 +831,7 @@ async def wait_record_key_for_value(bridge: BridgeHarness, needle: str, *, deadl
 async def wait_record_status(
     bridge: BridgeHarness, route_name: str, message_id: str, statuses: set[str], *, deadline: float = 12.0
 ) -> dict:
-    """Poll the admin record read until the record's ``delivery_status`` is one of
+    """Poll the route owner's record read until the record's ``delivery_status`` is one of
     ``statuses``; return the record view."""
 
     async def probe() -> dict | None:
@@ -842,7 +842,7 @@ async def wait_record_status(
 
 
 async def wait_failed_records(bridge: BridgeHarness, route_name: str, *, deadline: float = 12.0) -> list[dict]:
-    """The route's records the admin failed-delivery listing lists, once it lists one."""
+    """The route's records the route owner's failed-delivery listing lists, once it lists one."""
 
     async def probe() -> list[dict] | None:
         failed = await bridge.list_failed()
@@ -859,7 +859,7 @@ async def drive_status_to_failed(
     deadline: float = 15.0,
 ) -> dict:
     """Post a signed ``failed`` status webhook until the record naming ``outbound_id`` flips
-    terminal and surfaces on the admin failed listing; return that record view.
+    terminal and surfaces on the route owner's failed listing; return that record view.
 
     Retried because a status can arrive in the sub-second window before the send's record
     reaches ``provisional``, where the receipt is PARKED on the record and applied once the send

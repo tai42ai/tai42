@@ -155,9 +155,7 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
     if not stops:
         await route_message(api, route, user, "second", wait_seconds=0)
     handed_second = await _handed(ownership_stack, key, second_text)
-    stamped = (await ownership_stack.api().get(f"/api/conversations/{route}/messages/{sent['message_id']}"))[
-        "memory_appended"
-    ]
+    stamped = (await api.get(f"/api/conversations/{route}/messages/{sent['message_id']}"))["memory_appended"]
 
     missed = [("assistant", text) for text in _MISSED]
     assert _lines(handed_first) == missed

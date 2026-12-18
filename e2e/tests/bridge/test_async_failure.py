@@ -2,7 +2,7 @@
 
 A bridge answer is accepted by the provider (the send is captured), leaving the record
 ``provisional`` awaiting an out-of-band receipt; a genuinely-signed ``failed`` status webhook
-then drives it terminal ``failed`` and it surfaces on the admin failed-delivery listing. Both
+then drives it terminal ``failed`` and it surfaces on the route owner's failed-delivery listing. Both
 providers carry the same out-of-band receipt path.
 """
 

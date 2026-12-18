@@ -9,8 +9,9 @@ Two switch-points are pinned at the door. The redeem response's ``thread_id`` is
 leg's OLD route-keyed thread — the key is fixed at accept, BEFORE the merge lands, so this
 turn still belongs to the pre-link thread. The very NEXT api message keys the aggregated
 ``bridge:@person:{id}`` thread instead. Then, after a post-merge message on each leg, the
-SAME api caller reads the person thread through the api door and is served BOTH legs' records —
-the full merged history, not the api leg's slice.
+SAME api caller reads the person thread: a person thread names no principal, so it is read by
+the routes' readers alone, and once both routes are shared with the caller it is served BOTH
+legs' records — the full merged history, not the api leg's slice.
 """
 
 from __future__ import annotations
@@ -138,8 +139,12 @@ async def test_api_caller_joins_a_person_and_reads_the_merged_thread(
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, ch_inbound, port=port)).status_code == 204
     await wait_one_send(bridge.fake_twilio, ch_text)
 
-    # The SAME api caller reads the person thread through the api door and is served BOTH legs'
-    # post-merge records — the merged history, aggregated across the person's routes.
+    # The person thread names no principal: the api caller, neither owner nor sharee of the
+    # routes, reads the route's own not-found. Shared both routes, the SAME api caller is served
+    # BOTH legs' post-merge records — the merged history, aggregated across the person's routes.
+    await caller.get(transcript_path(route_api, person_thread), expect=404)
+    for route_name in (route_api, route_ch):
+        await bridge.api().post(f"/api/conversations/{route_name}/share", json={"with": [principal]})
     transcript = await caller.get(transcript_path(route_api, person_thread))
     assert transcript["total"] == 2, transcript
     by_text = {item["inbound_text"]: item for item in transcript["items"]}

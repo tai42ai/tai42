@@ -151,7 +151,7 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     assert survivor in {id_tw, id_wa}, f"the survivor {survivor!r} is neither pre-link id {id_tw!r}/{id_wa!r}"
 
     # (d) The post-link turns key the aggregated person thread ``bridge:@person:{survivor}``.
-    # Read it back through the admin thread doors: the route lists that thread and its
+    # Read it back through the route owner's thread doors: the route lists that thread and its
     # transcript carries the post-link twilio turn.
     listing = await bridge.api().get(f"/api/conversations/{route_tw}/threads")
     person_threads = [item["thread_id"] for item in listing["items"] if item["thread_id"].endswith(survivor)]

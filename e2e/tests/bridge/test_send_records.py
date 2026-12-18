@@ -8,7 +8,7 @@ reply came and never its body; an ask answered by the operator holds no reply. T
 could-not-deliver notice is a send record of its own. A vendor status for a send's id settles
 the send record, and a reply refused part-way keeps the ids of the parts already accepted.
 
-Every leg reads the records back through the admin transcript door, so ``sends`` (the per-part
+Every leg reads the records back through the route owner's transcript, so ``sends`` (the per-part
 provider ids) is present.
 """
 
