@@ -33,6 +33,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         "annotated_types",
         "attr",
         "attrs",
+        # tai42_kit's jq caches.
+        "cachetools",
         "cryptography",
         "dotenv",
         "idna",

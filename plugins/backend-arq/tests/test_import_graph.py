@@ -37,6 +37,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         "arq",
         "attr",
         "attrs",
+        # tai42_kit's jq caches.
+        "cachetools",
         "certifi",
         "click",
         "croniter",
