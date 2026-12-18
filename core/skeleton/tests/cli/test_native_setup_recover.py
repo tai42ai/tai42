@@ -248,7 +248,7 @@ def test_recover_whose_plugin_layer_record_is_unreadable_exits_non_zero_naming_t
     assert result.output.startswith(
         f"Error: plugin environment has an unreadable build record {build / BUILD_RECORD} — refusing to start: "
     ), result.output
-    assert "Run 'tai plugins rebuild' against this deployment, then start again" in result.output
+    assert "Run 'tai marketplace rebuild' against this deployment, then start again" in result.output
     assert fake_deployment["imported"] == []
 
 
@@ -383,7 +383,7 @@ def test_recover_refuses_an_out_of_date_plugin_environment_before_importing_life
     stale = Finding(
         head="plugin environment is out of date",
         detail="the install store records acme-relay 1.0.0, the plugin layer holds none",
-        tail=". Run 'tai plugins rebuild' against this deployment, then start again",
+        tail=". Run 'tai marketplace rebuild' against this deployment, then start again",
     )
 
     @asynccontextmanager

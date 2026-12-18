@@ -1,6 +1,6 @@
 """How an inconsistency of the plugins directory is worded, once for every reader.
 
-A :class:`Finding` reads the same for ``tai doctor``, for ``tai plugins rebuild`` and as a
+A :class:`Finding` reads the same for ``tai doctor``, for ``tai marketplace rebuild`` and as a
 refusal to start. The fix it names is one of two tails: :data:`REBUILD_DEPLOYMENT` when the
 directory does not match the deployment's install store or holds a build that does not read,
 :data:`REBUILD_IMAGE` when it does not suit the running image.
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-REBUILD_DEPLOYMENT = ". Run 'tai plugins rebuild' against this deployment, then start again"
-REBUILD_IMAGE = ". Run 'tai plugins rebuild' against this image"
+REBUILD_DEPLOYMENT = ". Run 'tai marketplace rebuild' against this deployment, then start again"
+REBUILD_IMAGE = ". Run 'tai marketplace rebuild' against this image"
 
 #: How the plugin layer is named in a finding.
 LAYER_SUBJECT = "plugin environment"

@@ -9,7 +9,7 @@ fleet lock, and that writer drives those reloads itself.
 
 The boundary: a process that is already up and reloads after a writer stopped between the
 ``current`` swap and the install-store write activates the swapped-in build without refusing;
-the next process start refuses and names ``tai plugins rebuild``.
+the next process start refuses and names ``tai marketplace rebuild``.
 """
 
 from __future__ import annotations

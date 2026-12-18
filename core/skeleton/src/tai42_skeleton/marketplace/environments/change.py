@@ -95,7 +95,7 @@ class EnvironmentChange:
         """Delete every build but the current one, or the removed server's directory; return the operation's notes.
 
         Runs after the operation committed, so a deletion that fails is logged and returned as a
-        note naming what is left. ``tai plugins rebuild`` deletes it, and so does the next
+        note naming what is left. ``tai marketplace rebuild`` deletes it, and so does the next
         operation that changes this environment; a removed server's directory, whose ``current``
         is already withdrawn, is deleted by the next operation on any packaged plugin.
         """

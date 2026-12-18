@@ -149,7 +149,7 @@ def layer_exclusions() -> dict[str, LeftOutModule]:
     ``TAI_PLUGINS_DIR`` is unset or the layer has no current build. A current build without its
     record, or with one that does not read, raises
     :class:`~tai42_skeleton.marketplace.errors.CurrentRecordError` carrying the verification's
-    finding, which names ``tai plugins rebuild``.
+    finding, which names ``tai marketplace rebuild``.
     """
     plugins_dir = configured_plugins_dir()
     if plugins_dir is None:
@@ -226,7 +226,7 @@ def _range_verdict(dist_name: str, specifier: SpecifierSet | None) -> CompatVerd
     return CompatVerdict(
         "incompatible",
         f"{dist_name} requires tai42-contract {specifier}, but {installed} is running — "
-        f"update the plugin to a release supporting {installed} (tai plugins update) or move the core "
+        f"update the plugin to a release supporting {installed} (tai marketplace update) or move the core "
         f"onto a contract the plugin supports",
     )
 

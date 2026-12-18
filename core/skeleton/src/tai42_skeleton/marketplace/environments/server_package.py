@@ -23,6 +23,7 @@ def server_build_distribution(build: Path, package: str) -> Distribution:
     distribution = next(iter(Distribution.discover(name=package, path=sites)), None)
     if distribution is None:
         raise PluginsDirError(
-            f"server build {build} holds no distribution {package}; run 'tai plugins rebuild' against this deployment"
+            f"server build {build} holds no distribution {package}; "
+            "run 'tai marketplace rebuild' against this deployment"
         )
     return distribution

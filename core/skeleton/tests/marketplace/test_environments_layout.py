@@ -97,7 +97,7 @@ def test_a_server_venv_recording_no_python_version_raises_naming_its_config(tmp_
         PluginsDirError,
         match=(
             rf"^{re.escape(str(tmp_path / 'pyvenv.cfg'))} records no Python version, so the site directories of "
-            r"the server build are unknown; run 'tai plugins rebuild' against this image$"
+            r"the server build are unknown; run 'tai marketplace rebuild' against this image$"
         ),
     ):
         server_site_dirs(tmp_path)

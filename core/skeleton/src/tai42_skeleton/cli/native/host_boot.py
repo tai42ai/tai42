@@ -1,6 +1,6 @@
 """The deployment block a host-side command runs in, and the one renderer of its refusals.
 
-``tai plugins rebuild``, ``tai plugins uninstall --offline`` and ``tai setup --recover`` run on the
+``tai marketplace rebuild``, ``tai marketplace uninstall --offline`` and ``tai setup --recover`` run on the
 deployment host with no server. Each runs inside :func:`deployment`: it first runs the one boot
 read every server crosses
 (:meth:`~tai42_skeleton.app.facets.lifecycle.LifecycleFacet.read_boot_manifest`), which captures

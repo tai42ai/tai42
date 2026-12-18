@@ -509,7 +509,7 @@ def test_probe_plugins_reads_the_store_under_the_shared_lock_and_fails_a_stale_l
     assert [(c.name, c.status) for c in checks] == [("plugins: layer", doctor_checks.FAIL)]
     assert checks[0].detail == (
         f"plugin environment is out of date: the plugins directory {tmp_path} does not match the install store "
-        "(no current build, missing tai42/toolbox 1.0.0). Run 'tai plugins rebuild' against this deployment, "
+        "(no current build, missing tai42/toolbox 1.0.0). Run 'tai marketplace rebuild' against this deployment, "
         "then start again"
     )
 
@@ -543,7 +543,7 @@ def test_probe_plugins_fails_a_server_directory_the_store_does_not_name_holding_
             doctor_checks.FAIL,
             "plugin environment of server package tai42-fixture-srv is out of date: the plugins directory "
             f"{tmp_path} does not match the install store (holds tai42/srv 1.0.0 not recorded). "
-            "Run 'tai plugins rebuild' against this deployment, then start again",
+            "Run 'tai marketplace rebuild' against this deployment, then start again",
         ),
     ]
 
@@ -562,7 +562,7 @@ def test_probe_plugins_reports_a_left_over_server_directory_with_no_current_buil
             "plugins: server tai42-fixture-srv",
             doctor_checks.INFO,
             "left over: the install store names no plugin in it; the next install, update or uninstall of a "
-            "packaged plugin, or 'tai plugins rebuild', deletes it",
+            "packaged plugin, or 'tai marketplace rebuild', deletes it",
         ),
     ]
 

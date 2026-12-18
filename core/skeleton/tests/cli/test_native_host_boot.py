@@ -1,4 +1,4 @@
-"""The deployment block a host-side ``tai plugins`` command runs in: the boot read, then the
+"""The deployment block a host-side ``tai marketplace`` command runs in: the boot read, then the
 process app bound onto ``tai42_app`` for the block, as a server binds it."""
 
 from __future__ import annotations

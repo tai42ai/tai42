@@ -7,7 +7,7 @@ in the plugin layer, both refuse a loaded plugin whose required platform feature
 both refuse a ``tools`` row of an item that declares a connector when the row names none,
 both refuse an out-of-date database with the ``tai db migrate`` fix instead of failing deeper
 on a missing table, and the first call in a process refuses plugin environments that do not
-match the install store with the ``tai plugins rebuild`` fix. Later calls (reloads, epoch
+match the install store with the ``tai marketplace rebuild`` fix. Later calls (reloads, epoch
 rebuilds) do not verify the environments against the store again; every call refuses a plugin
 layer whose current build record is missing or does not read, in the verification's words.
 """

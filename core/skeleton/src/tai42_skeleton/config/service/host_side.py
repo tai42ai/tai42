@@ -1,6 +1,6 @@
 """The pipeline collaborators of a host-side process: a process with no serving surface.
 
-A command that runs on the deployment host with no server (``tai plugins uninstall --offline``)
+A command that runs on the deployment host with no server (``tai marketplace uninstall --offline``)
 writes the manifest through the same :class:`~tai42_skeleton.config.service.ConfigService` write
 stage a server runs, wired by :meth:`~tai42_skeleton.config.service.ConfigService.host_side`. It has
 nothing to reload, no tool served, no extension registered and no operation surface, so its

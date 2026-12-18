@@ -142,7 +142,7 @@ async def _probe_plugins() -> list[Check]:
     """One check per plugin environment and per server directory the store does not name, read under the shared lock.
 
     The checks share :func:`~tai42_skeleton.marketplace.environments.verify.verify_environments`
-    with ``tai plugins rebuild``; a failing one reads as the refusal a server start would
+    with ``tai marketplace rebuild``; a failing one reads as the refusal a server start would
     print, without the refusal. A server directory the store does not name fails when it holds
     a ``current`` build and is an ``info`` line saying it is left over when it holds none. An
     unset ``TAI_PLUGINS_DIR`` with packaged plugins recorded is one failing ``plugins`` check.
