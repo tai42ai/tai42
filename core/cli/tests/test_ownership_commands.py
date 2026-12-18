@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 
 import httpx
 import pytest
@@ -58,7 +59,15 @@ def test_team_things_renders_a_row_per_record_and_the_option_that_reads_the_next
     header, _, row, last = result.output.splitlines()
     assert header.split() == ["kind", "name", "owner", "enabled"]
     assert row.split() == ["presets", "weekly", "usr-1", "false"]
-    assert last == "next: --after presets week[31mly"
+    assert last == "next: --after presets 'week[31mly'"
+
+
+def test_team_things_next_page_option_pastes_back_as_one_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = {"items": [_ROW], "next": {"kind": "presets", "name": "my week's plan"}}
+    result = run_cli(monkeypatch, lambda request: data_response(page), ["ownership", "team-things"])
+    assert result.exit_code == 0, result.output
+    last = result.output.splitlines()[-1]
+    assert shlex.split(last) == ["next:", "--after", "presets", "my week's plan"]
 
 
 def test_team_things_last_page_names_no_next_page(monkeypatch: pytest.MonkeyPatch) -> None:

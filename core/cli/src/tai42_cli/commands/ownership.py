@@ -7,6 +7,7 @@ routes address the record by.
 
 from __future__ import annotations
 
+import shlex
 from typing import Annotated, Any
 
 import typer
@@ -57,7 +58,8 @@ def list_team_things(
         data = client.get("/api/ownership/team-things", params=params or None)
     emit_records(ctx_obj, data, ["kind", "name", "owner", "enabled"], items_key="items")
     if not ctx_obj.json_output and data["next"] is not None:
-        typer.echo(strip_control(f"next: --after {data['next']['kind']} {data['next']['name']}"))
+        next_page = shlex.join(strip_control(data["next"][part]) for part in ("kind", "name"))
+        typer.echo(f"next: --after {next_page}")
 
 
 @app.command("transfer")
