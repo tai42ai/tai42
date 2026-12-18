@@ -5,11 +5,14 @@ of the writer's reach is not judged by the write: it is judged where it renders,
 loudly; so is a template whose by-id ``schema`` fragment is out of reach, while a reached fragment that is no JSON
 object still raises. A restore renders no stored file: a template reading a restored text through one out of the
 restorer's reach does not hold the row back. The jq library is the platform's own: a principal whose role reads no
-stored file renders a template whose program calls a library def.
+stored file renders a template whose program calls a library def. A library file including a text out of the acting
+principal's reach refuses neither a text write nor a ``states`` restore row: a refusal with the not-stored answer at
+any link of its cause chain is judged at use.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,14 +20,16 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.states.errors import ValueValidationError
+from tai42_contract.states.errors import TemplateValidationError, ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
-from tai42_contract.template import TemplateEviction
+from tai42_contract.template import TemplateEviction, TemplateNotFoundError
+from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibraryProvider, bind_library_provider
 from tai42_kit.utils.render import SchemaBodyError
 
 import tai42_skeleton.operations.storage as storage_ops
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
 from tai42_skeleton.backup.jq_library_section import import_jq_library
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.backup.sections import _import_storage
@@ -34,9 +39,11 @@ from tai42_skeleton.operations import holders as holders_module
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.ownership import check as check_module
+from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.program_compile import judged_at_use
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.caller_identity import bound_caller_identity
@@ -298,3 +305,85 @@ async def test_a_principal_whose_role_reads_no_stored_file_renders_a_template_ca
         result = await staged.service.eval_template_jq(_STATE.name, _subject(), "uses", {})
     assert result.value is True
     assert ("load", _LIBRARY_FILE) in staged.provider.calls
+
+
+def _library_including(staged: _Staged, text_id: str) -> None:
+    """The library file ``base.jq`` includes ``text_id``; the library is read again at its next use."""
+    staged.provider.put(_LIBRARY_FILE, f'def x: "{{% include "{text_id}" %}}";'.encode())
+    instance.app._fire_template_evicted(TemplateEviction(path="jq-library", prefix=True))
+
+
+async def test_a_text_write_lands_over_a_template_whose_library_includes_a_text_out_of_its_writer_s_reach(
+    staged: _Staged,
+) -> None:
+    stage_stored_file(staged.records, "a/secret", "1", owner="a")
+    stage_stored_file(staged.records, "b/t", _GOOD, owner="b")
+    document = StateTemplateDocument.model_validate(
+        {
+            "kind": "state-template",
+            "name": "tee",
+            "schema": _SCHEMA,
+            "declarations": {"schema": {"type": "object"}, "check": {"content": '{% include "b/t" %}'}},
+        }
+    )
+    with bound_caller_identity("b"):
+        await staged.service.put_template(document, replace=False)
+    _library_including(staged, "a/secret")
+
+    with bound_caller_identity("b"):
+        assert await stored_text_write_refusals("b/t", _GOOD) == []
+
+
+async def test_a_states_restore_lands_a_template_whose_library_includes_a_text_out_of_the_restorer_s_reach(
+    staged: _Staged, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(states_backup, "states_store_configured", lambda: True)
+    stage_stored_file(staged.records, "a/secret", "1", owner="a")
+    _library_including(staged, "a/secret")
+    payload = {
+        "version": 2,
+        "templates": [_inline("tee", _GOOD).model_dump(by_alias=True)],
+        "declarations": [],
+        "attachments": [],
+        "aliases": [],
+        "records": [],
+    }
+
+    with bound_caller_identity("b"), import_mode("overwrite"):
+        report = await states_backup.import_states(payload)
+
+    assert report.errors == []
+    assert await staged.service.get_template("tee") is not None
+
+
+def _chain(*errors: BaseException) -> BaseException:
+    """``errors[0]``, each error caused by the next."""
+    for error, cause in itertools.pairwise(errors):
+        error.__cause__ = cause
+    return errors[0]
+
+
+def _self_caused(error: BaseException) -> BaseException:
+    """``error`` as its own cause, the chain ``raise error from error`` leaves."""
+    error.__cause__ = error
+    return error
+
+
+@pytest.mark.parametrize(
+    ("refusal", "judged"),
+    [
+        (
+            _chain(TemplateValidationError("t"), JqLibraryError("library"), TemplateNotFoundError("a/secret")),
+            True,
+        ),
+        (_chain(TemplateValidationError("t"), TemplateNotFoundError("a/secret")), True),
+        (_chain(TemplateValidationError("t"), JqLibraryError("library")), False),
+        (_chain(TemplateValidationError("t"), JqCompileError("compile")), False),
+        (_chain(TemplateValidationError("t"), _self_caused(JqLibraryError("library"))), False),
+    ],
+    ids=["through-the-library", "direct", "library-build-refusal", "compile-refusal", "cyclic-chain"],
+)
+def test_a_refusal_is_judged_at_use_where_the_not_stored_answer_is_any_link_of_its_cause_chain(
+    refusal: TemplateValidationError, judged: bool
+) -> None:
+    assert judged_at_use(refusal) is judged

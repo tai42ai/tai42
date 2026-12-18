@@ -1,14 +1,16 @@
 """The states section's restore of its configuration rows: templates, declarations and attachments.
 
 A restore writes the rows as the backup holds them, the declarations' composed ``effective_schema``
-among them, and renders no stored file: a restore is no principal's use of one. It proves every
-rule that needs no render — each row's shape, each stored id a recorded stored file, a template's
-document checks (and its fragment's where the fragment is inline) and its program bodies that read
-no stored text, rendered and compiled against the jq library as the restore left it, a declaration's
-effective and inline base schemas, the records rules over the stored and restored effective schemas,
-an attachment's values against its template document and the registered attach validators — and
-composes nothing; the composition is the live doors'. A body that reads a stored text is rendered
-and compiled where it runs, as its user.
+among them, and renders no stored text a body names or includes: a restore is no principal's use of
+one. It proves every rule that needs no such render — each row's shape, each stored id a recorded
+stored file, a template's document checks (and its fragment's where the fragment is inline) and its
+program bodies that read no stored text, rendered and compiled against the jq library as the restore
+left it, a declaration's effective and inline base schemas, the records rules over the stored and
+restored effective schemas, an attachment's values against its template document and the registered
+attach validators — and composes nothing; the composition is the live doors'. A body that reads a
+stored text is rendered and compiled where it runs, as its user. The bodies it compiles compose with
+the jq library as every compile does; a refusal that compile meets at a text out of the restorer's
+reach is judged at use, so no row is lost to the restorer's reach.
 
 The store keeps ``effective_schema == compose(base, the state's attachments)``. The restore keeps it
 without composing by landing a state only as its backup composition: a payload state lands only
@@ -53,7 +55,11 @@ from tai42_skeleton.states.service.attachments import (
     validate_attach_declarations_schema,
     validate_attach_parameters,
 )
-from tai42_skeleton.states.service.program_compile import compile_programs_reading_no_stored_text
+from tai42_skeleton.states.service.program_compile import (
+    ProgramRender,
+    compile_programs_reading_no_stored_text,
+    judged_at_use,
+)
 from tai42_skeleton.states.template_refs import declaration_template_refs, state_template_template_refs
 from tai42_skeleton.states.templates import validate_template_document, validate_template_fragment
 from tai42_skeleton.storage.references import assert_templates_recorded
@@ -161,6 +167,15 @@ def _validated_row[M: BaseModel](model: type[M], row: dict[str, Any]) -> M:
         raise ValueError(refusals_text(model, exc)) from exc
 
 
+async def _compile_judged_programs(doc: StateTemplateDocument, render: ProgramRender) -> None:
+    """Compile ``doc``'s program bodies that read no stored text; a refusal judged at use is not the row's."""
+    try:
+        await compile_programs_reading_no_stored_text(doc, render)
+    except TemplateValidationError as exc:
+        if not judged_at_use(exc):
+            raise
+
+
 async def _check_templates(
     service: StatesService,
     payload: dict[str, Any],
@@ -181,7 +196,7 @@ async def _check_templates(
             validate_template_document(entry)
             if isinstance(doc.schema_, dict):
                 validate_template_fragment(doc, doc.schema_)
-            await compile_programs_reading_no_stored_text(doc, render)
+            await _compile_judged_programs(doc, render)
         except _ROW_ERRORS as exc:
             decision.refused.templates[str(name)] = str(exc)
             continue

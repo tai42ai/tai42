@@ -4,7 +4,10 @@ Every ``check`` / ``template_jq`` / ``reconcile`` body, by id or inline, is rend
 renders it before it runs, then compiled. The template save renders each body as stored; a
 stored-text write renders each body with its new content standing in for the text wherever the body
 reads it, so both judge a body by the one rule. A backup restore compiles only the bodies that read no
-stored text: a body that reads one is rendered and compiled where it runs, as its user.
+stored text: a body that reads one is rendered and compiled where it runs, as its user. Every compile
+composes with the jq library, whose files render as the acting principal; a refusal met at a text out of
+that principal's reach is one the stored-text write, the library write and the restore leave to its use
+(:func:`judged_at_use`), so no restore row is lost to the restorer's reach.
 """
 
 from __future__ import annotations
@@ -67,10 +70,18 @@ def judged_at_use(exc: TemplateValidationError | SchemaBodyError) -> bool:
     """Whether the refusal ``exc`` met a stored text out of the acting principal's reach.
 
     ``exc`` is a program body's compile refusal or a by-id ``schema`` fragment's resolution refusal. A text
-    out of reach answers as one not stored, so the two are one answer: such a template is not judged here but
-    where it renders, as its user, and its failure there is loud.
+    out of reach answers as one not stored, so the two are one answer: a refusal with that answer at any link
+    of its ``__cause__`` chain, whichever layers raised over it, is not judged here but where it renders, as
+    its user, and its failure there is loud.
     """
-    return isinstance(exc.__cause__, TemplateNotFoundError)
+    seen: set[int] = set()
+    cause = exc.__cause__
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, TemplateNotFoundError):
+            return True
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return False
 
 
 async def _compile_declarations_check(
