@@ -26,7 +26,7 @@ def _template(name: str, prefix: str) -> dict:
     }
 
 
-@pytest.mark.needs("kind:states", "kind:storage", "topology:replicas", "mutable")
+@pytest.mark.needs("kind:states", "kind:storage", "topology:replicas", "mutable", "setting:router:backup")
 async def test_two_replicas_installing_one_def_at_once_store_one_and_refuse_the_other(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -53,13 +53,17 @@ async def test_two_replicas_installing_one_def_at_once_store_one_and_refuse_the_
     refusal = next(answer for answer in answers if answer.status_code == 422)
     assert f"{prefix}_answer/0" in refusal.text, refusal.text
 
-    # The stored template reads back with its jq file on both replicas; the refused one wrote nothing.
+    # The stored template reads back with its jq file on both replicas; the refused one wrote nothing: no
+    # document, and no jq file in the library the jq_library export carries whole.
     for api in (api_a, api_b):
         read = await api.get(f"/api/state-templates/{stored}")
         assert read["jq"].startswith(f"def {prefix}_answer:"), read
         missing = await api.request_raw("GET", f"/api/state-templates/{refused}")
         assert missing.status_code == 404, missing.text
-        absent = await api.request_raw("GET", f"/api/storage/entries/jq-library/state-templates/{refused}.jq")
-        assert absent.status_code == 404, absent.text
+        export = await api.request_raw("POST", "/api/backup/export", json={"sections": ["jq_library"]})
+        assert export.status_code == 200, export.text
+        files = export.json()["sections"]["jq_library"]["files"]
+        assert f"state-templates/{stored}.jq" in files, files
+        assert f"state-templates/{refused}.jq" not in files, files
 
     await api_a.delete(f"/api/state-templates/{stored}")

@@ -197,7 +197,8 @@ def build_replicas_stack(res: StackResources, variants: Variants) -> StackConfig
     Carries no ``schedule_task`` probe branch and no scheduler process — held apart from
     the scheduling stack because on celery a ``schedule_task`` tool riding this profile's
     reload churn can leave the prefork pool unable to dispatch. Scheduling coverage lives
-    on ``build_schedule_stack``."""
+    on ``build_schedule_stack``. The backup router is mounted so a suite on this stack reads
+    the jq library whole through the ``jq_library`` export."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": ["tai42_webhook_verifier_github", "tai42_skeleton.webhooks.builtin.shared_secret"],
@@ -210,7 +211,7 @@ def build_replicas_stack(res: StackResources, variants: Variants) -> StackConfig
         # ``form`` ask (per-send data/pages) and reach its callback form page without a real
         # medium plugin.
         "channel_modules": [STUB_CHANNEL_MODULE],
-        "routers_modules": _CORE_ROUTERS,
+        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.backup"],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
