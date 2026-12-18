@@ -15,6 +15,7 @@ pytest.importorskip("jq")
 
 from tai42_contract.app import tai42_app
 from tai42_kit.backup.payload import BackupPayloadVersionError
+from tai42_kit.utils.data.jq_errors import JqLibraryError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library, restored_library
@@ -87,6 +88,13 @@ async def test_the_storage_section_exports_no_library_file_and_the_library_secti
 
     assert set(storage) == {"notes/a.txt"}
     assert set(library["files"]) == {"files/a.jq", "state-templates/tee.jq"}
+
+
+async def test_an_export_of_a_place_holding_a_file_that_is_not_a_jq_file_is_refused(place: LibraryPlace) -> None:
+    place.store.items["jq-library/files/notes.txt"] = "not a jq file"
+
+    with pytest.raises(JqLibraryError, match=r"holds files that are not \.jq files: \['jq-library/files/notes.txt'\]"):
+        await export_jq_library()
 
 
 async def test_the_section_restores_every_archived_file_as_one_write(place: LibraryPlace) -> None:

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, place_file_id
+from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, check_library_file_ids, place_file_id
 from tai42_skeleton.jq_library.reads import stored_ids, stored_text
 from tai42_skeleton.jq_library.writes import JqLibraryChanges, checked_library_files
 
@@ -19,14 +19,17 @@ _PLACE_PREFIX = f"{LIBRARY_DIR_ID}/"
 
 
 async def export_files() -> dict[str, str]:
-    """Every library file's text under its key relative to the library place; none without a provider."""
+    """Every library file's text under its key relative to the library place; none without a provider.
+
+    A file under the place that is no ``.jq`` file refuses the export as it refuses the library.
+    """
     manager = tai42_app.storage.resource_manager
     if not manager.has_provider:
         return {}
+    file_ids = sorted(await stored_ids(manager, LIBRARY_DIR_ID))
+    check_library_file_ids(file_ids)
     files: dict[str, str] = {}
-    for file_id in sorted(await stored_ids(manager, LIBRARY_DIR_ID)):
-        if not file_id.endswith(JQ_FILE_SUFFIX):
-            continue
+    for file_id in file_ids:
         text = await stored_text(manager, file_id)
         if text is not None:
             files[file_id.removeprefix(_PLACE_PREFIX)] = text

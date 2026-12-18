@@ -7,13 +7,17 @@ template brings. The library's files are the platform's own objects: no stored f
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Final
+
+from tai42_kit.utils.data.jq_errors import JqLibraryError
 
 __all__ = [
     "JQ_FILE_SUFFIX",
     "LIBRARY_DIR_ID",
     "LIBRARY_FILES_DIR_ID",
     "TEMPLATE_FILES_DIR_ID",
+    "check_library_file_ids",
     "place_file_id",
     "template_file_id",
     "template_name",
@@ -29,6 +33,13 @@ TEMPLATE_FILES_DIR_ID: Final = f"{LIBRARY_DIR_ID}/state-templates"
 
 JQ_FILE_SUFFIX: Final = ".jq"
 """The suffix every stored jq library file's id ends with."""
+
+
+def check_library_file_ids(file_ids: Iterable[str]) -> None:
+    """Raise ``JqLibraryError`` where an id under the library directory is no ``.jq`` file."""
+    stray = [file_id for file_id in file_ids if not file_id.endswith(JQ_FILE_SUFFIX)]
+    if stray:
+        raise JqLibraryError(f"jq library directory {LIBRARY_DIR_ID!r} holds files that are not .jq files: {stray}")
 
 
 def uploaded_file_id(key: str) -> str:

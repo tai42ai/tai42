@@ -25,7 +25,7 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
 from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.app.bus import WorkerBus
-from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID
+from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, check_library_file_ids
 from tai42_skeleton.jq_library.proof import ensure_proven
 from tai42_skeleton.jq_library.reads import stored_ids, stored_text
 from tai42_skeleton.template.reads import record_template_read
@@ -154,9 +154,7 @@ async def _built(manager: ResourceManager, changes: Mapping[str, str | None]) ->
     """
     stored = await stored_ids(manager, LIBRARY_DIR_ID)
     ids = sorted((stored | changes.keys()) - {file for file, text in changes.items() if text is None})
-    stray = [file_id for file_id in ids if not file_id.endswith(JQ_FILE_SUFFIX)]
-    if stray:
-        raise JqLibraryError(f"jq library directory {LIBRARY_DIR_ID!r} holds files that are not .jq files: {stray}")
+    check_library_file_ids(ids)
     files = {file_id: await _file_text(manager, file_id, changes) for file_id in ids}
     return build_library(files, reserved_prefixes=_RESERVED_PREFIXES)
 
