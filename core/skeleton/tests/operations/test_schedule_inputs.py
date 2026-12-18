@@ -36,6 +36,7 @@ from tai42_skeleton.interactions.record_media_claims import RecordClaims
 from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.sessions.input_binding import InputBindingError
+from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
@@ -198,6 +199,27 @@ async def test_an_empty_stored_input_is_refused_on_its_member_and_writes_nothing
         await schedules_ops.create_schedule("agent", "helper", {}, input=SessionInput(), cadence=_EVERY_MINUTE)
     assert (refused.value.message, refused.value.extra["field"]) == ("empty input", "input")
     assert world.backend.written == []
+
+
+async def test_an_image_the_target_s_kind_reads_not_is_refused_on_its_member_before_any_claim(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(session_kind: str, media_ids: list[str]) -> None:
+        raise InputContentRefusedError(f"kind {session_kind} accepts no images")
+
+    monkeypatch.setattr(record_target, "refuse_unread_attachments", unread)
+    with pytest.raises(BadRequestError) as refused:
+        await schedules_ops.create_schedule(
+            "agent",
+            "helper",
+            {},
+            input=SessionInput(text="the morning digest", attachments=["m1"]),
+            cadence=_EVERY_MINUTE,
+            schedule_name="morning",
+        )
+
+    assert (refused.value.message, refused.value.extra["field"]) == ("kind scripted accepts no images", "input")
+    assert (world.claimed, world.dropped, world.backend.written) == ([], [], [])
 
 
 async def test_a_run_once_schedule_at_an_agent_hands_its_one_fire_over_as_the_caller_s_with_no_origin(world) -> None:
