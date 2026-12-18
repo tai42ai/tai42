@@ -287,23 +287,14 @@ def refuse_incompatible(module: str, kind: str, installed: InstalledPackages | N
     the mapping is read fresh.
     """
     verdict = module_compat(module, installed)
-    refuse_incompatible_verdict(module, kind, verdict)
-    if verdict.status == "unknown":
-        logger.info("plugin compat unknown for %s module %s: %s", kind, module, verdict.reason)
-
-
-def refuse_incompatible_verdict(module: str, kind: str, verdict: CompatVerdict) -> None:
-    """Raise :class:`CorePluginBootError` for ``module`` when ``verdict`` is INCOMPATIBLE; else return.
-
-    The refusal :func:`refuse_incompatible` raises, for a caller that already holds the
-    module's verdict and reads the module's packaged spec before the module imports.
-    """
     if verdict.status == "incompatible":
         raise CorePluginBootError(
             f"{kind} plugin {module!r} is incompatible and cannot load: {verdict.reason}; "
             "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
             "remove it from the manifest, or point the manifest at a working one"
         )
+    if verdict.status == "unknown":
+        logger.info("plugin compat unknown for %s module %s: %s", kind, module, verdict.reason)
 
 
 @dataclass(frozen=True)

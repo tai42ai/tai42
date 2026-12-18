@@ -215,51 +215,23 @@ def plugin_chain(
     )
 
 
-def _manifest_loaded_modules(manifest: Manifest) -> list[str]:
-    """Every module the component importer loads at boot, in the same set it imports.
-
-    Mirrors the imports :class:`~tai42_skeleton.app.lifecycle.component_import.ComponentImportMixin`
-    runs in ``_initialize_components``: the additive roles (lifecycle, webhook-verifier,
-    channel, the effective router set, middleware), the four scalar slots
-    (backend/sandbox/storage/monitoring), the extension modules, the tool modules, and
-    each agent's module. ``connectors`` (pure data, no import path), ``mcp`` servers, and
-    ``api_tools`` are not module imports and are not included.
-    """
-    from tai42_skeleton.app.route_defaults import effective_router_modules
-
-    scalar_slots = (
-        manifest.backend_module,
-        manifest.sandbox_module,
-        manifest.storage_module,
-        manifest.monitoring_module,
-    )
-    return [
-        *(manifest.lifecycle_modules or []),
-        *(manifest.webhook_verifier_modules or []),
-        *(manifest.channel_modules or []),
-        *effective_router_modules(manifest),
-        *(manifest.middlewares_modules or []),
-        *(module for module in scalar_slots if module),
-        *(manifest.extensions_modules or []),
-        *(cfg.module for cfg in manifest.tools),
-        *(cfg.module for cfg in manifest.agents),
-    ]
-
-
 def _deployment_top_levels(manifest: Manifest) -> list[str]:
     """Every top-level import package a deployment of ``manifest`` loads, each once, in first-seen order.
 
     The top-level package of each module the component importer loads
-    (:func:`_manifest_loaded_modules`), each package ``studio_plugins`` names (the Studio-plugin
-    registry serves its dist from that package), and the config provider ``TAI_CONFIG_MODE``
-    selects (:func:`~tai42_skeleton.config.factory.provider_module`). The config provider is
-    imported before any manifest is read, because the manifest is read through it; every other
-    package here imports after the epoch build's preflight.
+    (:func:`~tai42_skeleton.app.manifest_modules.manifest_modules_by_kind`), each package
+    ``studio_plugins`` names (the Studio-plugin registry serves its dist from that package), and
+    the config provider ``TAI_CONFIG_MODE`` selects
+    (:func:`~tai42_skeleton.config.factory.provider_module`). The config provider is imported
+    before any manifest is read, because the manifest is read through it; every other package
+    here imports after the epoch build's preflight.
     """
+    from tai42_skeleton.app.manifest_modules import manifest_modules_by_kind
     from tai42_skeleton.config.config_mode import config_mode
     from tai42_skeleton.config.factory import provider_module
 
-    modules = [*_manifest_loaded_modules(manifest), *manifest.studio_plugins, provider_module(config_mode())]
+    loaded = [module for modules in manifest_modules_by_kind(manifest).values() for module in modules]
+    modules = [*loaded, *manifest.studio_plugins, provider_module(config_mode())]
     return list(dict.fromkeys(module.partition(".")[0] for module in modules))
 
 

@@ -10,6 +10,7 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.app.manifest_modules import CORE_SLOT_KINDS, manifest_modules_by_kind
 from tai42_skeleton.app.mount_map import MountBinding, bind_module, route_item_modules
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.projection import project_operations
@@ -19,8 +20,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 logger = logging.getLogger(__name__)
-
-_CORE_SLOT_KINDS = ("backend", "sandbox", "storage", "monitoring")
 
 
 @dataclass(frozen=True)
@@ -98,11 +97,19 @@ class ComponentImportMixin(LifecycleState):
         # synthesizes its concrete path from).
         reregister_operations()
 
+        # Every module's compat verdict is read before any packaged spec is read (the mount map's
+        # and each row's), so an incompatible plugin is refused with its compat reason, its spec
+        # unread.
+        role_modules = manifest_modules_by_kind(manifest)
+        for kind, modules in role_modules.items():
+            for module in modules:
+                self._refuse_incompatible_manifest_module(module, kind, installed)
+
         # Build the module → mount-binding map BEFORE any manifest module imports, so
         # each declared plugin route resolves its absolute path + public flag from the
         # declaration while its module imports below (bound through
         # ``_import_manifest_module``). Reserved-prefix violations fail the build here.
-        self._mount_map = await self._build_mount_map(installed)
+        self._mount_map = await self._build_mount_map()
 
         # Register the manifest's installed connectors before importing
         # any manifest module. A connector is pure data (no import path), so it is
@@ -115,15 +122,9 @@ class ComponentImportMixin(LifecycleState):
         for entry in manifest.connectors:
             tai42_app.connectors.register_connector(entry)
 
-        # Every module's compat verdict is read before any row reads its packaged spec, so an
-        # incompatible plugin is refused with its compat reason, its spec unread. Then every row's
-        # cached modules leave ``sys.modules`` before any row imports, so each module body runs once
-        # per pass, whichever row or import reaches it first: a row's import runs only the modules
-        # this pass has not imported yet.
-        role_modules = self._manifest_role_modules()
-        for kind, modules in role_modules.items():
-            for module in modules:
-                self._refuse_incompatible_manifest_module(module, kind, installed)
+        # Every row's cached modules leave ``sys.modules`` before any row imports, so each module
+        # body runs once per pass, whichever row or import reaches it first: a row's import runs
+        # only the modules this pass has not imported yet.
         roles = {
             kind: [self._manifest_row(module, kind) for module in modules] for kind, modules in role_modules.items()
         }
@@ -177,27 +178,6 @@ class ComponentImportMixin(LifecycleState):
 
         self._validate_tool_registry()
 
-    def _manifest_role_modules(self) -> dict[str, list[str]]:
-        """Every module the manifest names for this pass, by kind, each kind's modules in import order.
-
-        The kinds are the additive roles (lifecycle/webhook_verifier/channel/router/middleware/
-        extensions/tools/agents) and the scalar slots (backend/sandbox/storage/monitoring); an unset
-        slot names no module.
-        """
-        manifest = self._require_manifest()
-        slots = {kind: getattr(manifest, f"{kind}_module") for kind in _CORE_SLOT_KINDS}
-        return {
-            "lifecycle": list(manifest.lifecycle_modules or []),
-            "webhook_verifier": list(manifest.webhook_verifier_modules or []),
-            "channel": list(manifest.channel_modules or []),
-            "router": self._effective_router_modules(),
-            "middleware": list(manifest.middlewares_modules or []),
-            **{kind: [module] for kind, module in slots.items() if module},
-            "extensions": list(manifest.extensions_modules or []),
-            "tools": [cfg.module for cfg in manifest.tools],
-            "agents": [cfg.module for cfg in manifest.agents],
-        }
-
     def _manifest_row(self, module: str, kind: str) -> ManifestRow:
         """The ``kind`` row of ``module`` under the pass's mount map; an unreadable packaged spec aborts boot."""
         binding = self._mount_map.get(module)
@@ -225,7 +205,7 @@ class ComponentImportMixin(LifecycleState):
         Each aborts boot on import failure through the shared abort seam — the server cannot
         run without its scalar slots.
         """
-        for kind in _CORE_SLOT_KINDS:
+        for kind in CORE_SLOT_KINDS:
             self._import_role(roles, kind)
 
     def _import_extension_modules(self, roles: dict[str, list[ManifestRow]]) -> None:
