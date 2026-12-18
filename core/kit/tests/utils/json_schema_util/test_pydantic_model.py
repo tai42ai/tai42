@@ -9,8 +9,7 @@ model and checking it validates as the schema describes.
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ValidationError
 
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model as build
 

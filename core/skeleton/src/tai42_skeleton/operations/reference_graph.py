@@ -58,7 +58,7 @@ def base_reference(base_tool: str) -> RegistryReference:
     return RegistryReference("base tool", base_tool)
 
 
-_SCHEMA_SLOT: TypeAdapter[Any] = TypeAdapter(PresetBody.model_fields["output_schema"].annotation)
+_SCHEMA_SLOT: TypeAdapter[Any] = TypeAdapter(PresetBody.model_fields["output_schema"].rebuild_annotation())
 
 
 def schema_references(output_schema: Any, input_schema: Any) -> list[RegistryReference]:

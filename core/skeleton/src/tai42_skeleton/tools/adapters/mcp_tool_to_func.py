@@ -10,8 +10,7 @@ from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
 from makefun import create_function
-from pydantic import BaseModel, Field, TypeAdapter
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.manifest import TaiMCPConfig

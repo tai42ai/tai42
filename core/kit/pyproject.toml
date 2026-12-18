@@ -28,7 +28,7 @@ dependencies = [
     # a published kit must carry so downstream resolvers see a contract-5 kit.
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=36.0,<37",
-    "pydantic>=2.12",
+    "pydantic>=2.14",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.0",
     "fastmcp>=3.4.7,<4",
