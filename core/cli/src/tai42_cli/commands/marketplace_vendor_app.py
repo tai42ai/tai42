@@ -23,6 +23,11 @@ app.add_typer(vendor_app, name="vendor-app")
 Item = Annotated[str, typer.Argument(help="The installed item's name.")]
 Connector = Annotated[str, typer.Argument(help="The id of the connector the item ships.")]
 
+_SET_HELP = (
+    "Register the vendor app an installed item's connector signs in with: its client id and secret.\n\n"
+    "Example: ``tai marketplace connector vendor-app set team_tools team_tools --client-id app "
+    "--client-secret-file - --issuer https://auth.example.com``"
+)
 _DISCOVER_HELP = (
     "Show how an installed item's connector signs in: its authorization servers, the redirect URI to register, "
     "whether a vendor app is set.\n\n"
@@ -47,7 +52,7 @@ def get_vendor_app(ctx: typer.Context, item: Item, connector: Connector) -> None
     emit_result(ctx_obj, data)
 
 
-@vendor_app.command("set")
+@vendor_app.command("set", help=_SET_HELP)
 @covers(("PUT", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"))
 def set_vendor_app(
     ctx: typer.Context,
@@ -71,13 +76,15 @@ def set_vendor_app(
     ] = None,
     issuer: Annotated[
         str | None,
-        typer.Option("--issuer", help="The sign-in service the app belongs to; the secret is sent to no other."),
+        typer.Option(
+            "--issuer",
+            help="The sign-in service the app belongs to; the secret is sent to no other. Needed the first time "
+            "when the connector declares no sign-in service, as for a server installed from its address; "
+            "``discover`` lists them.",
+        ),
     ] = None,
 ) -> None:
-    """Register the vendor app an installed item's connector signs in with: its client id and secret.
-
-    Example: ``tai marketplace connector vendor-app set team_tools team_tools --client-id app --client-secret-file -``
-    """
+    """Register the vendor app an installed item's connector signs in with."""
     secret: str | None = None
     if client_secret_file is not None:
         secret = read_file_or_stdin(client_secret_file, param_hint="--client-secret-file").strip()
