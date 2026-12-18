@@ -131,3 +131,37 @@ async def test_register_refuses_a_non_canonical_id_with_the_guard_line(stored: M
     with pytest.raises(ValueError, match="^" + re.escape(prefix)):
         await manager.register(_hook_naming("subject.key_expr", TemplatedText(id="./x")))
     assert await manager.list_hooks() == {}
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_a_restored_hook_whose_inline_condition_computes_its_include_name_renders_nothing(monkeypatch, sharing):
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+    from .._fakes.recording_storage import RecordingStorage
+
+    with tai42_app.bound(instance.build_app()):
+        records = stage_gated_stored_files(monkeypatch)
+        stage_stored_file(records, "x/part", ".ready", owner="x", **sharing)
+        manager = InMemoryHooksManager(_settings())
+        hook = HookParams(
+            owner="x",
+            name="held",
+            topic="t",
+            target_kind="tool",
+            target_name="noop",
+            condition=TemplatedText(content='{% include "x/pa" ~ "rt" %}'),
+        )
+        provider = instance.app.storage.provider
+        assert isinstance(provider, RecordingStorage)
+
+        with bound_caller_identity("root", is_admin=True):
+            assert await manager.restore(hook) is True
+
+        assert [call for call in provider.calls if call[0] != "stat"] == []
+        assert list(await manager.list_hooks()) == ["held"]
