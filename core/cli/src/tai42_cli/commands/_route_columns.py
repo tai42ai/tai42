@@ -554,6 +554,8 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "owner",
             "visibility",
             "shared_with",
+            "runs_as",
+            "runs_as_fingerprint",
             "transferred_by",
             "transferred_at",
             "next_run_at_ts",
@@ -646,6 +648,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "usage",
         ),
     ),
+    ("GET", "/api/skills"): RouteShape(items_key=None, columns=("name", "version", "description")),
     ("GET", "/api/state-pending-saves"): RouteShape(
         items_key="items",
         columns=(

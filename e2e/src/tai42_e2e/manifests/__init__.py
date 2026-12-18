@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from tai42_e2e.manifests.agent_templates import (
+    HAND_LISTED_SKILL,
     TEMPLATES_DEFAULT_TOOLS,
     TEMPLATES_NETWORK_CEILING,
     agent_kind_row,
     build_agent_templates_stack,
     build_fake_kinds_stack,
+    build_hand_listed_skill_stack,
     with_fake_kinds,
 )
 from tai42_e2e.manifests.agents import (
@@ -255,6 +257,7 @@ __all__ = [
     "FIXTURE_VENDOR_CLIENT_SECRET",
     "GITHUB_CLIENT_ID",
     "GOOGLE_CLIENT_ID",
+    "HAND_LISTED_SKILL",
     "IDP_CONNECTOR",
     "KEYED_CONNECTOR",
     "LIMITS_NEUTRAL_MEMBERS",
@@ -354,6 +357,7 @@ __all__ = [
     "build_embed_stack",
     "build_extensions_stack",
     "build_fake_kinds_stack",
+    "build_hand_listed_skill_stack",
     "build_hook_runs_replicas_stack",
     "build_hook_runs_stack",
     "build_limits_stack",

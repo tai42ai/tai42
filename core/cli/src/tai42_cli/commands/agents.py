@@ -1,7 +1,7 @@
-"""``tai agents`` — the agent templates and the installed agent kinds.
+"""``tai agents`` — the agent templates, the installed agent kinds and the installed skills.
 
-Thin wrappers over the ``/api/agents*``, ``/api/agent-defaults`` and ``/api/agent-kinds`` routes.
-``list`` prints the one list of templates; ``kinds`` the installed agent kinds.
+Thin wrappers over the ``/api/agents*``, ``/api/agent-defaults``, ``/api/agent-kinds`` and ``/api/skills`` routes.
+``list`` prints the one list of templates; ``kinds`` the installed agent kinds; ``skills`` the installed skills.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="agents",
-    help="Manage agent templates and list the installed agent kinds.",
+    help="Manage agent templates and list the installed agent kinds and skills.",
     no_args_is_help=True,
 )
 
@@ -168,6 +168,19 @@ def list_kinds(ctx: typer.Context) -> None:
     with ctx_obj.client() as client:
         data = client.get("/api/agent-kinds")
     emit_records(ctx_obj, data, route=("GET", "/api/agent-kinds"))
+
+
+@app.command("skills")
+@covers(("GET", "/api/skills"))
+def list_skills(ctx: typer.Context) -> None:
+    """List the installed skills an agent may name.
+
+    Example: ``tai agents skills``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.get("/api/skills")
+    emit_records(ctx_obj, data, route=("GET", "/api/skills"))
 
 
 register_sharing_commands(

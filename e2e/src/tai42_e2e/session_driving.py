@@ -64,12 +64,12 @@ def person(stack: TaiStack, uniq: Callable[[str], str]) -> ApiClient:
     return person_key(stack, uniq).api(stack.base_url())
 
 
-async def account(stack: TaiStack, uniq: Callable[[str], str]) -> tuple[str, ApiClient]:
-    """An editor-role account signed in, acting through its own login: its user id and its client."""
+async def account(stack: TaiStack, uniq: Callable[[str], str], *, role: str = "editor") -> tuple[str, ApiClient]:
+    """A ``role`` account signed in, acting through its own login: its user id and its client."""
     root = stack.api()
     email = f"{uniq('session-owner')}@e2e.test"
     user_id, token = await invite_accept_login(
-        root, ApiClient(stack.base_url()), email=email, role="editor", password=ACCOUNT_PASSWORD
+        root, ApiClient(stack.base_url()), email=email, role=role, password=ACCOUNT_PASSWORD
     )
     return user_id, root.with_token(token)
 

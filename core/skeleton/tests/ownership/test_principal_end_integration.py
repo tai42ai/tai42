@@ -1044,6 +1044,44 @@ async def test_an_enable_ends_an_act_not_done_and_its_steps_write_no_more(acts_w
     assert told[0].endswith(". Nothing of yours passed to Ada.")
 
 
+async def test_a_credential_write_runs_inside_the_guarded_disable_before_it_commits(acts_world: ActsWorld) -> None:
+    world = acts_world
+    _stock(world)
+    seen: list[tuple[bool, int]] = []
+
+    async def credential_write() -> None:
+        seen.append(
+            (
+                await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker),
+                await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker),
+            )
+        )
+
+    with acting_as(world.admin):
+        await principal_lifecycle.set_principal_disabled(world.maker, True, credential_write=credential_write)
+
+    assert seen == [(False, 0)]
+    assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is True
+    assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 1
+
+
+async def test_a_raising_credential_write_rolls_the_disable_back_with_no_end_record(acts_world: ActsWorld) -> None:
+    world = acts_world
+    _stock(world)
+
+    async def credential_write() -> None:
+        raise RuntimeError("credential store down")
+
+    with acting_as(world.admin), pytest.raises(RuntimeError, match=r"^credential store down$"):
+        await principal_lifecycle.set_principal_disabled(world.maker, True, credential_write=credential_write)
+
+    assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
+    assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
+    assert world.revoked == []
+    assert world.told == []
+    assert world.gadgets.records["g-private"].owner == world.maker
+
+
 async def test_a_service_principal_s_end_is_read_by_the_administrators(acts_world: ActsWorld) -> None:
     world = acts_world
     world.gadgets.records["g-bot"] = gadget(world.service)

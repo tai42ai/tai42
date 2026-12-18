@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -74,7 +74,9 @@ class AccountsAdminServices(Protocol):
         """
         ...
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Set/clear the disabled marker on the principal.
 
         Guarded for ``disabled=True``: raises
@@ -86,6 +88,12 @@ class AccountsAdminServices(Protocol):
         platform still owes of it failed — its enforcement refresh, its policy's version-history
         write, a step of its end or a reader's notification; a provider with steps of its own after
         the call runs them on it and raises it again.
+
+        ``credential_write``, where given, is the provider's write of its own credential's disabled
+        state. It is awaited under the principal guard after the principal's change is written and
+        before that change commits, so the credential's state follows the principal's in the order
+        the guard gives concurrent acts on the principal; its raise rolls the principal's change
+        back (nothing written) and propagates.
         """
         ...
 

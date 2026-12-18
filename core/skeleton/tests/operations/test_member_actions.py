@@ -13,8 +13,9 @@ as it is.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Literal, cast
 
 import pytest
@@ -464,9 +465,10 @@ async def test_join_raises_loud_on_a_dangling_principal_id(
 
 
 class _EndingProvider(_NeutralActionsProvider):
-    """A provider whose row action ends its target through the platform's admin services, then runs its own steps.
+    """A provider whose row action ends its target through the platform's admin services, with its own steps.
 
-    Its steps run whether the end completed or owes its completion, which it raises again after them.
+    A disable passes its steps as the seam's credential write. A removal runs them after the call, whether
+    the end completed or owes its completion, which it raises again after them.
     """
 
     def __init__(
@@ -479,18 +481,19 @@ class _EndingProvider(_NeutralActionsProvider):
 
     async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
         assert target is not None
-        try:
-            if self._ended == "disabled":
-                await SkeletonAccountsAdminServices().set_user_disabled(target, True)
-            else:
-                await SkeletonAccountsAdminServices().remove_policy(target)
-        except CompletionOwedError:
-            self._run_own_steps(target)
-            raise
-        self._run_own_steps(target)
+        admin = SkeletonAccountsAdminServices()
+        if self._ended == "disabled":
+            await admin.set_user_disabled(target, True, credential_write=partial(self._run_own_steps, target))
+        else:
+            try:
+                await admin.remove_policy(target)
+            except CompletionOwedError:
+                await self._run_own_steps(target)
+                raise
+            await self._run_own_steps(target)
         return _PokeResult(link=f"{self._ended}:{target}")
 
-    def _run_own_steps(self, target: str) -> None:
+    async def _run_own_steps(self, target: str) -> None:
         self.later_steps.append(f"sessions of {target} deleted")
         if self._then_raise is not None:
             raise self._then_raise
@@ -498,9 +501,13 @@ class _EndingProvider(_NeutralActionsProvider):
 
 
 def _ends_landed_owing(monkeypatch: pytest.MonkeyPatch, owed: Callable[[str], CompletionOwedError]) -> None:
-    """Both end acts land and raise what their completion owes."""
+    """Both end acts land and raise what their completion owes, a disable after its credential write."""
 
-    async def disabled_owing(user_id: str, disabled: bool) -> None:
+    async def disabled_owing(
+        user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
+        if credential_write is not None:
+            await credential_write()
         raise owed(user_id)
 
     async def removed_owing(user_id: str, *, person: str | None = None) -> None:
@@ -592,8 +599,11 @@ async def test_invoke_answers_the_provider_s_own_refusal_over_an_end_that_landed
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolve_caller_as_admin(monkeypatch, member_actions_ops)
-    _end_landed_untold(monkeypatch)
-    provider = _EndingProvider(then_raise=MemberActionConflictError("the row moved"))
+    _ends_landed_owing(
+        monkeypatch,
+        lambda user_id: PrincipalEndNotToldError(user_id, "removed", "administrator A", RuntimeError("feed down")),
+    )
+    provider = _EndingProvider("removed", then_raise=MemberActionConflictError("the row moved"))
     record_active_auth_provider("neutral", provider)
 
     with pytest.raises(ConflictError, match=r"^the row moved$") as raised:
@@ -609,7 +619,7 @@ async def test_invoke_answers_the_provider_s_own_refusal_over_an_end_that_landed
     assert isinstance(provider_refusal, MemberActionConflictError)
     assert isinstance(provider_refusal.__context__, PrincipalEndNotToldError)
     assert (
-        str(provider_refusal.__context__) == "principal usr-2 was disabled; administrator A is not yet told: feed down"
+        str(provider_refusal.__context__) == "principal usr-2 was removed; administrator A is not yet told: feed down"
     )
 
 

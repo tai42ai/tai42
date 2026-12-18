@@ -156,7 +156,7 @@ def test_a_preset_handle_enforces_the_presets_output_schema(preset_manager_resto
 
             with pytest.raises(
                 ClientToolError,
-                match=r"^Error calling tool 'strict': preset 'strict' output does not match its output_schema: ",
+                match=r"^preset 'strict' output does not match its output_schema: ",
             ):
                 await (await client_tool_handle("strict")).invoke({"city": "x"})
 
@@ -207,7 +207,7 @@ def test_a_wrapper_branch_of_a_preset_enforces_and_advertises_its_output_schema(
             assert (await app.tools.get_tool("strict_exta")).output_schema == _STRICT_OUTPUT
             with pytest.raises(
                 ClientToolError,
-                match=r"^Error calling tool 'strict_exta': preset 'strict' output does not match its output_schema: ",
+                match=r"^preset 'strict' output does not match its output_schema: ",
             ):
                 await (await client_tool_handle("strict_exta")).invoke({"city": "x"})
 

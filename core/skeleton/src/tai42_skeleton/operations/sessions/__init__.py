@@ -1,13 +1,14 @@
-"""The sessions operation: the session's acts, the agent templates, the installed agent kinds, and their doors.
+"""The sessions operation: the session's acts, the agent templates, the installed kinds and skills, and their doors.
 
 The package imports its operation modules so their declarations register with the package: the
 session's open, fork and acts (``session_open``, ``session_fork``, ``session_acts``), the kinds listing (``kinds``), the
-template family's reads, writes and share acts (``template_reads``, ``template_writes``,
-``template_ownership``).
+installed skills listing (``installed_skills``), the template family's reads, writes and share acts
+(``template_reads``, ``template_writes``, ``template_ownership``).
 """
 
 from __future__ import annotations
 
+from tai42_skeleton.operations.sessions.installed_skills import list_skills
 from tai42_skeleton.operations.sessions.kinds import list_agent_kinds
 from tai42_skeleton.operations.sessions.session_acts import (
     close_session,
@@ -56,6 +57,7 @@ __all__ = [
     "list_agent_versions",
     "list_agents",
     "list_sessions",
+    "list_skills",
     "move_session_version",
     "open_session",
     "rename_agent",

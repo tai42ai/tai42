@@ -39,7 +39,7 @@ from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.sessions import kind_registry
 from tai42_skeleton.sessions.template_store import agent_template_store
-from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.storage.ownership import FILE_FEATURE, StoredFileOwnership
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
@@ -103,11 +103,11 @@ def _agent_versions(pg: FakeVersioningPg, name: str) -> list[dict[str, Any]]:
     return [version for version in pg.versions if version["document_id"] == document_id]
 
 
-def _in_app(body: Callable[[], Awaitable[None]]) -> None:
-    """Run ``body`` in a booted app whose installed kinds are the neutral kind alone."""
+def _in_app(body: Callable[[], Awaitable[None]], manifest: dict[str, Any] = _MANIFEST) -> None:
+    """Run ``body`` in a booted app of ``manifest`` whose installed kinds are the neutral kind alone."""
 
     async def run() -> None:
-        async with instance.app.app_context(Manifest.model_validate(_MANIFEST)):
+        async with instance.app.app_context(Manifest.model_validate(manifest)):
             kind_registry.register_agent_kind(NeutralKind(), kind_item())
             await body()
 
@@ -421,6 +421,48 @@ def test_a_create_of_a_taken_name_is_refused() -> None:
         (
             {"kind_folders": [{"name": "a", "source": "bobs"}]},
             "kind folder a: no stored file under bobs",
+            "kind_folders",
+        ),
+        ({"skills": [{"name": "a"}]}, "skill a: give exactly one of source or item", "skills"),
+        (
+            {"skills": [{"name": "a", "source": "guides", "item": "helper"}]},
+            "skill a: source is the platform's for an installed skill; a save resolves it",
+            "skills",
+        ),
+        (
+            {"skills": [{"name": "a", "source": "guides", "version": "1.0.0"}]},
+            "skill a: version is the platform's; a save resolves it",
+            "skills",
+        ),
+        (
+            {"skills": [{"name": "a", "item": "helper", "version": "1.0.0"}]},
+            "skill a: version is the platform's; a save resolves it",
+            "skills",
+        ),
+        (
+            {"skills": [{"name": "a", "item": "helper", "files": []}]},
+            "skill a: files is the platform's; a save resolves them",
+            "skills",
+        ),
+        ({"skills": [{"name": "a", "item": "absent"}]}, "skill a: skill absent is not installed", "skills"),
+        (
+            {"kind_folders": [{"name": "a", "item": "helper"}]},
+            "kind folder a: item is not taken: a kind folder is a stored folder",
+            "kind_folders",
+        ),
+        (
+            {"kind_folders": [{"name": "a", "source": "guides", "item": "helper"}]},
+            "kind folder a: item is not taken: a kind folder is a stored folder",
+            "kind_folders",
+        ),
+        (
+            {"kind_folders": [{"name": "a", "source": "guides", "version": "1.0.0"}]},
+            "kind folder a: version is not taken: a kind folder is a stored folder",
+            "kind_folders",
+        ),
+        (
+            {"kind_folders": [{"name": "a"}]},
+            "kind folder a: source is not given: a kind folder is a stored folder",
             "kind_folders",
         ),
         ({"kind_settings": {"depth": "deep"}}, "kind_settings is not valid for kind neutral: depth:", "kind_settings"),
@@ -872,3 +914,109 @@ def test_a_source_at_or_above_the_storage_root_has_no_stored_file_under_it_on_th
             assert refused.value.extra == {"field": "skills"}
 
     _in_app(body)
+
+
+_INSTALLED_SKILLS_MANIFEST = {
+    **_MANIFEST,
+    "skills": [
+        {"name": "helper", "version": "1.0.0", "description": "Helps."},
+        {"name": "bare", "version": "2.0.0", "description": "Lists no folder."},
+    ],
+}
+_HELPER_FILES = [".tai42-skills/helper/1.0.0/SKILL.md", ".tai42-skills/helper/1.0.0/ref/a.md"]
+
+
+@pytest.fixture
+def installed_skill_files(files: MemoryStoredFileOwnership) -> MemoryStoredFileOwnership:
+    """The skill ``helper``'s files at its installed and an older version: the deployment's, shared with ``*``."""
+    for resource_id in (*_HELPER_FILES, ".tai42-skills/helper/0.9.0/SKILL.md"):
+        files.own(resource_id, "deployment", visibility="shared", shared_with="*")
+    return files
+
+
+@pytest.mark.usefixtures("installed_skill_files")
+def test_a_save_resolves_an_installed_skill_s_version_source_and_files_from_the_manifest_s_entry(
+    versioning_pg: FakeVersioningPg,
+) -> None:
+    async def body() -> None:
+        view = await _create(
+            "alice",
+            "assistant",
+            skills=[{"name": "help", "item": "helper"}, {"name": "guide", "source": "guides"}],
+        )
+        assert view["skills"] == [
+            {
+                "name": "help",
+                "item": "helper",
+                "version": "1.0.0",
+                "source": ".tai42-skills/helper/1.0.0",
+                "files": _HELPER_FILES,
+            },
+            {"name": "guide", "source": "guides", "files": _GUIDES},
+        ]
+        (stored,) = [version["body"] for version in _agent_versions(versioning_pg, "assistant")]
+        assert stored["skills"] == view["skills"]
+        assert await _as(
+            "alice", lambda: template_writes.validate_agent(**_fields(skills=[{"name": "help", "item": "helper"}]))
+        ) == {"valid": True}
+
+    _in_app(body, _INSTALLED_SKILLS_MANIFEST)
+
+
+@pytest.mark.usefixtures("installed_skill_files")
+def test_an_installed_skill_s_folder_is_refused_to_a_saver_whose_role_does_not_read_stored_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _reads_all_but_storage(tags: Any) -> frozenset[str]:
+        return frozenset(tags) - {FILE_FEATURE}
+
+    monkeypatch.setattr(check_module, "readable_feature_tags", _reads_all_but_storage)
+
+    async def body() -> None:
+        acts = [
+            lambda: template_writes.create_agent("assistant", **_fields(skills=[{"name": "help", "item": "helper"}])),
+            lambda: template_writes.validate_agent(**_fields(skills=[{"name": "help", "item": "helper"}])),
+        ]
+        for act in acts:
+            with pytest.raises(BadRequestError) as refused:
+                await _as("alice", act)
+            assert str(refused.value) == "skill help: no stored file under .tai42-skills/helper/1.0.0"
+            assert refused.value.extra == {"field": "skills"}
+        mine = await _create("alice", "assistant", skills=[{"name": "guide", "source": "notes"}])
+        assert mine["skills"] == [{"name": "guide", "source": "notes", "files": ["notes/n.md"]}]
+
+    _in_app(body, _INSTALLED_SKILLS_MANIFEST)
+
+
+@pytest.mark.usefixtures("installed_skill_files")
+def test_an_installed_skill_whose_entry_names_no_folder_is_refused_naming_the_resolved_folder() -> None:
+    async def body() -> None:
+        with pytest.raises(BadRequestError) as refused:
+            await _create("alice", "assistant", skills=[{"name": "b", "item": "bare"}])
+        assert str(refused.value) == "skill b: no stored file under .tai42-skills/bare/2.0.0"
+        assert refused.value.extra == {"field": "skills"}
+
+    _in_app(body, _INSTALLED_SKILLS_MANIFEST)
+
+
+@pytest.mark.usefixtures("installed_skill_files")
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+def test_each_save_door_over_http_resolves_an_installed_skill_its_body_names_by_item(door: str) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        saved = await _http_save(door, {"skills": [{"name": "help", "item": "helper"}]})
+        assert saved.status_code == 200, response_json(saved)
+        if door != "validate":
+            (entry,) = response_data(saved)["skills"]
+            assert (entry["version"], entry["source"], entry["files"]) == (
+                "1.0.0",
+                ".tai42-skills/helper/1.0.0",
+                _HELPER_FILES,
+            )
+        refused = await _http_save(door, {"skills": [{"name": "help", "item": "helper", "version": "1.0.0"}]})
+        assert (refused.status_code, response_json(refused)) == (
+            400,
+            {"error": "skill help: version is the platform's; a save resolves it", "field": "skills"},
+        )
+
+    _in_app(body, _INSTALLED_SKILLS_MANIFEST)

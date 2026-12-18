@@ -1,4 +1,4 @@
-"""The agent-template family's stack and the fake agent kinds' manifest rows.
+"""The agent-template family's stacks and the fake agent kinds' manifest rows.
 
 The fake kinds are one plugin of ``agent-kind`` items (``tai42_e2e_kinds``): a stack names an item
 by its module in the manifest's ``agents`` section, and the item that ships a connector carries
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.providers import ConnectorWay, OAuthEndpoints
+from tai42_contract.manifest import SkillEntry
 from tai42_contract.plugins import connector_cardinality
 from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
@@ -30,6 +31,12 @@ TEMPLATES_NETWORK_CEILING = "internal"
 
 #: The deployment default tools the template family's stack sets.
 TEMPLATES_DEFAULT_TOOLS = '["docs_*"]'
+
+#: The installed skill the hand-listed skill's stack writes into its manifest by hand: no install wrote it, so no
+#: stored file lies under its folder.
+HAND_LISTED_SKILL = SkillEntry(
+    name="hand-listed-skill", version="1.0.0", description="A skill the manifest lists with no file installed."
+)
 
 
 def agent_kind_row(module: str) -> dict[str, str]:
@@ -115,6 +122,13 @@ def build_agent_templates_stack(res: StackResources, variants: Variants) -> Stac
     return replace(base, name="agent-templates", manifest=manifest, env=env)
 
 
+def build_hand_listed_skill_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The template family's stack whose manifest lists ``HAND_LISTED_SKILL`` among its installed skills."""
+    base = build_agent_templates_stack(res, variants)
+    manifest = {**base.manifest, "skills": [HAND_LISTED_SKILL.model_dump(mode="json")]}
+    return replace(base, name="hand-listed-skill", manifest=manifest)
+
+
 def build_fake_kinds_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The minimal stack with the agents family mounted and the two fake kinds installed: their listing's home."""
     base = build_minimal_stack(res, variants)
@@ -126,11 +140,13 @@ def build_fake_kinds_stack(res: StackResources, variants: Variants) -> StackConf
 
 
 __all__ = [
+    "HAND_LISTED_SKILL",
     "TEMPLATES_DEFAULT_TOOLS",
     "TEMPLATES_NETWORK_CEILING",
     "agent_kind_row",
     "build_agent_templates_stack",
     "build_fake_kinds_stack",
+    "build_hand_listed_skill_stack",
     "signin_kind_connector",
     "with_fake_kinds",
 ]

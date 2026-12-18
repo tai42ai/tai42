@@ -95,10 +95,10 @@ def test_a_platform_refusal_raised_in_the_tool_body_is_a_client_tool_error_of_it
     asyncio.run(run())
 
 
-def test_a_tool_error_raised_from_a_platform_refusal_is_a_client_tool_error_of_its_own_words(caplog):
+def test_a_tool_error_the_body_raised_is_a_client_tool_error_of_its_own_words(caplog):
     # The platform's own bodies raise a refusal as the tool error of its words (``refusals_as_tool_errors``),
-    # and a body may raise a tool error of its own text from a refusal: each answers its own words, as at the
-    # MCP edge, and is no failure logged.
+    # and a body may raise a tool error of its own text, from a refusal or from nothing: each answers its own
+    # words, as at the MCP edge, and is no failure logged.
     from fastmcp.exceptions import ToolError
     from tai42_contract.errors import OperationError
 
@@ -121,8 +121,17 @@ def test_a_tool_error_raised_from_a_platform_refusal_is_a_client_tool_error_of_i
                 """A tool whose body raises a tool error of its own text from a refusal."""
                 raise ToolError("board b-1 is busy") from _RefusedError("board b-1 is disabled")
 
+            @app.tools.tool(force=True)
+            async def plain_text(q: str) -> str:
+                """A tool whose body raises a tool error of its own text with no refusal behind it."""
+                raise ToolError("board b-1 is full")
+
             with caplog.at_level(logging.WARNING, logger="tai42_skeleton.tools.binding.client_tools"):
-                for name, words in (("core_style", "agent a-1 is disabled"), ("own_text", "board b-1 is busy")):
+                for name, words in (
+                    ("core_style", "agent a-1 is disabled"),
+                    ("own_text", "board b-1 is busy"),
+                    ("plain_text", "board b-1 is full"),
+                ):
                     handle = await client_tool_handle(name)
                     with pytest.raises(ClientToolError) as caught:
                         await handle.invoke({"q": "x"})

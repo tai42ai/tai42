@@ -131,8 +131,8 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
     A driver's FAILED terminal RAISES :class:`RunTerminalFailed` carrying the outcome WHOLE: an
     agent loop reads a tool failure as TEXT, so the whole opaque outcome is rendered as JSON text
     (the contract helper, reading no key inside it, naming no engine). A platform refusal the body
-    met answers the refusal's words; a tool error it raised from one answers its own words. Neither is
-    logged as a failure. Any other body failure becomes the generic named tool error.
+    met answers the refusal's words; a tool error it raised answers its own words. Neither is logged
+    as a failure. Any other body failure becomes the generic named tool error.
     """
     if isinstance(exc, RunTerminalFailed):
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))

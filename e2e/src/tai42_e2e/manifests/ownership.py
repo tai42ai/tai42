@@ -42,8 +42,8 @@ OWNERSHIP_MEMBERS = {"e2e-own-two": ["e2e-own-pa", "e2e-own-pb"]}
 def build_ownership_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The session-routes stack with the ownership door, the limits routes and the owned kinds.
 
-    Seeded with a root key (``seed_auth=True``); its accounts provider signs people in, and the neutral provider
-    holds ``OWNERSHIP_MEMBERS``, whose principals the stack's fixture creates through the principals door at boot."""
+    The stack's fixture seeds a root key at boot and creates, through the principals door, the principals of
+    ``OWNERSHIP_MEMBERS``, which the neutral provider holds; its accounts provider signs people in."""
     base = build_session_routes_stack(res, variants)
     tools = [
         _probe_tools_entry(with_backend_branches=True, with_schedule_branch=True)

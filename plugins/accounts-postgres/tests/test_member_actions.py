@@ -8,6 +8,8 @@ is raised as the matching contract member-action error, which the skeleton maps 
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from tai42_contract.accounts.errors import (
     MemberActionBadRequestError,
@@ -15,6 +17,7 @@ from tai42_contract.accounts.errors import (
     MemberActionNotFoundError,
 )
 from tai42_contract.errors import CompletionOwedError
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_accounts_postgres import service
 from tai42_accounts_postgres.member_actions import (
@@ -217,21 +220,58 @@ async def test_update_member_disable_non_admin_needs_no_guard(wire):
     assert wire.users.rows["usr-2"]["disabled"] is True
 
 
-async def test_update_member_disable_kills_credentials_first(wire):
+def _observe_credential_under_guard(wire, user_id: str, session: str | None = None) -> None:
+    """Have the services fake record the member's row flag (and whether ``session`` lives) while its guard is held."""
+    wire.admin.observe_under_guard = lambda: (
+        wire.users.rows[user_id]["disabled"],
+        None if session is None else session in wire.sessions.rows,
+    )
+
+
+async def test_update_member_disable_kills_credentials_under_the_platform_s_guard(wire):
     _add_user(wire, "usr-1", role="admin")
     _add_user(wire, "usr-2", role="admin")
     wire.sessions.rows["th-2"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
+    _observe_credential_under_guard(wire, "usr-2", "th-2")
     await _provider(wire).invoke_member_action(UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=True))
     assert ("set_user_disabled", "usr-2", "True") in wire.admin.calls
+    assert wire.admin.observed_under_guard == [(True, False)]
     assert "th-2" not in wire.sessions.rows
     assert wire.users.rows["usr-2"]["disabled"] is True
 
 
-async def test_update_member_reenable_reverses_order(wire):
+async def test_update_member_reenable_clears_the_row_flag_under_the_platform_s_guard(wire):
     _add_user(wire, "usr-2", role="viewer", disabled=True)
+    _observe_credential_under_guard(wire, "usr-2")
     await _provider(wire).invoke_member_action(UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=False))
+    assert wire.admin.observed_under_guard == [(False, None)]
     assert wire.users.rows["usr-2"]["disabled"] is False
     assert ("set_user_disabled", "usr-2", "False") in wire.admin.calls
+
+
+async def test_update_member_enable_sent_during_a_disable_s_end_step_waits_for_it_and_lands(wire):
+    _add_user(wire, "usr-2", role="viewer")
+    wire.admin.disable_step_release = asyncio.Event()
+    provider = _provider(wire)
+    disabling = asyncio.create_task(
+        provider.invoke_member_action(UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=True))
+    )
+    await wait_reached(wire.admin.disable_step_reached, "the disable's end step")
+    enabling = asyncio.create_task(
+        provider.invoke_member_action(UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(disabled=False))
+    )
+    await poll_until(lambda: enabling.done() or wire.admin.guard_waiters > 0)
+    assert not enabling.done()
+
+    wire.admin.disable_step_release.set()
+    await asyncio.gather(disabling, enabling)
+
+    assert wire.admin.disabled == set()
+    assert wire.users.rows["usr-2"]["disabled"] is False
+    assert [call for call in wire.admin.calls if call[0] == "set_user_disabled"] == [
+        ("set_user_disabled", "usr-2", "True"),
+        ("set_user_disabled", "usr-2", "False"),
+    ]
 
 
 async def test_update_member_combined_demote_and_reenable_applies_both(wire):

@@ -7,7 +7,7 @@ through :class:`SkeletonAccountsAdminServices`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
@@ -82,7 +82,9 @@ async def revoke_owned_keys(user_id: str) -> None:
             await api_key_lifecycle.revoke_api_key(entry["user_id"])
 
 
-async def set_principal_disabled(user_id: str, disabled: bool) -> None:
+async def set_principal_disabled(
+    user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+) -> None:
     """Flip a principal's disabled state under the advisory-locked guard, then refresh enforcement.
 
     A disable of the last enabled admin principal raises
@@ -94,8 +96,10 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
     disabled principal lists nothing and writes no record. A re-enable ends every act on the principal
     not done, each with what its steps are found to have done, in its transaction. The guard writes
     both the authoritative ``access_control_principals.disabled`` column and its
-    ``policy_data['disabled']`` projection in one transaction. After it commits, the policy version
-    is bumped, so the change takes effect on the next request, the committed body is written into
+    ``policy_data['disabled']`` projection in one transaction. ``credential_write``, the provider's
+    write of its own credential's disabled state, is awaited in that transaction after the principal's
+    change is written; its raise rolls the change back and propagates. After the transaction commits,
+    the policy version is bumped, so the change takes effect on the next request, the committed body is written into
     the policy's version history, and the end is completed. The first of them to fail raises, and
     nothing after it runs in this call: the bump as :class:`EnforcementNotRefreshedError`, the
     history write as :class:`PolicyHistoryNotWrittenError`, the end's completion as
@@ -120,6 +124,8 @@ async def set_principal_disabled(user_id: str, disabled: bool) -> None:
         else:
             committed = await guard.set_disabled(user_id, False)
             await close_open_ends(guard.connection, user_id)
+        if credential_write is not None:
+            await credential_write()
     change: Literal["disabled", "enabled"] = "disabled" if disabled else "enabled"
     try:
         await policy_version.bump_policy_version()
@@ -215,9 +221,11 @@ class SkeletonAccountsAdminServices:
         """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""
         await delete_principal(user_id)
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Set/clear the disabled marker on ``user_id``'s principal; see :func:`set_principal_disabled`."""
-        await set_principal_disabled(user_id, disabled)
+        await set_principal_disabled(user_id, disabled, credential_write=credential_write)
 
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:
         """The role each principal holds; see :func:`~tai42_skeleton.access_control.roles.principal_roles`."""

@@ -19,6 +19,7 @@ surfaced on the action's result model, the only place it is ever shown.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel, Field
@@ -225,13 +226,14 @@ async def _update_member(
 ) -> NoResult:
     """Change a member's role and/or disabled state.
 
-    The current role is the one the member's principal holds. A role change and a disable
-    go through the admin services, which refuse the last enabled admin and an end that holds
-    things nobody can receive (each a conflict). A
-    disable kills credentials first: the principal is disabled, then the sessions are
-    deleted, then the plugin's own row is marked; a re-enable reverses it (marker last). The
-    credential's own steps run whether the platform's change completed or still owes its
-    completion, which is raised again after them.
+    The current role is the one the member's principal holds. A role change goes through the
+    admin services, which refuse the last enabled admin (a conflict). A request naming
+    ``disabled`` disables or enables through the platform's seam every time, with this plugin's
+    credential steps as the seam's credential write, run under the platform's guard with the
+    principal's change: a disable deletes the member's sessions and marks its row, an enable
+    clears the row's mark. A disable's refusal by the guard (the last enabled admin, an end that
+    holds things nobody can receive) is a conflict with the guard's text, nothing written; a
+    change that landed owing its completion raises it after the credential steps ran.
     """
     if target is None:
         raise MemberActionBadRequestError("changing a member requires a target member")
@@ -250,19 +252,14 @@ async def _update_member(
             # Unknown role name; ``apply_role`` wrote nothing.
             raise MemberActionBadRequestError(f"unknown role: {payload.role!r}") from exc
 
-    if payload.disabled is not None and payload.disabled != existing["disabled"]:
+    if payload.disabled is not None:
         if payload.disabled:
             try:
-                await admin.set_user_disabled(target, True)
+                await admin.set_user_disabled(target, True, credential_write=partial(_credential_disabled, target))
             except (LastAdminError, PrincipalEndRefusedError) as exc:
                 raise MemberActionConflictError(str(exc)) from exc
-            except CompletionOwedError:
-                await _credential_disabled(target)
-                raise
-            await _credential_disabled(target)
         else:
-            await store.set_disabled(target, False)
-            await admin.set_user_disabled(target, False)
+            await admin.set_user_disabled(target, False, credential_write=partial(store.set_disabled, target, False))
 
     return NoResult()
 

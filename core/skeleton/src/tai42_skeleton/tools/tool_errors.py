@@ -1,4 +1,4 @@
-"""A tool body's platform refusal as the tool error of its words: raised so in a body, read so at a door."""
+"""A tool body's refusal as the tool error of its words: raised so in a body, read so at a door."""
 
 from __future__ import annotations
 
@@ -21,13 +21,13 @@ def refusals_as_tool_errors() -> Iterator[None]:
 
 
 def tool_error_words(exc: BaseException) -> str | None:
-    """The words a platform refusal the tool body met answers its caller in, or ``None`` where ``exc`` is none.
+    """The words a tool body's refusal answers its caller in, or ``None`` where ``exc`` is no refusal.
 
-    A refusal the body raised answers the refusal's words; a tool error the body raised from a refusal
-    answers its own words. Any other failure is ``None``: the door frames it in its own form.
+    A platform refusal the body raised answers the refusal's words; a tool error the body raised answers
+    its own words, whatever its cause. Any other failure is ``None``: the door frames it in its own form.
     """
     if isinstance(exc, OperationError):
         return exc.message
-    if isinstance(exc, ToolError) and isinstance(exc.__cause__, OperationError):
+    if isinstance(exc, ToolError):
         return str(exc)
     return None

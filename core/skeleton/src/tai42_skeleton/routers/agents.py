@@ -1,4 +1,4 @@
-"""HTTP routes for the agents family — ``/api/agents*``, ``/api/agent-defaults``, ``/api/agent-kinds`` (all AUTHED).
+"""HTTP routes for the agents family — ``/api/agents*`` and its sibling reads below (all AUTHED).
 
 The agent-template family is the versioned-document family presets have, as thin adapters over
 :mod:`tai42_skeleton.operations.sessions`:
@@ -11,6 +11,7 @@ The agent-template family is the versioned-document family presets have, as thin
 * ``POST /api/agents/{name}/rollback`` / ``.../rename`` / ``.../share`` / ``.../unshare``.
 * ``GET /api/agent-defaults`` — the default tools and the default agent file's text.
 * ``GET /api/agent-kinds`` — the installed agent kinds.
+* ``GET /api/skills`` — the installed skills.
 
 Every door is an operation adapter. Success bodies are ``{"data": {...}}``; failures are ``{"error": "<message>"}``.
 Static paths register before ``{name}``: ``validate`` is POST-only, so a GET or DELETE of a template so named
@@ -30,6 +31,7 @@ from tai42_skeleton.operations.sessions import get_agent_version as _get_agent_v
 from tai42_skeleton.operations.sessions import list_agent_kinds as _list_agent_kinds_op
 from tai42_skeleton.operations.sessions import list_agent_versions as _list_agent_versions_op
 from tai42_skeleton.operations.sessions import list_agents as _list_agents_op
+from tai42_skeleton.operations.sessions import list_skills as _list_skills_op
 from tai42_skeleton.operations.sessions import rename_agent as _rename_agent_op
 from tai42_skeleton.operations.sessions import rollback_agent as _rollback_agent_op
 from tai42_skeleton.operations.sessions import save_agent_version as _save_agent_version_op
@@ -172,6 +174,15 @@ list_agent_kinds = register_operation_route(
     operation_metadata_of(_list_agent_kinds_op),
     door=API_AGENTS_DOOR.name,
     path="/api/agent-kinds",
+    method="GET",
+    action="read",
+)
+
+list_skills = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_list_skills_op),
+    door=API_AGENTS_DOOR.name,
+    path="/api/skills",
     method="GET",
     action="read",
 )

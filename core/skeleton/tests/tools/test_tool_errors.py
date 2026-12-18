@@ -35,6 +35,9 @@ def test_a_tool_error_raised_from_a_platform_refusal_answers_its_own_words():
     assert tool_error_words(busy) == "widget w-1 is busy"
 
 
-@pytest.mark.parametrize("exc", [RuntimeError("kaboom"), ToolError("kaboom")], ids=["error", "tool error"])
-def test_any_other_failure_has_no_refusal_words(exc: Exception):
-    assert tool_error_words(exc) is None
+def test_a_tool_error_with_no_refusal_behind_it_answers_its_own_words():
+    assert tool_error_words(ToolError("widget w-1 is full")) == "widget w-1 is full"
+
+
+def test_any_other_failure_has_no_tool_error_words():
+    assert tool_error_words(RuntimeError("kaboom")) is None

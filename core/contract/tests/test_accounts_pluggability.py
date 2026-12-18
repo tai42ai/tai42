@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 import pytest
 from pydantic import BaseModel
@@ -425,7 +425,9 @@ class _StandInAdmin:
     async def remove_policy(self, user_id: str) -> None:
         return None
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         return None
 
     async def principal_roles(self, user_ids: Sequence[str]) -> Mapping[str, str | None]:

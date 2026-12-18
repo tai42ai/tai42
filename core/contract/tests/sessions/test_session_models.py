@@ -159,11 +159,46 @@ def test_a_stored_folder_names_a_non_empty_source() -> None:
         StoredFolder.model_validate({"name": "notes", "source": ""})
 
 
-def test_a_stored_folder_s_request_schema_holds_its_name_and_source_and_its_read_schema_its_files() -> None:
+def test_a_stored_folder_s_request_schema_leaves_out_its_version_and_files() -> None:
     request = StoredFolder.model_json_schema()
     read = StoredFolder.model_json_schema(mode="serialization")
-    assert set(request["properties"]) == {"name", "source"}
-    assert set(read["properties"]) == {"name", "source", "files"}
+    assert set(request["properties"]) == {"name", "source", "item"}
+    assert request["required"] == ["name"]
+    assert set(read["properties"]) == {"name", "item", "version", "source", "files"}
+
+
+def test_a_stored_folder_names_a_non_empty_item() -> None:
+    with pytest.raises(ValidationError, match=r"item\s+String should have at least 1 character"):
+        StoredFolder.model_validate({"name": "notes", "item": ""})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"name": "notes", "source": "docs/notes", "files": ["docs/notes/a.md"]},
+        {
+            "name": "review",
+            "item": "code-review",
+            "version": "1.2.0",
+            "source": ".tai42-skills/code-review/1.2.0",
+            "files": [".tai42-skills/code-review/1.2.0/SKILL.md"],
+        },
+    ],
+)
+def test_a_stored_folder_and_an_installed_skill_s_entry_read_back_as_given(entry: dict[str, object]) -> None:
+    assert StoredFolder.model_validate(entry).model_dump() == entry
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"name": "notes"},
+        {"name": "notes", "source": "docs/notes", "item": "code-review"},
+        {"name": "notes", "item": "code-review", "version": "1.2.0"},
+    ],
+)
+def test_the_stored_folder_model_leaves_the_member_rules_to_the_save(entry: dict[str, object]) -> None:
+    assert StoredFolder.model_validate(entry).model_fields_set == set(entry)
 
 
 def test_a_template_s_kind_folders_are_stored_folders_beside_its_skills_and_none_by_default() -> None:

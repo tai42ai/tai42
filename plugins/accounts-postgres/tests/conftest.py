@@ -9,6 +9,8 @@ bound to a no-op fake at import so the route decorators register cleanly under t
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
 import importlib
 import importlib.resources
@@ -16,7 +18,7 @@ import json
 import os
 import sys
 import types
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
@@ -474,6 +476,13 @@ class FakeAdminServices:
     ``holding`` hold things nobody can receive: their disable and removal raise
     ``PrincipalEndRefusedError`` with nothing written. The principals in ``owing`` land their
     disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
+
+    ``guard`` is the principal guard: a disable's or enable's flip and its ``credential_write`` run
+    holding it; ``observe_under_guard``, where set, is called after
+    the write while the guard is held, its answers kept in ``observed_under_guard``. With
+    ``disable_step_release`` set, a disable then holds its end's step under the guard, setting
+    ``disable_step_reached``, until the test sets the release; the call returns only after.
+    ``guard_waiters`` counts the calls waiting for the guard.
     """
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
@@ -483,6 +492,12 @@ class FakeAdminServices:
     disabled: set[str] = field(default_factory=set)
     holding: set[str] = field(default_factory=set)
     owing: set[str] = field(default_factory=set)
+    guard: asyncio.Lock = field(default_factory=asyncio.Lock)
+    guard_waiters: int = 0
+    observe_under_guard: Callable[[], Any] | None = None
+    observed_under_guard: list[Any] = field(default_factory=list)
+    disable_step_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    disable_step_release: asyncio.Event | None = None
 
     def _refuse_if_last_admin(self, user_id: str) -> None:
         if self.roles.get(user_id) != "admin" or user_id in self.disabled:
@@ -539,15 +554,38 @@ class FakeAdminServices:
         self.disabled.discard(user_id)
         self._raise_if_owing(user_id, "removed")
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         self.calls.append(("set_user_disabled", user_id, str(disabled)))
-        if disabled:
-            self._refuse_if_last_admin(user_id)
-            self._refuse_if_holding(user_id)
-            self.disabled.add(user_id)
-        else:
-            self.disabled.discard(user_id)
+        async with self._guarded():
+            if disabled:
+                self._refuse_if_last_admin(user_id)
+                self._refuse_if_holding(user_id)
+                self.disabled.add(user_id)
+            else:
+                self.disabled.discard(user_id)
+            if credential_write is not None:
+                await credential_write()
+            if self.observe_under_guard is not None:
+                self.observed_under_guard.append(self.observe_under_guard())
+        if disabled and self.disable_step_release is not None:
+            async with self._guarded():
+                self.disable_step_reached.set()
+                await self.disable_step_release.wait()
         self._raise_if_owing(user_id, "disabled" if disabled else "enabled")
+
+    @contextlib.asynccontextmanager
+    async def _guarded(self) -> AsyncIterator[None]:
+        self.guard_waiters += 1
+        try:
+            await self.guard.acquire()
+        finally:
+            self.guard_waiters -= 1
+        try:
+            yield
+        finally:
+            self.guard.release()
 
     async def principal_roles(self, user_ids: Sequence[str]) -> dict[str, str | None]:
         self.calls.append(("principal_roles", tuple(user_ids)))

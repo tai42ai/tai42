@@ -3,9 +3,11 @@
 The kind is one registry fact (a plugin not installed and a kind no manifest row names read the
 same); a ``tools`` entry is a tool name or a pattern ending in ``*``, a literal name must name a
 tool and a pattern may match nothing; a template's ``network`` is refused here only above the
-deployment ceiling; a stored folder's name is one path segment, one per template member;
+deployment ceiling; a stored folder's name is one path segment, one per template member; a stored
+folder carries none of the members a save resolves, a skill names exactly one of its ``source`` or
+an installed skill's ``item``, and a kind folder names its ``source`` and no ``item``;
 ``kind_settings`` is validated by the kind's schema and stored as given; then every stored folder
-is pinned.
+is resolved and pinned.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind
 from tai42_skeleton.sessions.network_tier import ceiling_refusal
-from tai42_skeleton.sessions.template_folders import template_folders
+from tai42_skeleton.sessions.template_folders import TemplateFolder, template_folders
 
 
 async def _refuse_tools(tools: list[str]) -> None:
@@ -45,6 +47,33 @@ def _refuse_folder_names(body: AgentTemplateBody) -> None:
         named.add((each.field, name))
 
 
+def _folder_member_refusal(each: TemplateFolder) -> str | None:
+    given = each.folder.model_fields_set
+    if "files" in given:
+        return "files is the platform's; a save resolves them"
+    if not each.takes_item:
+        carried = next((member for member in ("item", "version") if member in given), None)
+        if carried is not None:
+            return f"{carried} is not taken: a kind folder is a stored folder"
+        if each.folder.source is None:
+            return "source is not given: a kind folder is a stored folder"
+        return None
+    if "version" in given:
+        return "version is the platform's; a save resolves it"
+    if each.folder.item is None and each.folder.source is None:
+        return "give exactly one of source or item"
+    if each.folder.item is not None and each.folder.source is not None:
+        return "source is the platform's for an installed skill; a save resolves it"
+    return None
+
+
+def _refuse_folder_members(body: AgentTemplateBody) -> None:
+    for each in template_folders(body):
+        refusal = _folder_member_refusal(each)
+        if refusal is not None:
+            raise BadRequestError(f"{each.label}: {refusal}", extra={"field": each.field})
+
+
 def _refuse_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> None:
     schema = installed.kind.kind_settings_schema
     try:
@@ -57,7 +86,7 @@ def _refuse_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> 
 
 
 async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
-    """``body`` as a save stores it, its stored folders pinned, once every refusal above passes.
+    """``body`` as a save stores it, its stored folders resolved and pinned, once every refusal above passes.
 
     Raises :class:`BadRequestError` with the first refusal, in the order named above, each naming
     the body member it is about as ``field``.
@@ -71,6 +100,7 @@ async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     if refusal is not None:
         raise BadRequestError(refusal, extra={"field": "network"})
     _refuse_folder_names(body)
+    _refuse_folder_members(body)
     _refuse_kind_settings(installed, body)
     return await pinned_template(body)
 

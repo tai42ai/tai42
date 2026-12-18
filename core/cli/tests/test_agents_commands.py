@@ -110,6 +110,7 @@ def test_agents_create_needs_a_template(monkeypatch: pytest.MonkeyPatch) -> None
         (["unshare", "assistant"], "POST", "/api/agents/assistant/unshare", None),
         (["defaults"], "GET", "/api/agent-defaults", None),
         (["kinds"], "GET", "/api/agent-kinds", None),
+        (["skills"], "GET", "/api/skills", None),
     ],
 )
 def test_each_template_verb_calls_its_route(
@@ -162,6 +163,26 @@ def test_agents_kinds_prints_each_kind_s_skills_path_and_signin(monkeypatch: pyt
     assert result.exit_code == 0, result.output
     for column in ("neutral", ".skills", "neutral_signin"):
         assert column in result.output
+
+
+def test_agents_skills_prints_each_installed_skill_s_name_version_and_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response([{"name": "writing-guide", "version": "1.2.0", "description": "House writing style."}])
+
+    result = run_cli(monkeypatch, handler, ["agents", "skills"])
+    assert result.exit_code == 0, result.output
+    header = result.output.splitlines()[0].split()
+    assert header == ["name", "version", "description"]
+    for cell in ("writing-guide", "1.2.0", "House writing style."):
+        assert cell in result.output
+
+
+def test_agents_skills_help_says_what_it_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda request: data_response([]), ["agents", "skills", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "List the installed skills an agent may name." in result.output
 
 
 def _agent_sse(request: httpx.Request) -> httpx.Response:
