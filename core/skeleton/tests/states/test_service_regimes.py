@@ -25,28 +25,28 @@ _REGIME_TEMPLATE = {
 }
 
 
-async def test_get_declaration_serves_regimes_for_a_attach_and_empty_for_none(unbound_svc: StatesService) -> None:
-    await unbound_svc.put_declaration(_STATE)
+async def test_get_declaration_serves_regimes_for_a_attach_and_empty_for_none(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
     # no attachments ⇒ the platform serves an empty regime list, never None-on-the-wire noise
-    detached = await unbound_svc.get_declaration("alerts")
+    detached = await svc.get_declaration("alerts")
     assert detached is not None
     assert detached.regimes == []
     # attach a template declaring a composing regime; the served regime is ABSOLUTE (attach
     # path prefixed onto the template's regime path) and matches served_declaration
-    await unbound_svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
-    await unbound_svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
-    attached = await unbound_svc.get_declaration("alerts")
+    await svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
+    await svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
+    attached = await svc.get_declaration("alerts")
     assert attached is not None
     assert attached.regimes == [StateRegimeRule(path=["sub", "tags"], regime="composing")]
-    served = await unbound_svc.served_declaration("alerts")
+    served = await svc.served_declaration("alerts")
     assert [r.model_dump() for r in attached.regimes or []] == served["regimes"]
 
 
-async def test_list_declarations_serves_composed_regimes(unbound_svc: StatesService) -> None:
-    await unbound_svc.put_declaration(_STATE)
-    await unbound_svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
-    await unbound_svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
-    decls = await unbound_svc.list_declarations()
+async def test_list_declarations_serves_composed_regimes(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
+    await svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
+    decls = await svc.list_declarations()
     assert [d.regimes for d in decls] == [[StateRegimeRule(path=["sub", "tags"], regime="composing")]]
 
 
@@ -148,12 +148,12 @@ async def test_writes_refuses_a_malformed_cursor_as_the_codec_does(unbound_svc: 
         await unbound_svc.writes("alerts", _subject(), limit=2, cursor=cursor)
 
 
-async def test_list_templates_catalog_adds_attached_to_and_shipped_default(unbound_svc: StatesService) -> None:
-    await unbound_svc.put_declaration(_STATE)
-    await unbound_svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
-    await unbound_svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
+async def test_list_templates_catalog_adds_attached_to_and_shipped_default(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(StateTemplateDocument.model_validate(_REGIME_TEMPLATE), replace=False)
+    await svc.attach("alerts", "tagmod", AttachBody(path=["sub"]))
     # A second, operator-uploaded template (no shipped_hash) that is attached nowhere.
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store: FakeStatesStore = svc._store  # type: ignore[assignment]
     store.templates["loose"] = {
         "name": "loose",
         "body": {"kind": "state-template", "name": "loose", "schema": {"type": "object"}},
@@ -162,7 +162,7 @@ async def test_list_templates_catalog_adds_attached_to_and_shipped_default(unbou
     }
     # Mark the attached template as an unedited shipped default.
     store.templates["tagmod"]["shipped_hash"] = "abc123"
-    catalog = {row["name"]: row for row in await unbound_svc.list_templates_catalog()}
+    catalog = {row["name"]: row for row in await svc.list_templates_catalog()}
     assert catalog["tagmod"]["attached_to"] == 1
     assert catalog["tagmod"]["shipped_default"] is True
     assert catalog["loose"]["attached_to"] == 0
