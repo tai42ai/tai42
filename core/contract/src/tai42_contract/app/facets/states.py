@@ -66,15 +66,16 @@ class AppStates(Protocol):
     async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
         """Declare or re-declare a state and return the stored declaration with the held saves it was accepted beside.
 
-        An additive re-declare (new optional fields, new subject kinds) is applied in
-        place; a change that would remove or narrow a field while records exist raises
-        :class:`~tai42_contract.states.NonAdditiveRedeclareError` (erase the records
-        first), and removing a subject kind still present in records raises
-        :class:`~tai42_contract.states.DeclarationInUseError`. Never a silent overwrite.
-        The state's pending saves are applied first; a save held by a failed save or by a reply's
-        outcome counts as records present, so a re-declare that would refuse its document or remove a kind it
-        writes raises :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one
-        names it in ``held``.
+        A compatible re-declare (an added optional field, choice value or subject kind, a
+        loosened limit, a reworded description) is applied in place. While records exist, a
+        schema that removes or narrows a field or that a stored record does not fit raises
+        :class:`~tai42_contract.states.NonAdditiveRedeclareError`, and removing a subject kind
+        still present in records raises :class:`~tai42_contract.states.DeclarationInUseError`.
+        Never a silent overwrite. The state's pending saves are applied first; a save held by a
+        failed save or by a reply's outcome counts as records present, so a re-declare that
+        would refuse its document or remove a kind it writes raises
+        :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one names it in
+        ``held``.
         """
         ...
 

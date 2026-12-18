@@ -69,7 +69,10 @@ async def test_export_records_and_list_aliases(states_pg: FakeStatesPg, store: P
     states_pg.seed_record("alerts", "agent", "b", "thread", "t1", {"n": 2})
     states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
     exported = await store.export_records("alerts")
-    assert [(r["target_name"], r["data"]) for r in exported] == [("a", {"n": 1}), ("b", {"n": 2})]
+    assert exported == [
+        {"target_kind": "agent", "target_name": "a", "subject_kind": "thread", "subject_key": "t1", "data": {"n": 1}},
+        {"target_kind": "agent", "target_name": "b", "subject_kind": "thread", "subject_key": "t1", "data": {"n": 2}},
+    ]
     states_pg.aliases[("alerts", "agent", "a", "thread", "old")] = {
         "state": "alerts",
         "target_kind": "agent",
@@ -83,3 +86,18 @@ async def test_export_records_and_list_aliases(states_pg: FakeStatesPg, store: P
     aliases = await store.list_aliases("alerts")
     assert aliases[0]["alias_key"] == "old"
     assert aliases[0]["mode"] == "merge"
+
+
+async def test_the_records_stream_reads_the_states_records_in_order_on_the_callers_transaction(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.seed_declaration("beacons")
+    states_pg.seed_record("alerts", "agent", "b", "thread", "t1", {"n": 2})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("beacons", "agent", "a", "thread", "t1", {"n": 3})
+    transactions = states_pg.transactions
+    async with store.begin() as conn:
+        streamed = [(row["target_name"], row["data"]) async for row in store.stream_state_records(conn, "alerts")]
+    assert streamed == [("a", {"n": 1}), ("b", {"n": 2})]
+    assert states_pg.transactions == transactions + 1

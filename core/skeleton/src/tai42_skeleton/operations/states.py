@@ -132,8 +132,10 @@ async def get_state(name: str) -> dict[str, Any]:
 async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
     """Upsert a state declaration; the ``name`` is taken from the path.
 
-    With records present only additive schema changes are accepted — a narrowing is refused
-    while records exist. The state's pending saves are applied first; a save held by a failed
+    With records present the new schema must be compatible: an added optional field, an added
+    choice value, a loosened limit or a reworded description is accepted; a removed or renamed
+    field, a tightened type, a new required field or a removed choice value is refused, and so is
+    any schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed
     save or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.
     """
     body = {**declaration, "name": name}

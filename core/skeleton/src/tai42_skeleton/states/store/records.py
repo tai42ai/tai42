@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -168,17 +169,23 @@ class _RecordReadStore(_StoreBase):
 
         The backup exporter's read.
         """
-        async with (
-            _pool(_settings()) as pool,
-            read_connection(pool) as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with _pool(_settings()) as pool, read_connection(pool) as conn, conn.transaction():
+            return [row async for row in self.stream_state_records(conn, state)]
+
+    @staticmethod
+    async def stream_state_records(conn: AsyncConnection[Any], state: str) -> AsyncGenerator[dict[str, Any]]:
+        """Every record of ``state`` in subject order, streamed through a server-side cursor on ``conn``'s transaction.
+
+        Rows are ``{target_kind, target_name, subject_kind, subject_key, data}``.
+        """
+        async with conn.cursor(name="state_records_stream", row_factory=dict_row) as cur:
             await cur.execute(
                 "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
                 "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key",
                 (state,),
             )
-            return list(await cur.fetchall())
+            async for row in cur:
+                yield row
 
     async def list_aliases(self, state: str) -> list[dict[str, Any]]:
         """Every subject-alias row of a state — the backup exporter's read."""

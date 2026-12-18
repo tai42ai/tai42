@@ -58,7 +58,7 @@ async def test_upsert_declaration_guarded_insert_calls_decide_with_no_existing(
 ) -> None:
     seen: list[tuple] = []
 
-    def decide(existing, per_kind, held):
+    async def decide(existing, per_kind, held, records):
         seen.append((existing, per_kind, held))
 
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
@@ -79,7 +79,7 @@ async def test_upsert_declaration_guarded_reads_per_kind_counts_under_lock(
     states_pg.seed_record("alerts", "agent", "a", "person", "p1", {"n": 3})
     seen: dict = {}
 
-    def decide(existing, per_kind, held):
+    async def decide(existing, per_kind, held, records):
         seen.update(per_kind)
 
     await store.upsert_declaration_guarded(
@@ -94,7 +94,7 @@ async def test_upsert_declaration_guarded_decide_raise_rolls_back(
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
     states_pg.seed_declaration("alerts", schema=schema, description="original")
 
-    def decide(existing, per_kind, held):
+    async def decide(existing, per_kind, held, records):
         raise ValueError("refused")
 
     with pytest.raises(ValueError, match="refused"):
@@ -103,6 +103,26 @@ async def test_upsert_declaration_guarded_decide_raise_rolls_back(
         )
     # the txn rolled back — the description is untouched
     assert states_pg.declarations["alerts"]["description"] == "original"
+
+
+async def test_upsert_declaration_guarded_streams_only_the_states_records(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    states_pg.seed_declaration("alerts", schema=schema)
+    states_pg.seed_declaration("beacons", schema=schema)
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})
+    states_pg.seed_record("beacons", "agent", "a", "thread", "t1", {"n": 3})
+    seen: list[tuple] = []
+
+    async def decide(existing, per_kind, held, records):
+        seen.extend([(row["subject_key"], row["data"]) async for row in records])
+
+    await store.upsert_declaration_guarded(
+        "alerts", "", schema, ["thread"], "thread", None, effective_schema=schema, decide=decide
+    )
+    assert seen == [("t1", {"n": 1}), ("t2", {"n": 2})]
 
 
 async def test_delete_declaration_cascades_and_reports(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:

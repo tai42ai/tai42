@@ -75,9 +75,9 @@ class SchemaValidationError(StatesError):
 
 
 class NonAdditiveRedeclareError(StatesError):
-    """A plain re-declare would remove or change a field while records exist (409).
+    """A re-declare narrows the schema, or a stored record does not fit it, while records exist (409).
 
-    The records must be erased first, never a silent re-declare.
+    The records must be erased or corrected first, never a silent re-declare.
     """
 
     __tai_error_kind__ = ErrorKind.CONFLICT

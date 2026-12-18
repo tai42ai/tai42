@@ -9,15 +9,18 @@ fixpoint; every row the refusal does not reach lands.
 
 from __future__ import annotations
 
+import copy
 import json
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.binding import StateAttach, StateBinding
-from tai42_contract.states.errors import StateNotFoundError
+from tai42_contract.states.errors import NonAdditiveRedeclareError, StateNotFoundError
 from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
@@ -275,20 +278,134 @@ async def test_the_binding_restore_attaches_nothing_and_refuses_a_template_not_a
     assert set(_rows(gated).attachments) == {("alerts", "frag-by-id")}
 
 
-async def test_with_records_present_a_restored_effective_schema_that_removes_a_field_is_refused(
-    gated: StatesService,
-) -> None:
-    payload = await _source(gated)
-    _rows(gated).records[("alerts", "agent", "a", "thread", "t1")] = {"data": {"n": 1}}
-    narrowed = {
-        "type": "object",
-        "properties": {"a": payload["declarations"][0]["effective_schema"]["properties"]["a"]},
-    }
-    payload["declarations"][0]["effective_schema"] = narrowed
+@dataclass
+class _Target:
+    """A gated state with its stored records reachable: on the in-memory fake, or on the real store's SQL."""
+
+    svc: StatesService
+    seed: Callable[[str, dict[str, Any]], None]
+    """Stores a record of ``alerts`` under subject key ``key``, past every door."""
+    declarations: Callable[[], dict[str, dict[str, Any]]]
+    templates: Callable[[], dict[str, dict[str, Any]]]
+
+
+@pytest.fixture(params=["fake", "sql"])
+def target(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Target]:
+    if request.param == "fake":
+        with _gated_service(monkeypatch, FakeStatesStore()) as (svc, _records):
+            rows = _rows(svc)
+
+            def seed_fake(key: str, data: dict[str, Any]) -> None:
+                rows.records[("alerts", "agent", "a", "thread", key)] = data
+
+            yield _Target(svc, seed_fake, lambda: rows.declarations, lambda: rows.templates)
+        return
+    pg: FakeStatesPg = request.getfixturevalue("states_pg")
+    with _gated_service(monkeypatch, PostgresStatesStore()) as (svc, _records):
+
+        def seed_sql(key: str, data: dict[str, Any]) -> None:
+            pg.seed_record("alerts", "agent", "a", "thread", key, data)
+
+        yield _Target(svc, seed_sql, lambda: pg.declarations, lambda: pg.templates)
+
+
+_BEACONS_SCHEMA = {"type": "object", "properties": {"k": {"type": "string"}}}
+
+
+def _with_beacons(payload: dict[str, Any]) -> dict[str, Any]:
+    """``payload`` with a second state that no row of ``alerts`` reaches."""
+    payload["declarations"].append(
+        {
+            "name": "beacons",
+            "description": "",
+            "schema": _BEACONS_SCHEMA,
+            "subject_kinds": ["thread"],
+            "default_subject_kind": "thread",
+            "retention_days": None,
+            "effective_schema": _BEACONS_SCHEMA,
+        }
+    )
+    return payload
+
+
+def _alerts_effective(payload: dict[str, Any]) -> dict[str, Any]:
+    return payload["declarations"][0]["effective_schema"]
+
+
+async def test_with_records_present_a_restored_schema_adding_an_optional_field_lands(target: _Target) -> None:
+    payload = await _source(target.svc)
+    target.seed("t1", {"n": 1})
+    _alerts_effective(payload)["properties"]["z"] = {"type": "string"}
     with bound_caller_identity("root", is_admin=True):
         report = await _restored(payload)
-    assert report.errors[0].startswith("declaration 'alerts': state 'alerts' has records: removing or changing")
-    assert _rows(gated).declarations["alerts"]["effective_schema"] != narrowed
+    assert report.errors == []
+    assert target.declarations()["alerts"]["effective_schema"]["properties"]["z"] == {"type": "string"}
+
+
+async def test_with_records_present_a_narrowing_restored_schema_is_refused_with_its_reasons_and_the_rest_lands(
+    target: _Target,
+) -> None:
+    payload = _with_beacons(await _source(target.svc))
+    target.seed("t1", {"n": 1})
+    stored = copy.deepcopy(target.declarations()["alerts"]["effective_schema"])
+    del _alerts_effective(payload)["properties"]["n"]
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+    assert report.errors == [
+        "declaration 'alerts': state 'alerts' has records and the new schema narrows it ($.n: the field is "
+        "removed) — erase the records first",
+        "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it",
+    ]
+    assert target.declarations()["alerts"]["effective_schema"] == stored
+    assert target.declarations()["beacons"]["effective_schema"] == _BEACONS_SCHEMA
+
+
+async def test_with_records_present_a_compatible_restored_schema_a_stored_record_does_not_fit_is_refused(
+    target: _Target,
+) -> None:
+    # The stored schema leaves ``z`` open, so a record may already hold any value there.
+    payload = _with_beacons(await _source(target.svc))
+    target.seed("t1", {"n": 1, "z": "text"})
+    target.seed("t2", {"n": 1, "z": 5})
+    stored = copy.deepcopy(target.declarations()["alerts"]["effective_schema"])
+    _alerts_effective(payload)["properties"]["z"] = {"type": "string"}
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+    assert len(report.errors) == 2
+    assert re.fullmatch(
+        r"declaration 'alerts': state 'alerts' has a record the new schema refuses \(agent/a thread/t2: .* at "
+        r"\$\.z: 5 is not of type 'string'\) — erase or correct the record first",
+        report.errors[0],
+    )
+    assert report.errors[1] == "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it"
+    assert target.declarations()["alerts"]["effective_schema"] == stored
+    assert target.declarations()["beacons"]["effective_schema"] == _BEACONS_SCHEMA
+
+
+async def test_a_record_landing_after_the_row_checks_that_the_restored_schema_refuses_rolls_the_restore_back(
+    target: _Target, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = _with_beacons(await _source(target.svc))
+    target.seed("t1", {"n": 1})
+    stored = copy.deepcopy(target.declarations()["alerts"])
+    templates = copy.deepcopy(target.templates())
+    _alerts_effective(payload)["properties"]["z"] = {"type": "string"}
+    store = target.svc._store
+    lock_declarations = store.lock_declarations
+
+    async def lock_after_a_record_lands(names: list[str], *, conn: Any) -> None:
+        target.seed("t2", {"n": 1, "z": 5})
+        await lock_declarations(names, conn=conn)
+
+    monkeypatch.setattr(store, "lock_declarations", lock_after_a_record_lands)
+    with (
+        bound_caller_identity("root", is_admin=True),
+        pytest.raises(NonAdditiveRedeclareError, match=r"agent/a thread/t2: .* at \$\.z: 5 is not of type 'string'"),
+    ):
+        await _restored(payload)
+    assert target.declarations()["alerts"] == stored
+    assert target.templates() == templates
+    assert "beacons" not in target.declarations()
 
 
 async def test_with_records_present_an_unchanged_configuration_re_imports_over_the_real_store_s_guarded_read(

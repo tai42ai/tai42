@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
@@ -179,9 +178,7 @@ class FakeStatesStore:
         for state, _tk, _tn, sk, _key in self.records:
             if state == name:
                 per_kind[sk] = per_kind.get(sk, 0) + 1
-        outcome = decide(existing, per_kind, [])
-        if inspect.isawaitable(outcome):
-            await outcome
+        await decide(existing, per_kind, [], self.stream_state_records(conn, name))
         version = self._next_version()
         self.declarations[name] = {
             "name": name,
@@ -195,6 +192,17 @@ class FakeStatesStore:
             "version": version,
         }
         return list(held_saves)
+
+    async def stream_state_records(self, conn, state):
+        for (name, target_kind, target_name, kind, key), data in sorted(self.records.items(), key=lambda kv: kv[0]):
+            if name == state:
+                yield {
+                    "target_kind": target_kind,
+                    "target_name": target_name,
+                    "subject_kind": kind,
+                    "subject_key": key,
+                    "data": copy.deepcopy(data),
+                }
 
     async def delete_declaration(self, name):
         return self.declarations.pop(name, None) is not None

@@ -7,8 +7,8 @@ reader keyed on the version it read never serves a derived artifact across a cha
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Sequence
+from contextlib import aclosing
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -194,35 +194,30 @@ class _DeclarationStore(_StoreBase):
         Locks the declaration row ``FOR UPDATE`` (blocking every ``apply_ops``'s
         ``FOR SHARE``, so no record can land mid-guard), reads the existing row, the
         per-kind record counts and the records the state's held saves write (``held_saves``,
-        counted by the caller's drain) under that lock, then calls ``decide(existing_row |
-        None, per_kind_counts, held_records)`` — awaited so the decision may resolve a by-id base
-        schema under the lock — which raises to refuse (aborting the txn) — and finally performs
-        the upsert. A save with unapplied records on the state that is not among ``held_saves``
-        was written since the drain: the re-declare is refused. Returns the held saves still
-        outstanding under the lock. With ``conn`` the write runs on the caller's transaction.
+        counted by the caller's drain) under that lock, then awaits ``decide(existing_row |
+        None, per_kind_counts, held_records, records)`` — ``records`` streams the state's stored
+        records under the same lock, read only when iterated — which raises to refuse (aborting
+        the txn), and finally performs the upsert. A save with unapplied records on the state
+        that is not among ``held_saves`` was written since the drain: the re-declare is refused.
+        Returns the held saves still outstanding under the lock. With ``conn`` the write runs on
+        the caller's transaction.
         """
         if conn is not None:
-            async with conn.cursor(row_factory=dict_row) as cur:
-                return await self._guarded_upsert(
-                    cur,
-                    name,
-                    description,
-                    schema,
-                    subject_kinds,
-                    default_subject_kind,
-                    retention_days,
-                    effective_schema=effective_schema,
-                    decide=decide,
-                    held_saves=held_saves,
-                )
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as own,
-            own.transaction(),
-            own.cursor(row_factory=dict_row) as cur,
-        ):
             return await self._guarded_upsert(
-                cur,
+                conn,
+                name,
+                description,
+                schema,
+                subject_kinds,
+                default_subject_kind,
+                retention_days,
+                effective_schema=effective_schema,
+                decide=decide,
+                held_saves=held_saves,
+            )
+        async with _pool(_settings()) as pool, pool.connection() as own, own.transaction():
+            return await self._guarded_upsert(
+                own,
                 name,
                 description,
                 schema,
@@ -236,7 +231,7 @@ class _DeclarationStore(_StoreBase):
 
     async def _guarded_upsert(
         self,
-        cur: Any,
+        conn: AsyncConnection[Any],
         name: str,
         description: str,
         schema: dict[str, Any],
@@ -248,46 +243,43 @@ class _DeclarationStore(_StoreBase):
         decide: Any,
         held_saves: Sequence[HeldPendingSave],
     ) -> list[HeldPendingSave]:
-        """The guarded upsert's body on ``cur``, inside a transaction (:meth:`upsert_declaration_guarded`)."""
-        await cur.execute(
-            "SELECT schema, effective_schema, subject_kinds, default_subject_kind FROM state_declarations "
-            "WHERE name = %s FOR UPDATE",
-            (name,),
-        )
-        existing = await cur.fetchone()
-        per_kind: dict[str, int] = {}
-        if existing is not None:
+        """The guarded upsert's body on ``conn``, inside a transaction (:meth:`upsert_declaration_guarded`)."""
+        async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s GROUP BY subject_kind",
+                "SELECT effective_schema, subject_kinds FROM state_declarations WHERE name = %s FOR UPDATE",
                 (name,),
             )
-            per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}
-        held, held_records = await self._held_under_lock(cur, name, held_saves)
-        outcome = decide(existing, per_kind, held_records)  # raises to refuse — the txn aborts
-        # ``decide`` may be sync or async (the declaration door's decision resolves a by-id
-        # base schema under this lock); await it only when it returns an awaitable.
-        if inspect.isawaitable(outcome):
-            await outcome
-        await cur.execute(
-            "INSERT INTO state_declarations "
-            "(name, description, schema, effective_schema, subject_kinds, default_subject_kind, "
-            "retention_days, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
-            "ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, "
-            "schema = EXCLUDED.schema, effective_schema = EXCLUDED.effective_schema, "
-            "subject_kinds = EXCLUDED.subject_kinds, default_subject_kind = EXCLUDED.default_subject_kind, "
-            "retention_days = EXCLUDED.retention_days, updated_at = now(), "
-            "version = nextval('state_catalog_versions')",
-            (
-                name,
-                description,
-                Jsonb(schema),
-                Jsonb(effective_schema),
-                Jsonb(list(subject_kinds)),
-                default_subject_kind,
-                retention_days,
-            ),
-        )
-        return held
+            existing = await cur.fetchone()
+            per_kind: dict[str, int] = {}
+            if existing is not None:
+                await cur.execute(
+                    "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s GROUP BY subject_kind",
+                    (name,),
+                )
+                per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}
+            held, held_records = await self._held_under_lock(cur, name, held_saves)
+            async with aclosing(self.stream_state_records(conn, name)) as records:
+                await decide(existing, per_kind, held_records, records)  # raises to refuse — the txn aborts
+            await cur.execute(
+                "INSERT INTO state_declarations "
+                "(name, description, schema, effective_schema, subject_kinds, default_subject_kind, "
+                "retention_days, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
+                "ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, "
+                "schema = EXCLUDED.schema, effective_schema = EXCLUDED.effective_schema, "
+                "subject_kinds = EXCLUDED.subject_kinds, default_subject_kind = EXCLUDED.default_subject_kind, "
+                "retention_days = EXCLUDED.retention_days, updated_at = now(), "
+                "version = nextval('state_catalog_versions')",
+                (
+                    name,
+                    description,
+                    Jsonb(schema),
+                    Jsonb(effective_schema),
+                    Jsonb(list(subject_kinds)),
+                    default_subject_kind,
+                    retention_days,
+                ),
+            )
+            return held
 
     @staticmethod
     async def _held_under_lock(

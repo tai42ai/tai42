@@ -281,11 +281,11 @@ async def test_a_widening_re_declare_then_a_retry_applies_the_held_save(bed: Out
     assert record.data == {"note": "text"}
 
 
-async def test_with_committed_records_a_widening_re_declare_is_still_refused(bed: OutboxBed) -> None:
-    await _held_note_save(bed, behind=False)
+async def test_a_widening_re_declare_is_accepted_beside_committed_records(bed: OutboxBed) -> None:
+    held = await _held_note_save(bed, behind=False)
     await bed.svc.replace(bed.state, bed.subject("c-1", target_name="b"), {"n": 1}, origin=_ORIGIN)
-    with pytest.raises(NonAdditiveRedeclareError, match="erase them first"):
-        await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
+    saved = await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
+    assert str(held) in {h.save_id for h in saved.held}
 
 
 async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_declare(

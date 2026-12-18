@@ -29,18 +29,14 @@ payload state attaching it, since the backup's composition of that state is not 
 from __future__ import annotations
 
 from collections.abc import Collection
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 from tai42_contract.app import tai42_app
-from tai42_contract.states.errors import (
-    DeclarationInUseError,
-    NonAdditiveRedeclareError,
-    StatesError,
-    TemplateValidationError,
-)
+from tai42_contract.states.errors import StatesError, TemplateValidationError
 from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
@@ -48,13 +44,14 @@ from tai42_contract.tools import TemplateRef
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
-from tai42_skeleton.states.schema import is_narrowing, validate_schema
+from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service.attachments import (
     attach_parameters,
     evaluate_declarations_check,
     validate_attach_declarations_schema,
     validate_attach_parameters,
 )
+from tai42_skeleton.states.service.declarations import records_rules
 from tai42_skeleton.states.service.program_compile import (
     ProgramRender,
     compile_programs_reading_no_stored_text,
@@ -239,30 +236,16 @@ async def _check_declarations(
 
 async def _check_records_rules(service: StatesService, decl: StateDeclaration, effective: dict[str, Any]) -> None:
     """The door's records rules over the stored and restored effective schemas; no held save may stand."""
-    existing = await service._store.get_declaration(decl.name)
+    store = service._store
+    existing = await store.get_declaration(decl.name)
     if existing is None:
         return
     deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
     await drain_state(service, decl.name, deadline, held="raise", scan="restore")
-    _total, _per_field, per_kind = await service._store.field_stats(decl.name)
-    _refuse_records_rules(decl, existing, per_kind, effective)
-
-
-def _refuse_records_rules(
-    decl: StateDeclaration, existing: dict[str, Any], per_kind: dict[str, int], effective: dict[str, Any]
-) -> None:
-    if sum(per_kind.values()) > 0 and is_narrowing(existing["effective_schema"], effective):
-        raise NonAdditiveRedeclareError(
-            f"state {decl.name!r} has records: removing or changing a field is refused while records exist — "
-            f"erase them first"
-        )
-    removed = set(existing["subject_kinds"]) - set(decl.subject_kinds)
-    in_use = sorted(k for k in removed if per_kind.get(k, 0) > 0)
-    if in_use:
-        raise DeclarationInUseError(
-            f"state {decl.name!r} still has records under subject kind(s) {in_use}; erase them before removing "
-            f"the kind(s)"
-        )
+    _total, _per_field, per_kind = await store.field_stats(decl.name)
+    decide = records_rules(decl.name, decl.subject_kinds, effective, [])
+    async with store.begin() as conn, aclosing(store.stream_state_records(conn, decl.name)) as records:
+        await decide(existing, per_kind, [], records)
 
 
 def _template_document(decision: _Decision, name: str) -> StateTemplateDocument | None:
@@ -407,13 +390,6 @@ async def _write(service: StatesService, decision: _Decision) -> None:
         for name, (_doc, entry) in sorted(rows.templates.items()):
             await store.upsert_template(name, entry, None, conn=conn)
         for name, (decl, effective) in sorted(rows.declarations.items()):
-
-            def decide(
-                existing: dict[str, Any] | None, per_kind: dict[str, int], _held: Any, decl=decl, effective=effective
-            ) -> None:
-                if existing is not None:
-                    _refuse_records_rules(decl, existing, per_kind, effective)
-
             await store.upsert_declaration_guarded(
                 name,
                 decl.description,
@@ -422,7 +398,7 @@ async def _write(service: StatesService, decision: _Decision) -> None:
                 decl.default_subject_kind,
                 decl.retention_days,
                 effective_schema=effective,
-                decide=decide,
+                decide=records_rules(name, decl.subject_kinds, effective, []),
                 conn=conn,
             )
         for (state, template), entry in sorted(rows.attachments.items()):

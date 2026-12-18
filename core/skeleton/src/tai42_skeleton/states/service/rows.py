@@ -2,8 +2,8 @@
 
 The low helpers the service mixins share: the listing page-size clamp, the store row to
 listing/declaration projections, and the resolution of a declaration's authored base
-``schema`` (the ``TemplatedText | dict`` union) to the plain schema dict every composition,
-validation and narrowing check works on.
+``schema`` (the ``TemplatedText | dict`` union) to the plain schema dict the validation and the
+composition of the effective schema work on.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ _SCHEMA_BODY_ADAPTER = TypeAdapter(TemplatedText | dict[str, Any])
 async def _resolve_state_schema(field: str, stored: TemplatedText | dict[str, Any]) -> dict[str, Any]:
     """Resolve a state's authored base ``schema`` to the plain schema dict callers work on.
 
-    The ``TemplatedText | dict`` union becomes the plain schema dict every composition,
-    validation and narrowing check works on.
+    The ``TemplatedText | dict`` union becomes the plain schema dict the validation and the
+    composition of the effective schema work on.
 
     An in-memory value already typed by the declaration model is used as-is; a value read raw
     from the store (a JSON object) is RE-PARSED into the union first, so a stored

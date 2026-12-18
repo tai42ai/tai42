@@ -5174,7 +5174,7 @@ wheels = [
 
 [[package]]
 name = "tai42-accounts-postgres"
-version = "11.0.2"
+version = "11.0.3"
 source = { editable = "plugins/accounts-postgres" }
 dependencies = [
     { name = "argon2-cffi" },
@@ -5210,7 +5210,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-agents"
-version = "18.0.9"
+version = "18.0.10"
 source = { editable = "plugins/agents" }
 dependencies = [
     { name = "deepagents" },
@@ -5270,7 +5270,7 @@ provides-extras = ["park", "dev"]
 
 [[package]]
 name = "tai42-backend-arq"
-version = "12.0.0"
+version = "12.0.1"
 source = { editable = "plugins/backend-arq" }
 dependencies = [
     { name = "arq" },
@@ -5321,7 +5321,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-celery"
-version = "12.0.0"
+version = "12.0.1"
 source = { editable = "plugins/backend-celery" }
 dependencies = [
     { name = "celery" },
@@ -5382,7 +5382,7 @@ dev = [
 
 [[package]]
 name = "tai42-backend-rq"
-version = "12.0.14"
+version = "12.0.15"
 source = { editable = "plugins/backend-rq" }
 dependencies = [
     { name = "click" },
@@ -5439,7 +5439,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-slack"
-version = "16.0.10"
+version = "16.0.11"
 source = { editable = "plugins/channel-slack" }
 dependencies = [
     { name = "httpx" },
@@ -5484,7 +5484,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-telegram"
-version = "15.0.8"
+version = "15.0.9"
 source = { editable = "plugins/channel-telegram" }
 dependencies = [
     { name = "httpx" },
@@ -5529,7 +5529,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-twilio"
-version = "13.0.10"
+version = "13.0.11"
 source = { editable = "plugins/channel-twilio" }
 dependencies = [
     { name = "httpx" },
@@ -5574,7 +5574,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "21.0.2"
+version = "21.0.3"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "httpx" },
@@ -5619,7 +5619,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-whatsapp"
-version = "23.0.8"
+version = "23.0.9"
 source = { editable = "plugins/channel-whatsapp" }
 dependencies = [
     { name = "cryptography" },
@@ -5666,7 +5666,7 @@ dev = [
 
 [[package]]
 name = "tai42-cli"
-version = "29.0.0"
+version = "29.0.1"
 source = { editable = "core/cli" }
 dependencies = [
     { name = "click" },
@@ -5710,7 +5710,7 @@ provides-extras = ["dev", "api-gate"]
 
 [[package]]
 name = "tai42-contract"
-version = "36.0.0"
+version = "37.0.0"
 source = { editable = "core/contract" }
 dependencies = [
     { name = "pydantic" },
@@ -5744,7 +5744,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "38.0.3"
+version = "38.0.4"
 source = { editable = "e2e" }
 dependencies = [
     { name = "aiosqlite" },
@@ -5869,7 +5869,7 @@ dev = [
 
 [[package]]
 name = "tai42-identity-redis"
-version = "6.0.26"
+version = "6.0.27"
 source = { editable = "plugins/identity-redis" }
 dependencies = [
     { name = "tai42-contract" },
@@ -5903,7 +5903,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "33.0.0"
+version = "34.0.0"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "anyio" },
@@ -6191,7 +6191,7 @@ wheels = [
 
 [[package]]
 name = "tai42-monitoring-langfuse"
-version = "8.1.17"
+version = "8.1.18"
 source = { editable = "plugins/monitoring-langfuse" }
 dependencies = [
     { name = "httpx" },
@@ -6236,7 +6236,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-docker"
-version = "4.1.25"
+version = "4.1.26"
 source = { editable = "plugins/sandbox-docker" }
 dependencies = [
     { name = "aiodocker" },
@@ -6285,7 +6285,7 @@ dev = [
 
 [[package]]
 name = "tai42-sandbox-local"
-version = "3.0.26"
+version = "3.0.27"
 source = { editable = "plugins/sandbox-local" }
 dependencies = [
     { name = "pydantic" },
@@ -6328,7 +6328,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "58.0.0"
+version = "59.0.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
@@ -6492,7 +6492,7 @@ provides-extras = ["toolbox", "files", "dev"]
 
 [[package]]
 name = "tai42-storage-github"
-version = "5.0.12"
+version = "5.0.13"
 source = { editable = "plugins/storage-github" }
 dependencies = [
     { name = "httpx" },
@@ -6535,7 +6535,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-local"
-version = "7.0.2"
+version = "7.0.3"
 source = { editable = "plugins/storage-local" }
 dependencies = [
     { name = "aiofiles" },
@@ -6576,7 +6576,7 @@ dev = [
 
 [[package]]
 name = "tai42-storage-s3"
-version = "6.0.12"
+version = "6.0.13"
 source = { editable = "plugins/storage-s3" }
 dependencies = [
     { name = "aioboto3" },
@@ -6623,7 +6623,7 @@ dev = [
 
 [[package]]
 name = "tai42-toolbox"
-version = "7.0.10"
+version = "7.0.11"
 source = { editable = "plugins/toolbox" }
 dependencies = [
     { name = "makefun" },
@@ -6703,7 +6703,7 @@ docs = [
 
 [[package]]
 name = "tai42-tools-github"
-version = "3.0.26"
+version = "3.0.27"
 source = { editable = "plugins/tools-github" }
 dependencies = [
     { name = "pydantic" },
@@ -6739,7 +6739,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-stripe"
-version = "5.0.18"
+version = "5.0.19"
 source = { editable = "plugins/tools-stripe" }
 dependencies = [
     { name = "pydantic" },
@@ -6775,7 +6775,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-twilio"
-version = "3.0.26"
+version = "3.0.27"
 source = { editable = "plugins/tools-twilio" }
 dependencies = [
     { name = "pydantic" },
@@ -6811,7 +6811,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-tools-whatsapp"
-version = "3.0.26"
+version = "3.0.27"
 source = { editable = "plugins/tools-whatsapp" }
 dependencies = [
     { name = "pydantic" },
@@ -6847,7 +6847,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-webhook-verifier-github"
-version = "2.0.16"
+version = "2.0.17"
 source = { editable = "plugins/webhook-verifier-github" }
 dependencies = [
     { name = "tai42-contract" },
@@ -6878,7 +6878,7 @@ dev = [
 
 [[package]]
 name = "tai42-webhook-verifier-stripe"
-version = "2.0.16"
+version = "2.0.17"
 source = { editable = "plugins/webhook-verifier-stripe" }
 dependencies = [
     { name = "tai42-contract" },
