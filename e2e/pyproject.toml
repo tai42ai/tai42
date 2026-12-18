@@ -28,11 +28,11 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=36.0,<37",
+    "tai42-contract>=37.0,<38",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=33.0,<34",
-    "tai42-skeleton[toolbox,files]>=58.0,<59",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=34.0,<35",
+    "tai42-skeleton[toolbox,files]>=59.0,<60",
     "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=7.0,<8",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
