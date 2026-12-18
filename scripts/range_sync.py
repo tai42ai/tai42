@@ -21,7 +21,6 @@ from _range_sync.contract_pins import (
     descriptor_only_contract_files,
     plugin_descriptor_files,
     rewrite_contract_yaml,
-    scaffold_descriptor_files,
     shipped_descriptor_files,
 )
 from _range_sync.members import (
@@ -48,6 +47,7 @@ from _range_sync.pyproject_specs import (
     rewrite_pyproject_text,
 )
 from _range_sync.query import RangeChange, changes_by_unit, query, release_units
+from _range_sync.scaffolds import scaffold_descriptor_files, scaffold_pyproject_files
 from _range_sync.sync import (
     SyncReport,
     _apply_descriptor_writes,
@@ -138,6 +138,7 @@ __all__ = [
     "rewrite_contract_yaml",
     "rewrite_pyproject_text",
     "scaffold_descriptor_files",
+    "scaffold_pyproject_files",
     "shipped_descriptor_files",
     "workspace_globs",
 ]

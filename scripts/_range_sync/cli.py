@@ -4,7 +4,8 @@ Ranges never go stale by hand.
 Two surfaces are kept in lockstep with the released versions:
 
   (A) first-party ``tai42-*`` dependency ranges in every workspace member's
-      ``pyproject.toml`` (``[project].dependencies`` +
+      ``pyproject.toml`` and every SCAFFOLD ``pyproject.toml`` a non-plugin
+      member ships inside its own ``src/`` tree (``[project].dependencies`` +
       ``[project.optional-dependencies]``);
   (B) the ``contract:`` pin in every ``tai-plugin.yml`` (both the root copy and
       the packaged ``src/.../tai-plugin.yml`` copy of each plugin, plus the root
@@ -14,8 +15,9 @@ Two surfaces are kept in lockstep with the released versions:
       inside its own ``src/`` tree), which tracks ``tai42-contract``. A
       descriptor-only component carries no pyproject pin to preserve, so its
       descriptor follows the GLOBAL derived contract range exactly like an
-      unpinned member's; a scaffold describes a descriptor-only plugin its author
-      will publish, so it follows the global range too.
+      unpinned member's; a scaffold describes a plugin its author will publish
+      and carries no pin, so its descriptor and its pyproject follow the global
+      range too.
 
 The version source of truth is each member's ``[project].version``. The range
 for a released version ``V`` is derived by a single rule (patch is ignored):
@@ -50,7 +52,7 @@ descriptor is left untouched entirely (and reported) rather than forced to the
 global range — so a pinned member never advertises a contract major its
 dependency refuses. A ``pinned`` name that is not a first-party dependency of
 that member is a loud error, and a ``[tool.range-sync]`` table on a non-member
-pyproject (e.g. the root) is a loud error too — it would silently do nothing.
+pyproject (the root, a scaffold) is a loud error too — it is no active pin.
 
 Releases keep the ranges current in the same release pull request that bumps the
 versions: the release tooling asks ``--query`` which members' ranges a candidate
@@ -91,8 +93,10 @@ def _repo_root() -> Path:
 
 
 def _print_preserved(report: SyncReport) -> None:
-    for member_path, preserved in report.preserved:
-        print(f"range-sync: {member_path}/pyproject.toml: {preserved.dep_name} pinned, left at {preserved.kept_range}")
+    for pyproject_dir, preserved in report.preserved:
+        print(
+            f"range-sync: {pyproject_dir}/pyproject.toml: {preserved.dep_name} pinned, left at {preserved.kept_range}"
+        )
 
 
 def _print_descriptor_untouched(report: SyncReport) -> None:
@@ -154,9 +158,9 @@ def main(argv: list[str] | None = None) -> int:
         report = check(root)
         _print_preserved(report)
         _print_descriptor_untouched(report)
-        for member_path, change in report.warnings:
+        for pyproject_dir, change in report.warnings:
             print(
-                f"range-sync: WARNING: {member_path}/pyproject.toml: cross-major rewrite of an "
+                f"range-sync: WARNING: {pyproject_dir}/pyproject.toml: cross-major rewrite of an "
                 f"unannotated cap for {change.dep_name}: {change.old_req!r} -> {change.new_req!r} — "
                 f"annotate the cap in [tool.{PIN_TABLE}].{PIN_KEY} if it is deliberate."
             )

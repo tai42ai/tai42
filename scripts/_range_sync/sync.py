@@ -16,7 +16,6 @@ from _range_sync.contract_pins import (
     descriptor_only_contract_files,
     plugin_descriptor_files,
     rewrite_contract_yaml,
-    scaffold_descriptor_files,
 )
 from _range_sync.members import _load_toml, discover_members, first_party_versions
 from _range_sync.pyproject_specs import (
@@ -27,6 +26,7 @@ from _range_sync.pyproject_specs import (
     analyze_pyproject,
     rewrite_pyproject_text,
 )
+from _range_sync.scaffolds import scaffold_descriptor_files, scaffold_pyproject_files
 
 
 @dataclass
@@ -39,10 +39,10 @@ class SyncReport:
     none of them feed ``dirty``.
     """
 
-    spec_changes: list[tuple[str, SpecChange]]  # (member_path, change)
+    spec_changes: list[tuple[str, SpecChange]]  # (pyproject_dir, change)
     contract_changes: list[tuple[str, str, str]]  # (yaml_path, old, new)
-    preserved: list[tuple[str, Preserved]]  # (member_path, preserved)
-    warnings: list[tuple[str, SpecChange]]  # (member_path, unpinned cross-major change)
+    preserved: list[tuple[str, Preserved]]  # (pyproject_dir, preserved)
+    warnings: list[tuple[str, SpecChange]]  # (pyproject_dir, unpinned cross-major change)
     descriptor_untouched: list[tuple[str, str]]  # (yaml_path, left-at contract value)
 
     @property
@@ -53,14 +53,19 @@ class SyncReport:
 def _assert_no_stray_pin_tables(root: Path, members: list[Path]) -> None:
     """A ``[tool.range-sync]`` table is only honoured on a workspace MEMBER pyproject.
 
-    The same table on any non-member pyproject the script reads (the root) would silently do nothing —
-    raise so it is never mistaken for an active pin.
+    The same table on any non-member pyproject the script reads (the root, a scaffold) is no active pin —
+    raise so it is never mistaken for one.
     """
     member_dirs = {m.resolve() for m in members}
     stray: list[str] = []
     root_py = root / "pyproject.toml"
     if root_py.is_file() and root.resolve() not in member_dirs and PIN_TABLE in _load_toml(root_py).get("tool", {}):
         stray.append(root_py.relative_to(root).as_posix())
+    stray.extend(
+        py.relative_to(root).as_posix()
+        for py in scaffold_pyproject_files(members, root)
+        if PIN_TABLE in _load_toml(py).get("tool", {})
+    )
     if stray:
         raise RuntimeError(f"pin tables belong on member pyprojects: {stray}")
 
@@ -78,18 +83,24 @@ def _empty_report() -> SyncReport:
 def _collect_pyproject_analysis(
     members: list[Path], first_party: dict[str, str], root: Path
 ) -> list[tuple[str, Path, str, PyprojectAnalysis]]:
-    """Analyse every member pyproject once — the shared read+analyse apply and check both drive.
+    """Analyse every member and scaffold pyproject once — the shared read+analyse apply and check both drive.
 
-    Returns ``(member_path, py_path, text, analysis)`` per member.
+    Returns ``(pyproject_dir, py_path, text, analysis)`` per pyproject, ``pyproject_dir`` the directory holding it.
+    A scaffold takes no pin, so its analysis carries its changes alone: a cross-major one warns of no cap to annotate.
     """
-    analyses: list[tuple[str, Path, str, PyprojectAnalysis]] = []
-    for member in members:
-        py_path = member / "pyproject.toml"
-        text = py_path.read_text()
-        pyproject = tomllib.loads(text)
-        member_path = member.relative_to(root).as_posix()
-        analyses.append((member_path, py_path, text, analyze_pyproject(pyproject, first_party, member_path)))
+    analyses = [_analyse_pyproject_file(member / "pyproject.toml", first_party, root) for member in members]
+    for py_path in scaffold_pyproject_files(members, root):
+        pyproject_dir, _, text, analysis = _analyse_pyproject_file(py_path, first_party, root)
+        analyses.append((pyproject_dir, py_path, text, PyprojectAnalysis(analysis.changes, preserved=[], warnings=[])))
     return analyses
+
+
+def _analyse_pyproject_file(
+    py_path: Path, first_party: dict[str, str], root: Path
+) -> tuple[str, Path, str, PyprojectAnalysis]:
+    text = py_path.read_text()
+    pyproject_dir = py_path.parent.relative_to(root).as_posix()
+    return pyproject_dir, py_path, text, analyze_pyproject(tomllib.loads(text), first_party, pyproject_dir)
 
 
 def _resolve_descriptor_target(
@@ -120,16 +131,16 @@ def _apply_pyproject_writes(
 ) -> list[tuple[Path, str]]:
     """Record each member's preserved/warning/change rows and queue rewritten pyproject text where changed."""
     writes: list[tuple[Path, str]] = []
-    for member_path, py_path, text, analysis in analyses:
+    for pyproject_dir, py_path, text, analysis in analyses:
         for preserved in analysis.preserved:
-            report.preserved.append((member_path, preserved))
+            report.preserved.append((pyproject_dir, preserved))
         for warning in analysis.warnings:
-            report.warnings.append((member_path, warning))
+            report.warnings.append((pyproject_dir, warning))
         if analysis.changes:
             new_text, _ = rewrite_pyproject_text(text, analysis.changes)
             writes.append((py_path, new_text))
             for change in analysis.changes:
-                report.spec_changes.append((member_path, change))
+                report.spec_changes.append((pyproject_dir, change))
     return writes
 
 
@@ -251,13 +262,13 @@ def drift_under(root: Path, members: list[Path], first_party: dict[str, str]) ->
     preserved_contract = _preserved_contract_ranges(members, first_party, root)
     report = _empty_report()
 
-    for member_path, _py_path, _text, analysis in _collect_pyproject_analysis(members, first_party, root):
+    for pyproject_dir, _py_path, _text, analysis in _collect_pyproject_analysis(members, first_party, root):
         for change in analysis.changes:
-            report.spec_changes.append((member_path, change))
+            report.spec_changes.append((pyproject_dir, change))
         for preserved in analysis.preserved:
-            report.preserved.append((member_path, preserved))
+            report.preserved.append((pyproject_dir, preserved))
         for warning in analysis.warnings:
-            report.warnings.append((member_path, warning))
+            report.warnings.append((pyproject_dir, warning))
 
     _check_descriptors(members, root, preserved_contract, contract_range, report)
     return report
@@ -265,8 +276,8 @@ def drift_under(root: Path, members: list[Path], first_party: dict[str, str]) ->
 
 def _format_drift(report: SyncReport) -> str:
     lines: list[str] = []
-    for member_path, change in report.spec_changes:
-        lines.append(f"  {member_path}/pyproject.toml: {change.old_req!r} -> {change.new_req!r}")
+    for pyproject_dir, change in report.spec_changes:
+        lines.append(f"  {pyproject_dir}/pyproject.toml: {change.old_req!r} -> {change.new_req!r}")
     for yaml_path, old, new in report.contract_changes:
         lines.append(f"  {yaml_path}: contract {old!r} -> {new!r}")
     return "\n".join(lines)

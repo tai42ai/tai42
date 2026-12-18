@@ -233,11 +233,12 @@ _CONNECTOR_YML = "plugins/connector-demo/tai-plugin.yml"
 
 def _build_scaffold_tree(root: Path) -> None:
     """A workspace whose CLI member ships plugin SCAFFOLDS as package data under
-    its ``src/`` tree: one scaffold declaring a ``contract:`` range, one declaring
-    none. Beside them sit copies that are NOT shipped — a build output and a test
-    fixture, under the CLI and under a packaged plugin. The released contract is
-    2.0.0 (global derived ``>=2.0,<3``) while every descriptor on disk advertises a
-    stale ``>=1.1,<2``."""
+    its ``src/`` tree: one scaffold declaring a ``contract:`` range beside a
+    ``pyproject.toml`` requiring ``tai42-contract``, one declaring neither. Beside
+    them sit copies that are NOT shipped — a build output and a test fixture, under
+    the CLI and under a packaged plugin. The released contract is 2.0.0 (global
+    derived ``>=2.0,<3``) while every descriptor and scaffold pyproject on disk
+    holds a stale ``>=1.1,<2``."""
     _write(
         root / "pyproject.toml",
         """
@@ -279,7 +280,15 @@ def _build_scaffold_tree(root: Path) -> None:
         version: 1.0.0
         contract: '>=1.1,<2'
         """
+    stale_pyproject = """
+        [project]
+        name = "acme-connector"
+        version = "0.0.0"
+        dependencies = ["tai42-contract>=1.1,<2", "httpx>=0.28"]
+        """
     _write(root / "core/cli/src/tai42_cli/templates/connector/tai-plugin.yml", stale_yaml)
+    _write(root / "core/cli/src/tai42_cli/templates/connector/pyproject.toml", stale_pyproject)
+    _write(root / "core/cli/build/lib/tai42_cli/templates/connector/pyproject.toml", stale_pyproject)
     _write(
         root / "core/cli/src/tai42_cli/templates/server/tai-plugin.yml",
         """
@@ -297,7 +306,9 @@ def _build_scaffold_tree(root: Path) -> None:
 
 
 _SCAFFOLD_YML = "core/cli/src/tai42_cli/templates/connector/tai-plugin.yml"
+_SCAFFOLD_PYPROJECT = "core/cli/src/tai42_cli/templates/connector/pyproject.toml"
 _CONTRACTLESS_SCAFFOLD_YML = "core/cli/src/tai42_cli/templates/server/tai-plugin.yml"
+_UNSHIPPED_SCAFFOLD_PYPROJECT = "core/cli/build/lib/tai42_cli/templates/connector/pyproject.toml"
 _UNSHIPPED_YMLS = (
     "core/cli/build/lib/tai42_cli/templates/connector/tai-plugin.yml",
     "core/cli/tests/fixtures/tai-plugin.yml",

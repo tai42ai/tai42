@@ -84,22 +84,6 @@ def plugin_descriptor_files(members: list[Path], root: Path) -> list[tuple[Path,
     return files
 
 
-def scaffold_descriptor_files(members: list[Path], root: Path) -> list[Path]:
-    """Every ``tai-plugin.yml`` a NON-plugin member ships inside its packaged ``src/`` tree.
-
-    The plugin scaffolds a member carries as package data for a plugin author to start from. A
-    scaffold is a descriptor-only plugin spec with no pyproject of its own, so it follows the
-    GLOBAL derived contract range like a descriptor-only component. A scaffold that declares no
-    ``contract:`` at all (nothing to keep current) is left as it is.
-    """
-    files: list[Path] = []
-    for member in members:
-        if member.relative_to(root).parts[0] == "plugins":
-            continue
-        files.extend(sorted((member / "src").rglob("tai-plugin.yml")))
-    return files
-
-
 def descriptor_only_contract_files(root: Path) -> list[Path]:
     """Every descriptor-only component's root ``tai-plugin.yml``.
 
