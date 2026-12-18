@@ -16,7 +16,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.session_driving import event, events_named, route_message, turn_reply
-from tai42_e2e.session_route_targets import api_thread_id, route_owner, route_session, routed_session_target
+from tai42_e2e.session_route_targets import route_owner, route_session, routed_session_target
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs(
@@ -97,8 +97,8 @@ async def test_an_event_in_a_manual_period_starts_no_turn_and_is_the_next_turn_s
     runs_as, api = route_owner(ownership_stack, uniq)
     route, target = await routed_session_target(api, uniq, runs_as, target_kind, kind_settings={"show_unseen": True})
     user = uniq("event-user")
-    thread_id = api_thread_id(route, runs_as, user)
-    await route_message(api, route, user, "hello", wait_seconds=0)
+    sent = await route_message(api, route, user, "hello", wait_seconds=0)
+    thread_id = sent["thread_id"]
     session_id = await route_session(api, route, target_kind, target)
     assert await turn_reply(api, session_id, count=1) == "echo: hello"
     posted = _event(uniq, n=2)
