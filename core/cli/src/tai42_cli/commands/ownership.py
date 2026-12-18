@@ -12,6 +12,7 @@ from typing import Annotated, Any
 import typer
 
 from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, seg, subpath
+from tai42_cli.render import strip_control
 
 app = typer.Typer(
     name="ownership",
@@ -54,7 +55,9 @@ def list_team_things(
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/ownership/team-things", params=params or None)
-    emit_records(ctx_obj, data, route=("GET", "/api/ownership/team-things"))
+    emit_records(ctx_obj, data, ["kind", "name", "owner", "enabled"], items_key="items")
+    if not ctx_obj.json_output and data["next"] is not None:
+        typer.echo(strip_control(f"next: --after {data['next']['kind']} {data['next']['name']}"))
 
 
 @app.command("transfer")

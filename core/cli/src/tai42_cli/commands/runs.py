@@ -8,7 +8,7 @@ sweep).
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -66,7 +66,7 @@ def list_runs(
         str | None, typer.Option("--format", help="Export format: csv (the default) or json; only with --export.")
     ] = None,
 ) -> None:
-    """List the runs you read, newest first, filtered by the given flags; ``--export`` downloads them.
+    """List the runs you may read, newest first.
 
     Your own runs come whole — their principal, key and connections among them; a run of a preset
     you read that is another principal's comes as its facts only (kind, door, preset, outcome,
@@ -102,7 +102,47 @@ def list_runs(
         params["page_size"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/runs", params=params or None)
-    emit_records(ctx_obj, data, route=("GET", "/api/runs"))
+    if not ctx_obj.json_output:
+        data = {
+            **data,
+            "items": [{**row, "connections": _connections_cell(row.get("connections") or [])} for row in data["items"]],
+        }
+    emit_records(
+        ctx_obj,
+        data,
+        [
+            "runId",
+            "kind",
+            "door",
+            "principal",
+            "key",
+            "tool",
+            "preset",
+            "version",
+            "session",
+            "turn",
+            "outcome",
+            "startedAt",
+            "endedAt",
+            "costUsd",
+            "inputTokens",
+            "outputTokens",
+            "attempts",
+            "connections",
+        ],
+        items_key="items",
+    )
+
+
+def _connections_cell(entries: list[dict[str, Any]]) -> str:
+    """A run's connection entries in words: how many, how many of them shared, and each fall-back setting."""
+    settings = [entry["setting"] for entry in entries if "setting" in entry]
+    shared = [entry["shared"] for entry in entries if "setting" not in entry]
+    parts: list[str] = []
+    if shared:
+        parts.append(f"{len(shared)} ({sum(shared)} shared)" if any(shared) else str(len(shared)))
+    parts.extend(f"setting {name}" for name in settings)
+    return ", ".join(parts)
 
 
 @app.command("prune")

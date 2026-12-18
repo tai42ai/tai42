@@ -38,7 +38,7 @@ def list_interactions(
     cursor: PageCursor = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page (capped at 200).")] = None,
 ) -> None:
-    """Print one page of pending interactions.
+    """List the questions waiting for your answer.
 
     Example: ``tai interactions list --page-size 50``
     """
@@ -50,7 +50,12 @@ def list_interactions(
         params["page_size"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/interactions", params=params or None)
-    emit_records(ctx_obj, data, route=("GET", "/api/interactions"))
+    emit_records(
+        ctx_obj,
+        data,
+        ["interaction_id", "question", "answer_format", "format_payload", "payload", "created_at", "timeout_at"],
+        items_key="items",
+    )
 
 
 @app.command("pending")
@@ -118,10 +123,10 @@ def cancel_interaction(
     ctx: typer.Context,
     interaction_id: Annotated[str, typer.Argument(help="Interaction id.")],
 ) -> None:
-    """Cancel a pending interaction — withdraw the ask without answering it.
+    """Cancel a pending question: withdraw it without answering.
 
-    The parked run is never resumed and the interaction's thread is left intact; a
-    question that is already answered is a conflict and a gone/expired one is not found.
+    A run that asked it will not resume; a session's agent is told the question was withdrawn. A
+    question already answered or already withdrawn is a conflict.
 
     Example: ``tai interactions cancel i_123``
     """

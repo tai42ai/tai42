@@ -2,45 +2,120 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli
+from .remote_harness import data_response, error_response, run_cli, table_cell, visible
+
+_FULL_ROW = {
+    "runId": "run_1",
+    "kind": "tool",
+    "door": "mcp",
+    "principal": "alice",
+    "key": "k_1",
+    "tool": "echo",
+    "preset": "assistant",
+    "version": 3,
+    "outcome": "parked",
+    "startedAt": "2026-12-04T10:00:00Z",
+    "endedAt": "2026-12-04T10:00:05Z",
+    "costUsd": 0.5,
+    "inputTokens": 12,
+    "outputTokens": 34,
+    "traceId": "t_9",
+    "session": "s_1",
+    "turn": 2,
+    "interactionId": "i_42",
+    "attempts": [{"attempt": 1, "outcome": "success"}],
+    "calls": [{"call_id": "call_8"}],
+    "connections": [{"connection_id": "c_5", "shared": False}],
+    "resumedInteractions": ["i_7"],
+}
 
 
-def test_runs_list(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_runs_list_shows_the_named_columns_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET"
-        assert request.url.path == "/api/runs"
-        return data_response(
-            {
-                "items": [
-                    {
-                        "runId": "run_1",
-                        "kind": "tool",
-                        "door": "mcp",
-                        "principal": "alice",
-                        "key": "k_1",
-                        "preset": "assistant",
-                        "outcome": "parked",
-                        "interactionId": "i_42",
-                        "connections": [{"connection_id": "c_5", "shared": False}],
-                        "resumedInteractions": ["i_7"],
-                    }
-                ],
-                "next_cursor": None,
-            }
-        )
+        assert (request.method, request.url.path) == ("GET", "/api/runs")
+        return data_response({"items": [_FULL_ROW], "next_cursor": None})
 
     result = run_cli(monkeypatch, handler, ["runs", "list"])
     assert result.exit_code == 0, result.output
-    assert "run_1" in result.output
-    assert "i_42" in result.output  # the lifecycle-correlation column is listed
-    assert "i_7" in result.output  # the resumed-interaction column is listed
-    assert "alice" in result.output  # the principal column is listed
-    assert "k_1" in result.output  # the key column is listed
-    assert "c_5" in result.output  # the connections column is listed
+    assert result.output.splitlines()[0].split() == [
+        "runId",
+        "kind",
+        "door",
+        "principal",
+        "key",
+        "tool",
+        "preset",
+        "version",
+        "session",
+        "turn",
+        "outcome",
+        "startedAt",
+        "endedAt",
+        "costUsd",
+        "inputTokens",
+        "outputTokens",
+        "attempts",
+        "connections",
+    ]
+    assert table_cell(result.output, "principal") == "alice"
+    assert table_cell(result.output, "session") == "s_1"
+    assert json.loads(table_cell(result.output, "attempts")) == [{"attempt": 1, "outcome": "success"}]
     assert "Next page" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("entries", "cell"),
+    [
+        ([], ""),
+        ([{"connection_id": "c_1", "shared": False}, {"connection_id": "c_2", "shared": False}], "2"),
+        (
+            [
+                {"connection_id": "c_1", "shared": True},
+                {"connection_id": "c_2", "shared": False},
+                {"connection_id": "c_3", "shared": True},
+            ],
+            "3 (2 shared)",
+        ),
+        ([{"setting": "MODEL_TOKEN"}], "setting MODEL_TOKEN"),
+        ([{"setting": "MODEL_TOKEN"}, {"connection_id": "c_1", "shared": True}], "1 (1 shared), setting MODEL_TOKEN"),
+    ],
+    ids=["none", "own", "shared", "setting", "both"],
+)
+def test_runs_list_words_the_connections_a_run_used(
+    monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, object]], cell: str
+) -> None:
+    page = {"items": [{"runId": "run_1", "connections": entries}], "next_cursor": None}
+
+    result = run_cli(monkeypatch, lambda request: data_response(page), ["runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert table_cell(result.output, "connections") == cell
+
+
+@pytest.mark.parametrize("absent", [{}, {"principal": None, "connections": None}], ids=["missing", "null"])
+def test_runs_list_leaves_the_fields_a_facts_only_row_lacks_empty(
+    monkeypatch: pytest.MonkeyPatch, absent: dict[str, None]
+) -> None:
+    page = {"items": [{"runId": "run_1", "kind": "tool", "outcome": "success", **absent}], "next_cursor": None}
+
+    result = run_cli(monkeypatch, lambda request: data_response(page), ["runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert table_cell(result.output, "principal") == ""
+    assert table_cell(result.output, "outcome") == "success"
+    assert table_cell(result.output, "connections") == ""
+
+
+def test_runs_list_help_says_what_it_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("help sends no request")
+
+    result = run_cli(monkeypatch, handler, ["runs", "list", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "List the runs you may read, newest first." in visible(result.output)
 
 
 def test_runs_list_prints_the_flag_that_reads_the_next_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,12 +129,11 @@ def test_runs_list_prints_the_flag_that_reads_the_next_page(monkeypatch: pytest.
 
 def test_runs_list_json_is_the_page_as_served(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return data_response({"items": [], "next_cursor": "Y3Vyc29y"})
+        return data_response({"items": [_FULL_ROW], "next_cursor": "Y3Vyc29y"})
 
     result = run_cli(monkeypatch, handler, ["runs", "list"], json_output=True)
     assert result.exit_code == 0, result.output
-    assert "Next page" not in result.output
-    assert '"next_cursor": "Y3Vyc29y"' in result.output
+    assert json.loads(result.output) == {"items": [_FULL_ROW], "next_cursor": "Y3Vyc29y"}
 
 
 def test_runs_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
