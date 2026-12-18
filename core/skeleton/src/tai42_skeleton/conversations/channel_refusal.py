@@ -41,7 +41,7 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     an event turn (``inbound_kind`` ``event``) on a client record or on the completion record that answers it,
     and the reply of a session turn its engine opened (``engine_originated``). None answers anything the
     participant asked and the uniform text speaks of "your message", so its refusal fails loudly with the
-    record's ``failed`` state, its ERROR log and the admin failed-delivery listing as the signal, exactly as a
+    record's ``failed`` state, its ERROR log and the failed-delivery listing as the signal, exactly as a
     transport exhaustion's is.
     """
     if record.operator_send or record.inbound_kind == "event" or record.engine_originated:

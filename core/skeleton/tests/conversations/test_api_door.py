@@ -35,6 +35,7 @@ from .conftest import (
     echo,
     serve_tool,
 )
+from .read_doors_harness import reading_as
 
 
 class _SlowTool(DeclaresNoRunKind):
@@ -154,18 +155,11 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
     # A poll-only api route (no callback declared): a turn that outruns the wait falls back
     # to 202, its answer is served terminal-readable from the poll door, and NO callback is
     # ever attempted — the exact path a caller using only sync/poll takes.
-    from types import SimpleNamespace
-
     from tai42_skeleton.operations import conversations as ops_module
 
     route = _api_route_no_callback()
     _wire(monkeypatch, FakeManager(route))
     monkeypatch.setattr(ops_module, "get_conversations_manager", lambda: FakeManager(route))
-
-    async def _caller():
-        return SimpleNamespace(is_admin=False)
-
-    monkeypatch.setattr(ops_module, "resolve_caller", _caller)
 
     release = asyncio.Event()
 
@@ -185,8 +179,10 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
     record = await _store().get_record(result.message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    # The consumer's seam: the poll door serves the answer back off the terminal record.
-    view = await ops_module.get_conversation_message("chat", result.message_id)
+    # The consumer's seam: the poll door serves the poster, the principal its thread names, the
+    # answer back off the terminal record.
+    with reading_as(monkeypatch, "alice"):
+        view = await ops_module.get_conversation_message("chat", result.message_id)
     assert view["answer"] == "echo: hello"
     assert view["delivery_status"] == DeliveryStatus.DELIVERED.value
 
@@ -228,18 +224,11 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(conversations_e
 async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_nothing(conversations_env, monkeypatch):
     # A gone client on a poll-only route (no callback declared): the answer is not written inline
     # and no callback is POSTed; the record is driven terminal and served back off the poll door.
-    from types import SimpleNamespace
-
     from tai42_skeleton.operations import conversations as ops_module
 
     route = _api_route_no_callback()
     _wire(monkeypatch, FakeManager(route))
     monkeypatch.setattr(ops_module, "get_conversations_manager", lambda: FakeManager(route))
-
-    async def _caller():
-        return SimpleNamespace(is_admin=False)
-
-    monkeypatch.setattr(ops_module, "resolve_caller", _caller)
     _wire_tool(monkeypatch, echo)
     posted: list = []
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
@@ -254,7 +243,8 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
     record = await _store().get_record(result.message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    view = await ops_module.get_conversation_message("chat", result.message_id)
+    with reading_as(monkeypatch, "alice"):
+        view = await ops_module.get_conversation_message("chat", result.message_id)
     assert view["answer"] == "echo: hello"
     assert view["delivery_status"] == DeliveryStatus.DELIVERED.value
 
@@ -366,6 +356,15 @@ def test_the_api_address_join_is_unambiguous_for_every_principal():
     assert compose("a/b", "c") != compose("a", "b/c")
     assert compose("a%2Fb", "c") != compose("a/b", "c")
     assert compose("a:b", "c") != compose("a", "b:c")
+
+
+@pytest.mark.parametrize(("principal", "address"), [("alice", "u7"), ("a/b", "c/d"), ("a%2Fb", "c"), ("svc:x", "")])
+def test_the_api_address_names_back_the_principal_it_joined(principal, address):
+    assert keys_module._api_address_principal(keys_module._api_client_address(principal, address)) == principal
+
+
+def test_an_address_with_no_join_names_no_principal():
+    assert keys_module._api_address_principal("+15550001111") is None
 
 
 async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(conversations_env, monkeypatch):

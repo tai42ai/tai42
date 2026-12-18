@@ -20,9 +20,9 @@ def get_message(
 ) -> None:
     """Read one conversation answer record.
 
-    Any holder of the conversations read grant reads any record on the route, whichever door it
-    arrived through; a non-admin caller gets the caller-safe projection, with the internal error
-    detail withheld.
+    Read by the route's owner and those it is shared with, and on an api-door route by the
+    principal that posted the record's thread. The route's owner gets the whole record; every
+    other reader the caller-safe projection, with the internal error detail withheld.
 
     Example: ``tai conversations get-message chat-line 4f1c...``
     """
@@ -43,7 +43,8 @@ def search_messages(
 ) -> None:
     """Search a route's answer records by text, across all its threads.
 
-    Read by the route's owner and those it is shared with. Matches an inbound message or an
+    Read by the route's owner and those it is shared with; the owner gets whole records, a
+    sharee the caller-safe projection. Matches an inbound message or an
     answer containing ``q``. A bounded server-side scan, so a page that spent its budget
     reports ``truncated: true`` (matches may lie beyond it).
 
@@ -61,7 +62,10 @@ def search_messages(
 @app.command("failed")
 @covers(("GET", "/api/conversations/messages/failed"))
 def list_failed(ctx: typer.Context) -> None:
-    """List answer records whose delivery ended failed (admin only).
+    """List answer records whose delivery ended failed on the routes you read.
+
+    A record of a route you own comes whole, one of a route shared with you as the caller-safe
+    projection.
 
     Example: ``tai conversations failed``
     """

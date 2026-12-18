@@ -2,11 +2,12 @@
 
 A ``bridge:@person:{id}`` thread's records live in one per-route index PER ROUTE; the read is
 a k-way merge across them, so one full created_at-ordered history is served (never a partial
-leg), and a grant-holder reads BOTH the api-leg records and the merged channel-leg records.
-The read is grant-gated: any authenticated grant-holder reads it, an admin the whole records
-and a non-admin the caller-safe projection. The supplied ``route_name`` must be one of the
-person's routes; an unknown route is its own loud 404, and a target mismatch or a route the
-person never wrote under answers the one uniform not-found."""
+leg), over the api-leg and the channel-leg records alike. A person thread names no principal,
+so the route's readers alone read it: the supplied ``route_name`` is read through the one
+check, and the aggregate spans the person's routes the caller reaches; a record of a route the
+caller owns is served whole, any other as the caller projection. The supplied ``route_name``
+must be one of the person's routes; a target mismatch or a route the person never wrote under
+answers the one uniform not-found."""
 
 from __future__ import annotations
 
@@ -20,19 +21,20 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
 )
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
-from .conftest import ResolvedCaller, _store, create_record, resolve_caller_as
+from .conftest import _store, create_record
 from .fake_record_redis import FakeRecordRedis
+from .read_doors_harness import reading_as, serve_read_routes, the_route_owner_reading
 
 _PERSON_ID = "P1"
 _THREAD = f"{PERSON_THREAD_PREFIX}{_PERSON_ID}"
@@ -62,31 +64,6 @@ def _channel_route(route_name: str) -> ConversationRoute:
         our_identity="+15550009999",
         runs_as_fingerprint="fp",
     )
-
-
-class _DictManager(BaseConversationsManager):
-    @property
-    def durable(self) -> bool:
-        return True
-
-    def __init__(self, routes: dict[str, ConversationRoute]) -> None:
-        super().__init__(ConversationsSettings())
-        self._routes = routes
-
-    async def rewrite_route(self, route):
-        raise NotImplementedError
-
-    async def put_route(self, route):
-        raise NotImplementedError
-
-    async def get_route(self, route_name):
-        return self._routes.get(route_name)
-
-    async def delete_route(self, route_name):
-        return False
-
-    async def list_routes(self):
-        return dict(self._routes), 0
 
 
 def _addr(*, door, address, routes, our_identity=None) -> PersonAddress:
@@ -143,10 +120,6 @@ def fake(monkeypatch) -> FakeRecordRedis:
 
 def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
     fake._strings[ConversationsSettings().keyspace.person_key(person.person_id)] = person.model_dump_json()
-
-
-def _wire_manager(monkeypatch, *routes: ConversationRoute) -> None:
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: _DictManager({r.route_name: r for r in routes}))
 
 
 # -- records.list_person_thread_records: the k-way merge ---------------------
@@ -310,7 +283,11 @@ async def test_aggregated_read_skips_a_missing_or_corrupt_row_keeping_the_total(
 # -- the transcript door: authz + both directions ----------------------------
 
 
-async def test_api_caller_reads_both_its_api_leg_and_the_channel_leg(fake, monkeypatch):
+def _shared_with_alice(route: ConversationRoute) -> ConversationRoute:
+    return route.model_copy(update={"visibility": "shared", "shared_with": ["alice"]})
+
+
+async def _seed_both_legs(fake) -> None:
     fake.seed_route("chat-api")
     fake.seed_route("line-b")
     store = _store()
@@ -335,71 +312,67 @@ async def test_api_caller_reads_both_its_api_leg_and_the_channel_leg(fake, monke
         ),
     )
     await create_record(store, _person_record("chan-1", "line-b", door="channel:twilio", created_at=20.0))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
 
-    read = await ops.get_conversation_thread("chat-api", _THREAD, order="asc")
+
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_routes_owner_reads_both_legs_whole(fake, monkeypatch, is_admin):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    with reading_as(monkeypatch, "svc", is_admin=is_admin):
+        read = await ops.get_conversation_thread("chat-api", _THREAD, order="asc")
     # BOTH legs, one merged history — the api leg AND the channel-leg record.
     assert [item["message_id"] for item in read["items"]] == ["api-1", "chan-1"]
     assert read["total"] == 2
+    assert all("error" in item for item in read["items"])
     # The transcript serves the person the thread aggregates.
     assert read["person_id"] == _PERSON_ID
 
 
-async def test_another_grant_holder_reads_the_person_thread(fake, monkeypatch):
-    # Grant-gated: a non-admin who is not the person still reads the aggregated thread, as the
-    # caller-safe projection.
-    fake.seed_route("chat-api")
-    store = _store()
-    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    await create_record(
-        store,
-        _person_record(
-            "api-1", "chat-api", door="api:conversations-messages", caller_principal="alice", created_at=10.0
-        ),
-    )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("bob", is_admin=False))
-    read = await ops.get_conversation_thread("chat-api", _THREAD)
+async def test_a_sharee_reads_the_legs_of_the_routes_it_reaches_as_the_caller_projection(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
     assert [item["message_id"] for item in read["items"]] == ["api-1"]
     assert "error" not in read["items"][0]
 
 
-async def test_admin_reads_any_person_thread_on_a_valid_route(fake, monkeypatch):
-    fake.seed_route("chat-api")
-    store = _store()
-    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    await create_record(
-        store,
-        _person_record(
-            "api-1", "chat-api", door="api:conversations-messages", caller_principal="alice", created_at=10.0
-        ),
-    )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    read = await ops.get_conversation_thread("chat-api", _THREAD)
-    assert [item["message_id"] for item in read["items"]] == ["api-1"]
+@pytest.mark.parametrize(
+    ("principal", "is_admin", "route_name"),
+    [("bob", False, "chat-api"), ("root", True, "chat-api"), ("alice", False, "line-b")],
+)
+async def test_a_caller_outside_the_named_route_is_out_of_reach(fake, monkeypatch, principal, is_admin, route_name):
+    # ``alice`` reaches ``chat-api`` alone; the person thread names no principal, so no api
+    # address of hers opens another route's read.
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    with (
+        reading_as(monkeypatch, principal, is_admin=is_admin),
+        pytest.raises(RecordOutOfReachError, match=rf"^route {route_name} is not yours or does not exist$"),
+    ):
+        await ops.get_conversation_thread(route_name, _THREAD)
 
 
-async def test_admin_unknown_route_keeps_its_own_404(fake, monkeypatch):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_an_unknown_route_is_out_of_reach(fake, monkeypatch):
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    with pytest.raises(NotFoundError, match="route not found"):
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
+    with pytest.raises(RecordOutOfReachError, match=r"^route nope is not yours or does not exist$"):
         await ops.get_conversation_thread("nope", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_a_route_the_person_never_wrote_under_is_404(fake, monkeypatch):
     # ``other`` is a valid route on the same target, but not one of the person's routes:
     # governs authz only, so it 404s the same as an unknown thread.
     fake.seed_route("chat-api")
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _api_route("other"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _api_route("other"))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("other", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_person_transcript_q_search_filters_the_merged_history(fake, monkeypatch):
     # ``q`` on the aggregated door runs the BOUNDED person search across every route index and
     # merges only the matching records; a filter that keeps a whole page reports truncated False.
@@ -428,8 +401,7 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
         ),
     )
     await create_record(store, _person_record("m-widget-b", "line-b", door="channel:twilio", created_at=30.0))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
@@ -439,6 +411,7 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
     assert read["truncated"] is False
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monkeypatch):
     # A route index that fills its per-index scan window may hold more, so the bounded person
     # search reports truncated LOUDLY rather than silently serving a partial filter.
@@ -457,14 +430,14 @@ async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monk
                 created_at=10.0 + index,
             ),
         )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
     assert read["truncated"] is True
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_a_target_mismatch_is_404(fake, monkeypatch):
     # The route resolves to a DIFFERENT target than the person is scoped to.
     other_target = ApiConversationRoute(
@@ -478,16 +451,15 @@ async def test_a_target_mismatch_is_404(fake, monkeypatch):
         runs_as_fingerprint="fp",
     )
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, other_target)
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    serve_read_routes(monkeypatch, other_target)
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 @pytest.mark.parametrize("q", [None, "anything"])
 async def test_a_person_thread_naming_no_person_is_the_uniform_404(fake, monkeypatch, q):
     fake.seed_route("chat-api")
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", PERSON_THREAD_PREFIX, q=q)

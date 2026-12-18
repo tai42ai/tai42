@@ -883,13 +883,13 @@ def test_conversation_route_create_omits_the_server_minted_fields(spec: dict, va
         assert field not in schema.get("required", [])
 
 
-def test_the_failed_listing_door_documents_the_403_refusal(spec: dict, api_routes: list[RouteMetadata]) -> None:
-    # The failed-delivery listing is a whole-door admin gate: a non-admin caller is refused 403
-    # before any record is read, and the door documents that status.
+def test_the_failed_listing_documents_no_refusal_verdict(spec: dict, api_routes: list[RouteMetadata]) -> None:
+    # The failed-delivery listing lists the failed records of the routes the caller reads and
+    # refuses no caller: a route out of reach leaves the listing, so no 403, 404 or 409 is its.
     path = "/api/conversations/messages/failed"
     (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
-    assert 403 in meta.error_statuses
-    assert "403" in spec["paths"][path]["get"]["responses"]
+    assert not {403, 404, 409} & set(meta.error_statuses)
+    assert not {"403", "404", "409"} & set(spec["paths"][path]["get"]["responses"])
 
 
 @pytest.mark.parametrize(
@@ -897,6 +897,8 @@ def test_the_failed_listing_door_documents_the_403_refusal(spec: dict, api_route
     [
         "/api/conversations/{route_name}/threads",
         "/api/conversations/{route_name}/messages/search",
+        "/api/conversations/{route_name}/transcript",
+        "/api/conversations/{route_name}/messages/{message_id}",
     ],
 )
 def test_route_reader_doors_document_the_one_checks_refusals(
@@ -910,22 +912,6 @@ def test_route_reader_doors_document_the_one_checks_refusals(
     responses = spec["paths"][path]["get"]["responses"]
     assert {"404", "409"} <= set(responses)
     assert "403" not in responses
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/conversations/{route_name}/transcript",
-        "/api/conversations/{route_name}/messages/{message_id}",
-    ],
-)
-def test_grant_gated_read_doors_document_no_403(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
-    # The grant-gated read doors never answer an authorization verdict: every refusal is
-    # a uniform 404, so a guessable id cannot tell "yours, refused" from "no such record".
-    (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
-    assert 403 not in meta.error_statuses
-    assert 404 in meta.error_statuses
-    assert "403" not in spec["paths"][path]["get"]["responses"]
 
 
 def _assert_door_variants(spec: dict, api: str, channel: str) -> None:

@@ -54,6 +54,11 @@ def acts_as_every_owner() -> bool:
     return _acting().owns_every_record
 
 
+def acting_owns(record: OwnedRecord) -> bool:
+    """Whether the acting principal acts as ``record``'s owner: its owner, or the owner of every record."""
+    return _acting().owns(record)
+
+
 def _principal_actor(principal: str | None) -> _Actor:
     """``principal`` as the check reads it: with access control off the one principal, the owner of every record."""
     return _Actor(owns_every_record=not access_control_settings().enable, principal=principal)

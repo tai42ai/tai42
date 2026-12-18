@@ -111,7 +111,7 @@ unshare_conversation_route = register_operation_route(
 )
 
 
-# The admin-tier failed-delivery listing and the route message search sit on literal paths so
+# The failed-delivery listing and the route message search sit on literal paths so
 # the ``{route_name}`` get/delete doors above never capture them. Both are registered BEFORE
 # the read-one door — the message search on ``messages/search`` so ``search`` is never captured
 # as a ``{message_id}`` — for the same reason they read a literal segment.

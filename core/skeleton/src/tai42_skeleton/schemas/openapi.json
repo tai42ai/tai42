@@ -2512,7 +2512,7 @@
         "type": "object"
       },
       "AskReplyView": {
-        "description": "A record's :class:`AskReply` as a read door serves it.\n\n``answer`` is ``None`` on a sensitive ask. An admin read carries every field; the\ncaller-scoped read carries only ``answer`` and ``reply_to``, so the others are absent from it.",
+        "description": "A record's :class:`AskReply` as a read door serves it.\n\n``answer`` is ``None`` on a sensitive ask. The route owner's whole read carries every field;\nthe caller projection carries only ``answer`` and ``reply_to``, so the others are absent from it.",
         "properties": {
           "answer": {
             "anyOf": [
@@ -2567,7 +2567,7 @@
         "type": "object"
       },
       "AskSendView": {
-        "description": "A record's :class:`AskSend` as a read door serves it.\n\nAn admin read carries every field; the caller-scoped read carries only ``sensitive``, so the\nothers are absent from it.",
+        "description": "A record's :class:`AskSend` as a read door serves it.\n\nThe route owner's whole read carries every field; the caller projection carries only\n``sensitive``, so the others are absent from it.",
         "properties": {
           "answer_format": {
             "anyOf": [
@@ -5660,7 +5660,7 @@
         "type": "object"
       },
       "ConversationRecordView": {
-        "description": "A conversation answer record as a read door serves it.\n\nAn admin read carries every\nfield; the caller-scoped read withholds the route-key's internal detail — ``door``,\n``our_identity``, ``provider_message_id``, ``callback_url``, ``error``, ``attempts``, the\nper-part ``sends`` and all of ``ask`` but ``sensitive`` and of ``ask_reply`` but ``answer``\nare present only for an admin caller and are absent from the caller_view subset.",
+        "description": "A conversation answer record as a read door serves it.\n\nThe route's owner reads every\nfield; every other reader reads the caller_view subset, which withholds the route-key's\ninternal detail — ``door``, ``our_identity``, ``provider_message_id``, ``callback_url``,\n``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of\n``ask_reply`` but ``answer`` are present only for the route's owner.",
         "properties": {
           "answer": {
             "anyOf": [
@@ -6977,7 +6977,7 @@
         "type": "object"
       },
       "FailedConversationsEnvelope": {
-        "description": "Every answer record whose delivery ended ``failed`` (admin-only, full records).\n\n``unreadable`` counts the indexed failed members whose row was gone or unparseable, omitted from\nthe list.",
+        "description": "The answer records whose delivery ended ``failed`` on the routes the caller reads.\n\nA record of a route the caller owns is whole, any other the caller_view subset.\n\n``unreadable`` counts the indexed failed members whose row was gone or unparseable, omitted from\nthe list.",
         "properties": {
           "items": {
             "items": {
@@ -11633,7 +11633,7 @@
         "type": "object"
       },
       "MessageSearchEnvelope": {
-        "description": "A page of a route's message-search matches (admin full records or the caller_view subset).\n\n``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was\ngone or unparseable, omitted from the results.",
+        "description": "A page of a route's message-search matches (whole for the route's owner, else the caller_view subset).\n\n``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was\ngone or unparseable, omitted from the results.",
         "properties": {
           "items": {
             "items": {
@@ -25463,7 +25463,7 @@
         "type": "object"
       },
       "TranscriptEnvelope": {
-        "description": "A page of a thread's records (admin full records or the caller_view subset).\n\n``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts\nthe members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked\nperson a person thread aggregates (``null`` for a route-keyed thread).",
+        "description": "A page of a thread's records (whole records for the route's owner, else the caller_view subset).\n\n``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts\nthe members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked\nperson a person thread aggregates (``null`` for a route-keyed thread).",
         "properties": {
           "items": {
             "items": {
@@ -33796,7 +33796,7 @@
     },
     "/api/conversations/messages/failed": {
       "get": {
-        "description": "List every answer record whose delivery ended ``failed``.\n\nThe listing spans every route and caller, so it is admin-only. Returns\n``{\"items\", \"total\", \"unreadable\"}``, where ``unreadable`` counts the indexed failed members whose\nrow was gone or unparseable.",
+        "description": "List the answer records whose delivery ended ``failed`` on the routes the caller reads.\n\nThe caller's reach, decided by the one check as the routes listing decides it: its own\nroutes, and the enabled routes shared with it. A record of a route the caller owns is served\nwhole, one of a route shared with it as the caller-safe projection; a record of a route no\nrouting row names is no route's content and is left out. Returns\n``{\"items\", \"total\", \"unreadable\"}``, where ``unreadable`` counts the indexed failed members whose\nrow was gone or unparseable.",
         "operationId": "get_api_conversations_messages_failed",
         "responses": {
           "200": {
@@ -33826,16 +33826,6 @@
               }
             },
             "description": "Missing or invalid api key."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Forbidden."
           },
           "501": {
             "content": {
@@ -34764,7 +34754,7 @@
     },
     "/api/conversations/{route_name}/messages/search": {
       "get": {
-        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search is the route's readers', decided by the one check as the route's own read is: its\nowner, and its sharees while it is enabled. An admin reads whole records, a non-admin the\ncaller-safe projection, as the transcript serves them. ``q`` is REQUIRED and non-blank.\nThere is no per-route record index, so the search is a BOUNDED nested scan of the route's\nthreads and their records; a page that spent its scan budget answers ``truncated: true``\nLOUDLY, never a silent cut.\n\nA route not in the caller's reach is the one 404 whether the name routes or not, a disabled\none a sharee reads a 409; a ``cursor`` no page returned is a 400. Over HTTP, a query the\ndoor's model refuses (a missing or blank ``q``, a ``page_size`` that is no integer or below\n1) is a 422 naming its members; as a tool call, a blank ``q`` or a ``page_size`` below 1 is\na 400. Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where ``total``\nis the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and\n``unreadable`` counts the scanned members whose row was gone or unparseable.",
+        "description": "Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.\n\nAcross ALL the route's threads.\nThe search is the route's readers', decided by the one check as the route's own read is: its\nowner, and its sharees while it is enabled. The route's owner reads whole records, a sharee\nthe caller-safe projection, as the transcript serves them. ``q`` is REQUIRED and non-blank.\nThere is no per-route record index, so the search is a BOUNDED nested scan of the route's\nthreads and their records; a page that spent its scan budget answers ``truncated: true``\nLOUDLY, never a silent cut.\n\nA route not in the caller's reach is the one 404 whether the name routes or not, a disabled\none a sharee reads a 409; a ``cursor`` no page returned is a 400. Over HTTP, a query the\ndoor's model refuses (a missing or blank ``q``, a ``page_size`` that is no integer or below\n1) is a 422 naming its members; as a tool call, a blank ``q`` or a ``page_size`` below 1 is\na 400. Returns\n``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"truncated\", \"unreadable\"}``, where ``total``\nis the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and\n``unreadable`` counts the scanned members whose row was gone or unparseable.",
         "operationId": "get_api_conversations_route_name_messages_search",
         "parameters": [
           {
@@ -34903,7 +34893,7 @@
     },
     "/api/conversations/{route_name}/messages/{message_id}": {
       "get": {
-        "description": "One conversation answer record by ``message_id`` under ``route_name``.\n\nA missing record or one on another route is a 404. An admin reads the whole record; a\nnon-admin reads the caller-safe projection, which withholds the internal detail of the\nroute key's run.",
+        "description": "One conversation answer record by ``message_id`` under ``route_name``.\n\nThe record is read by the route's readers, decided by the one check as the route's own read\nis (its owner, and its sharees while it is enabled), and on an api-door route by the\nprincipal the record's thread names. The route's owner reads the whole record; every other\nreader the caller-safe projection, which withholds the internal detail of the route key's\nrun. Anyone else, the route unknown or not, meets the one check's 404 whatever the id, and a\nsharee reading a disabled route its 409; to a reader, a missing record or one on another\nroute is a 404.",
         "operationId": "get_api_conversations_route_name_messages_message_id",
         "parameters": [
           {
@@ -34971,6 +34961,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
@@ -35692,7 +35692,7 @@
     },
     "/api/conversations/{route_name}/transcript": {
       "get": {
-        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never 404s: the unknown-thread\n404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one that\nmatched nothing alike read as an EMPTY page.\n\nAn admin reads whole records; a non-admin reads the caller-safe projection, which\nwithholds the internal detail of the route key's run. An unknown ``route_name`` is a loud\n404. A thread that is absent or keyed to another route answers the uniform thread\nnot-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses\n(a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown\n``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``\nbelow 1 or an unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the\nlast page, ``unreadable`` counts the members whose row was gone or unparseable, and\n``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).",
+        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY. A ``q`` read never answers the unknown-thread\n404: that 404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one\nthat matched nothing alike read as an EMPTY page.\n\nThe thread is read by the route's readers, decided by the one check as the route's own read\nis (its owner, and its sharees while it is enabled), and on an api-door route by the\nprincipal the thread's name holds. The route's owner reads whole records; every other\nreader the caller-safe projection, which withholds the internal detail of the route key's\nrun. Anyone else, the route unknown or not, meets the one check's 404, and a sharee reading\na disabled route its 409. A thread that is absent or keyed to another route answers the uniform\nthread not-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses\n(a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown\n``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``\nbelow 1 or an unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"truncated\",\n\"unreadable\", \"person_id\"}``, where ``total`` counts the thread's indexed records for an\nunfiltered read, or the matches a bounded ``q`` scan found, ``next_cursor`` is ``None`` on the\nlast page, ``unreadable`` counts the members whose row was gone or unparseable, and\n``person_id`` names the linked person of a person thread (``None`` for a route-keyed thread).",
         "operationId": "get_api_conversations_route_name_transcript",
         "parameters": [
           {
@@ -35811,6 +35811,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "422": {
             "content": {

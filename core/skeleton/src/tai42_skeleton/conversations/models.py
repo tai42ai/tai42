@@ -186,8 +186,8 @@ class AskReply(BaseModel):
 class AskSendView(BaseModel):
     """A record's :class:`AskSend` as a read door serves it.
 
-    An admin read carries every field; the caller-scoped read carries only ``sensitive``, so the
-    others are absent from it.
+    The route owner's whole read carries every field; the caller projection carries only
+    ``sensitive``, so the others are absent from it.
     """
 
     sensitive: bool
@@ -200,8 +200,8 @@ class AskSendView(BaseModel):
 class AskReplyView(BaseModel):
     """A record's :class:`AskReply` as a read door serves it.
 
-    ``answer`` is ``None`` on a sensitive ask. An admin read carries every field; the
-    caller-scoped read carries only ``answer`` and ``reply_to``, so the others are absent from it.
+    ``answer`` is ``None`` on a sensitive ask. The route owner's whole read carries every field;
+    the caller projection carries only ``answer`` and ``reply_to``, so the others are absent from it.
     """
 
     answer: Any | None
@@ -261,8 +261,8 @@ class ConversationRecord(BaseModel):
     callback_url: str | None = None
 
     # The api-door caller the turn was invoked by, and the operator an ``operator`` record
-    # was sent by. ``None`` for a channel-door client record, which is then admin-only to
-    # read; an ``operator`` record always names its sender, whichever door it rides.
+    # was sent by. ``None`` for a channel-door client record, which is then read by the route's
+    # readers alone; an ``operator`` record always names its sender, whichever door it rides.
     caller_principal: str | None = None
 
     # Who produced this record: ``client`` is an inbound message's turn; ``operator`` names a
@@ -303,12 +303,13 @@ class ConversationRecord(BaseModel):
     # ``None`` on a record that is not a turn (an operator send, a send record, a completion record) and on a turn
     # whose own completion write never ran (a re-driven stranded intake, a lead the cancel watcher superseded whose
     # handing to its target does not stand). The next turn's ``turn.unseen`` read stops at this target's newest
-    # completed turn and re-reads what that turn left pending. Admin read door only; the caller read door withholds it.
+    # completed turn and re-reads what that turn left pending. The whole record only; the caller projection withholds
+    # it.
     target_action: TargetAction | None = None
     # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
     # whose visit left the target parked (the resuming turn's answer, or the park's completion
-    # record), and a message a session took (the session's replies in its turn on it). Admin read
-    # door only.
+    # record), and a message a session took (the session's replies in its turn on it). The whole
+    # record only.
     reply_pending: bool = False
     # The target the record's turn belongs to: the route's target on every turn that set
     # ``target_action``, the parked turn's target on a late completion record, which makes that
@@ -317,13 +318,13 @@ class ConversationRecord(BaseModel):
     # operator send, a send no session made, a lead the cancel watcher superseded whose handing does not stand). A
     # message a session took names
     # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
-    # next turn: each reply, an engine-originated turn's among them, and each ask. Admin read door only.
+    # next turn: each reply, an engine-originated turn's among them, and each ask. The whole record only.
     target_kind: ConversationTargetKind | None = None
     target_name: str | None = None
     # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the
     # next turn of the same target re-reads them as they stand then. An empty list is a read that
     # left nothing pending. ``None`` on a record that is not a turn (a late completion's read serves
-    # only the mapping of its reply) and on a turn that made no read. Admin read door only.
+    # only the mapping of its reply) and on a turn that made no read. The whole record only.
     unseen_pending: list[str] | None = None
 
     # The inbound message this record answers, verbatim — nothing truncates or caps it
@@ -412,8 +413,8 @@ class ConversationRecord(BaseModel):
     # The thread lines this turn handed to its target, with that target: the session that took its message, or the
     # model-call tool it runs. Written once, with ``target_action`` ``"started"``, the target and ``unseen_pending``,
     # right before the target is handed the turn, onto its own hash field, so every later write of the record keeps
-    # it; a later turn of that target is handed none of these lines again. ``None`` when the turn handed none. Admin
-    # read door only; the caller read door withholds it.
+    # it; a later turn of that target is handed none of these lines again. ``None`` when the turn handed none. The
+    # whole record only; the caller projection withholds it.
     memory_appended: MemoryAppended | None = None
 
     # This record's sent messages, each with its part and the provider ids out-of-band
@@ -684,7 +685,7 @@ class ConversationRecord(BaseModel):
         )
 
     def view(self) -> dict[str, object]:
-        """The record as an ADMIN read door returns it.
+        """The record as a read door returns it to the route's owner, whose key the turn ran as.
 
         Includes ``error``, the turn's raw internal detail, so it is only for a
         caller with authority over the route's key.

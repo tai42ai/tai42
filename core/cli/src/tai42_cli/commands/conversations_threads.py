@@ -65,8 +65,9 @@ def get_transcript(
 ) -> None:
     """Read one thread's transcript.
 
-    Any holder of the conversations read grant reads any thread's transcript on the route; an
-    unknown thread or route is a plain 404.
+    Read by the route's owner and those it is shared with, and on an api-door route by the
+    principal the thread's id names. The route's owner gets whole records; every other reader
+    the caller-safe projection. An unknown thread, or a route out of reach, is a plain 404.
 
     ``--order asc`` (the default) reads oldest first; ``--order desc`` reads newest first,
     so the first page always holds the latest messages — the order a live tail wants. Each page

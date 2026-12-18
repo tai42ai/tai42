@@ -8,7 +8,7 @@ in :mod:`tai42_skeleton.conversations.thread_ids`.
 from __future__ import annotations
 
 import json
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from tai42_contract.conversations import ConversationDoor, conversation_door_kind
 
@@ -20,6 +20,12 @@ def _api_client_address(caller_principal: str, address: str) -> str:
     unambiguous for any pair; two principals naming one end user get two addresses.
     """
     return f"{quote(caller_principal, safe='')}/{address}"
+
+
+def _api_address_principal(client_address: str) -> str | None:
+    """The principal an API door's address slot names, the inverse of :func:`_api_client_address`; ``None`` for none."""
+    principal, joined, _ = client_address.partition("/")
+    return unquote(principal) if joined else None
 
 
 def _channel_bucket_key(route_name: str, cap_key: str) -> str:

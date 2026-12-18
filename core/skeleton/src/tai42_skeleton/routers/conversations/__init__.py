@@ -21,11 +21,11 @@ The authed CRUD doors the operator and Studio drive over the routing table.
 - ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, the route's readers) —
   every record on the route whose inbound text or answer contains ``q``, across all its
   threads, paged the same way. A bounded scan, so the envelope carries ``truncated``.
-- ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED) — one thread's
-  transcript, paged the same way, ordered by ``?order=asc|desc`` and optionally filtered by
-  ``?q=`` (a bounded scan over the record text, so the envelope carries ``truncated``). The
-  thread id is a query value because it holds a percent-encoded principal that no path
-  spelling round-trips.
+- ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED, the route's readers
+  and an api thread's own principal) — one thread's transcript, paged the same way, ordered
+  by ``?order=asc|desc`` and optionally filtered by ``?q=`` (a bounded scan over the record
+  text, so the envelope carries ``truncated``). The thread id is a query value because it
+  holds a percent-encoded principal that no path spelling round-trips.
 - ``DELETE /api/conversations/{route_name}/thread?thread_id=`` (AUTHED) — forget one
   thread: its agent checkpoint, its answer records and its thread indexes. Forgetting is
   absolute — a valid id on its own route always succeeds, ``removed=0`` when nothing is
@@ -89,7 +89,6 @@ from .extractors import (
 from .routes import (
     _delete_conversation_person_op,
     _delete_conversation_thread_op,
-    _list_conversation_threads_op,
     _set_conversation_config_op,
     create_conversation_route,
     delete_conversation_config,
@@ -126,7 +125,6 @@ __all__ = [
     "_extract_thread_message",
     "_extract_thread_mode_body",
     "_extract_thread_mode_query",
-    "_list_conversation_threads_op",
     "_set_conversation_config_op",
     "acting_principal",
     "create_conversation_route",

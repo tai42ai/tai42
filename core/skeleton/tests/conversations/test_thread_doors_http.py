@@ -29,7 +29,7 @@ from tai42_skeleton.conversations.thread_ids import route_thread_id
 from .._fakes.access_control_gate import set_access_control
 from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
 from .fake_record_redis import FakeRecordRedis
-from .read_doors_harness import READ_ROUTE, SingleRouteManager
+from .read_doors_harness import READ_ROUTE, RoutingRowsManager
 
 #: An OIDC-minted principal — the case a path-borne id cannot carry at all.
 _PRINCIPAL = "oidc:google:1234"
@@ -62,8 +62,8 @@ def client(monkeypatch) -> TestClient:
     async def _resolve():
         return ResolvedCaller("root", is_admin=True)
 
-    seam_pkg = router._list_conversation_threads_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
+    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
     monkeypatch.setattr(seam_pkg, "resolve_caller", _resolve)
     routes = [
         Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
@@ -251,7 +251,7 @@ def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestCl
     seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
     # A tool route: its thread's forget deletes the thread's checkpoint.
     tool_route = READ_ROUTE.model_copy(update={"target_kind": "tool", "target_name": "echo-tool"})
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager(tool_route))
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(tool_route))
 
     routes = [
         Route(
@@ -416,7 +416,7 @@ def person_delete_client(
     router = conversations_router()
 
     seam_pkg = router._delete_conversation_person_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager())
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
 
     routes = [Route("/api/conversations/persons/{person_id}", router.delete_conversation_person, methods=["DELETE"])]
     return TestClient(Starlette(routes=routes), raise_server_exceptions=False), checkpoint_saver, fake
@@ -492,7 +492,7 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     client, checkpoint_saver = delete_client
     router = conversations_router()
     seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: SingleRouteManager(READ_ROUTE))
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(READ_ROUTE))
     closed: list[tuple[str, bool]] = []
 
     async def map_entry(kind: str, name: str, key: str) -> str:

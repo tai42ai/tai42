@@ -2,7 +2,7 @@
 ``status``/``address`` filters and its ``truncated`` envelope field, the transcript ``q``
 filter, and the route message-search leg, the route's readers' as the listing is.
 
-Reuses the read-door test rig (the dict manager, the fake record redis, the caller stub)."""
+Reuses the read-door test rig (the routing-rows manager, the fake record redis, the acting principal)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,13 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 
-from .conftest import ResolvedCaller, create_record, resolve_caller_as
+from .conftest import create_record
 from .read_doors_harness import (
     reading_as,
     routed_record_redis,
     routed_record_store,
     serve_read_route_as_api,
+    serve_read_route_with,
     the_route_owner_reading,
 )
 
@@ -149,19 +150,20 @@ async def _seed_thread(routed_record_store) -> None:
 async def test_the_transcript_q_filters_and_carries_truncated(routed_record_store, monkeypatch):
     serve_read_route_as_api(monkeypatch)
     await _seed_thread(routed_record_store)
-    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
 
-    read = await ops.get_conversation_thread("chat", _THREAD, q="widget")
+    # The api thread's own principal reads it beside the route's readers.
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat", _THREAD, q="widget")
 
     assert [item["message_id"] for item in read["items"]] == ["t0"]
     assert read["total"] == 1
     assert read["truncated"] is False
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_a_transcript_q_matching_nothing_is_an_empty_page_not_a_404(routed_record_store, monkeypatch):
     serve_read_route_as_api(monkeypatch)
     await _seed_thread(routed_record_store)
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     read = await ops.get_conversation_thread("chat", _THREAD, q="zzz-no-match")
 
@@ -169,10 +171,10 @@ async def test_a_transcript_q_matching_nothing_is_an_empty_page_not_a_404(routed
     assert read["total"] == 0
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_an_unfiltered_transcript_still_404s_an_unknown_thread(routed_record_store, monkeypatch):
     serve_read_route_as_api(monkeypatch)
     await _seed_thread(routed_record_store)
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
     with pytest.raises(NotFoundError, match="conversation thread not found"):
         await ops.get_conversation_thread("chat", "bridge:chat:nobody")
 
@@ -205,29 +207,28 @@ async def _seed_two_threads(routed_record_store) -> None:
     )
 
 
-async def test_an_administrator_owning_the_route_searches_whole_records_across_threads(
-    routed_record_store, monkeypatch
-):
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_route_owner_searches_whole_records_across_threads(routed_record_store, monkeypatch, is_admin):
     await _seed_two_threads(routed_record_store)
-    with reading_as(monkeypatch, "svc", is_admin=True):
+    with reading_as(monkeypatch, "svc", is_admin=is_admin):
         found = await ops.search_conversation_messages("chat", q="widget")
 
     assert {item["message_id"] for item in found["items"]} == {"a0", "b0"}
     assert found["total"] == 2
     assert found["truncated"] is False
-    # The whole record (admin view) — the internal ``error`` is present, as the transcript's
-    # admin items carry it.
+    # The whole record, its internal ``error`` the failed turn's cause, as the transcript serves the owner.
     boom = next(item for item in found["items"] if item["message_id"] == "b0")
     assert boom["error"] == "boom"
 
 
-async def test_the_route_owner_searches_the_caller_projection(routed_record_store, monkeypatch):
+async def test_a_sharee_searches_the_caller_projection(routed_record_store, monkeypatch):
     await _seed_two_threads(routed_record_store)
-    with reading_as(monkeypatch, "svc"):
+    serve_read_route_with(monkeypatch, visibility="shared", shared_with=["bob"])
+    with reading_as(monkeypatch, "bob"):
         found = await ops.search_conversation_messages("chat", q="widget")
 
     assert {item["message_id"] for item in found["items"]} == {"a0", "b0"}
-    # A non-admin reads the projection the transcript serves it: the route key's run detail withheld.
+    # A sharee reads the projection the transcript serves it: the route key's run detail withheld.
     assert all("error" not in item for item in found["items"])
 
 
