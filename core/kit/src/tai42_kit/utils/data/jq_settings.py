@@ -27,9 +27,9 @@ class JqSettings(TaiBaseSettings):
         description=(
             "The most bytes of compiled jq program source (UTF-8) one compute worker process holds, the least "
             "recently used program dropped first; the calling process holds at most as many bytes of composed "
-            "program text, and a jq library provider as many bytes of library source. A program larger than the "
-            "bound is refused. A worker reads it from the environment it was started with, so a change converges "
-            "through a process recycle."
+            "program text, and a jq library provider as many bytes of library source, or its newest library alone "
+            "where that library is larger. A program larger than the bound is refused. A worker reads it from the "
+            "environment it was started with, so a change converges through a process recycle."
         ),
         json_schema_extra={"reload": "recycle"},
     )
