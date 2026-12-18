@@ -224,3 +224,49 @@ def test_app_context_read_timeout_reaches_the_client(monkeypatch: pytest.MonkeyP
         assert client._client.timeout.connect == 5.0
     finally:
         client.close()
+
+
+# --- the attach's reconnecting --------------------------------------------
+
+
+def test_reconnect_options_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(context.RECONNECT_INTERVAL_ENV, raising=False)
+    monkeypatch.delenv(context.RECONNECT_ATTEMPTS_ENV, raising=False)
+    assert context.resolve_reconnect_interval(None) == 1.0
+    assert context.resolve_reconnect_attempts(None) == 10
+
+
+def test_reconnect_env_beats_the_default_and_the_flag_beats_the_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_CLI_RECONNECT_INTERVAL_SECONDS", "2.5")
+    monkeypatch.setenv("TAI_CLI_RECONNECT_ATTEMPTS", "4")
+    assert context.resolve_reconnect_interval(None) == 2.5
+    assert context.resolve_reconnect_attempts(None) == 4
+    assert context.resolve_reconnect_interval(0.5) == 0.5
+    assert context.resolve_reconnect_attempts(7) == 7
+
+
+@pytest.mark.parametrize("value", ["soon", "0", "-1", "nan", "inf"])
+def test_a_reconnect_interval_that_is_no_positive_number_fails_loudly(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(context.RECONNECT_INTERVAL_ENV, value)
+    with pytest.raises(context.typer.BadParameter):
+        context.resolve_reconnect_interval(None)
+
+
+@pytest.mark.parametrize("value", ["many", "1.5", "0", "-1"])
+def test_reconnect_attempts_that_are_no_positive_whole_number_fail_loudly(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(context.RECONNECT_ATTEMPTS_ENV, value)
+    with pytest.raises(context.typer.BadParameter):
+        context.resolve_reconnect_attempts(None)
+
+
+def test_a_non_positive_reconnect_flag_names_its_option() -> None:
+    with pytest.raises(context.typer.BadParameter, match="reconnect interval") as interval:
+        context.resolve_reconnect_interval(0)
+    with pytest.raises(context.typer.BadParameter, match="reconnect attempts") as attempts:
+        context.resolve_reconnect_attempts(0)
+    assert interval.value.param_hint == "--reconnect-interval"
+    assert attempts.value.param_hint == "--reconnect-attempts"

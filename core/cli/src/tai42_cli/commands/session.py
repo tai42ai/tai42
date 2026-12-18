@@ -1,32 +1,44 @@
 """``tai session`` — open a session of an agent, attach to it, send it input, stop, close, move, fork and rewind it.
 
-Thin wrappers over the ``/api/sessions*`` routes. ``attach`` is the event stream plus input and stop:
-each typed line is sent as an input, ``Ctrl-C`` once stops the running turn and twice detaches (the
-session goes on), and a typed line the server refuses prints its text; a connection that opened and
-dropped once the run printed an event reconnects from the last event printed (one that drops before
-any is the command's error), a connection the command cannot make ends it with the error's text, and
-a refusal of the resume point prints the server's text and ends the command.
-Every attach replays the log from its start.
+Thin wrappers over the ``/api/sessions*`` routes.
 """
 
 from __future__ import annotations
 
-import json
-import sys
-import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
-import httpx
 import typer
 
-from tai42_cli.client import ApiError, ConflictError
-from tai42_cli.commands import session_files
-from tai42_cli.commands._common import app_context, compact, covers, emit_records, emit_result, seg
-from tai42_cli.render import strip_control
+from tai42_cli.commands import session_attach, session_files
+from tai42_cli.commands._common import app_context, compact, covers, emit_result, read_stdin_text, seg
+from tai42_cli.context import AppContext
+from tai42_cli.render import print_json, print_records
 
 app = typer.Typer(name="session", help="Open, attach to and drive sessions of agents.", no_args_is_help=True)
 app.add_typer(session_files.app, name="files")
+
+#: The list's table; ``--json`` holds the whole records.
+_LIST_COLUMNS = (
+    "id",
+    "origin_key",
+    "forked_from",
+    "agent",
+    "agent_version",
+    "state",
+    "compute",
+    "opened_at",
+    "last_turn_at",
+)
+
+
+def _emit_new_session(ctx_obj: AppContext, record: Mapping[str, Any]) -> None:
+    """The new session's id alone, for a script to capture, or its record under ``--json``."""
+    if ctx_obj.json_output:
+        print_json(record)
+    else:
+        typer.echo(record["id"])
 
 
 @app.command("open")
@@ -36,18 +48,22 @@ def open_session(
     agent: Annotated[str, typer.Argument(help="The agent template to open a session of.")],
     version: Annotated[int | None, typer.Option("--version", help="The template version; the newest without.")] = None,
     keep_running: Annotated[
-        bool, typer.Option("--keep-running", help="Keep the engine up between turns (the template's default without).")
-    ] = False,
+        bool | None,
+        typer.Option(
+            "--keep-running/--no-keep-running",
+            help="Keep the engine up between turns, or not; the template's default without either.",
+        ),
+    ] = None,
 ) -> None:
-    """Open a session of an agent and print its id.
+    """Open a session from an agent; prints its id.
 
     Example: ``tai session open assistant --keep-running``
     """
     ctx_obj = app_context(ctx)
-    body = compact({"agent": agent, "agent_version": version, "keep_running": True if keep_running else None})
+    body = compact({"agent": agent, "agent_version": version, "keep_running": keep_running})
     with ctx_obj.client() as client:
         data = client.post("/api/sessions", json=body)
-    typer.echo(data["id"])
+    _emit_new_session(ctx_obj, data)
 
 
 @app.command("list")
@@ -57,20 +73,24 @@ def list_sessions(
     state: Annotated[str | None, typer.Option("--state", help="Only the sessions in this state.")] = None,
     agent: Annotated[str | None, typer.Option("--agent", help="Only the sessions of this agent template.")] = None,
 ) -> None:
-    """List your sessions, newest first, each with its state and its compute.
+    """List your sessions.
 
     Example: ``tai session list --state idle``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/sessions", params=compact({"state": state, "agent": agent}))
-    emit_records(ctx_obj, data, route=("GET", "/api/sessions"))
+    if ctx_obj.json_output:
+        print_json(data)
+        return
+    rows = [{**row, "origin_key": (row.get("origin") or {}).get("key")} for row in data["items"]]
+    print_records(rows, _LIST_COLUMNS, json_output=False)
 
 
 @app.command("get")
 @covers(("GET", "/api/sessions/{session_id}"))
 def get_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument(help="Session id.")]) -> None:
-    """Get a session's record, its compute and its usage.
+    """Show a session: its record, compute and usage.
 
     Example: ``tai session get <id>``
     """
@@ -85,21 +105,23 @@ def get_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument(he
 def send_input(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
-    text: Annotated[str | None, typer.Argument(help="The input's text.")] = None,
+    text: Annotated[str | None, typer.Argument(help="The message's text; '-' reads it from stdin.")] = None,
     attach: Annotated[
         list[Path] | None,
         typer.Option(
-            "--attach", help="A local file uploaded through the media door and attached; repeatable.", exists=True
+            "--attach", help="An image or a document to upload and attach; repeatable.", exists=True, dir_okay=False
         ),
     ] = None,
 ) -> None:
-    """Send an input to a session: it starts a turn, or queues behind the running one.
+    """Send a message to a session, with images or documents attached.
 
-    Each ``--attach`` file is uploaded first (``POST /api/media``) and the input carries its media id.
+    Each file is uploaded first; one the server refuses ends the command with nothing sent.
 
     Example: ``tai session input <id> "what is in this?" --attach ./shot.png``
     """
     ctx_obj = app_context(ctx)
+    if text == "-":
+        text = read_stdin_text(param_hint="TEXT")
     with ctx_obj.client() as client:
         attachments = [
             client.request_raw("POST", "/api/media", files={"file": (path.name, path.read_bytes())}).json()["data"][
@@ -116,7 +138,7 @@ def send_input(
 @app.command("stop")
 @covers(("POST", "/api/sessions/{session_id}/stop"))
 def stop_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument(help="Session id.")]) -> None:
-    """Stop the turn running or waiting now.
+    """Stop the running or waiting turn of a session.
 
     Example: ``tai session stop <id>``
     """
@@ -126,17 +148,21 @@ def stop_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument(h
     emit_result(ctx_obj, data)
 
 
-@app.command("close")
+_CLOSE_HELP = (
+    "Close a session: its workspace is removed, its history stays. A running turn or open background work refuses the "
+    "close unless --force.\n\n"
+    "Example: ``tai session close <id> --force``"
+)
+
+
+@app.command("close", help=_CLOSE_HELP)
 @covers(("POST", "/api/sessions/{session_id}/close"))
 def close_session(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
     force: Annotated[bool, typer.Option("--force", help="Stop the running turn and end the open work.")] = False,
 ) -> None:
-    """Close a session and print the record the route answers (``closing``, or the close pending).
-
-    Example: ``tai session close <id> --force``
-    """
+    """Post the close and emit the record; the command's help is ``_CLOSE_HELP``."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.post(f"/api/sessions/{seg(session_id)}/close", json={"force": force})
@@ -148,9 +174,9 @@ def close_session(
 def move_version(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
-    version: Annotated[int | None, typer.Argument(help="The version to move to; the newest without.")] = None,
+    version: Annotated[int | None, typer.Argument(metavar="[N]", help="The version to move to.")] = None,
 ) -> None:
-    """Move a session to a version of its agent (an older one is the rollback).
+    """Move a session to a version of its agent (the newest without n; an older n rolls back).
 
     Example: ``tai session agent-version <id> 3``
     """
@@ -160,24 +186,35 @@ def move_version(
     emit_result(ctx_obj, data)
 
 
-@app.command("rewind")
+_REWIND_HELP = (
+    "Rewind a session to before a turn: the turns from it on leave the conversation and stay in the history; the files "
+    "go back where the agent's checkpointing is on.\n\n"
+    "Example: ``tai session rewind <id> 2``"
+)
+
+
+@app.command("rewind", help=_REWIND_HELP)
 @covers(("POST", "/api/sessions/{session_id}/rewind"))
 def rewind_session(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
     turn: Annotated[int, typer.Argument(help="The turn the session resumes from before.")],
 ) -> None:
-    """Rewind a session to before a turn and print the record the route answers (the rewind pending).
-
-    Example: ``tai session rewind <id> 2``
-    """
+    """Post the rewind and emit the record; the command's help is ``_REWIND_HELP``."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.post(f"/api/sessions/{seg(session_id)}/rewind", json={"turn": turn})
     emit_result(ctx_obj, data)
 
 
-@app.command("fork")
+_FORK_HELP = (
+    "Fork a session: open a new one of the same agent from the conversation as it stands, or from before a turn, with "
+    "the conversation up to that point and a copy of the workspace; prints the new id.\n\n"
+    "Example: ``tai session fork <id> 2``"
+)
+
+
+@app.command("fork", help=_FORK_HELP)
 @covers(("POST", "/api/sessions/{session_id}/fork"))
 def fork_session(
     ctx: typer.Context,
@@ -186,80 +223,14 @@ def fork_session(
         int | None, typer.Argument(help="The turn the fork's point is before; none for the conversation now.")
     ] = None,
 ) -> None:
-    """Fork a session into a new one and print the new session's id (its open pending on this one's holder).
-
-    Example: ``tai session fork <id> 2``
-    """
+    """Post the fork and emit the new session; the command's help is ``_FORK_HELP``."""
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.post(f"/api/sessions/{seg(session_id)}/fork", json=compact({"turn": turn}))
-    typer.echo(data["id"])
+    _emit_new_session(ctx_obj, data)
 
 
-def _render(data: str) -> str:
-    frame: dict[str, Any] = json.loads(data)
-    return strip_control(json.dumps(frame))
-
-
-def _send_lines(ctx: typer.Context, session_id: str) -> None:
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        for line in sys.stdin:
-            text = line.rstrip("\n")
-            if not text:
-                continue
-            try:
-                client.post(f"/api/sessions/{seg(session_id)}/input", json={"text": text})
-            except (ApiError, httpx.TransportError) as exc:
-                typer.echo(str(exc), err=True)
-
-
-@app.command("attach")
-@covers(("GET", "/api/sessions/{session_id}/events"))
-def attach_session(ctx: typer.Context, session_id: Annotated[str, typer.Argument(help="Session id.")]) -> None:
-    """Print a session's events from its start; each typed line is an input, Ctrl-C stops, twice detaches.
-
-    Example: ``tai session attach <id>``
-    """
-    ctx_obj = app_context(ctx)
-    threading.Thread(target=_send_lines, args=(ctx, session_id), daemon=True).start()
-    last_seq: int | None = None
-    interrupted = False
-    while True:
-        headers = {} if last_seq is None else {"Last-Event-ID": str(last_seq)}
-        try:
-            with (
-                ctx_obj.client() as client,
-                client.open_stream("GET", f"/api/sessions/{seg(session_id)}/events", headers=headers) as frames,
-            ):
-                try:
-                    for _event, data in frames:
-                        seq = json.loads(data).get("seq")
-                        if seq is not None:
-                            last_seq = int(seq)
-                        typer.echo(_render(data))
-                except httpx.TransportError:
-                    if last_seq is None:
-                        raise
-                    continue
-        except KeyboardInterrupt:
-            if interrupted:
-                return
-            interrupted = True
-            _stop(ctx_obj, session_id)
-        except ConflictError as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(1) from exc
-        else:
-            return
-
-
-def _stop(ctx_obj: Any, session_id: str) -> None:
-    try:
-        with ctx_obj.client() as client:
-            client.post(f"/api/sessions/{seg(session_id)}/stop")
-    except ApiError as exc:
-        typer.echo(str(exc), err=True)
+session_attach.register(app)
 
 
 __all__ = ["app"]

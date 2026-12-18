@@ -64,7 +64,9 @@ then the config file, then an interactive prompt (there is deliberately no
 `--api-key VALUE` flag — a value on the command line leaks through `ps` and shell
 history). The HTTP read window resolves from `--timeout SECONDS`, then
 `TAI_CLI_TIMEOUT_SECONDS`, then a 120s default sized for fleet-broadcast config
-writes; values must be positive and finite.
+writes; values must be positive and finite. `tai session attach` reconnects once per
+`--reconnect-interval SECONDS`, then `TAI_CLI_RECONNECT_INTERVAL_SECONDS`, then 1, up to
+`--reconnect-attempts N`, then `TAI_CLI_RECONNECT_ATTEMPTS`, then 10 times in a row.
 
 ```bash
 export TAI_SERVER_URL=https://your-server.example
