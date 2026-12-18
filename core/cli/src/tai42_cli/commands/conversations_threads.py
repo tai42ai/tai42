@@ -27,11 +27,12 @@ def list_threads(
         typer.Option("--address", help="Keep only threads whose id client-address suffix contains this substring."),
     ] = None,
 ) -> None:
-    """List a route's conversation threads, newest activity first (admin only).
+    """List a route's conversation threads, newest activity first.
 
-    ``--status`` and ``--address`` filter the listing with a bounded server-side scan; a page
-    that spent its scan budget reports ``truncated: true`` (matches may lie beyond it). An
-    unknown ``--status`` is refused (400).
+    Read by the route's owner and those it is shared with. ``--status`` and ``--address``
+    filter the listing with a bounded server-side scan; a page that spent its scan budget
+    reports ``truncated: true`` (matches may lie beyond it). An unknown ``--status`` is
+    refused (400).
 
     Example: ``tai conversations threads chat-line --status failed``
     """

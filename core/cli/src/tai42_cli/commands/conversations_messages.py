@@ -41,10 +41,11 @@ def search_messages(
     cursor: PageCursor = None,
     page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
 ) -> None:
-    """Search a route's answer records by text, across all its threads (admin only).
+    """Search a route's answer records by text, across all its threads.
 
-    Matches an inbound message or an answer containing ``q``. A bounded server-side scan, so a
-    page that spent its budget reports ``truncated: true`` (matches may lie beyond it).
+    Read by the route's owner and those it is shared with. Matches an inbound message or an
+    answer containing ``q``. A bounded server-side scan, so a page that spent its budget
+    reports ``truncated: true`` (matches may lie beyond it).
 
     Example: ``tai conversations search chat-line --q widget``
     """
