@@ -108,10 +108,11 @@ async def test_editor_star_key_is_non_admin_on_the_key_surface(
     # scope does NOT make it admin — the owner claim classifies it non-admin.
     _editor_id, editor_session = await _invited_session(stack, admin, uniq, role="editor")
     editor = stack.api(port=stack.port_a).with_token(editor_session)
+    star_key_id = uniq("starkey")
     star_key_raw = (
         await editor.post(
             "/api/auth/api-keys",
-            json={"user_id": uniq("starkey"), "description": "editor star key", "scopes": ["*"]},
+            json={"user_id": star_key_id, "description": "editor star key", "scopes": ["*"]},
         )
     )["api_key"]
     assert star_key_raw.startswith("sk-"), star_key_raw
@@ -123,9 +124,11 @@ async def test_editor_star_key_is_non_admin_on_the_key_surface(
     )
     assert minted.status_code == 403, f"an owned ['*'] key must not mint: {minted.status_code} {minted.text}"
 
-    # It cannot list other owners' keys — its listing is scoped to keys it owns (none).
+    # It acts as its principal, so its listing is its principal's keys (itself alone), never another owner's.
     listing = await star.get("/api/auth/tokens-payload")
-    assert listing == [], f"a non-admin key must see only its own keys, saw: {listing}"
+    assert [row["user_id"] for row in listing] == [star_key_id], (
+        f"a non-admin key must see its principal's keys alone: {listing}"
+    )
 
     # It cannot revoke or edit a key it does not own.
     revoked = await star.request_raw("DELETE", f"/api/auth/api-keys/{other_user_id}")

@@ -38,6 +38,7 @@ from ._claude_conversation import (
     auto_compacted,
     auto_compacted_after_a_silent_hook,
     call_texts,
+    claude_code_killed_and_engine_gone,
     cleared,
     compacted,
     conversing,
@@ -52,7 +53,7 @@ from ._claude_conversation import (
     wrote,
 )
 from ._claude_home import conversation, ledger, lines_below, recorded_rewind
-from ._claude_support import BASH_ALLOWED, claude_code_killed, engine_home, session_workspace
+from ._claude_support import BASH_ALLOWED, engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -303,7 +304,7 @@ async def test_a_turn_under_the_cut_whose_claude_code_was_killed_is_the_conversa
     await wrote(api, llm_stub, stack, session_id, "one", "two")
     assert await rewound(api, session_id, 2) is True
     await wrote(api, llm_stub, stack, session_id, "three")
-    claude_code_killed(stack, session_id)
+    await claude_code_killed_and_engine_gone(stack, api, session_id)
 
     await said(api, llm_stub, session_id, "four")
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]

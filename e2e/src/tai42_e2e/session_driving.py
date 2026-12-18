@@ -278,18 +278,35 @@ async def turn_reply(api: ApiClient, session_id: str, *, count: int = 1, deadlin
     )
 
 
+def _input_turn_number(logged: list[dict[str, Any]], input_id: str) -> int | None:
+    """The number of the turn input ``input_id`` started, once ``logged`` holds its ``turn.started``."""
+    started = [
+        frame["turn"]
+        for frame in logged
+        if frame["event"] == "turn.started" and frame["data"].get("input_id") == input_id
+    ]
+    return int(started[0]) if started else None
+
+
+async def input_turn(api: ApiClient, session_id: str, input_id: str, *, deadline: float = SESSION_DEADLINE) -> int:
+    """The number of the turn input ``input_id`` started, its start waited for up to ``deadline`` seconds."""
+    return await logged_until(
+        api,
+        session_id,
+        lambda logged: _input_turn_number(logged, input_id),
+        deadline=deadline,
+        message=f"session {session_id} never started the turn of input {input_id}",
+    )
+
+
 async def input_reply(api: ApiClient, session_id: str, text: str, *, deadline: float = SESSION_DEADLINE) -> str:
     """The final text of the turn the input ``text`` starts, its start and its end waited for up to ``deadline``
     seconds."""
     input_id = (await api.post(f"/api/sessions/{session_id}/input", json={"text": text}))["input_id"]
 
     def replied(logged: list[dict[str, Any]]) -> str | None:
-        started = [
-            frame["turn"]
-            for frame in logged
-            if frame["event"] == "turn.started" and frame["data"].get("input_id") == input_id
-        ]
-        return _ended_turn_text(logged, started[0]) if started else None
+        number = _input_turn_number(logged, input_id)
+        return None if number is None else _ended_turn_text(logged, number)
 
     return await logged_until(
         api, session_id, replied, deadline=deadline, message=f"session {session_id} never ended the turn of {text!r}"
@@ -616,6 +633,7 @@ __all__ = [
     "holding_process",
     "input_ids",
     "input_reply",
+    "input_turn",
     "listed_row",
     "logged_until",
     "lose_the_holder",

@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
-from tai42_e2e.claude_code_queue import queued_count
+from tai42_e2e.claude_code_queue import queued_inputs
 from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
@@ -24,6 +24,7 @@ from tai42_e2e.waiting import wait_for, wait_for_async
 from ._claude_home import conversation, hook_entry, kept_entries, spoken
 from ._claude_support import (
     BASH_ALLOWED,
+    claude_code_killed,
     claude_session,
     content_texts,
     engine_home,
@@ -180,10 +181,10 @@ async def queued_two(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session
     llm_stub.hold()
     go.touch()
     await model_held(llm_stub)
-    before = queued_count(transcripts(home))
+    before = queued_inputs(transcripts(home))
     number = await sent_turn(api, session_id, "two")
     wait_for(
-        lambda: queued_count(transcripts(home)) > before,
+        lambda: queued_inputs(transcripts(home)) > before,
         deadline=SESSION_DEADLINE,
         message=f"Claude Code of {session_id} never queued the turn of two",
     )
@@ -300,6 +301,13 @@ async def engine_died(api: ApiClient, session_id: str) -> None:
     """Return once the session's engine was found gone and the session is idle again."""
     await coded_error(api, session_id, "engine_gone")
     await state(api, session_id, "idle")
+
+
+async def claude_code_killed_and_engine_gone(stack: TaiStack, api: ApiClient, session_id: str) -> None:
+    """Kill the session's Claude Code between turns and return once its engine was found gone and the session is idle
+    again: an input sent before the engine's end is read is dropped with it."""
+    claude_code_killed(stack, session_id)
+    await engine_died(api, session_id)
 
 
 async def coded_error(

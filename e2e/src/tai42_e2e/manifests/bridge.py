@@ -257,7 +257,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     door is mounted so a suite on this stack makes an owner other than the root's. The agents and
     sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
     ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
-    its input's text back."""
+    its input's text back; the media door is mounted so an api door message names the uploads its
+    attachments carry."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
@@ -277,6 +278,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.backup",
             "tai42_skeleton.routers.agents",
             "tai42_skeleton.routers.sessions",
+            "tai42_skeleton.routers.media",
         ],
         "agents": [agent_kind_row(FAKE_KIND_MODULE)],
         "sandbox_module": SANDBOX_FAKE_MODULE,

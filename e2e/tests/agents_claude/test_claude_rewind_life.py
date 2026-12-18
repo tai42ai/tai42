@@ -17,7 +17,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 
 from ._claude_conversation import CHECKPOINTS, NOTES, WRITES, conversing, rewound, wrote
-from ._claude_support import CLAUDE_CODE, claude_code_pids, engine_home, session_workspace
+from ._claude_support import CLAUDE_CODE, claude_code_running, engine_home, session_workspace
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
 
@@ -38,8 +38,7 @@ async def test_a_rewind_ends_the_running_claude_code_and_leaves_the_engine_as_th
     api, session_id = await conversing(stack, uniq, kind_settings={**WRITES, **CHECKPOINTS}, keep_running=keep_running)
     await wrote(api, llm_stub, stack, session_id, "one", "two")
     home = engine_home(stack, session_id)
-    running = claude_code_pids(stack, session_id)
-    assert len(running) == (1 if keep_running else 0)
+    running = claude_code_running(stack, session_id, 1 if keep_running else 0)
     await disconnect_all(api, CLAUDE_CODE, (await api.get(f"/api/sessions/{session_id}"))["owner"])
 
     assert await rewound(api, session_id, 2) is True

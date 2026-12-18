@@ -289,12 +289,17 @@ async def test_a_claim_whose_block_raises_or_is_cancelled_lands_nothing_and_free
 ) -> None:
     store = ProviderStoredFileOwnership()
     entered, fail = asyncio.Event(), asyncio.Event()
+    claiming_at_exit: list[set[str]] = []
 
     async def _first() -> None:
-        async with store.claim_or_hold("a.txt", ALICE):
-            entered.set()
-            await park_until(fail)
-            raise ConnectionError("the object write failed")
+        try:
+            async with store.claim_or_hold("a.txt", ALICE):
+                entered.set()
+                await park_until(fail)
+                raise ConnectionError("the object write failed")
+        finally:
+            # Read in the step the block ends in: the waiting claim may take the key at its next step.
+            claiming_at_exit.append(set(store._claiming))
 
     async def _second() -> dict[str, StoredFileOwnership]:
         async with store.claim_or_hold("a.txt", BOB) as claim:
@@ -312,7 +317,7 @@ async def test_a_claim_whose_block_raises_or_is_cancelled_lands_nothing_and_free
     with pytest.raises(asyncio.CancelledError if end == "cancelled" else ConnectionError):
         await first
 
-    assert store._claiming == set()
+    assert claiming_at_exit == [set()]
     assert await asyncio.wait_for(second, WAIT_TIMEOUT_S) == {}
     assert await store.get("a.txt") == BOB
     assert store._claiming == set()

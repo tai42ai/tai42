@@ -2,8 +2,9 @@
 Claude Code folds it into that turn at the turn's next tool round.
 
 Claude Code records each prompt it queues as a line of its conversation's transcript, ``{"type":
-"queue-operation", "operation": "enqueue", …}``. A prompt sent to it as input carries no text on that line, so a case
-tells its prompt queued by the count of those lines.
+"queue-operation", "operation": "enqueue", …}``. A prompt sent to it as input carries no text on that line, and one
+it queues itself, a background task's notification, carries its text, so a case tells its input queued by the count of
+the lines with no text.
 """
 
 from __future__ import annotations
@@ -14,10 +15,10 @@ from pathlib import Path
 from tai42_e2e.claude_code_transcript import transcript_entries
 
 
-def queued_count(transcripts: Iterable[Path]) -> int:
-    """How many prompts Claude Code's transcripts ``transcripts`` record queued."""
+def queued_inputs(transcripts: Iterable[Path]) -> int:
+    """How many prompts sent to Claude Code as input its transcripts ``transcripts`` record queued."""
     return sum(
-        entry.get("type") == "queue-operation" and entry.get("operation") == "enqueue"
+        entry.get("type") == "queue-operation" and entry.get("operation") == "enqueue" and not entry.get("content")
         for transcript in transcripts
         for entry in transcript_entries(transcript)
     )

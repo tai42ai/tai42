@@ -33,6 +33,7 @@ from tai42_e2e.session_driving import (
     events,
     events_named,
     holding_process,
+    input_turn,
     opened,
     person,
     template,
@@ -235,10 +236,12 @@ async def model_held(llm_stub: LlmStub, count: int = 1) -> None:
 
 
 async def sent_turn(api: ApiClient, session_id: str, text: str, **body: Any) -> int:
-    """Send the input ``text`` to a session no turn runs on; the number of the turn it started."""
+    """Send the input ``text`` to a session; the number of the turn it started, at once or, where the input queued
+    behind the holder's work, once that turn started."""
     sent = await api.post(f"/api/sessions/{session_id}/input", json={"text": text, **body})
-    assert sent["turn"] is not None, sent
-    return int(sent["turn"])
+    if sent["turn"] is not None:
+        return int(sent["turn"])
+    return await input_turn(api, session_id, str(sent["input_id"]))
 
 
 async def turn_ended(
@@ -392,6 +395,20 @@ _DAEMON_POLL_SECONDS = 0.005
 def claude_code_pids(stack: TaiStack, session_id: str) -> list[int]:
     """The pid of each Claude Code process the session's engine runs now."""
     return [pid for pid, arguments in session_processes(stack, session_id) if _is_claude_code(arguments)]
+
+
+def claude_code_running(stack: TaiStack, session_id: str, count: int) -> list[int]:
+    """The pid of each Claude Code process the session's engine runs, once it runs ``count``: a turn's
+    ``turn.ended`` is logged before the holder brings an engine not kept running down."""
+
+    def settled() -> tuple[list[int]] | None:
+        running = claude_code_pids(stack, session_id)
+        return (running,) if len(running) == count else None
+
+    (running,) = wait_for(
+        settled, deadline=SESSION_DEADLINE, message=f"session {session_id} never ran {count} Claude Code"
+    )
+    return running
 
 
 def signal_claude_code(stack: TaiStack, session_id: str, signal_number: int) -> int:

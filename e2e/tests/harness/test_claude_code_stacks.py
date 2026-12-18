@@ -34,6 +34,8 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import Variants, resolve_variants
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
 
+from ._resources_support import never_booted_resources
+
 pytestmark = pytest.mark.needs("no-stack")
 
 _VARIANTS = resolve_variants(HarnessSettings(backend="arq", identity="redis", storage="local"))
@@ -109,18 +111,8 @@ _REFUSING_PROXY = "http://127.0.0.1:8124"
 
 
 def _res(storage_root: Path) -> StackResources:
-    return StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root=str(storage_root),
-        anthropic_base_url=_MODEL_SERVER,
-        refusing_proxy_url=_REFUSING_PROXY,
+    return never_booted_resources(
+        storage_root=str(storage_root), anthropic_base_url=_MODEL_SERVER, refusing_proxy_url=_REFUSING_PROXY
     )
 
 
