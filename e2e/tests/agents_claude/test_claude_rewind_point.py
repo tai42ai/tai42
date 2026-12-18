@@ -38,7 +38,7 @@ from ._claude_conversation import (
     auto_compacted,
     auto_compacted_after_a_silent_hook,
     call_texts,
-    claude_code_died,
+    claude_code_killed_and_engine_gone,
     cleared,
     compacted,
     conversing,
@@ -304,7 +304,7 @@ async def test_a_turn_under_the_cut_whose_claude_code_was_killed_is_the_conversa
     await wrote(api, llm_stub, stack, session_id, "one", "two")
     assert await rewound(api, session_id, 2) is True
     await wrote(api, llm_stub, stack, session_id, "three")
-    await claude_code_died(stack, api, session_id)
+    await claude_code_killed_and_engine_gone(stack, api, session_id)
 
     await said(api, llm_stub, session_id, "four")
     assert asked(llm_stub, "four", SAID) == ["one", "reply to one", "three", "reply to three", "four"]

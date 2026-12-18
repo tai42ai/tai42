@@ -303,7 +303,7 @@ async def engine_died(api: ApiClient, session_id: str) -> None:
     await state(api, session_id, "idle")
 
 
-async def claude_code_died(stack: TaiStack, api: ApiClient, session_id: str) -> None:
+async def claude_code_killed_and_engine_gone(stack: TaiStack, api: ApiClient, session_id: str) -> None:
     """Kill the session's Claude Code between turns and return once its engine was found gone and the session is idle
     again: an input sent before the engine's end is read is dropped with it."""
     claude_code_killed(stack, session_id)

@@ -37,7 +37,7 @@ from ._claude_conversation import (
     auto_compacted_after_a_silent_hook,
     backgrounded,
     call_texts,
-    claude_code_died,
+    claude_code_killed_and_engine_gone,
     cleared,
     coded_error,
     compacted,
@@ -170,7 +170,7 @@ async def test_a_fork_after_a_rewind_and_a_turn_whose_claude_code_was_killed_goe
     await said(api, llm_stub, source, "one", "two")
     assert await rewound(api, source, 2) is False
     await said(api, llm_stub, source, "three")
-    await claude_code_died(stack, api, source)
+    await claude_code_killed_and_engine_gone(stack, api, source)
     fork = await forked(api, source)
     await said(api, llm_stub, fork, "next")
     assert asked(llm_stub, "next", (*SAID, "next")) == ["one", "reply to one", "three", "reply to three", "next"]

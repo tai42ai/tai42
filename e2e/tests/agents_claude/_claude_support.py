@@ -236,8 +236,8 @@ async def model_held(llm_stub: LlmStub, count: int = 1) -> None:
 
 
 async def sent_turn(api: ApiClient, session_id: str, text: str, **body: Any) -> int:
-    """Send the input ``text`` to a session no turn runs on; the number of the turn it started, at once or, where the
-    input queued behind the holder's work between turns, once that work ended."""
+    """Send the input ``text`` to a session; the number of the turn it started, at once or, where the input queued
+    behind the holder's work, once that turn started."""
     sent = await api.post(f"/api/sessions/{session_id}/input", json={"text": text, **body})
     if sent["turn"] is not None:
         return int(sent["turn"])
