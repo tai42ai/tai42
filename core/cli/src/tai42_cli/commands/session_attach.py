@@ -25,7 +25,7 @@ import click
 import httpx
 import typer
 
-from tai42_cli.client import ApiClient, ApiError, ConflictError, NotFoundError
+from tai42_cli.client import ApiClient, ApiError, ConflictError
 from tai42_cli.commands._common import app_context, covers, print_frame, seg
 from tai42_cli.commands._session_cursor import SessionCursor
 from tai42_cli.commands._session_event_lines import SessionEventLines
@@ -44,6 +44,11 @@ _NO_TURN_AFTER: Final = frozenset({"session.expired", "session.closed"})
 
 #: What a proxy answers while the server behind it is away.
 _SERVER_AWAY: Final = frozenset({502, 503})
+
+
+def _is_server_away(failure: httpx.TransportError | ApiError) -> bool:
+    """Whether a request's ``failure`` says the server could not be reached, not that it refused."""
+    return isinstance(failure, httpx.TransportError) or failure.status_code in _SERVER_AWAY
 
 
 class _Stop:
@@ -179,8 +184,7 @@ class _Attach:
                     self._acts.put(partial(self._print, *frame))
                     self._frame_taken.acquire()
         except (httpx.TransportError, ApiError) as exc:
-            away = isinstance(exc, httpx.TransportError) or exc.status_code in _SERVER_AWAY
-            if not (self._connected and away):
+            if not (self._connected and _is_server_away(exc)):
                 raise
         else:
             if self._closed or self._session_is_closed():
@@ -189,15 +193,15 @@ class _Attach:
         self._acts.put(partial(self._reconnect, time.monotonic() - opened))
 
     def _session_is_closed(self) -> bool:
-        """Whether the session whose stream ended is closed; a session that is gone raises.
+        """Whether the session whose stream ended is closed; a refusal raises.
 
-        A read that fails any other way decides nothing: the reconnect meets the same server and tells its failure.
+        A server that is away decides nothing: the reconnect counts as an attempt.
         """
         try:
             return self._client.get(self._route)["state"] == "closed"
-        except NotFoundError:
-            raise
-        except (httpx.TransportError, ApiError):
+        except (httpx.TransportError, ApiError) as exc:
+            if not _is_server_away(exc):
+                raise
             return False
 
     def _print(self, event: str | None, data: str, frame_id: str | None) -> None:

@@ -224,7 +224,12 @@ def test_a_stream_that_ends_for_a_session_that_is_gone_prints_the_server_s_text(
 
 @pytest.mark.parametrize(
     "record",
-    [data_response({"id": _ID, "state": "idle"}), error_response("away", 503), httpx.ConnectError("refused")],
+    [
+        data_response({"id": _ID, "state": "idle"}),
+        error_response("bad gateway", 502),
+        error_response("away", 503),
+        httpx.ConnectError("refused"),
+    ],
 )
 def test_a_stream_that_ends_for_any_other_session_reconnects(
     monkeypatch: pytest.MonkeyPatch, record: httpx.Response | Exception
@@ -236,6 +241,21 @@ def test_a_stream_that_ends_for_any_other_session_reconnects(
 
     assert result.exit_code == 0, result.output
     assert server.resumed_from == [None, "1"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_a_refused_read_of_the_session_whose_stream_ended_prints_the_server_s_text(
+    monkeypatch: pytest.MonkeyPatch, cursor: SessionCursor, status: int
+) -> None:
+    server = _Server(_sse(iter([_frame(1, "session.opened")])), _sse(iter([_CLOSED])))
+    server.record = error_response("the key may not read this session", status)
+
+    result = _attach(monkeypatch, server)
+
+    assert result.exit_code == 1
+    assert "the key may not read this session" in result.stderr
+    assert server.resumed_from == [None]
+    assert cursor.read() == "1"
 
 
 @pytest.mark.parametrize(
