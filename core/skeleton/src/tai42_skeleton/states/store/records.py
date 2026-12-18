@@ -169,7 +169,7 @@ class _RecordReadStore(_StoreBase):
 
         The backup exporter's read.
         """
-        async with _pool(_settings()) as pool, read_connection(pool) as conn, conn.transaction():
+        async with self.begin() as conn:
             return [row async for row in self.stream_state_records(conn, state)]
 
     @staticmethod
