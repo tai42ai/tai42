@@ -314,7 +314,7 @@ async def register_hook(
     execution_key_fingerprint = await assert_execution_key_bindable(await resolve_caller(), execution_key)
     await assert_blob_references_resolve(RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs")
     # The model parse and the write service both run inside the definition mapping: a field the
-    # model refuses, a jq that does not compile and a binding the states store refuses are each a
+    # model refuses, a jq the compile check refuses and a binding the states store refuses are each a
     # 4xx that stores no hook; a store or transport failure stays unmapped (a 500).
     with definition_door("hook params"):
         params = HookParams(

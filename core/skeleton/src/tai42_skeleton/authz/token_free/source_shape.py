@@ -24,7 +24,7 @@ def _assert_no_control_characters(condition_text: str) -> None:
     The whitespace-formatting characters an unrendered template legitimately carries —
     tab, newline, carriage return — libjq reads faithfully and are left to
     :func:`_assert_source_shape` (after the compile gate), so such a template still reads
-    as "does not compile" rather than a character complaint.
+    as the compile gate's refusal rather than a character complaint.
     """
     for position, char in enumerate(condition_text):
         if char in "\t\n\r":

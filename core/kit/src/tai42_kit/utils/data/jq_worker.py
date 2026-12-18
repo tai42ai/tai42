@@ -15,12 +15,14 @@ that raises while it runs, :class:`~tai42_kit.utils.data.jq_errors.JqEvaluationE
 """
 
 import re
-from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqEvaluationError
+from cachetools import LRUCache
+
+from tai42_kit.settings import register_settings_reset
+from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
 from tai42_kit.utils.data.jq_settings import jq_settings
 
 # Two builtins the binding cannot observe, implemented in the generated line: libjq records
@@ -260,10 +262,18 @@ def compile_jq(source: JqSource):
     The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
     runtime error carrying its input, so a halt is never read as an empty result.
     """
+    return _compile_bounded(_bounded_text(source))
+
+
+def _bounded_text(source: JqSource) -> str:
+    """The text :func:`compile_jq` compiles for ``source``, once its bare compile accepted it."""
+    generated, author_text = _compile_bare(source)
+    return f"{generated}{_BOUND_OPEN}\n{author_text}{_BOUND_CLOSE}"
+
+
+def _compile_bounded(bounded: str):
     import jq
 
-    generated, author_text = _compile_bare(source)
-    bounded = f"{generated}{_BOUND_OPEN}\n{author_text}{_BOUND_CLOSE}"
     try:
         return jq.compile(bounded)
     except ValueError as exc:
@@ -289,24 +299,54 @@ def _compile_bare(source: JqSource) -> tuple[str, str]:
     return generated, author_text
 
 
-# This worker's compiled programs, keyed by the caller's digest of their source, least recently
-# used first; it holds at most ``JQ_COMPILED_CACHE_SIZE`` of them.
-_compiled: OrderedDict[str, Any] = OrderedDict()
+@dataclass(frozen=True, slots=True)
+class _CompiledProgram:
+    program: Any
+    weight: int
+    """The UTF-8 length of the text the program was compiled from."""
+
+
+# This worker's compiled programs, keyed by the caller's digest of their source; it holds at most
+# ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of compiled text, the least recently used program dropped first.
+# Made on first use and dropped on a settings reset.
+_compiled: LRUCache[str, _CompiledProgram] | None = None
+
+
+@register_settings_reset
+def _drop_compiled_cache() -> None:
+    global _compiled
+    _compiled = None
+
+
+def _compiled_cache() -> LRUCache[str, _CompiledProgram]:
+    global _compiled
+    cache = _compiled
+    if cache is None:
+        bound = jq_settings().compiled_cache_source_bytes
+        cache = _compiled = LRUCache(maxsize=bound, getsizeof=lambda entry: entry.weight)
+    return cache
 
 
 def _cached(key: str) -> Any | None:
-    program = _compiled.get(key)
-    if program is not None:
-        _compiled.move_to_end(key)
-    return program
+    entry = _compiled_cache().get(key)
+    return None if entry is None else entry.program
 
 
 def _compile_into_cache(key: str, source: JqSource) -> Any:
-    size = jq_settings().compiled_cache_size
-    program = compile_jq(source)
-    _compiled[key] = program
-    if len(_compiled) > size:
-        _compiled.popitem(last=False)
+    """Compile ``source`` and cache it under ``key``.
+
+    Raises :class:`JqCacheBoundError`, before the bounded compile and with the cache unchanged, when the program's
+    text alone is larger than the cache's bound.
+    """
+    cache = _compiled_cache()
+    bounded = _bounded_text(source)
+    # The bare compile accepted the text, so it encodes.
+    weight = len(bounded.encode("utf-8"))
+    bound = int(cache.maxsize)
+    if weight > bound:
+        raise JqCacheBoundError.over_bound("program source", weight, bound)
+    program = _compile_bounded(bounded)
+    cache[key] = _CompiledProgram(program, weight)
     return program
 
 
@@ -327,7 +367,11 @@ def check_compile_job(source: JqSource) -> None:
 
 
 def compile_job(key: str, source: JqSource) -> None:
-    """Compile ``source`` into this worker's cache under ``key``; raises the compile's :class:`JqCompileError`."""
+    """Compile ``source`` into this worker's cache under ``key``.
+
+    Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program larger than
+    ``JQ_COMPILED_CACHE_SOURCE_BYTES``.
+    """
     if _cached(key) is None:
         _compile_into_cache(key, source)
 
@@ -347,7 +391,11 @@ def evaluate_cached_job(key: str, input_text: str) -> list[Any] | None:
 
 
 def compile_and_evaluate_job(key: str, source: JqSource, input_text: str) -> list[Any]:
-    """Compile ``source`` into this worker's cache under ``key``, then evaluate as :func:`evaluate_cached_job`."""
+    """Compile ``source`` into this worker's cache under ``key``, then evaluate as :func:`evaluate_cached_job`.
+
+    Raises the compile's :class:`JqCompileError`, or :class:`JqCacheBoundError` for a program larger than
+    ``JQ_COMPILED_CACHE_SOURCE_BYTES``, before anything is evaluated.
+    """
     program = _cached(key)
     if program is None:
         program = _compile_into_cache(key, source)

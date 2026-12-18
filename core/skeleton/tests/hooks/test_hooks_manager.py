@@ -68,7 +68,7 @@ async def test_register_rejects_invalid_jq():
         condition=TemplatedText(content="this is ( not jq"),
     )
 
-    with pytest.raises(ValueError, match="not valid jq"):
+    with pytest.raises(ValueError, match="condition is refused"):
         await manager.register(bad)
 
 

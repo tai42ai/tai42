@@ -9,18 +9,20 @@ pytest.importorskip("jq")
 
 from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 
+from tai42_kit.compute import ComputePool
 from tai42_kit.compute.errors import ComputeWorkerLostError
 from tai42_kit.settings.cache_registry import reset_all_settings
 from tai42_kit.utils.data import jq_util, jq_worker
 from tai42_kit.utils.data.jq_errors import (
     JqBudgetExceededError,
+    JqCacheBoundError,
     JqCompileError,
     JqEvaluationError,
     JqNoOutputError,
     JqProgramError,
 )
 from tai42_kit.utils.data.jq_util import (
-    _program_key,
+    _digest,
     compile_check,
     run_jq_bounded,
     run_jq_first,
@@ -44,10 +46,8 @@ class _InProcessPool:
 @pytest.fixture
 def in_process_pool(monkeypatch):
     pool = _InProcessPool()
-    jq_worker._compiled.clear()
     monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
-    yield pool
-    jq_worker._compiled.clear()
+    return pool
 
 
 class TestEnvGuard:
@@ -236,7 +236,7 @@ class TestDigestFirstProtocol:
         [(name, args)] = in_process_pool.calls
         assert name == "evaluate_cached_job"
         assert not any(isinstance(arg, jq_worker.JqSource) for arg in args)
-        assert args[0] == _program_key(".a + $bump", "def f: 1;", ("bump",))
+        assert args[0] == _digest(".a + $bump", "def f: 1;", ("bump",))
 
     async def test_a_compile_check_leaves_the_program_warm_for_its_evaluation(self, in_process_pool):
         await compile_check(".a + $n", variables=("n",))
@@ -257,25 +257,16 @@ class TestDigestFirstProtocol:
 
     def test_the_digest_separates_every_part(self):
         # Length-prefixed parts: moving characters across a part boundary changes the digest.
-        assert _program_key("ab", "c", ()) != _program_key("a", "bc", ())
-        assert _program_key(".a", "", ("x", "y")) != _program_key(".a", "", ("xy",))
-        assert _program_key(".a", "", ()) != _program_key(".a", "", ("",))
-        assert _program_key(".a", "def f: 1;", ("n",)) == _program_key(".a", "def f: 1;", ("n",))
+        assert _digest("ab", "c", ()) != _digest("a", "bc", ())
+        assert _digest(".a", "", ("x", "y")) != _digest(".a", "", ("xy",))
+        assert _digest(".a", "", ()) != _digest(".a", "", ("",))
+        assert _digest(".a", "def f: 1;", ("n",)) == _digest(".a", "def f: 1;", ("n",))
 
-    def test_the_digest_memo_holds_as_many_digests_as_the_compiled_cache(self, monkeypatch):
-        _program_key(".a", "", ())
-        assert jq_util._program_key_memo is not None
-        assert jq_util._program_key_memo.cache_info().maxsize == 512
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "3")
-        reset_all_settings()
-        _program_key(".a", "", ())
-        assert jq_util._program_key_memo.cache_info().maxsize == 3
-
-    async def test_a_non_positive_compiled_cache_size_refuses_the_call_before_any_job(
+    async def test_a_non_positive_compiled_cache_bound_refuses_the_call_before_any_job(
         self, in_process_pool, monkeypatch
     ):
-        monkeypatch.setenv("JQ_COMPILED_CACHE_SIZE", "0")
-        with pytest.raises(ValidationError, match="compiled_cache_size"):
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "0")
+        with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
             await run_jq_first(".a", {"a": 1})
         assert in_process_pool.calls == []
 
@@ -317,11 +308,43 @@ class TestCompileErrorType:
         with pytest.raises(JqCompileError, match="not valid Unicode text at offset 1: surrogates not allowed"):
             await compile_check('"\ud800"')
 
-    @pytest.mark.parametrize("error_type", [JqCompileError, JqEvaluationError, JqBudgetExceededError, JqNoOutputError])
+    @pytest.mark.parametrize(
+        "error_type", [JqCompileError, JqEvaluationError, JqBudgetExceededError, JqNoOutputError, JqCacheBoundError]
+    )
     def test_each_type_survives_the_pickle_round_trip(self, error_type):
         restored = pickle.loads(pickle.dumps(error_type("jq: the message")))  # noqa: S301 -- the test's own payload
         assert type(restored) is error_type
         assert str(restored) == "jq: the message"
+
+
+class TestCompiledCacheBound:
+    """A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` is refused in the worker and reaches the caller."""
+
+    _LARGE = '"' + "x" * 4096 + '"'
+
+    @pytest.fixture
+    async def bounded_pool(self, monkeypatch):
+        """A pool whose worker starts with a 1 KiB compiled cache, standing in for the process's own."""
+        monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "1024")
+        reset_all_settings()
+        pool = ComputePool(1, max_tasks=1_000)
+        pool.start()
+        monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
+        try:
+            yield pool
+        finally:
+            pool.stop()
+
+    async def test_a_compile_check_over_the_bound_raises_the_bound_error(self, bounded_pool):
+        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_SOURCE_BYTES=1024; raise the bound"):
+            await compile_check(self._LARGE)
+
+    async def test_an_evaluation_over_the_bound_raises_the_bound_error(self, bounded_pool):
+        with pytest.raises(JqCacheBoundError, match=r"over JQ_COMPILED_CACHE_SOURCE_BYTES=1024; raise the bound"):
+            await run_jq_first(self._LARGE, {})
+
+    async def test_a_program_under_the_bound_still_runs(self, bounded_pool):
+        assert await run_jq_first(".a", {"a": 1}) == 1
 
 
 class TestProgramErrorClassification:
@@ -335,7 +358,9 @@ class TestProgramErrorClassification:
         assert error_kind(exc.value) is ErrorKind.BAD_INPUT
         assert is_transport_error(exc.value) is False
 
-    @pytest.mark.parametrize("error_type", [JqCompileError, JqEvaluationError, JqBudgetExceededError, JqNoOutputError])
+    @pytest.mark.parametrize(
+        "error_type", [JqCompileError, JqEvaluationError, JqBudgetExceededError, JqCacheBoundError, JqNoOutputError]
+    )
     def test_every_member_is_a_program_error_of_kind_bad_input(self, error_type):
         exc = error_type("x")
         assert isinstance(exc, JqProgramError)

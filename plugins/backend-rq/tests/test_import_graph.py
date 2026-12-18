@@ -36,6 +36,8 @@ ALLOWED_THIRD_PARTY = frozenset(
         "anyio",
         "attr",
         "attrs",
+        # tai42_kit's jq caches.
+        "cachetools",
         "certifi",
         "click",
         "crontab",

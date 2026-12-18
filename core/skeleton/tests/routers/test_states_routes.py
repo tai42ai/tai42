@@ -734,7 +734,7 @@ def test_put_state_template_whose_program_reads_the_binding_envelope_is_422(monk
             )
         )
     assert excinfo.value.status == 422
-    assert "template_jq 'peek' is not a valid jq expression: " in str(excinfo.value)
+    assert "template_jq 'peek' is refused: " in str(excinfo.value)
     assert "$__in is reserved" in str(excinfo.value)
 
 

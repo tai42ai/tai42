@@ -16,7 +16,7 @@ OUTPUT_MAP_VARIABLES: tuple[str, ...] = ()
 
 
 class PresetMapError(ValueError):
-    """A preset's map is refused: an input map without an input schema, or a map that does not compile."""
+    """A preset's map is refused: an input map without an input schema, or a map the jq compile check refuses."""
 
 
 async def resolve_preset_maps(
@@ -26,11 +26,11 @@ async def resolve_preset_maps(
     *,
     has_input_schema: bool,
 ) -> tuple[str | None, str | None]:
-    """Resolve the preset ``name``'s two maps to their jq texts and prove each compiles.
+    """Resolve the preset ``name``'s two maps to their jq texts and prove each passes the jq compile check.
 
     A text that cannot be rendered or is empty raises
     :class:`~tai42_kit.utils.render.TextBodyError`; an input map without an input schema and a
-    map that does not compile raise :class:`PresetMapError`.
+    map the jq compile check refuses raise :class:`PresetMapError`.
     """
     input_map = await resolve_text_body(f"preset {name!r} input_map", body_input_map)
     output_map = await resolve_text_body(f"preset {name!r} output_map", body_output_map)
@@ -40,10 +40,10 @@ async def resolve_preset_maps(
         try:
             await compile_check(input_map, variables=INPUT_MAP_VARIABLES)
         except JqProgramError as exc:
-            raise PresetMapError(f"input_map does not compile: {exc}") from exc
+            raise PresetMapError(f"input_map is refused: {exc}") from exc
     if output_map is not None:
         try:
             await compile_check(output_map, variables=OUTPUT_MAP_VARIABLES)
         except JqProgramError as exc:
-            raise PresetMapError(f"output_map does not compile: {exc}") from exc
+            raise PresetMapError(f"output_map is refused: {exc}") from exc
     return input_map, output_map

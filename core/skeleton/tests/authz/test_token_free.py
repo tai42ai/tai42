@@ -291,7 +291,7 @@ async def test_a_newline_in_a_condition_is_refused_at_the_bind_gate() -> None:
 
 async def test_the_compile_gate_answers_before_the_source_shape_gate() -> None:
     # An unrendered template must not read as a formatting complaint.
-    with pytest.raises(TokenFreeConditionError, match="does not compile"):
+    with pytest.raises(TokenFreeConditionError, match="is refused as a jq program"):
         await assert_token_free_evaluable("# \\\n{{ tier }}\n(")
 
 
@@ -321,7 +321,7 @@ async def test_a_string_interpolation_is_analyzed_as_code() -> None:
 async def test_a_condition_that_does_not_compile_is_refused_loudly() -> None:
     # The compile gate runs first: an unrendered or truncated condition must never pass.
     for condition in ("", "{{ tier }}", ".request.path | startswith(", "|"):
-        with pytest.raises(TokenFreeConditionError, match="does not compile"):
+        with pytest.raises(TokenFreeConditionError, match="is refused as a jq program"):
             await assert_token_free_evaluable(condition)
 
 

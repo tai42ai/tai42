@@ -34,7 +34,7 @@ async def assert_token_free_evaluable(condition_text: str) -> None:
     """Assert that ``condition_text`` can be evaluated for a background execution.
 
     Returns on an evaluable condition; raises :class:`TokenFreeConditionError` naming the
-    offending construct and its offset otherwise, including text that does not compile.
+    offending construct and its offset otherwise, including text the jq compile check refuses.
     See the module docstring for the rule and the load-bearing gate order.
     """
     _assert_no_control_characters(condition_text)
@@ -42,8 +42,7 @@ async def assert_token_free_evaluable(condition_text: str) -> None:
         await compile_check(condition_text)
     except JqProgramError as exc:
         raise TokenFreeConditionError(
-            f"condition does not compile as a jq program ({exc}), so it cannot be shown evaluable for a background "
-            "execution"
+            f"condition is refused as a jq program ({exc}), so it cannot be shown evaluable for a background execution"
         ) from exc
     _assert_source_shape(condition_text)
     budget = _Budget()

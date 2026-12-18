@@ -204,7 +204,7 @@ async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> Non
 
     assert len(report.errors) == 1
     assert "broken" in report.errors[0]
-    assert "not valid jq" in report.errors[0]
+    assert "start_expr is refused" in report.errors[0]
     assert report.skipped == 1
     assert report.created == 1
     assert set(await store.manager.list_hooks()) == {"sound"}

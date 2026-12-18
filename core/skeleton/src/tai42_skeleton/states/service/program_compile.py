@@ -27,7 +27,7 @@ ProgramRender = Callable[[TemplatedText], Awaitable[str]]
 async def compile_programs(template: StateTemplate | StateTemplateDocument, render: ProgramRender) -> None:
     """Render through ``render`` and compile every program body of ``template``.
 
-    A body that cannot be rendered, or whose rendered jq does not compile, raises
+    A body that cannot be rendered, or whose rendered jq the jq compile check refuses, raises
     :class:`TemplateValidationError` naming the template and the program; any other failure
     ``render`` raises propagates as itself.
     """
@@ -46,9 +46,7 @@ async def _compile_declarations_check(template: StateTemplate | StateTemplateDoc
     try:
         await compile_check(rendered, variables=DECLARATIONS_CHECK_VARIABLES)
     except JqProgramError as exc:
-        raise TemplateValidationError(
-            f"template {template.name!r} declarations check is not a valid jq expression: {exc}"
-        ) from exc
+        raise TemplateValidationError(f"template {template.name!r} declarations check is refused: {exc}") from exc
 
 
 async def _render_program_body(
@@ -89,9 +87,7 @@ async def _compile_reconcile(template: StateTemplate | StateTemplateDocument, re
         try:
             await compile_check(rendered, variables=RECONCILE_JQ_VARIABLES[label])
         except JqProgramError as exc:
-            raise TemplateValidationError(
-                f"template {template.name!r} reconcile {label} is not a valid jq expression: {exc}"
-            ) from exc
+            raise TemplateValidationError(f"template {template.name!r} reconcile {label} is refused: {exc}") from exc
 
 
 __all__ = ["ProgramRender", "compile_programs"]
