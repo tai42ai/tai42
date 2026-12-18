@@ -37,7 +37,7 @@ def test_core_sections_restore_the_store_before_every_section_naming_a_stored_id
     registry = BackupRegistry()
     register_core_sections(registry)
     names = [info.name for info in registry.sections()]
-    assert names[:7] == ["manifest", "storage", "env", "access_control", "sub_mcp", "states", "webhooks"]
+    assert names[:8] == ["manifest", "storage", "env", "jq_library", "access_control", "sub_mcp", "states", "webhooks"]
 
 
 def test_register_duplicate_name_raises():
