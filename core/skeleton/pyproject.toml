@@ -156,7 +156,7 @@ dev = [
     # The local-filesystem storage provider plugin. Not a runtime dep of the skeleton (which
     # ships NO concrete storage provider), but the stored files' provider-backed records store
     # is tested over it on a temporary root.
-    "tai42-storage-local>=6.0,<7",
+    "tai42-storage-local>=7.0,<8",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
     "tai42-kit[monitoring]>=32.0,<33",

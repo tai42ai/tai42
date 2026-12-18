@@ -9,7 +9,7 @@ icon: https://example.invalid/icon.png
 license: Apache-2.0
 homepage: https://example.invalid
 repository: https://example.invalid
-contract: '>=35.1,<36'
+contract: '>=36.0,<37'
 categories: [utilities]
 tags: [tool]
 permissions: {network: true, subprocess: false, filesystem: false}
