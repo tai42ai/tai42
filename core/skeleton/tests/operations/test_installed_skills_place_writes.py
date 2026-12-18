@@ -1,6 +1,6 @@
-"""The installed skills' place is written by the marketplace's doors alone: every mutating act of the
-storage and the template families on a key under it, or on the place itself, is refused, and its
-files read as any stored file's."""
+"""The installed skills' place is written by the marketplace's doors and the backup import's storage
+restore alone: every mutating act of the storage and the template families on a key under it, or on
+the place itself, is refused, and its files read as any stored file's."""
 
 from __future__ import annotations
 
@@ -40,7 +40,8 @@ _DOORS: dict[str, Callable[[str], Awaitable[Any]]] = {
 def _refusal(key: str) -> str:
     return (
         f"'{key}' is under the installed skills' place '.tai42-skills', which is written only through "
-        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import"
+        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall "
+        "and the storage section of POST /api/backup/import"
     )
 
 

@@ -53,7 +53,8 @@ def test_a_key_on_or_under_the_installed_skills_place_is_a_bad_request_naming_it
         writable_store_key(key)
     assert str(caught.value) == (
         f"'{key}' is under the installed skills' place '.tai42-skills', which is written only through "
-        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import"
+        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall "
+        "and the storage section of POST /api/backup/import"
     )
 
 

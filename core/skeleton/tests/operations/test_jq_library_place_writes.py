@@ -34,7 +34,8 @@ _LIBRARY_FILE = "jq-library/files/base.jq"
 _PLACE_KEYS = ["jq-library", "jq-library/files", _LIBRARY_FILE]
 _REFUSAL = (
     r"under the jq library's place 'jq-library', which is written only through PUT /api/jq-library/files, "
-    r"PUT /api/state-templates/\{name\}, DELETE /api/state-templates/\{name\} and POST /api/backup/import"
+    r"PUT /api/state-templates/\{name\}, DELETE /api/state-templates/\{name\} "
+    r"and the jq_library section of POST /api/backup/import"
 )
 
 _WRITE_DOORS: dict[str, Callable[[str], Awaitable[object]]] = {

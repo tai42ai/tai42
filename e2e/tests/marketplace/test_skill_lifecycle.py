@@ -73,7 +73,8 @@ pytestmark = [
 _PLACE = ".tai42-skills"
 _PLACE_REFUSAL = (
     "'{key}' is under the installed skills' place '.tai42-skills', which is written only through "
-    "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import"
+    "POST /api/marketplace/install, /update, /upgrade-all, /uninstall "
+    "and the storage section of POST /api/backup/import"
 )
 
 #: The name a template gives the installed skill's folder.

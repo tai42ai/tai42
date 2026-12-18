@@ -13,7 +13,10 @@ _OWN_DOOR_PLACES: Final = (
     OwnDoorPlace(
         INSTALLED_SKILLS_DIR_ID,
         "the installed skills' place",
-        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import",
+        (
+            "POST /api/marketplace/install, /update, /upgrade-all, /uninstall"
+            " and the storage section of POST /api/backup/import"
+        ),
     ),
 )
 
