@@ -10,10 +10,8 @@ no ``--api-key`` value flag), exactly as an operator drives it."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from tai42_e2e import StackConfig, StackResources, Topology
 from tai42_e2e.manifests import (
@@ -86,10 +84,3 @@ def run_cli(stack: TaiStack, cwd: Path, *args: str, json_flag: bool = True) -> s
     """Run ``tai --server <url> [--json] <args...>`` against the booted stack as its seeded root key."""
     assert stack.auth_token is not None, "the CLI stack must be seeded with a root token"
     return run_tai(stack.origin(stack.port_a), stack.auth_token, cwd, *args, json_flag=json_flag)
-
-
-def cli_json(result: subprocess.CompletedProcess[str]) -> Any:
-    """Assert a clean exit and parse the ``--json`` stdout as JSON — the machine
-    output contract the spec asserts against (never a bare exit code)."""
-    assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
-    return json.loads(result.stdout)

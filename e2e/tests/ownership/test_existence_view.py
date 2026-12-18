@@ -11,19 +11,23 @@ Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds lo
 - the rows run in ``(kind, name)`` order across two kinds' stores, page after page through ``next`` given back as
   ``after_kind`` and ``after_name``, ``next`` ``null`` on the last page its rows fill exactly, and one call names
   two principals of a person with ``owner`` twice;
+- ``tai ownership team-things`` prints a page as a table, then the option of the next page, which pastes back;
 - a stored file's row is keyed by its ``resource_id``;
 - a member's read is refused ``403``.
 """
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import OWNERSHIP_VIEW_PAGE_SIZE
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import cli_text, run_tai, table_rows
 from tai42_e2e.team_things import act_on_team_thing, team_things_page, team_things_rows
 
 from ._ownership_support import (
@@ -133,6 +137,34 @@ async def test_the_view_pages_across_two_kinds_stores_in_kind_then_name_order(
         f"/api/ownership/team-things?owner={maker.owner_id}&after_kind={PRESETS.kind_key}", expect=400
     )
     assert refused["error"] == "after_kind and after_name are given together", refused
+
+
+@pytest.mark.needs("cli")
+async def test_the_cli_prints_a_page_and_the_option_that_reads_the_next_one(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+) -> None:
+    stack = ownership_stack
+    admin = await sign_in_person(stack, uniq, role="admin")
+    maker = seed_principal(stack, uniq)
+    names = sorted(slug(uniq, "printed-preset") for _ in range(OWNERSHIP_VIEW_PAGE_SIZE + 1))
+    for name in names:
+        await create_owned(stack, PRESETS, maker, name)
+    await act_on_team_thing(admin.key, PRESETS.kind_key, names[-1], "disable")
+
+    def page(*after: str) -> str:
+        view = ["ownership", "team-things", "--owner", maker.owner_id, "--kind", PRESETS.kind_key, *after]
+        return cli_text(run_tai(stack.origin(stack.port_a), admin.token, tmp_path, *view, json_flag=False))
+
+    def row(name: str, enabled: str) -> dict[str, str]:
+        return {"kind": PRESETS.kind_key, "name": name, "owner": maker.owner_id, "enabled": enabled}
+
+    first, _, next_line = page().rstrip("\n").rpartition("\n")
+    rows = table_rows(first)
+    assert list(rows[0]) == ["kind", "name", "owner", "enabled"]
+    assert rows == [row(name, "true") for name in names[:OWNERSHIP_VIEW_PAGE_SIZE]]
+    last_printed = names[OWNERSHIP_VIEW_PAGE_SIZE - 1]
+    assert next_line == f"next: --after {PRESETS.kind_key} {last_printed}"
+    assert table_rows(page(*shlex.split(next_line.removeprefix("next: ")))) == [row(names[-1], "false")]
 
 
 async def test_one_call_lists_both_principals_of_a_person_with_owner_twice(

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import base64
 import json
-import subprocess
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -24,8 +23,9 @@ import pytest
 from tai42_e2e.content_samples import SQL, locked_pdf, locked_pdf_message, not_loadable_prefix
 from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import cli_json, cli_refusal
 
-from ._cli_support import cli_json, run_cli  # pyright: ignore[reportMissingImports]
+from ._cli_support import run_cli  # pyright: ignore[reportMissingImports]
 
 pytestmark = pytest.mark.needs("cli", "kind:identity", "setting:seeded-access-control")
 
@@ -200,15 +200,6 @@ def _cli_upload(stack: TaiStack, cwd: Path, resource_id: str, *, text: str | Non
     assert uploaded.returncode == 0, uploaded.stderr
 
 
-def _cli_refusal(result: subprocess.CompletedProcess[str], status: int) -> str:
-    """The server text a refused command prints after ``Error (HTTP <status>): ``, once it exits 1 with no stdout."""
-    head = f"Error (HTTP {status}): "
-    assert result.returncode == 1, f"exit {result.returncode}; stdout:\n{result.stdout}"
-    assert result.stdout == ""
-    assert result.stderr.startswith(head), result.stderr
-    return result.stderr.removeprefix(head).rstrip("\n")
-
-
 @pytest.mark.needs("kind:storage")
 def test_the_storage_and_template_listings_list_an_uploaded_object(
     cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[str], str]
@@ -250,7 +241,7 @@ def test_read_of_a_locked_pdf_prints_the_refusal_and_exits_1(
     resource_id = f"{uniq('docs')}/locked.pdf"
     _cli_upload(cli_stack, tmp_path, resource_id, data=locked_pdf())
     try:
-        refusal = _cli_refusal(run_cli(cli_stack, tmp_path, "storage", "read", resource_id, json_flag=False), 400)
+        refusal = cli_refusal(run_cli(cli_stack, tmp_path, "storage", "read", resource_id, json_flag=False), 400)
         assert refusal == not_loadable_prefix(resource_id) + locked_pdf_message(resource_id)
     finally:
         run_cli(cli_stack, tmp_path, "storage", "delete", resource_id)
@@ -276,7 +267,7 @@ def test_presets_create_with_a_missing_output_schema_id_prints_the_refusal(
         json.dumps({"id": missing}),
         json_flag=False,
     )
-    assert _cli_refusal(created, 400) == f"stored id {missing!r} at output_schema is not a stored template"
+    assert cli_refusal(created, 400) == f"stored id {missing!r} at output_schema is not a stored template"
     listing = cli_json(run_cli(cli_stack, tmp_path, "presets", "list"))
     assert all(row.get("name") != name for row in listing), listing
 
@@ -296,7 +287,7 @@ def test_hooks_register_with_a_missing_condition_id_prints_the_refusal(
     }
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params), json_flag=False)
     line = f"stored id {missing!r} at condition is not a stored template"
-    assert _cli_refusal(registered, 400) == f"invalid hook params: {line}"
+    assert cli_refusal(registered, 400) == f"invalid hook params: {line}"
 
 
 @pytest.mark.needs("kind:storage", "setting:tool:generate_uuid")
@@ -317,7 +308,7 @@ def test_storage_delete_of_a_held_template_prints_the_refusal(
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params))
     assert registered.returncode == 0, registered.stderr
     try:
-        refusal = _cli_refusal(run_cli(cli_stack, tmp_path, "storage", "delete", held, json_flag=False), 409)
+        refusal = cli_refusal(run_cli(cli_stack, tmp_path, "storage", "delete", held, json_flag=False), 409)
         assert refusal == (
             f"file {held} cannot be deleted — held by:\n"
             f"- hook {hook!r} names {held!r} at condition\n"

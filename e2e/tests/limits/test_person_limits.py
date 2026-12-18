@@ -9,14 +9,17 @@ that read the settings are the sessions' and the templates' sets.
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
 from tai42_e2e.principals import ensure_human, ensure_members_principals
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import cli_json, cli_text, run_tai, table_fields
 
 # The catch-all scope the auth seed registers and maps every non-public route to.
 _SCOPE = "e2e-all"
@@ -89,6 +92,54 @@ async def test_my_limits_are_my_person_s_with_its_network_reach(
     }
     as_c = await _key_of(limits_stack, root, uniq, "e2e-lim-pc")
     assert (await as_c.get("/api/me/limits"))["network_reach"] == "open"
+
+
+@pytest.mark.needs("cli")
+async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_person_s_use(
+    limits_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+) -> None:
+    root = limits_stack.api(port=limits_stack.port_a)
+    await _members_principals(root)
+    await _clear(root, "e2e-lim-two")
+    _, token = await mint_key_for(root, uniq, "e2e-lim-pb")
+    origin, admin = limits_stack.origin(limits_stack.port_a), limits_stack.auth_token
+    assert admin is not None, "the limits stack is seeded with a root key"
+
+    def override(*settings: str) -> dict[str, Any]:
+        written = cli_json(run_tai(origin, admin, tmp_path, "limits", "set", "e2e-lim-pb", *settings))
+        assert written["person"] == "e2e-lim-two"
+        return written["override"]
+
+    def mine() -> dict[str, str]:
+        return table_fields(cli_text(run_tai(origin, token, tmp_path, "limits", "me", json_flag=False)))
+
+    counted = ["--max-open-sessions", "2", "--max-agents", "7"]
+    timed = ["--max-lifetime-seconds", "3600", "--idle-shutdown-seconds", "60"]
+    assert override(*counted, *timed, "--network-reach", "tools-only") == {
+        "max_open_sessions": 2,
+        "max_agents": 7,
+        "max_lifetime_seconds": 3600,
+        "idle_shutdown_seconds": 60,
+        "network_reach": "tools-only",
+    }
+    assert mine() == {
+        "max_open_sessions": "0 of 2",
+        "max_agents": "0 of 7",
+        "max_lifetime_seconds": "3600",
+        "idle_shutdown_seconds": "60",
+        "network_reach": "tools-only",
+    }
+
+    cleared = ["--max-open-sessions", "--max-lifetime-seconds", "--idle-shutdown-seconds", "--network-reach"]
+    assert override(*(word for option in cleared for word in (option, "default"))) == {"max_agents": 7}
+    assert override("--max-agents", "default") == {}
+    assert mine() == {
+        "max_open_sessions": "0 of 5",
+        "max_agents": "0 of 20",
+        "max_lifetime_seconds": "604800",
+        "idle_shutdown_seconds": "1800",
+        "network_reach": "open",
+    }
 
 
 async def test_two_providers_claiming_one_principal_are_refused(limits_stack: TaiStack) -> None:

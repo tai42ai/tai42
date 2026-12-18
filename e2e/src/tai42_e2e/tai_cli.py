@@ -1,4 +1,4 @@
-"""Running the real ``tai`` console script against a booted server, as an operator drives it.
+"""Running the real ``tai`` console script against a booted server, as an operator drives it, and reading its output.
 
 Auth rides ``TAI_API_KEY`` (the CLI's env-var key path); a clean child env (venv-first PATH, no inherited config) and
 a neutral cwd keep the invocation reproducible: the CLI's boot ``.env`` load finds no ``.env`` there, so only
@@ -8,13 +8,16 @@ a neutral cwd keep the invocation reproducible: the CLI's boot ``.env`` load fin
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import pty
+import re
 import signal
 import subprocess
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from tai42_e2e.binaries import tai_bin
 from tai42_e2e.waiting import wait_for
@@ -123,4 +126,39 @@ def running_tai(origin: str, token: str, cwd: Path, *args: str, json_flag: bool 
         os.close(terminal)
 
 
-__all__ = ["RunningTai", "run_tai", "running_tai"]
+def cli_text(result: subprocess.CompletedProcess[str]) -> str:
+    """What a command printed, once it exited clean."""
+    assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
+    return result.stdout
+
+
+def cli_json(result: subprocess.CompletedProcess[str]) -> Any:
+    """The payload a ``--json`` command printed, once it exited clean."""
+    return json.loads(cli_text(result))
+
+
+def cli_refusal(result: subprocess.CompletedProcess[str], status: int) -> str:
+    """The server text a refused command prints after ``Error (HTTP <status>): ``, once it exits 1 with no stdout."""
+    head = f"Error (HTTP {status}): "
+    assert result.returncode == 1, f"exit {result.returncode}; stdout:\n{result.stdout}"
+    assert result.stdout == ""
+    assert result.stderr.startswith(head), result.stderr
+    return result.stderr.removeprefix(head).rstrip("\n")
+
+
+def table_rows(printed: str) -> list[dict[str, str]]:
+    """The rows of a printed table, each its cells by column in the order the header names them.
+
+    A column spans its run of dashes under the header.
+    """
+    header, rule, *lines = printed.rstrip("\n").split("\n")
+    spans = [slice(*run.span()) for run in re.finditer("-+", rule)]
+    return [{header[span].rstrip(): line[span].rstrip() for span in spans} for line in lines]
+
+
+def table_fields(printed: str) -> dict[str, str]:
+    """The cells of a printed field/value table, by field."""
+    return {row["field"]: row["value"] for row in table_rows(printed)}
+
+
+__all__ = ["RunningTai", "cli_json", "cli_refusal", "cli_text", "run_tai", "running_tai", "table_fields", "table_rows"]

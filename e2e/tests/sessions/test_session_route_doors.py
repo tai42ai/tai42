@@ -4,7 +4,8 @@ A route whose ``agent`` target names a template opens one session per address, o
 record's ``origin`` the route as its record and the address as its key, on the list and the detail; two first messages
 together open one. A route may name a session of its owner's instead. The session's turn answers the address through
 the route's answer delivery; a thread delete closes the address's session on an agent target, and on a session target
-forgets the thread and leaves the session open.
+forgets the thread and leaves the session open. ``tai conversations delete-thread`` is refused as the route refuses
+while the session's turn waits, and closes it with ``--force``.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from tai42_e2e.session_driving import (
     template,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import cli_json, cli_refusal, run_tai
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
@@ -151,6 +153,30 @@ async def test_a_thread_delete_closes_the_address_s_session(
     query = urlencode({"thread_id": sent["thread_id"], "force": "true"})
     await api.delete(f"/api/conversations/{route}/thread?{query}")
 
+    await event(api, opened["id"], "session.closed")
+
+
+@pytest.mark.needs("cli")
+async def test_the_cli_s_thread_delete_is_refused_while_a_turn_waits_and_closes_the_session_forced(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+) -> None:
+    key = person_key(ownership_stack, uniq)
+    api = key.api(ownership_stack.base_url())
+    agent = await template(api, uniq, kind_settings={"ask": {"question": uniq("which-one")}})
+    route = uniq("route-delete-cli").replace("_", "-")
+    await api_route(api, route, "agent", agent, key.key_id)
+    sent = await route_message(api, route, uniq("end-user"), "hi", wait_seconds=0)
+    opened = await route_opened_row(api, route)
+    await state(api, opened["id"], "waiting")
+    origin = ownership_stack.origin(ownership_stack.port_a)
+    delete = ["conversations", "delete-thread", route, sent["thread_id"]]
+
+    refused = run_tai(origin, key.token, tmp_path, *delete, json_flag=False)
+    assert cli_refusal(refused, 409) == "a turn is running; close with force to stop it"
+    assert await events_named(api, opened["id"], "session.closed") == []
+
+    deleted = cli_json(run_tai(origin, key.token, tmp_path, *delete, "--force"))
+    assert (deleted["route_name"], deleted["thread_id"]) == (route, sent["thread_id"])
     await event(api, opened["id"], "session.closed")
 
 
