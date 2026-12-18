@@ -955,7 +955,9 @@ class FakeRecordRedis:
     async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
         keys = [str(k) for k in keys_and_args[:numkeys]]
         argv = [str(a) for a in keys_and_args[numkeys:]]
-        marker_line = next(line for line in script.splitlines() if line.startswith("-- conversations:"))
+        marker_line = next(
+            line for line in script.splitlines() if line.startswith(("-- conversations:", "-- redis_lease:"))
+        )
         marker = marker_line.removeprefix("-- ")
         scripted = {
             "conversations:record:create": self._create_script,
@@ -1109,20 +1111,20 @@ class FakeRecordRedis:
             self._strings[open_key] = new_hash
             self.ttl_ms[open_key] = ttl * 1000
             return 1
-        if "conversations:thread_lease:refresh" in script:
+        if "redis_lease:refresh" in script:
             token, lease_ms = argv[0], int(argv[1])
             if self._strings.get(key) == token:
                 self.ttl_ms[key] = lease_ms
                 return 1
             return 0
-        if "conversations:thread_lease:acquire" in script:
+        if "redis_lease:acquire" in script:
             token, lease_ms = argv[0], int(argv[1])
             if key in self._strings:
                 return [0, self.ttl_ms.get(key, -1)]
             self._strings[key] = token
             self.ttl_ms[key] = lease_ms
             return [1, 0]
-        if "conversations:thread_lease:release" in script:
+        if "redis_lease:release" in script:
             token, channel, thread_id = argv[0], argv[1], argv[2]
             if self._strings.get(key) == token:
                 await self.delete(key)

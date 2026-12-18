@@ -29,6 +29,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
@@ -113,6 +114,7 @@ async def _seed(token: str) -> None:
             }
         ],
         origin=_ORIGIN,
+        overwrite=True,
     )
 
 
@@ -148,13 +150,14 @@ async def test_backup_round_trip_through_facet_doors(run_token: str) -> None:
 
     # drop every row, then import the scoped payload — each entity is CREATED
     await _wipe(token)
-    created = await import_states(scoped)
+    with import_mode("overwrite"):
+        created = await import_states(scoped)
     assert created.errors == []
-    assert created.details["templates"] == {"created": 1, "updated": 0, "failed": 0}
-    assert created.details["declarations"] == {"created": 1, "updated": 0, "failed": 0}
-    assert created.details["attachments"] == {"created": 1, "updated": 0, "failed": 0}
-    assert created.details["aliases"] == {"restored": 1, "failed": 0}
-    assert created.details["records"] == {"restored": 1, "failed": 0}
+    assert created.details["templates"] == {"created": 1, "updated": 0, "skipped_existing": 0, "failed": 0}
+    assert created.details["declarations"] == {"created": 1, "updated": 0, "skipped_existing": 0, "failed": 0}
+    assert created.details["attachments"] == {"created": 1, "updated": 0, "skipped_existing": 0, "failed": 0}
+    assert created.details["aliases"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
+    assert created.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
 
     # the data landed: declaration (its carried effective schema as held), module, attach, record,
     # and the alias resolves
@@ -172,11 +175,30 @@ async def test_backup_round_trip_through_facet_doors(run_token: str) -> None:
     assert aliased.data == {"n": 1}
 
     # a second import of the same payload UPDATES every entity in place
-    updated = await import_states(scoped)
+    with import_mode("overwrite"):
+        updated = await import_states(scoped)
     assert updated.errors == []
     assert updated.details["templates"]["updated"] == 1
     assert updated.details["declarations"]["updated"] == 1
     assert updated.details["attachments"]["updated"] == 1
+
+    # a skip import of changed rows leaves every stored one untouched
+    changed = {
+        **scoped,
+        "aliases": [{**a, "canonical_key": "other"} for a in scoped["aliases"]],
+        "records": [{**r, "data": {"n": 9}} for r in scoped["records"]],
+    }
+    with import_mode("skip"):
+        kept = await import_states(changed)
+    assert kept.errors == []
+    assert kept.details["templates"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert kept.details["declarations"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert kept.details["attachments"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert kept.details["aliases"] == {"restored": 0, "skipped_existing": 1, "failed": 0}
+    assert kept.details["records"] == {"restored": 0, "skipped_existing": 1, "failed": 0}
+    view = await tai42_app.states.read(state, _SUBJECT)
+    assert view is not None
+    assert view.data == {"n": 1}
 
 
 async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) -> None:
@@ -214,14 +236,15 @@ async def test_import_reports_refused_entity_and_lands_the_rest(run_token: str) 
         ],
     }
 
-    report = await import_states(payload)
+    with import_mode("overwrite"):
+        report = await import_states(payload)
 
     # the one bad module is reported and skipped; the good module and every other entity land
     assert report.details["templates"]["created"] == 1
     assert report.details["templates"]["failed"] == 1
     assert any(bad_module in err for err in report.errors)
-    assert report.details["declarations"] == {"created": 1, "updated": 0, "failed": 0}
-    assert report.details["records"] == {"restored": 1, "failed": 0}
+    assert report.details["declarations"] == {"created": 1, "updated": 0, "skipped_existing": 0, "failed": 0}
+    assert report.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
 
     assert await tai42_app.states.get_template(good_module) is not None
     assert await tai42_app.states.get_template(bad_module) is None
@@ -289,3 +312,46 @@ async def test_a_hook_binding_a_state_and_attachment_the_same_document_restores_
     assert result.sections["webhooks"].created == 1
     assert set(await manager.list_hooks()) == {"bound"}
     assert [m["template"] for m in await tai42_app.states.list_attachments(state)] == [module]
+
+
+async def test_a_skip_import_restores_new_records_beside_a_stored_one_the_schema_now_refuses(
+    run_token: str,
+) -> None:
+    state = _state(run_token)
+    required_b = {"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]}
+    await tai42_app.states.put_declaration(
+        StateDeclaration(name=state, schema=required_b, subject_kinds=["thread"], default_subject_kind="thread")
+    )
+    await tai42_app.states.replace(state, _SUBJECT, {"b": 0}, origin=_ORIGIN)
+    record = {"state": state, "target_kind": "agent", "target_name": "a", "subject_kind": "thread"}
+    payload: dict[str, Any] = {
+        "version": 2,
+        "templates": [],
+        "declarations": [
+            {
+                "name": state,
+                "schema": _BASE_SCHEMA,
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+                "effective_schema": _BASE_SCHEMA,
+            }
+        ],
+        "attachments": [],
+        "aliases": [],
+        "records": [
+            {**record, "subject_key": "t1", "data": {"a": 1}},
+            {**record, "subject_key": "t2", "data": {"b": 2}},
+        ],
+    }
+
+    with import_mode("skip"):
+        report = await import_states(payload)
+
+    assert report.errors == []
+    assert report.details["records"] == {"restored": 1, "skipped_existing": 1, "failed": 0}
+    kept = await tai42_app.states.read(state, _SUBJECT)
+    assert kept is not None
+    assert kept.data == {"b": 0}
+    added = await tai42_app.states.read(state, _SUBJECT.model_copy(update={"key": "t2"}))
+    assert added is not None
+    assert added.data == {"b": 2}

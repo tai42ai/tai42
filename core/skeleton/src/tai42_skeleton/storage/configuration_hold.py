@@ -28,10 +28,10 @@ _TAIL: Final = "change those configurations first"
 
 async def _configuration_holders(resource_id: str) -> list[ReferenceHolder]:
     """Every deployment-wide configuration naming ``resource_id``: its setting, role and principal holders, in order."""
-    ids = frozenset((resource_id,))
     holders: list[ReferenceHolder] = []
     for referee in CONFIGURATION_REFEREES:
-        holders.extend(holder for holder in await referee(ids) if holder.kind in _CONFIGURATION_KINDS)
+        held = await referee()
+        holders.extend(holder for holder in held.get(resource_id, []) if holder.kind in _CONFIGURATION_KINDS)
     return holders
 
 

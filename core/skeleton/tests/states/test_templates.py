@@ -1,5 +1,5 @@
 """The platform state-template document: validation of the platform keys, the refusal of
-any key outside them, and the pure compose/regime transforms."""
+any key outside them, the compile of its inline program bodies, and the pure compose/regime transforms."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from tai42_kit.utils.data.json_schema_util import evaluated_subschemas
 
 from tai42_skeleton.states import schema as states_schema
 from tai42_skeleton.states.schema import validate_schema
+from tai42_skeleton.states.service.program_compile import compile_programs
 from tai42_skeleton.states.templates import (
     StateTemplate,
     compose_effective_schema,
@@ -22,6 +23,18 @@ from tai42_skeleton.states.templates import (
     substitute_parameters,
     validate_template,
 )
+
+
+async def _inline_content(text: TemplatedText) -> str:
+    assert text.content is not None
+    return text.content
+
+
+async def _compiled(doc: dict) -> StateTemplate:
+    """``doc`` validated, then every inline program body compiled as the save door compiles it."""
+    template = validate_template(doc)
+    await compile_programs(template, _inline_content)
+    return template
 
 
 def _doc(**over):
@@ -35,23 +48,23 @@ def _doc(**over):
 
 
 async def test_validate_minimal_template() -> None:
-    template = await validate_template(_doc())
+    template = validate_template(_doc())
     assert isinstance(template, StateTemplate)
     assert template.name == "demo"
     assert template.trace.enabled is False
     assert template.declarations is None
     # round-trips through to_document
-    assert (await validate_template(template.to_document())).name == "demo"
+    assert (validate_template(template.to_document())).name == "demo"
 
 
 async def test_wrong_kind_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template kind"):
-        await validate_template(_doc(kind="plugin_consumer"))
+        validate_template(_doc(kind="plugin_consumer"))
 
 
 async def test_bad_name_refused() -> None:
     with pytest.raises(ValidationError, match="template name"):
-        await validate_template(_doc(name="Not A Name"))
+        validate_template(_doc(name="Not A Name"))
 
 
 @pytest.mark.parametrize("name", ["a--b", "-a", "a-", "ab-"])
@@ -59,11 +72,11 @@ async def test_template_name_slug_forbids_edge_and_double_hyphens(name: str) -> 
     # The slug rule keeps the qualified ``tjq_<template>__<jq>`` handle unambiguous: a
     # leading/trailing/consecutive hyphen is refused.
     with pytest.raises(ValidationError, match="template name"):
-        await validate_template(_doc(name=name))
+        validate_template(_doc(name=name))
 
 
 async def test_template_name_accepts_a_single_internal_hyphen() -> None:
-    assert (await validate_template(_doc(name="a-b"))).name == "a-b"
+    assert (validate_template(_doc(name="a-b"))).name == "a-b"
 
 
 @pytest.mark.parametrize("key", ["loop", "bogus", "widgets", "predicates"])
@@ -71,7 +84,7 @@ async def test_unknown_key_refused_plainly(key: str) -> None:
     # Any key outside the platform set is refused, naming what a state-template document
     # holds (template_jq/reconcile are IN the set; a consumer's own key like ``loop`` is not).
     with pytest.raises(ValidationError, match=f"{key}\n  Extra inputs are not permitted"):
-        await validate_template(_doc(**{key: {}}))
+        validate_template(_doc(**{key: {}}))
 
 
 async def test_parameters_and_defaults() -> None:
@@ -80,7 +93,7 @@ async def test_parameters_and_defaults() -> None:
         schema={"type": "object", "properties": {"cap": {"$parameter": "cap"}}},
         parameters={"cap": {"schema": {"type": "object"}, "default": {"type": "integer"}}},
     )
-    template = await validate_template(doc)
+    template = validate_template(doc)
     assert template.defaults() == {"cap": {"type": "integer"}}
 
 
@@ -90,13 +103,13 @@ async def test_no_default_parameter_must_appear_as_marker() -> None:
         parameters={"cap": {"schema": {"type": "integer"}}},
     )
     with pytest.raises(TemplateValidationError, match=r"must appear as a \$parameter marker"):
-        await validate_template(doc)
+        validate_template(doc)
 
 
 async def test_schema_references_undeclared_parameter() -> None:
     doc = _doc(schema={"type": "object", "properties": {"c": {"$parameter": "cap"}}})
     with pytest.raises(TemplateValidationError, match="undeclared parameter"):
-        await validate_template(doc)
+        validate_template(doc)
 
 
 async def test_regime_valid_and_invalid_path() -> None:
@@ -104,11 +117,11 @@ async def test_regime_valid_and_invalid_path() -> None:
         schema={"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object"}}}},
         regimes=[{"path": ["items"], "regime": "composing"}],
     )
-    template = await validate_template(ok)
+    template = validate_template(ok)
     assert template.regimes[0].regime == "composing"
     bad = _doc(regimes=[{"path": ["nope"], "regime": "single"}])
     with pytest.raises(TemplateValidationError, match="not a property of the fragment"):
-        await validate_template(bad)
+        validate_template(bad)
 
 
 async def test_regime_wildcard_needs_array() -> None:
@@ -117,7 +130,7 @@ async def test_regime_wildcard_needs_array() -> None:
         regimes=[{"path": ["x", "*"], "regime": "composing"}],
     )
     with pytest.raises(TemplateValidationError):
-        await validate_template(bad)
+        validate_template(bad)
 
 
 async def test_declarations_check_compiles() -> None:
@@ -127,34 +140,33 @@ async def test_declarations_check_compiles() -> None:
             "check": {"content": ".n > 0"},
         }
     )
-    template = await validate_template(ok)
+    template = await _compiled(ok)
     assert template.declarations is not None
     assert template.declarations.check == TemplatedText(content=".n > 0")
     bad = _doc(declarations={"schema": {"type": "object"}, "check": {"content": "this is (not jq"}})
     with pytest.raises(TemplateValidationError, match="not a valid jq"):
-        await validate_template(bad)
+        await _compiled(bad)
 
 
 async def test_declarations_check_by_id_is_accepted_and_round_trips() -> None:
-    # A by-id check is not compiled by the pure validator (it cannot fetch the resource); the
-    # save door renders and compiles it. Validate accepts the shape and ``to_document`` emits
+    # Validate accepts the shape and ``to_document`` emits
     # the nested templated text verbatim.
     doc = _doc(declarations={"schema": {"type": "object"}, "check": {"id": "count-check", "kwargs": {"limit": 3}}})
-    template = await validate_template(doc)
+    template = validate_template(doc)
     assert template.declarations is not None
     assert template.declarations.check == TemplatedText(id="count-check", kwargs={"limit": 3})
     assert template.to_document()["declarations"]["check"] == {"id": "count-check", "kwargs": {"limit": 3}}
 
 
 async def test_trace_enabled() -> None:
-    template = await validate_template(_doc(trace={"enabled": True}))
+    template = validate_template(_doc(trace={"enabled": True}))
     assert template.trace.enabled is True
     assert template.to_document()["trace"] == {"enabled": True}
 
 
 async def test_fragment_must_be_object_schema() -> None:
     with pytest.raises(TemplateValidationError, match="valid object schema"):
-        await validate_template(_doc(schema={"type": "string"}))
+        validate_template(_doc(schema={"type": "string"}))
 
 
 def test_substitute_parameters_is_pure() -> None:
@@ -169,9 +181,7 @@ def test_substitute_parameters_is_pure() -> None:
 
 async def test_compose_effective_schema_places_fragment() -> None:
     base = {"type": "object", "properties": {"top": {"type": "string"}}}
-    template = await validate_template(
-        _doc(name="m", schema={"type": "object", "properties": {"y": {"type": "integer"}}})
-    )
+    template = validate_template(_doc(name="m", schema={"type": "object", "properties": {"y": {"type": "integer"}}}))
     effective = compose_effective_schema(base, [(template, ["sub"], {})])
     assert effective["properties"]["top"] == {"type": "string"}
     assert effective["properties"]["sub"]["properties"]["y"] == {"type": "integer"}
@@ -182,7 +192,7 @@ def test_compose_an_object_base_with_no_property_and_no_attachment() -> None:
 
 
 async def test_compose_a_root_attach_onto_an_object_base_with_no_property() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={
@@ -202,13 +212,13 @@ async def test_compose_a_root_attach_onto_an_object_base_with_no_property() -> N
 
 
 async def test_a_fragment_with_no_property_is_a_valid_fragment() -> None:
-    template = await validate_template(_doc(name="m", schema={"type": "object"}))
+    template = validate_template(_doc(name="m", schema={"type": "object"}))
     assert template.name == "m"
 
 
 async def test_an_update_writing_into_a_fragment_with_no_property_is_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'bad'"):
-        await validate_template(
+        validate_template(
             _doc(
                 name="m",
                 schema={"type": "object"},
@@ -219,13 +229,13 @@ async def test_an_update_writing_into_a_fragment_with_no_property_is_refused() -
 
 async def test_compose_effective_schema_collision_refused() -> None:
     base = {"type": "object", "properties": {"sub": {"type": "string"}}}
-    template = await validate_template(_doc(name="m"))
+    template = validate_template(_doc(name="m"))
     with pytest.raises(AttachConflictError, match="collides"):
         compose_effective_schema(base, [(template, ["sub"], {})])
 
 
 async def test_compose_effective_schema_overlap_refused() -> None:
-    template = await validate_template(_doc(name="m"))
+    template = validate_template(_doc(name="m"))
     base = {"type": "object", "properties": {}}
     with pytest.raises(AttachConflictError, match="overlaps"):
         compose_effective_schema(base, [(template, ["a"], {}), (template, ["a", "b"], {})])
@@ -244,7 +254,7 @@ def _paths(effective: dict, doc: dict) -> list[str]:
 
 
 async def test_compose_rebases_fragment_pointer_refs_to_the_attach_path() -> None:
-    template = await validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
+    template = validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
     effective = compose_effective_schema(_BASE, [(template, ["box"], {})])
     box = effective["properties"]["box"]
     assert box["properties"]["tag"] == {"$ref": "#/properties/box/$defs/t"}
@@ -257,7 +267,7 @@ async def test_compose_rebases_fragment_pointer_refs_to_the_attach_path() -> Non
 
 
 async def test_compose_rebases_refs_at_a_nested_path() -> None:
-    template = await validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
+    template = validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
     effective = compose_effective_schema(_BASE, [(template, ["x", "y"], {})])
     tag = effective["properties"]["x"]["properties"]["y"]["properties"]["tag"]
     assert tag == {"$ref": "#/properties/x/properties/y/$defs/t"}
@@ -266,7 +276,7 @@ async def test_compose_rebases_refs_at_a_nested_path() -> None:
 
 
 async def test_compose_rebases_refs_escaping_the_path_segment() -> None:
-    template = await validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
+    template = validate_template(_doc(name="m", schema=_RECURSIVE_FRAGMENT))
     effective = compose_effective_schema(_BASE, [(template, ["a/b c"], {})])
     assert effective["properties"]["a/b c"]["properties"]["tag"] == {"$ref": "#/properties/a~1b%20c/$defs/t"}
     validate_schema(effective)
@@ -281,7 +291,7 @@ _ANCHOR_FRAGMENT = {
 
 
 async def test_compose_leaves_anchor_refs_untouched_and_resolvable() -> None:
-    template = await validate_template(_doc(name="m", schema=_ANCHOR_FRAGMENT))
+    template = validate_template(_doc(name="m", schema=_ANCHOR_FRAGMENT))
     effective = compose_effective_schema(_BASE, [(template, ["box"], {})])
     assert effective["properties"]["box"]["properties"]["tag"] == {"$ref": "#t"}
     validate_schema(effective)
@@ -289,14 +299,14 @@ async def test_compose_leaves_anchor_refs_untouched_and_resolvable() -> None:
 
 
 async def test_compose_refuses_a_duplicate_anchor_across_attachments() -> None:
-    first = await validate_template(_doc(name="a", schema=_ANCHOR_FRAGMENT))
-    second = await validate_template(_doc(name="b", schema=_ANCHOR_FRAGMENT))
+    first = validate_template(_doc(name="a", schema=_ANCHOR_FRAGMENT))
+    second = validate_template(_doc(name="b", schema=_ANCHOR_FRAGMENT))
     with pytest.raises(SchemaValidationError, match="declared more than once"):
         compose_effective_schema(_BASE, [(first, ["a"], {}), (second, ["b"], {})])
 
 
 async def test_compose_refuses_a_fragment_id_placed_below_the_root() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(name="m", schema={"$id": "urn:example:box", "type": "object", "properties": {"tag": {"type": "string"}}})
     )
     with pytest.raises(SchemaValidationError, match="below the root is not allowed: the schema is one resource"):
@@ -305,15 +315,15 @@ async def test_compose_refuses_a_fragment_id_placed_below_the_root() -> None:
 
 async def test_compose_leaves_ref_shaped_data_untouched() -> None:
     fragment = {"type": "object", "properties": {"link": {"const": {"$ref": "#"}}}}
-    template = await validate_template(_doc(name="m", schema=fragment))
+    template = validate_template(_doc(name="m", schema=fragment))
     effective = compose_effective_schema(_BASE, [(template, ["box"], {})])
     assert effective["properties"]["box"]["properties"]["link"] == {"const": {"$ref": "#"}}
     assert _paths(effective, {"box": {"link": {"$ref": "#"}}}) == []
 
 
 async def test_compose_refuses_an_anchor_name_shared_with_a_dynamic_anchor_across_attachments() -> None:
-    first = await validate_template(_doc(name="a", schema=_ANCHOR_FRAGMENT))
-    second = await validate_template(
+    first = validate_template(_doc(name="a", schema=_ANCHOR_FRAGMENT))
+    second = validate_template(
         _doc(
             name="b",
             schema={
@@ -330,7 +340,7 @@ async def test_compose_refuses_an_anchor_name_shared_with_a_dynamic_anchor_acros
 
 @pytest.mark.parametrize("ref", ["#", "#/properties", "#/$defs"])
 async def test_compose_root_attach_refuses_a_ref_that_cannot_keep_its_meaning(ref: str) -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={
@@ -347,7 +357,7 @@ async def test_compose_root_attach_refuses_a_ref_that_cannot_keep_its_meaning(re
 
 
 async def test_compose_root_attach_keeps_property_and_defs_refs() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={
@@ -369,7 +379,7 @@ _POINTER_TARGET_FRAGMENT = {
 
 
 async def test_compose_rebases_refs_inside_a_pointer_target() -> None:
-    template = await validate_template(_doc(name="m", schema=_POINTER_TARGET_FRAGMENT))
+    template = validate_template(_doc(name="m", schema=_POINTER_TARGET_FRAGMENT))
     effective = compose_effective_schema(_BASE, [(template, ["box"], {})])
     box = effective["properties"]["box"]
     assert box["properties"]["a"] == {"$ref": "#/properties/box/x/t"}
@@ -383,16 +393,14 @@ async def test_compose_root_attach_refuses_a_root_ref_inside_a_pointer_target() 
         "type": "object",
         "properties": {"a": {"$ref": "#/properties/a/x/t", "x": {"t": {"properties": {"c": {"$ref": "#"}}}}}},
     }
-    template = await validate_template(_doc(name="m", schema=fragment))
+    template = validate_template(_doc(name="m", schema=fragment))
     with pytest.raises(AttachConflictError, match=re.escape("carries $ref '#'")):
         compose_effective_schema(_BASE, [(template, [], {})])
 
 
 async def test_compose_refuses_a_fragment_ref_cycle() -> None:
     fragment = {"type": "object", "properties": {"v": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$ref": "#/$defs/x"}}}
-    template = await validate_template(
-        _doc(name="m", schema={"type": "object", "properties": {"v": {"type": "string"}}})
-    )
+    template = validate_template(_doc(name="m", schema={"type": "object", "properties": {"v": {"type": "string"}}}))
     # Built past the upload check, so the composer itself is what refuses the cycle.
     cyclic = dataclasses.replace(template, schema=fragment)
     with pytest.raises(SchemaValidationError, match="cycle"):
@@ -406,7 +414,7 @@ async def test_compose_checks_a_large_fragment_a_bounded_number_of_times(monkeyp
         "properties": {f"p{i}": {"$ref": "#/$defs/big"} for i in range(300)},
         "$defs": {"big": big},
     }
-    template = await validate_template(_doc(name="m", schema=fragment))
+    template = validate_template(_doc(name="m", schema=fragment))
     calls: list[str] = []
     original = Draft202012Validator.check_schema.__func__  # type: ignore[attr-defined]
 
@@ -425,7 +433,7 @@ async def test_compose_checks_a_large_fragment_a_bounded_number_of_times(monkeyp
 
 
 async def test_compose_root_attach_refuses_a_root_type_its_parameters_make_non_object() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={"type": {"$parameter": "t"}, "properties": {"a": {"type": "string"}}, "required": ["a"]},
@@ -438,7 +446,7 @@ async def test_compose_root_attach_refuses_a_root_type_its_parameters_make_non_o
 
 async def test_validate_template_refuses_a_fragment_in_another_schema_dialect() -> None:
     with pytest.raises(TemplateValidationError, match="draft 2020-12 document"):
-        await validate_template(
+        validate_template(
             _doc(
                 name="m",
                 schema={
@@ -459,13 +467,13 @@ async def test_compose_refuses_rebasing_a_ref_inside_a_const_or_enum_value(keywo
         "properties": {"t": {"$ref": target}, "k": {keyword: [value] if keyword == "enum" else value}},
         "$defs": {"s": {"type": "string"}},
     }
-    template = await validate_template(_doc(name="m", schema=fragment))
+    template = validate_template(_doc(name="m", schema=fragment))
     with pytest.raises(SchemaValidationError, match=re.escape("template 'm'") + ".*" + re.escape("'#/$defs/s'")):
         compose_effective_schema(_BASE, [(template, ["box"], {})])
 
 
 async def test_compose_root_attach_merges_defs_and_drops_annotations() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={
@@ -489,7 +497,7 @@ async def test_compose_root_attach_merges_defs_and_drops_annotations() -> None:
 
 async def test_compose_root_attach_refuses_a_colliding_defs_key() -> None:
     base = {**_BASE, "$defs": {"t": {"type": "integer"}}}
-    template = await validate_template(
+    template = validate_template(
         _doc(
             name="m",
             schema={"type": "object", "properties": {"tag": {"$ref": "#/$defs/t"}}, "$defs": {"t": {"type": "string"}}},
@@ -501,7 +509,7 @@ async def test_compose_root_attach_refuses_a_colliding_defs_key() -> None:
 
 @pytest.mark.parametrize(("keyword", "value"), [("allOf", [{"required": ["tag"]}]), ("additionalProperties", False)])
 async def test_compose_root_attach_refuses_a_root_keyword_it_cannot_merge(keyword: str, value: object) -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(name="m", schema={"type": "object", "properties": {"tag": {"type": "string"}}, keyword: value})
     )
     with pytest.raises(AttachConflictError, match=f"carries '{keyword}' at its root"):
@@ -512,7 +520,7 @@ _D2020 = "https://json-schema.org/draft/2020-12/schema"
 
 
 async def _dialect_template() -> StateTemplate:
-    return await validate_template(
+    return validate_template(
         _doc(
             name="m",
             schema={
@@ -542,7 +550,7 @@ async def test_compose_root_attach_drops_a_draft_2020_12_root_schema(dialect: st
 
 async def test_compose_injects_trace_under_tracing_mount() -> None:
     base = {"type": "object", "properties": {}}
-    template = await validate_template(
+    template = validate_template(
         _doc(name="m", schema={"type": "object", "properties": {"y": {"type": "integer"}}}, trace={"enabled": True})
     )
     effective = compose_effective_schema(base, [(template, ["sub"], {})])
@@ -555,7 +563,7 @@ async def test_compose_injects_trace_under_tracing_mount() -> None:
 
 
 async def test_regime_for_longest_match() -> None:
-    template = await validate_template(
+    template = validate_template(
         _doc(
             schema={
                 "type": "object",
@@ -588,7 +596,7 @@ def _planner_doc(**over):
 
 
 async def test_input_programs_parse_with_params_and_description() -> None:
-    template = await validate_template(
+    template = validate_template(
         _planner_doc(
             template_jq={
                 "anything_due": {
@@ -609,14 +617,14 @@ async def test_input_programs_parse_with_params_and_description() -> None:
     assert template.template_jq["due_set"].purpose == "input"
     assert template.template_jq["due_set"].params == ["run"]
     assert template.template_jq["due_set"].description == "the work due"
-    assert (await validate_template(template.to_document())).template_jq == template.template_jq
+    assert (validate_template(template.to_document())).template_jq == template.template_jq
 
 
 async def test_input_declared_params_ride_the_single_params_object() -> None:
     # Decision 3: a declared param arrives as ``$params.<key>``, never a bare ``$<name>``.
     # A body reading the bare ``$run`` references an undeclared variable and is refused.
     with pytest.raises(TemplateValidationError, match="not a valid jq"):
-        await validate_template(
+        await _compiled(
             _planner_doc(template_jq={"v": {"purpose": "input", "params": ["run"], "jq": {"content": "{run: $run}"}}})
         )
 
@@ -624,7 +632,7 @@ async def test_input_declared_params_ride_the_single_params_object() -> None:
 async def test_input_program_may_call_a_sibling_by_name_in_dependency_order() -> None:
     # ``due_set`` calls the sibling ``tjq_anything_due({})``; the compile prelude emits the
     # sibling def first, so the reference resolves.
-    template = await validate_template(
+    template = await _compiled(
         _planner_doc(
             template_jq={
                 "anything_due": {"purpose": "input", "jq": {"content": "(.ledger // []) | length > 0"}},
@@ -640,7 +648,7 @@ async def test_input_program_may_call_a_sibling_by_name_in_dependency_order() ->
 
 async def test_input_program_reference_cycle_is_a_loud_refusal() -> None:
     with pytest.raises(TemplateValidationError, match="not a valid jq"):
-        await validate_template(
+        await _compiled(
             _planner_doc(
                 template_jq={
                     "a": {"purpose": "input", "jq": {"content": "tjq_b({})"}},
@@ -652,13 +660,11 @@ async def test_input_program_reference_cycle_is_a_loud_refusal() -> None:
 
 async def test_non_compiling_program_jq_is_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'bad' is not a valid jq"):
-        await validate_template(
-            _planner_doc(template_jq={"bad": {"purpose": "input", "jq": {"content": "this is (not jq"}}})
-        )
+        await _compiled(_planner_doc(template_jq={"bad": {"purpose": "input", "jq": {"content": "this is (not jq"}}}))
 
 
 async def test_program_using_parameters_and_declarations_variables_compiles() -> None:
-    template = await validate_template(
+    template = await _compiled(
         _planner_doc(
             declarations={"schema": {"type": "object"}},
             template_jq={"scoped": {"purpose": "input", "jq": {"content": "$parameters + $declarations | .ledger"}}},
@@ -669,18 +675,18 @@ async def test_program_using_parameters_and_declarations_variables_compiles() ->
 
 async def test_program_bad_name_or_param_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq name"):
-        await validate_template(_planner_doc(template_jq={"Bad-Name": {"purpose": "input", "jq": {"content": "."}}}))
+        validate_template(_planner_doc(template_jq={"Bad-Name": {"purpose": "input", "jq": {"content": "."}}}))
     with pytest.raises(TemplateValidationError, match="params"):
-        await validate_template(
+        validate_template(
             _planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": "."}, "params": ["Bad Param"]}})
         )
 
 
 async def test_bad_or_missing_purpose_refused() -> None:
     with pytest.raises(ValidationError, match="purpose"):
-        await validate_template(_planner_doc(template_jq={"v": {"jq": {"content": "."}}}))
+        validate_template(_planner_doc(template_jq={"v": {"jq": {"content": "."}}}))
     with pytest.raises(ValidationError, match="purpose"):
-        await validate_template(_planner_doc(template_jq={"v": {"purpose": "verdict", "jq": {"content": "."}}}))
+        validate_template(_planner_doc(template_jq={"v": {"purpose": "verdict", "jq": {"content": "."}}}))
 
 
 async def test_purpose_specific_keys_refused() -> None:
@@ -688,17 +694,17 @@ async def test_purpose_specific_keys_refused() -> None:
     # BOTH purposes (an update's ``params`` names its ``$input`` keys). A key outside a
     # purpose's set is refused.
     with pytest.raises(ValidationError, match="declares no reads or writes"):
-        await validate_template(
+        validate_template(
             _planner_doc(template_jq={"v": {"purpose": "input", "writes": [["ledger"]], "jq": {"content": "."}}})
         )
     with pytest.raises(ValidationError, match="reads_x\n  Extra inputs are not permitted"):
-        await validate_template(
+        validate_template(
             _planner_doc(template_jq={"u": {"purpose": "update", "reads_x": [["a"]], "jq": {"content": "[]"}}})
         )
 
 
 async def test_update_may_declare_params_naming_its_input_keys() -> None:
-    template = await validate_template(
+    template = validate_template(
         _planner_doc(
             template_jq={
                 "outcome": {
@@ -712,14 +718,14 @@ async def test_update_may_declare_params_naming_its_input_keys() -> None:
     )
     assert template.template_jq["outcome"].params == ["verdict"]
     # to_document round-trips update params.
-    assert (await validate_template(template.to_document())).template_jq == template.template_jq
+    assert (validate_template(template.to_document())).template_jq == template.template_jq
 
 
 # --------------------------------------------------------------------------- #
 # template_jq — update programs                                                 #
 # --------------------------------------------------------------------------- #
 async def test_update_programs_parse_reads_and_writes() -> None:
-    template = await validate_template(
+    template = validate_template(
         _planner_doc(
             template_jq={
                 "outcome": {
@@ -734,12 +740,12 @@ async def test_update_programs_parse_reads_and_writes() -> None:
     )
     assert template.template_jq["outcome"].purpose == "update"
     assert template.template_jq["outcome"].writes == [["ledger"]]
-    assert (await validate_template(template.to_document())).template_jq == template.template_jq
+    assert (validate_template(template.to_document())).template_jq == template.template_jq
 
 
 async def test_update_writing_outside_the_fragment_is_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'bad'"):
-        await validate_template(
+        validate_template(
             _planner_doc(template_jq={"bad": {"purpose": "update", "writes": [["nonesuch"]], "jq": {"content": "[]"}}})
         )
 
@@ -747,7 +753,7 @@ async def test_update_writing_outside_the_fragment_is_refused() -> None:
 async def test_update_may_write_any_regime_including_single() -> None:
     # An update program may write a ``single``-regime path (``phases``); the runtime apply
     # enforces the single-writer rule, not validation.
-    template = await validate_template(
+    template = validate_template(
         _planner_doc(
             template_jq={
                 "seed": {
@@ -763,7 +769,7 @@ async def test_update_may_write_any_regime_including_single() -> None:
 
 async def test_non_compiling_update_jq_is_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'bad' is not a valid jq"):
-        await validate_template(
+        await _compiled(
             _planner_doc(
                 template_jq={"bad": {"purpose": "update", "writes": [["ledger"]], "jq": {"content": "this is (not jq"}}}
             )
@@ -774,7 +780,7 @@ async def test_update_may_call_an_input_program_by_name() -> None:
     # An update program's jq may call an input program by its relative name; the compile
     # prepends the sibling input-program prelude exactly as the evaluator does, so a
     # reference over the record subtree (its ``.``) resolves.
-    template = await validate_template(
+    template = await _compiled(
         _planner_doc(
             template_jq={
                 "anything_due": {"purpose": "input", "jq": {"content": "(.ledger // []) | length > 0"}},
@@ -798,7 +804,7 @@ async def test_update_may_call_an_input_program_by_name() -> None:
 # reconcile                                                                     #
 # --------------------------------------------------------------------------- #
 async def test_reconcile_parses_three_jq_programs() -> None:
-    template = await validate_template(
+    template = validate_template(
         _planner_doc(
             reconcile={
                 "orphans": {"content": "[.ledger[]? | {id, label: .id}]"},
@@ -810,17 +816,17 @@ async def test_reconcile_parses_three_jq_programs() -> None:
     assert template.reconcile is not None
     assert template.reconcile.orphans.content is not None
     assert template.reconcile.orphans.content.startswith("[.ledger")
-    assert (await validate_template(template.to_document())).reconcile == template.reconcile
+    assert (validate_template(template.to_document())).reconcile == template.reconcile
 
 
 async def test_reconcile_missing_a_program_is_refused() -> None:
     with pytest.raises(ValidationError, match=r"reconcile\.close\n  Field required"):
-        await validate_template(_planner_doc(reconcile={"orphans": {"content": "."}, "resolutions": {"content": "."}}))
+        validate_template(_planner_doc(reconcile={"orphans": {"content": "."}, "resolutions": {"content": "."}}))
 
 
 async def test_reconcile_non_compiling_jq_is_refused() -> None:
     with pytest.raises(TemplateValidationError, match="reconcile orphans is not a valid jq"):
-        await validate_template(
+        await _compiled(
             _planner_doc(
                 reconcile={
                     "orphans": {"content": "this is (not jq"},
@@ -833,13 +839,13 @@ async def test_reconcile_non_compiling_jq_is_refused() -> None:
 
 async def test_empty_or_badly_named_members_are_refused() -> None:
     with pytest.raises(TemplateValidationError, match="template_jq 'v' jq must be a non-empty"):
-        await validate_template(_planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": "  "}}}))
+        validate_template(_planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": "  "}}}))
     with pytest.raises(TemplateValidationError, match="template_jq name"):
-        await validate_template(_planner_doc(template_jq={"Bad-Rule": {"purpose": "update", "jq": {"content": "[]"}}}))
+        validate_template(_planner_doc(template_jq={"Bad-Rule": {"purpose": "update", "jq": {"content": "[]"}}}))
     with pytest.raises(TemplateValidationError, match="template_jq 'r' jq must be a non-empty"):
-        await validate_template(_planner_doc(template_jq={"r": {"purpose": "update", "jq": {"content": ""}}}))
+        validate_template(_planner_doc(template_jq={"r": {"purpose": "update", "jq": {"content": ""}}}))
     with pytest.raises(TemplateValidationError, match="reconcile close must be a non-empty"):
-        await validate_template(
+        validate_template(
             _planner_doc(
                 reconcile={"orphans": {"content": "."}, "close": {"content": "  "}, "resolutions": {"content": "."}}
             )
@@ -850,18 +856,17 @@ async def test_empty_or_badly_named_members_are_refused() -> None:
 # by-id program bodies (a stored resource holds the jq)                         #
 # --------------------------------------------------------------------------- #
 async def test_template_jq_by_id_is_accepted_and_round_trips() -> None:
-    # A by-id program body is not compiled by the pure validator (it cannot fetch the resource);
-    # the save door renders and compiles it. Validate accepts the shape and ``to_document`` emits
+    # Validate accepts the shape and ``to_document`` emits
     # the nested templated text verbatim, so the by-id reference round-trips.
     doc = _planner_doc(
         template_jq={
             "any_due": {"purpose": "input", "jq": {"id": "stored-any-due", "kwargs": {"limit": 3}}},
         }
     )
-    template = await validate_template(doc)
+    template = validate_template(doc)
     assert template.template_jq["any_due"].jq == TemplatedText(id="stored-any-due", kwargs={"limit": 3})
     assert template.to_document()["template_jq"]["any_due"]["jq"] == {"id": "stored-any-due", "kwargs": {"limit": 3}}
-    assert (await validate_template(template.to_document())).template_jq == template.template_jq
+    assert (validate_template(template.to_document())).template_jq == template.template_jq
 
 
 async def test_reconcile_by_id_is_accepted_and_round_trips() -> None:
@@ -872,22 +877,20 @@ async def test_reconcile_by_id_is_accepted_and_round_trips() -> None:
             "close": {"id": "stored-close"},
         }
     )
-    template = await validate_template(doc)
+    template = validate_template(doc)
     assert template.reconcile is not None
     assert template.reconcile.orphans == TemplatedText(id="stored-orphans")
     assert template.reconcile.close == TemplatedText(id="stored-close")
     assert template.to_document()["reconcile"]["orphans"] == {"id": "stored-orphans"}
-    assert (await validate_template(template.to_document())).reconcile == template.reconcile
+    assert (validate_template(template.to_document())).reconcile == template.reconcile
 
 
 async def test_program_body_with_a_stray_key_is_refused() -> None:
     # A stray key inside the nested templated-text value is refused by the value type.
     with pytest.raises(ValidationError, match=r"template_jq\.v\.jq\.extra\n  Extra inputs are not permitted"):
-        await validate_template(
-            _planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": ".", "extra": 1}}})
-        )
+        validate_template(_planner_doc(template_jq={"v": {"purpose": "input", "jq": {"content": ".", "extra": 1}}}))
     with pytest.raises(ValidationError, match=r"reconcile\.orphans\.extra\n  Extra inputs are not permitted"):
-        await validate_template(
+        validate_template(
             _planner_doc(
                 reconcile={
                     "orphans": {"content": ".", "extra": 1},

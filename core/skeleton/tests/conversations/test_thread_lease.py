@@ -35,7 +35,6 @@ from tai42_kit.time_testing import (
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
@@ -43,6 +42,7 @@ from tai42_skeleton.conversations.thread_lease import ThreadLeaseLostError, Thre
 from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import (
@@ -121,7 +121,7 @@ class _FakeMonotonic:
 def _wire(monkeypatch, fake: FakeRecordRedis) -> None:
     ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
-    monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
+    monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
 
 
@@ -218,7 +218,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_SECONDS", "2")
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_REFRESH_SECONDS", "1")
     clock = _Clock(refresh_seconds=1)
-    monkeypatch.setattr(thread_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
+    monkeypatch.setattr(redis_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
 
     source = fixed_settings(ConversationsSettings())
     worker_a, worker_b = TurnCaps(source), TurnCaps(source)
@@ -238,7 +238,7 @@ async def test_interrupt_spanning_turn_holds_the_lease_across_its_heartbeats(fak
     for _ in range(3):
         fake.advance(1.2)
         await clock.refreshed()
-        assert await worker_b._lease._try_acquire(key, "sibling") == 2000
+        assert await worker_b._lease._lease._try_acquire(key, "sibling") == 2000
         assert not b_in.is_set()
 
     hold.set()
@@ -254,7 +254,7 @@ async def test_crash_steal_lost_lease_cancels_the_turn(fake, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_SECONDS", "2")
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_REFRESH_SECONDS", "1")
     clock = _Clock(refresh_seconds=1)
-    monkeypatch.setattr(thread_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
+    monkeypatch.setattr(redis_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
 
     source = fixed_settings(ConversationsSettings())
     worker_a, worker_b = TurnCaps(source), TurnCaps(source)
@@ -292,16 +292,16 @@ async def test_partition_holder_self_cancels_once_the_lease_can_no_longer_be_pro
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_SECONDS", "2")
     monkeypatch.setenv("CONVERSATIONS_THREAD_LEASE_REFRESH_SECONDS", "1")
     clock = _Clock(refresh_seconds=1)
-    monkeypatch.setattr(thread_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
+    monkeypatch.setattr(redis_lease_module, "asyncio", _ShimAsyncio(clock.sleep))
     mono = _FakeMonotonic()
-    monkeypatch.setattr(thread_lease_module, "monotonic", mono)
+    monkeypatch.setattr(redis_lease_module, "monotonic", mono)
 
     # Every lease refresh raises (the partition); acquire and release still reach the
     # fake, so a peer can adopt the lapsed lease.
     real_eval = fake.eval
 
     async def _partitioned_eval(script, numkeys, *keys_and_args):
-        if "conversations:thread_lease:refresh" in script:
+        if "redis_lease:refresh" in script:
             raise ConnectionError("simulated redis partition")
         return await real_eval(script, numkeys, *keys_and_args)
 
@@ -359,7 +359,7 @@ async def test_external_cancel_during_cleanup_is_not_swallowed(fake, monkeypatch
             await park_until(release_heartbeat)
             raise
 
-    monkeypatch.setattr(lease, "_heartbeat", _parked_heartbeat)
+    monkeypatch.setattr(lease._lease, "_heartbeat", _parked_heartbeat)
 
     entered = _aio.Event()
     release_body = _aio.Event()
@@ -394,10 +394,10 @@ async def test_release_is_token_guarded(fake):
     key = settings.keyspace.thread_lease_key(_THREAD)
     await fake.set(key, "adopter", px=2000, nx=True)
 
-    await lease._release(key, "stale", _THREAD)
+    await lease._lease._release(key, "stale", _THREAD)
     assert fake._strings.get(key) == "adopter"
 
-    await lease._release(key, "adopter", _THREAD)
+    await lease._lease._release(key, "adopter", _THREAD)
     assert key not in fake._strings
 
 
@@ -531,7 +531,7 @@ class _LuaRedis(aioredis.FakeRedis):
         return await super().execute_command(*args, **options)
 
     def acquire_attempts(self) -> int:
-        return sum(1 for command in self.commands if "conversations:thread_lease:acquire" in " ".join(command))
+        return sum(1 for command in self.commands if "redis_lease:acquire" in " ".join(command))
 
 
 class _LuaServer:
@@ -638,7 +638,7 @@ class _ListenerRedis(KitFakeRedis):
 def lua(monkeypatch) -> _LuaServer:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     server = _LuaServer()
-    monkeypatch.setattr(thread_lease_module, "client_ctx", server.client_ctx())
+    monkeypatch.setattr(redis_lease_module, "client_ctx", server.client_ctx())
     return server
 
 
@@ -662,7 +662,7 @@ def _record_release_waits(monkeypatch) -> list[str]:
     A wait ends either on the listener's wake-up or when the holder's remaining lease runs out.
     """
     waits: list[str] = []
-    real_wait = thread_lease_module._wait_for_release
+    real_wait = redis_lease_module._wait_for_release
 
     async def _recording(woken: _aio.Event, seconds: float) -> None:
         index = len(waits)
@@ -670,7 +670,7 @@ def _record_release_waits(monkeypatch) -> list[str]:
         await real_wait(woken, seconds)
         waits[index] = "woken" if woken.is_set() else "lease bound"
 
-    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _recording)
+    monkeypatch.setattr(redis_lease_module, "_wait_for_release", _recording)
     return waits
 
 
@@ -733,7 +733,7 @@ async def test_a_holder_that_dies_is_taken_over_when_its_lease_ends(lua, monkeyp
     await lua.client.set(key, "crashed-holder", px=60_000)
     waits: list[float] = []
 
-    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
+    monkeypatch.setattr(redis_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
     lease = ThreadTurnLease(lambda: settings)
     async with lease.held(_THREAD):
         assert await lua.client.get(key) != "crashed-holder"
@@ -746,7 +746,7 @@ async def test_a_lease_without_expiry_is_waited_for_one_lease_length(lua, monkey
     await lua.client.set(key, "holder-without-expiry")
     waits: list[float] = []
 
-    monkeypatch.setattr(thread_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
+    monkeypatch.setattr(redis_lease_module, "_wait_for_release", _lapse_at_the_wait_end(lua.client, key, waits))
     async with ThreadTurnLease(lambda: settings).held(_THREAD):
         pass
     assert waits == [settings.thread_lease_seconds]
@@ -760,13 +760,13 @@ async def test_a_release_during_a_resubscribe_is_not_missed(lua, monkeypatch, ca
     real_sleep = _aio.sleep
 
     async def _gated_sleep(delay: float) -> None:
-        if delay == thread_lease_module._RESUBSCRIBE_BACKOFF_INITIAL:
+        if delay == redis_lease_module._RESUBSCRIBE_BACKOFF_INITIAL:
             backoffs.append(delay)
             await backoff_gate.wait()
         else:
             await real_sleep(delay)
 
-    monkeypatch.setattr(thread_lease_module, "asyncio", _ShimAsyncio(_gated_sleep))
+    monkeypatch.setattr(redis_lease_module, "asyncio", _ShimAsyncio(_gated_sleep))
     worker_a, worker_b = ThreadTurnLease(lambda: settings), ThreadTurnLease(lambda: settings)
     a_in, a_release, b_waiting = _aio.Event(), _aio.Event(), _aio.Event()
     holder = _aio.create_task(_hold(worker_a, _THREAD, a_in, a_release))
@@ -882,8 +882,9 @@ def test_two_loops_get_two_listeners() -> None:
 
     def _run() -> None:
         async def _listener() -> object:
-            listener = thread_lease_module._release_listener(lambda: settings)
-            assert thread_lease_module._release_listener(lambda: settings) is listener
+            lease_settings = ThreadTurnLease(lambda: settings)._lease_settings
+            listener = redis_lease_module._release_listener(lease_settings, "thread")
+            assert redis_lease_module._release_listener(lease_settings, "thread") is listener
             return listener
 
         async def _both() -> None:
@@ -909,11 +910,11 @@ async def test_a_stale_release_neither_deletes_nor_publishes(lua):
     await pubsub.subscribe(settings.keyspace.thread_lease_released_channel)
     await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
 
-    await lease._release(key, "stale", _THREAD)
+    await lease._lease._release(key, "stale", _THREAD)
     assert await lua.client.get(key) == "adopter"
     assert await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05) is None
 
-    await lease._release(key, "adopter", _THREAD)
+    await lease._lease._release(key, "adopter", _THREAD)
     assert await lua.client.get(key) is None
     message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=WAIT_TIMEOUT_S)
     assert message is not None

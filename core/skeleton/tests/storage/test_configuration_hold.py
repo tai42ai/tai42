@@ -242,13 +242,14 @@ async def test_a_key_s_policy_naming_the_file_holds_nothing(
     assert files.records[NAMED].shared_with is None
 
 
-async def _hook_names_the_files(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return [
-        holder_kinds.HOOK.holder(
-            name="h", locator={"template": held, "site": "condition"}, summary=f"hook 'h' names {held!r}"
-        )
-        for held in sorted(ids)
-    ]
+async def _hook_names_the_file() -> dict[str, list[ReferenceHolder]]:
+    return {
+        NAMED: [
+            holder_kinds.HOOK.holder(
+                name="h", locator={"template": NAMED, "site": "condition"}, summary=f"hook 'h' names {NAMED!r}"
+            )
+        ]
+    }
 
 
 @pytest.mark.usefixtures("admin")
@@ -256,7 +257,7 @@ async def test_a_hook_naming_the_file_holds_its_delete_and_never_its_sharing(
     monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership, configurations: _Configurations
 ) -> None:
     held_records_shared_with_everyone(monkeypatch)
-    fresh_referees(monkeypatch).register(_hook_names_the_files)
+    fresh_referees(monkeypatch).register(_hook_names_the_file)
     await storage_ops.share_resource(NAMED, ["bob"])
     await storage_ops.unshare_resource(NAMED)
     assert files.records[NAMED].shared_with is None

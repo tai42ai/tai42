@@ -21,6 +21,7 @@ from tai42_contract.states import StateTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import compose_prelude
 from tai42_kit.utils.data.jq_reads import DocumentTyping, ReadSet, handed_variables, narrowed, parse
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 from tai42_kit.utils.data.jq_worker import is_empty_expression
@@ -28,6 +29,9 @@ from tai42_kit.utils.data.jq_worker import is_empty_expression
 # The named jq variables a ``template_jq`` program body may reference beyond its own call
 # input: the attachment's effective ``$parameters`` and its ``$declarations``.
 MEMBER_JQ_VARIABLES: tuple[str, ...] = ("parameters", "declarations")
+
+# The prefix of every template program's def name: an input program is the sibling ``<prefix><name>``.
+TEMPLATE_PROGRAM_PREFIX = "tjq_"
 
 
 def program_variables(purpose: Literal["input", "update"]) -> tuple[str, ...]:
@@ -49,11 +53,11 @@ def _input_def(name: str, jq: str) -> str:
     second line end follows no backslash, so it closes the comment and leaves the def's ``;``
     and the defs after it intact for every body jq compiles alone.
     """
-    return f"def tjq_{name}($params): {jq}\n\n; "
+    return f"def {TEMPLATE_PROGRAM_PREFIX}{name}($params): {jq}\n\n; "
 
 
 # A sibling call ``tjq_<name>`` as a whole jq token; one tokenising pass per body finds every one.
-_SIBLING_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])tjq_([A-Za-z0-9_]+)")
+_SIBLING_CALL_RE = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(TEMPLATE_PROGRAM_PREFIX)}([A-Za-z0-9_]+)")
 
 
 def input_order(rendered_inputs: Mapping[str, str]) -> list[str]:
@@ -309,13 +313,14 @@ async def derive_update_ops(program: BoundProgram, input_: Any, record: RecordDa
 async def _evaluate(program: BoundProgram, subtree: dict[str, Any], variables: dict[str, Any]) -> Any:
     """``program``'s first value over ``subtree``; a :class:`JqProgramError` is the author's refusal naming it.
 
-    The run is handed only what the program, with the sibling defs it calls, reads: the subtree's top-level
-    keys it reads and each variable narrowed to its read keys, a variable it never names bound to null. A
-    program the analysis cannot read is handed the subtree and the variables whole. Any other fault of the
-    run (the compute pool's) propagates unwrapped.
+    The run is handed only what the program, with the sibling and jq library defs it calls, reads: the
+    subtree's top-level keys it reads and each variable narrowed to its read keys, a variable it never names
+    bound to null. A program the analysis cannot read is handed the subtree and the variables whole. Any other
+    fault of the run (the compute pool's) propagates unwrapped.
     """
-    reads = _program_reads(program.body, program.prelude)
     try:
+        composition = await compose_prelude(program.body, program.prelude)
+        reads = _program_reads(program.body, composition.prelude)
         return await run_jq_first(
             program.body,
             narrowed(subtree, reads.document),
@@ -330,5 +335,5 @@ async def _evaluate(program: BoundProgram, subtree: dict[str, Any], variables: d
 
 @lru_cache(maxsize=1024)
 def _program_reads(body: str, prelude: str) -> ReadSet:
-    """What ``body`` reads of its input and its variables, the sibling defs it calls included."""
+    """What ``body`` reads of its input and its variables, the prelude defs it calls included."""
     return parse(body, prelude).analyse(DocumentTyping()).reads

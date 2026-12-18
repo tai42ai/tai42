@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from tai42_skeleton.channels.registry import ChannelRegistry
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
     from tai42_skeleton.extensions import ExtensionRegistry
+    from tai42_skeleton.jq_library import StoredJqLibrary
+    from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
     from tai42_skeleton.ownership.registry import OwnershipRegistry
@@ -345,6 +347,7 @@ class LifecycleState(ABC):
     _mcp_preset_conflicts: dict[str, set[str]]
     _mcp_unusable_tools: dict[str, set[str]]
     _resource_manager_cache: "ResourceManager | None"
+    _jq_library: "StoredJqLibrary"
     _fast_mcp: "FastMCP"
     _session_registry: "SessionRegistry"
     _tool_binding: "ToolBinding"
@@ -371,6 +374,7 @@ class LifecycleState(ABC):
     _delete_cascade_registry: "ToolDeleteCascadeRegistry"
     _detach_referee_registry: "StateTemplateDetachRefereeRegistry"
     _template_delete_referee_registry: "TemplateDeleteRefereeRegistry"
+    _jq_library_referee_registry: "JqLibraryRefereeRegistry"
     _seed_registry: "PresetSeedRegistry"
     _backup_registry: "BackupRegistry"
     _states_service: "StatesService"

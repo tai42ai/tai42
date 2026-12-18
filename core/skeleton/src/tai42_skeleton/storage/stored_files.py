@@ -109,10 +109,21 @@ async def _holds_object(resource_id: str) -> bool:
     return True
 
 
-def _refuse_reserved_key(resource_id: str) -> None:
-    """Refuse with a ``400`` a stored file's write naming a key under the platform's reserved prefix."""
+def _refuse_platform_place(resource_id: str) -> None:
+    """Refuse with a ``400`` a stored file's write naming a key on or under a place of the platform's own objects.
+
+    The places are the records' reserved prefix and the jq library's place: no stored file is written under either.
+    """
+    # The jq library's package reaches the worker bus, whose start imports this module.
+    from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID
+
     if is_reserved_key(resource_id):
         raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
+    if resource_id == LIBRARY_DIR_ID or resource_id.startswith(directory_prefix(LIBRARY_DIR_ID)):
+        raise BadRequestError(
+            f"'{resource_id}' is under the jq library's place '{LIBRARY_DIR_ID}', which is written only through "
+            "PUT /api/jq-library/files, PUT /api/state-templates/{name} and DELETE /api/state-templates/{name}"
+        )
 
 
 async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:
@@ -166,12 +177,12 @@ async def create_stored_file[T](
     waits for the first to land, then raises :class:`StoredFileClaimedError` with the first's record;
     a record whose landing raises after the object's write is :class:`StoredFileRecordLandingError`.
     ``standing`` is entered before the claim and held through it and the object's write. A key
-    under the platform's reserved prefix is a ``400``, nothing entered; a key or content the
+    on or under a platform place (:func:`_refuse_platform_place`) is a ``400``, nothing entered; a key or content the
     provider refuses is a ``400`` in the provider's words, writing nothing and leaving no record.
     A record's key the provider refuses is a ``500``, the object removed, nothing stored, the
     refusal in the log.
     """
-    _refuse_reserved_key(resource_id)
+    _refuse_platform_place(resource_id)
     async with standing, _claimed_or_held(resource_id, ownership, remove_object) as claim:
         existing = claim.records.get(resource_id)
         if existing is not None:
@@ -192,12 +203,12 @@ async def put_stored_file(
     landing raises after the object's write is :class:`StoredFileRecordLandingError`); a stored file
     takes the object, then the record, while its record is held, a ``409`` writing nothing where
     that would leave a file a configuration holds not shared with ``*``. Runs under no standing:
-    the administrator's act. A key under the platform's reserved prefix is a ``400``, nothing written;
+    the administrator's act. A key on or under a platform place is a ``400``, nothing written;
     a key or content the provider refuses is a ``400`` in the provider's words, the record as it was.
     A record's key the provider refuses is a ``500``, the object removed, nothing stored, the
     refusal in the log.
     """
-    _refuse_reserved_key(resource_id)
+    _refuse_platform_place(resource_id)
     async with _claimed_or_held(resource_id, ownership, remove_object) as claim:
         if resource_id not in claim.records:
             await _claimed_write(resource_id, write_object)
@@ -233,10 +244,10 @@ async def write_stored_file[T](
     The record is read, decided and written under its lock
     (:func:`~tai42_skeleton.ownership.owner_write.owners_upsert`), its owner's standing held. A key
     that holds an object that is no stored file is refused; a record a write that takes no lock
-    landed after the read makes the write its owner's edit. A key under the platform's reserved
-    prefix is a ``400``, nothing held. Answers the object's write.
+    landed after the read makes the write its owner's edit. A key on or under a platform place is a
+    ``400``, nothing held. Answers the object's write.
     """
-    _refuse_reserved_key(resource_id)
+    _refuse_platform_place(resource_id)
     async with owners_upsert(
         FILE_KIND, resource_id, feature=FILE_FEATURE, read=lambda: stored_file_ownership().get(resource_id)
     ) as decided:

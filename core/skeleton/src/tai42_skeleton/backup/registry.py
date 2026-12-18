@@ -14,15 +14,19 @@ the ``import_section`` signature (which is the vendor-neutral contract shape):
 via :func:`current_import_mode`. Default ``skip`` (non-destructive) outside any import.
 An importer may defer part of its section to the import's end (:func:`defer_to_import_end`),
 past every section registered after it, whether or not those were selected.
+The payloads of the sections an import restores ride a contextvar the same way
+(:func:`restoring`), so a check made while one section imports can read what another
+section of the same import restores (:func:`restored_view`), made once per import.
 """
 
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from pydantic import ValidationError
@@ -42,6 +46,17 @@ DeferredImport = Callable[[BackupSectionReport], Awaitable[None]]
 _deferred_imports: ContextVar[list[tuple[str, DeferredImport]] | None] = ContextVar(
     "tai42_backup_deferred_imports", default=None
 )
+
+
+@dataclass(frozen=True)
+class _Restore:
+    """The payloads one import restores, by section name, and the views made of them so far."""
+
+    sections: Mapping[str, Any]
+    views: dict[str, Any] = field(default_factory=dict)
+
+
+_restoring: ContextVar[_Restore | None] = ContextVar("tai42_backup_restoring", default=None)
 
 
 class BackupSectionReportError(ValueError):
@@ -102,6 +117,30 @@ def take_deferred_imports() -> list[tuple[str, DeferredImport]]:
     taken = list(deferred)
     deferred.clear()
     return taken
+
+
+@contextmanager
+def restoring(sections: Mapping[str, Any]) -> Iterator[None]:
+    """Bind the payload of each section one import restores, by section name, for the duration of that import."""
+    token = _restoring.set(_Restore(MappingProxyType(dict(sections))))
+    try:
+        yield
+    finally:
+        _restoring.reset(token)
+
+
+async def restored_view[View](name: str, build: Callable[[Any], Awaitable[View]]) -> View | None:
+    """What ``build`` makes of the payload the import in progress restores for section ``name``.
+
+    ``None`` outside an import or when it restores no ``name``. Made on the first call of the
+    import and answered from then on, so it reflects the store as the import found it.
+    """
+    restore = _restoring.get()
+    if restore is None or name not in restore.sections:
+        return None
+    if name not in restore.views:
+        restore.views[name] = await build(restore.sections[name])
+    return restore.views[name]
 
 
 @dataclass(frozen=True)

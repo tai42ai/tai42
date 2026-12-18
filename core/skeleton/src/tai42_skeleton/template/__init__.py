@@ -10,8 +10,10 @@ from tai42_skeleton.template.errors import (
     ContentNotLoadableError,
     FilesNotConfiguredError,
     HolderUnreadableError,
+    NoStorageProviderError,
     PartialDirectoryDeleteError,
     StoredObjectHeldError,
+    StoredTextRefusedError,
 )
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings, template_cache_settings
@@ -20,9 +22,11 @@ __all__ = [
     "ContentNotLoadableError",
     "FilesNotConfiguredError",
     "HolderUnreadableError",
+    "NoStorageProviderError",
     "PartialDirectoryDeleteError",
     "ResourceManager",
     "StoredObjectHeldError",
+    "StoredTextRefusedError",
     "TemplateCacheSettings",
     "template_cache_settings",
 ]

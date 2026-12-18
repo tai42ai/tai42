@@ -32,6 +32,7 @@ _CORE_ROUTERS = [
     "tai42_skeleton.routers.schedules",
     "tai42_skeleton.routers.interactions",
     "tai42_skeleton.routers.states",
+    "tai42_skeleton.routers.jq_library",
     "tai42_skeleton.routers.sub_mcp",
     "tai42_skeleton.routers.tool_extensions",
     "tai42_skeleton.routers.presets",

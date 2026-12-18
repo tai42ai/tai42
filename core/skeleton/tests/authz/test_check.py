@@ -35,6 +35,7 @@ from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, re
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.template import NoStorageProviderError
 
 from .._fakes.access_control_gate import set_access_control
 from .conftest import FENCED_TEMPLATE_ROUTE, PROBE_ROUTES, SHADOW_ROUTE
@@ -267,7 +268,7 @@ def test_a_condition_that_does_not_render_as_authored_is_the_typed_refusal(ac_en
         asyncio.run(check(CallerIdentity(user_id="alice"), meta, {}, settings=settings))
 
 
-@pytest.mark.parametrize("fault", [ValueError("manager bug"), RuntimeError("no Storage provider registered")])
+@pytest.mark.parametrize("fault", [ValueError("manager bug"), NoStorageProviderError()])
 def test_a_manager_fault_during_the_condition_render_is_the_generic_fail_closed_deny(
     ac_env, bound_app, monkeypatch, fault
 ):

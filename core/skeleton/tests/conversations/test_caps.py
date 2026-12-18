@@ -16,9 +16,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, 
 
 from tai42_skeleton.app.retired_generations import certify_retired_generation
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import AddressAdmission, ThreadBusyError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import (
     fixed_settings,
@@ -415,7 +415,7 @@ def fake_lease(monkeypatch) -> tuple[FakeRecordRedis, ConversationsSettings]:
     under a FOREIGN token to stand in for a sibling worker holding the thread."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(thread_lease_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     return fake, ConversationsSettings()
 
 

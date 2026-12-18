@@ -77,10 +77,12 @@ async def test_core_stack_composed_state_store_path(core_stack: TaiStack, uniq: 
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-            "regimes": [{"path": ["items"], "regime": "composing"}],
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                "regimes": [{"path": ["items"], "regime": "composing"}],
+            }
         },
     )
     await api.put(
@@ -196,10 +198,12 @@ async def test_core_stack_record_validate_matches_the_store_free_validator(
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}, "additionalProperties": False},
-            "trace": {"enabled": True},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}, "additionalProperties": False},
+                "trace": {"enabled": True},
+            }
         },
     )
     await api.put(
@@ -227,15 +231,17 @@ async def test_core_stack_record_validate_matches_the_store_free_validator(
     await api.put(
         f"/api/state-templates/{template}?replace=true",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {
-                "type": "object",
-                "properties": {"items": {"type": "array"}, "tag": {"$ref": "#/$defs/t"}},
-                "$defs": {"t": {"type": "string"}},
-                "additionalProperties": False,
-            },
-            "trace": {"enabled": True},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {
+                    "type": "object",
+                    "properties": {"items": {"type": "array"}, "tag": {"$ref": "#/$defs/t"}},
+                    "$defs": {"t": {"type": "string"}},
+                    "additionalProperties": False,
+                },
+                "trace": {"enabled": True},
+            }
         },
     )
     served = await api.get(f"/api/states/{state}")
@@ -270,16 +276,18 @@ async def test_core_stack_mount_check_reads_effective_parameters(
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-            "parameters": {"limit": {"schema": {"type": "integer"}, "default": 5}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"count": {"type": "integer"}}},
-                "check": {
-                    "content": 'if .count <= $parameters.limit then true else "count exceeds the attach limit" end'
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                "parameters": {"limit": {"schema": {"type": "integer"}, "default": 5}},
+                "declarations": {
+                    "schema": {"type": "object", "properties": {"count": {"type": "integer"}}},
+                    "check": {
+                        "content": 'if .count <= $parameters.limit then true else "count exceeds the attach limit" end'
+                    },
                 },
-            },
+            }
         },
     )
 
@@ -330,22 +338,28 @@ async def test_core_stack_template_parameter_with_a_null_default_round_trips(
     saved = await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "parameters": parameters,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "label": {"type": ["string", "null"], "default": {"$parameter": "label"}},
-                    "item": {"$parameter": "item"},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "parameters": parameters,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": ["string", "null"], "default": {"$parameter": "label"}},
+                        "item": {"$parameter": "item"},
+                    },
                 },
-            },
-            "declarations": {"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
-            "reconcile": {"orphans": {"content": "[]"}, "close": {"content": "."}, "resolutions": {"content": "[]"}},
+                "declarations": {"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}},
+                "reconcile": {
+                    "orphans": {"content": "[]"},
+                    "close": {"content": "."},
+                    "resolutions": {"content": "[]"},
+                },
+            }
         },
     )
     assert saved["parameters"] == parameters
-    assert (await api.get(f"/api/state-templates/{template}"))["parameters"] == parameters
+    assert (await api.get(f"/api/state-templates/{template}"))["document"]["parameters"] == parameters
 
     await api.put(
         f"/api/states/{state}/attachments/{template}",
@@ -383,9 +397,11 @@ async def test_core_stack_state_shaped_by_a_template_at_its_root(
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": fragment_properties},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": fragment_properties},
+            }
         },
     )
     await api.put(f"/api/states/{state}/attachments/{template}", json={"path": []})
@@ -421,38 +437,43 @@ async def test_core_stack_template_jq_input_and_update(core_stack: TaiStack, uni
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "items": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}}
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {"type": "object", "properties": {"id": {"type": "string"}}},
+                        }
+                    },
                 },
-            },
-            "regimes": [{"path": ["items"], "regime": "composing"}],
-            "template_jq": {
-                "ids": {
-                    "purpose": "input",
-                    "description": "the item ids",
-                    "jq": {"content": "[(.items // [])[] | .id]"},
+                "regimes": [{"path": ["items"], "regime": "composing"}],
+                "template_jq": {
+                    "ids": {
+                        "purpose": "input",
+                        "description": "the item ids",
+                        "jq": {"content": "[(.items // [])[] | .id]"},
+                    },
+                    "at_least": {
+                        "purpose": "input",
+                        "params": ["min"],
+                        "jq": {"content": "((.items // []) | length) >= $params.min"},
+                    },
+                    "size": {
+                        "purpose": "input",
+                        "description": "the item count",
+                        "jq": {"content": "(.items // []) | length"},
+                    },
+                    "add": {
+                        "purpose": "update",
+                        "description": "add an item",
+                        "writes": [["items"]],
+                        "jq": {"content": '[{op: "set_by_key", path: ["items"], key_field: "id", value: $input}]'},
+                    },
                 },
-                "at_least": {
-                    "purpose": "input",
-                    "params": ["min"],
-                    "jq": {"content": "((.items // []) | length) >= $params.min"},
-                },
-                "size": {
-                    "purpose": "input",
-                    "description": "the item count",
-                    "jq": {"content": "(.items // []) | length"},
-                },
-                "add": {
-                    "purpose": "update",
-                    "description": "add an item",
-                    "writes": [["items"]],
-                    "jq": {"content": '[{op: "set_by_key", path: ["items"], key_field: "id", value: $input}]'},
-                },
-            },
+            }
         },
     )
     await api.put(
@@ -642,13 +663,15 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-            "template_jq": {
-                "ids": {"purpose": "input", "jq": {"content": "[(.items // [])[] | .id]"}},
-                "size": {"purpose": "input", "jq": {"content": "(.items // []) | length"}},
-            },
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                "template_jq": {
+                    "ids": {"purpose": "input", "jq": {"content": "[(.items // [])[] | .id]"}},
+                    "size": {"purpose": "input", "jq": {"content": "(.items // []) | length"}},
+                },
+            }
         },
     )
 
@@ -776,17 +799,21 @@ async def test_a_template_replace_on_one_worker_is_served_on_the_other(
             "default_subject_kind": "thread",
         },
     )
-    await api_a.put(f"/api/state-templates/{template}", json=_template('"before"', "single"))
+    await api_a.put(f"/api/state-templates/{template}", json={"document": _template('"before"', "single")})
     await api_a.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
     record = _record_path(state, "agent", "a-42", "thread", "t1")
     # B reads (and caches) the template, the declaration and the rendered program first.
-    assert (await api_b.get(f"/api/state-templates/{template}"))["regimes"] == [{"path": ["items"], "regime": "single"}]
+    assert (await api_b.get(f"/api/state-templates/{template}"))["document"]["regimes"] == [
+        {"path": ["items"], "regime": "single"}
+    ]
     assert (await api_b.get(f"/api/states/{state}"))["regimes"] == [{"path": ["box", "items"], "regime": "single"}]
     assert (await api_b.get(f"{record}/template-jq/answer"))["value"] == "before"
 
-    await api_a.put(f"/api/state-templates/{template}?replace=true", json=_template('"after"', "composing"))
+    await api_a.put(
+        f"/api/state-templates/{template}?replace=true", json={"document": _template('"after"', "composing")}
+    )
 
-    assert (await api_b.get(f"/api/state-templates/{template}"))["regimes"] == [
+    assert (await api_b.get(f"/api/state-templates/{template}"))["document"]["regimes"] == [
         {"path": ["items"], "regime": "composing"}
     ]
     assert (await api_b.get(f"/api/states/{state}"))["regimes"] == [{"path": ["box", "items"], "regime": "composing"}]
@@ -819,10 +846,12 @@ async def test_a_state_and_template_recreated_on_one_worker_are_served_anew_on_t
         await api_a.put(
             f"/api/state-templates/{template}",
             json={
-                "kind": "state-template",
-                "name": template,
-                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-                "template_jq": {"answer": {"purpose": "input", "jq": {"content": answer}}},
+                "document": {
+                    "kind": "state-template",
+                    "name": template,
+                    "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                    "template_jq": {"answer": {"purpose": "input", "jq": {"content": answer}}},
+                }
             },
         )
         await api_a.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
@@ -847,7 +876,7 @@ async def test_a_shipped_template_seed_reads_back(seams_stack: TaiStack) -> None
     """A template a plugin ships as a seed is stored through the validated write, so it reads
     back like an uploaded one — typed sections, the trace default included."""
     api = seams_stack.api()
-    served = await api.get("/api/state-templates/e2e-seed-template")
+    served = (await api.get("/api/state-templates/e2e-seed-template"))["document"]
     assert served["name"] == "e2e-seed-template"
     assert served["parameters"] == {"cap": {"schema": {"type": "integer"}, "default": 3}}
     assert served["trace"] == {"enabled": False}

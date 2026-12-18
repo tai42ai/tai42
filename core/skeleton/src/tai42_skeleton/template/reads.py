@@ -31,6 +31,16 @@ def template_reads() -> Iterator[set[str]]:
         _READS.reset(token)
 
 
+@contextmanager
+def unrecorded_reads() -> Iterator[None]:
+    """A block whose renders no enclosing :func:`template_reads` block records; a block opened inside still does."""
+    token = _READS.set(())
+    try:
+        yield
+    finally:
+        _READS.reset(token)
+
+
 def record_template_read(template_id: str) -> None:
     """Add ``template_id`` to the set of every enclosing :func:`template_reads` block."""
     for reads in _READS.get():

@@ -252,7 +252,7 @@ async def test_reconciler_runs_after_the_validator(svc: StatesService) -> None:
 
 
 async def test_regime_for_path(svc: StatesService) -> None:
-    template = await validate_template(
+    template = validate_template(
         {
             "kind": "state-template",
             "name": "m",

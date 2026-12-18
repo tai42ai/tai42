@@ -22,6 +22,7 @@ from tai42_skeleton.backup import BackupRegistry, register_core_sections
 from tai42_skeleton.channels.registry import ChannelRegistry
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.extensions import ExtensionRegistry
+from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
@@ -328,6 +329,7 @@ class ServingCore:
         self._delete_cascade_registry = ToolDeleteCascadeRegistry()
         self._detach_referee_registry = StateTemplateDetachRefereeRegistry()
         self._template_delete_referee_registry = TemplateDeleteRefereeRegistry()
+        self._jq_library_referee_registry = JqLibraryRefereeRegistry()
         self._seed_registry = PresetSeedRegistry()
 
         # The subject-keyed state store: one shared service over the record substrate,

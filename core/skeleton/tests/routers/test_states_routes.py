@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -32,11 +33,14 @@ from tai42_contract.states.models import (
 )
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.route_registry import load_api_routes
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations import state_templates as template_ops
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 
+from .._fakes.bus import FakeBus
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
@@ -179,20 +183,20 @@ class _ValidatorStates:
 
 
 def test_validate_record_door_returns_the_misfit_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", lambda: _ValidatorStates())
+    monkeypatch.setattr(ops, "states_facet", lambda: _ValidatorStates())
     out = asyncio.run(ops.validate_state_record("alerts", {"n": "bad"}))
     assert out == {"fits": False, "reasons": [{"path": "$.n", "message": "bad"}]}
 
 
 def test_validate_record_door_maps_a_non_object_to_422(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", lambda: _ValidatorStates())
+    monkeypatch.setattr(ops, "states_facet", lambda: _ValidatorStates())
     with pytest.raises(ValidationRejectedError) as excinfo:
         asyncio.run(ops.validate_state_record("alerts", ["not", "an", "object"]))
     assert excinfo.value.status == 422
 
 
 def test_check_records_door_dumps_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", lambda: _ValidatorStates())
+    monkeypatch.setattr(ops, "states_facet", lambda: _ValidatorStates())
     out = asyncio.run(ops.check_state_records("alerts", kind="thread", page_size=2))
     assert out["checked"] == 2
     assert out["next_cursor"] == "cur"
@@ -210,7 +214,7 @@ def test_validate_body_extractor_passes_a_non_object_through(monkeypatch: pytest
 
 
 # --------------------------------------------------------------------------- #
-# The error -> status chokepoint (_states_door + _ERROR_MAP) and the flat      #
+# The error -> status chokepoint (states_door + _ERROR_MAP) and the flat      #
 # operation surface, exercised through a fake facet so no database is needed.  #
 # --------------------------------------------------------------------------- #
 # The message a consumer-registered attach validator raises with; the door must relay it verbatim.
@@ -259,7 +263,7 @@ class _FakeStates:
     async def update_attachment_declarations(self, state, template, declarations, *, options=None):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
-    async def put_template(self, doc, *, replace):
+    async def put_template(self, doc, *, replace, jq=None):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
     async def list_declarations(self):
@@ -281,7 +285,9 @@ class _UnmappedStatesError(StatesError):
 
 def _install_fake_states(monkeypatch: pytest.MonkeyPatch) -> _FakeStates:
     fake = _FakeStates()
-    monkeypatch.setattr(ops, "_states", lambda: fake)
+    monkeypatch.setattr(ops, "states_facet", lambda: fake)
+    monkeypatch.setattr(template_ops, "states_facet", lambda: fake)
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
     return fake
 
 
@@ -342,7 +348,7 @@ class _ServingStates:
 def test_declaration_reads_serve_updated_at_as_an_iso_string_through_the_encoder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ops, "_states", lambda: _ServingStates())
+    monkeypatch.setattr(ops, "states_facet", lambda: _ServingStates())
     # The list route encodes its body through the real JSON encoder — a raw datetime would
     # raise here; ``mode="json"`` renders ``updated_at`` an ISO string the response carries.
     list_resp = _run(router.list_states(json_request("GET", "/api/states")))
@@ -359,7 +365,7 @@ def test_declaration_reads_serve_updated_at_as_an_iso_string_through_the_encoder
 
 def test_module_listing_serves_the_catalog_columns(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_fake_states(monkeypatch)
-    out = asyncio.run(ops.list_state_templates())
+    out = asyncio.run(template_ops.list_state_templates())
     # Each document carries the catalog columns the module screen reads.
     by_name = {row["name"]: row for row in out}
     assert by_name["tagmod"]["attached_to"] == 2
@@ -373,13 +379,13 @@ def test_module_listing_serves_the_catalog_columns(monkeypatch: pytest.MonkeyPat
     [
         lambda: ops.attach_state_template("alerts", "planner", {"path": ["sub"]}),
         lambda: ops.update_state_attachment("alerts", "planner", {"intents": []}),
-        lambda: ops.put_state_template("planner", {"kind": "state-template", "schema": {}}, replace=True),
+        lambda: template_ops.put_state_template("planner", {"kind": "state-template", "schema": {}}, replace=True),
     ],
     ids=["attach", "update_attachment_declarations", "put_template"],
 )
 def test_attach_validator_refusal_is_422_on_every_door(monkeypatch: pytest.MonkeyPatch, door) -> None:
     # Every door that runs the registered attach validators (attach / update_attachment_declarations /
-    # put_template) funnels through ``_states_door``; a consumer validator's contract
+    # put_template) funnels through ``states_door``; a consumer validator's contract
     # ``TemplateValidationError`` maps to a 422 with the validator's message verbatim, never a 500.
     _install_fake_states(monkeypatch)
     with pytest.raises(ValidationRejectedError) as excinfo:
@@ -408,7 +414,7 @@ class _AttachmentReads:
 
 
 def test_get_attachment_serves_the_envelope_and_agrees_with_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", _AttachmentReads)
+    monkeypatch.setattr(ops, "states_facet", _AttachmentReads)
     single = asyncio.run(ops.get_state_attachment("alerts", "tagmod"))
     listed = asyncio.run(ops.list_state_attachments("alerts"))
     # The single GET returns the same envelope row the list serves — same shape, same values.
@@ -417,7 +423,7 @@ def test_get_attachment_serves_the_envelope_and_agrees_with_the_list(monkeypatch
 
 
 def test_get_attachment_absent_is_404(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", _AttachmentReads)
+    monkeypatch.setattr(ops, "states_facet", _AttachmentReads)
     with pytest.raises(NotFoundError) as excinfo:
         asyncio.run(ops.get_state_attachment("alerts", "nope"))
     assert excinfo.value.status == 404
@@ -439,7 +445,7 @@ def test_the_attachment_referees_route_serves_the_detach_preview(monkeypatch: py
     async def _gather(state: str, template: str) -> list[ReferenceHolder]:
         return [holder] if (state, template) == ("alerts", "tagmod") else []
 
-    monkeypatch.setattr(ops, "_states", _AttachedOnce)
+    monkeypatch.setattr(ops, "states_facet", _AttachedOnce)
     monkeypatch.setattr(ops, "detach_holders", _gather)
     path = "/api/states/alerts/attachments/tagmod/referees"
     resp = _run(router.state_template_referees(json_request("GET", path, name="alerts", template="tagmod")))
@@ -470,14 +476,14 @@ class _RecordingAttachStates:
 
 def test_attach_operation_threads_options_into_the_attach_body(monkeypatch: pytest.MonkeyPatch) -> None:
     facet = _RecordingAttachStates()
-    monkeypatch.setattr(ops, "_states", lambda: facet)
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
     asyncio.run(ops.attach_state_template("alerts", "m", {"path": ["sub"], "options": {"on_orphan": "close"}}))
     assert facet.attach_options == {"on_orphan": "close"}
 
 
 def test_update_attachment_operation_threads_options(monkeypatch: pytest.MonkeyPatch) -> None:
     facet = _RecordingAttachStates()
-    monkeypatch.setattr(ops, "_states", lambda: facet)
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
     asyncio.run(ops.update_state_attachment("alerts", "m", {"n": 2}, {"on_orphan": "refuse"}))
     assert facet.update_options == {"on_orphan": "refuse"}
 
@@ -501,7 +507,7 @@ _HELD_WIRE = {
 
 def test_the_attach_and_declarations_doors_answer_the_held_saves(monkeypatch: pytest.MonkeyPatch) -> None:
     facet = _RecordingAttachStates(held=[_held()])
-    monkeypatch.setattr(ops, "_states", lambda: facet)
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
     attached = asyncio.run(ops.attach_state_template("alerts", "m", {"path": ["sub"]}))
     updated = asyncio.run(ops.update_state_attachment("alerts", "m", {"n": 2}))
     assert attached["held"] == [_HELD_WIRE]
@@ -515,7 +521,7 @@ def test_the_prune_door_answers_the_counts_and_the_held_saves(monkeypatch: pytes
         async def prune_expired(self) -> PruneResult:
             return PruneResult(pruned={"alerts": 2}, held=[_held()])
 
-    monkeypatch.setattr(ops, "_states", lambda: _Prune())
+    monkeypatch.setattr(ops, "states_facet", lambda: _Prune())
     assert asyncio.run(ops.prune_state_retention()) == {"pruned": {"alerts": 2}, "held": [_HELD_WIRE]}
 
 
@@ -526,7 +532,7 @@ def test_the_declare_door_answers_the_declaration_and_the_held_saves(monkeypatch
         async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
             return StateDeclarationSaved(declaration=decl, held=[_held()])
 
-    monkeypatch.setattr(ops, "_states", lambda: _Declare())
+    monkeypatch.setattr(ops, "states_facet", lambda: _Declare())
     body = {"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}, "subject_kinds": ["thread"]}
     answered = asyncio.run(ops.put_state("alerts", {**body, "default_subject_kind": "thread"}))
     assert answered["name"] == "alerts"
@@ -548,6 +554,32 @@ def test_extract_attach_declarations_carries_options_only_when_present() -> None
         )
     )
     assert without == {"declarations": {"n": 1}}
+
+
+def test_extract_template_install_reads_the_document_and_its_jq_file() -> None:
+    path = "/api/state-templates/summary"
+    with_jq = asyncio.run(
+        router._extract_template_install(
+            json_request("PUT", path, body={"document": {"schema": {}}, "jq": "def a: 1;"})
+        )
+    )
+    assert with_jq == {"document": {"schema": {}}, "jq": "def a: 1;", "replace": False}
+    without = asyncio.run(
+        router._extract_template_install(json_request("PUT", path, body={"document": {"schema": {}}}))
+    )
+    assert without == {"document": {"schema": {}}, "jq": None, "replace": False}
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param({"schema": {}}, "JSON object 'document'", id="a-bare-document"),
+        pytest.param({"document": {"schema": {}}, "jq": 5}, "'jq' must be a string or null", id="jq-not-text"),
+    ],
+)
+def test_extract_template_install_refuses_a_malformed_body(body: dict[str, Any], message: str) -> None:
+    with pytest.raises(BadRequestError, match=message):
+        asyncio.run(router._extract_template_install(json_request("PUT", "/api/state-templates/summary", body=body)))
 
 
 def test_unmapped_store_error_reraises_not_500(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -588,7 +620,9 @@ _STORED_BINARY_ID = "stored-image.png"
 
 class _ProgramResourceManager(FakeTemplateRenderer):
     """Renders a program body from ``_TEMPLATE_JQ_STORED``, with a loud not-text refusal for
-    the stored binary object."""
+    the stored binary object; it holds no jq library."""
+
+    has_provider = False
 
     def __init__(self) -> None:
         super().__init__(_TEMPLATE_JQ_STORED)
@@ -605,7 +639,7 @@ class _ProgramResourceManager(FakeTemplateRenderer):
 
 
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):
-    """Wire ``ops._states`` to a real :class:`StatesService` over the in-memory store, with
+    """Wire ``states_facet`` to a real :class:`StatesService` over the in-memory store, with
     a resource manager bound for the render at the save door, and return the service."""
     from tai42_skeleton.states import service as service_mod
     from tai42_skeleton.states.service import StatesService
@@ -619,7 +653,9 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     stored = RecordingStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), (b".", None)))
     install_held_stored_files(monkeypatch, stored)
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-    monkeypatch.setattr(ops, "_states", lambda: svc)
+    facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    monkeypatch.setattr(template_ops, "states_facet", lambda: facet)
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
     return _App()
 
 
@@ -630,7 +666,7 @@ def test_put_state_template_with_template_jq_section_succeeds(monkeypatch: pytes
     app = _real_states_door(monkeypatch)
     with tai42_app.bound(app):
         inline = asyncio.run(
-            ops.put_state_template(
+            template_ops.put_state_template(
                 "summary",
                 {
                     "schema": _LEDGER_SCHEMA,
@@ -641,7 +677,7 @@ def test_put_state_template_with_template_jq_section_succeeds(monkeypatch: pytes
         assert inline["name"] == "summary"
         assert inline["template_jq"]["any_due"]["jq"] == {"content": "(.ledger // []) | length > 0"}
         byid = asyncio.run(
-            ops.put_state_template(
+            template_ops.put_state_template(
                 "summary-byid",
                 {
                     "schema": _LEDGER_SCHEMA,
@@ -656,7 +692,7 @@ def test_put_state_template_whose_program_reads_the_binding_envelope_is_422(monk
     app = _real_states_door(monkeypatch)
     with tai42_app.bound(app), pytest.raises(ValidationRejectedError) as excinfo:
         asyncio.run(
-            ops.put_state_template(
+            template_ops.put_state_template(
                 "summary-envelope",
                 {
                     "schema": _LEDGER_SCHEMA,
@@ -673,7 +709,7 @@ def test_put_state_template_by_id_body_that_cannot_be_fetched_fails_loudly(monke
     app = _real_states_door(monkeypatch)
     with tai42_app.bound(app), pytest.raises(ValidationRejectedError) as excinfo:
         asyncio.run(
-            ops.put_state_template(
+            template_ops.put_state_template(
                 "summary-missing",
                 {
                     "schema": _LEDGER_SCHEMA,
@@ -689,7 +725,7 @@ def test_put_state_template_by_id_body_that_is_not_text_fails_loudly(monkeypatch
     app = _real_states_door(monkeypatch)
     with tai42_app.bound(app), pytest.raises(ValidationRejectedError) as excinfo:
         asyncio.run(
-            ops.put_state_template(
+            template_ops.put_state_template(
                 "summary-binary",
                 {
                     "schema": _LEDGER_SCHEMA,
@@ -712,9 +748,9 @@ def test_put_state_template_keeps_an_explicit_null_parameter_default(monkeypatch
     }
     schema = {"type": "object", "properties": {"count": {"$parameter": "cap"}}}
     with tai42_app.bound(app):
-        saved = asyncio.run(ops.put_state_template("nullable", {"parameters": parameters, "schema": schema}))
+        saved = asyncio.run(template_ops.put_state_template("nullable", {"parameters": parameters, "schema": schema}))
         assert saved["parameters"] == parameters
-        assert asyncio.run(ops.get_state_template("nullable"))["parameters"] == parameters
+        assert asyncio.run(template_ops.get_state_template("nullable"))["document"]["parameters"] == parameters
 
 
 class _CursorRefusingStates:
@@ -728,7 +764,7 @@ class _CursorRefusingStates:
 
 
 def test_a_malformed_states_cursor_is_refused_as_every_paged_door_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ops, "_states", lambda: _CursorRefusingStates())
+    monkeypatch.setattr(ops, "states_facet", lambda: _CursorRefusingStates())
     with pytest.raises(BadRequestError) as refused:
         asyncio.run(ops.list_state_subjects("alerts", cursor="not-a-cursor"))
     assert refused.value.status == 400
@@ -772,7 +808,7 @@ def test_a_paged_states_door_hands_the_facet_its_page_size_capped_never_refused(
     monkeypatch: pytest.MonkeyPatch, read, page: dict[str, int], limit: int
 ) -> None:
     facet = _PageLimitStates()
-    monkeypatch.setattr(ops, "_states", lambda: facet)
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
     asyncio.run(read(**page))
     assert facet.limits == [limit]
 
@@ -782,7 +818,7 @@ def test_a_page_size_below_one_is_refused_at_a_paged_states_door_as_every_paged_
     monkeypatch: pytest.MonkeyPatch, read
 ) -> None:
     facet = _PageLimitStates()
-    monkeypatch.setattr(ops, "_states", lambda: facet)
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
     with pytest.raises(BadRequestError) as refused:
         asyncio.run(read(page_size=0))
     assert refused.value.status == 400

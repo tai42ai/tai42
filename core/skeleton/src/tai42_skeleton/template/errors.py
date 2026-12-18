@@ -2,45 +2,80 @@
 
 A refusal the operations door answers with a status carries the contract's ``ErrorKind``
 (``__tai_error_kind__``), so a caller with no HTTP door classifies it the same way.
+:class:`NoStorageProviderError` is the one that carries its status itself: every door
+reaches storage through the resource manager or the provider lookup, not only the
+operations door, so the condition answers the same ``501`` wherever it is raised.
 """
 
 from collections.abc import Sequence
+from typing import ClassVar
 
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import ErrorKind, OperationError
 from tai42_contract.tools import ReferenceHolder
 
 # The machine-readable code every content load answers when the skeleton's ``files``
 # extra is not installed; the message is the install line.
 FILES_NOT_CONFIGURED_CODE = "files-not-configured"
 
+NO_PROVIDER_MESSAGE = "storage needs a storage-provider plugin"
+"""What every door answers when no storage provider is registered."""
 
-class StoredObjectHeldError(Exception):
-    """A delete refused because stored objects still name what it would remove.
 
-    ``head`` says what cannot be deleted; ``holders`` are every place that names it, in the
-    referees' order. Nothing was deleted.
+class NoStorageProviderError(OperationError):
+    """No storage provider is registered, so no stored object can be read or written.
+
+    The skeleton ships no storage backend (dead by default): a capability the deployment
+    lacks until a storage-provider plugin is installed, so the ``501`` with
+    :data:`NO_PROVIDER_MESSAGE`, never a silent no-op.
+    """
+
+    status: ClassVar[int] = 501
+    # A missing capability, classified as the operations layer's ``501`` is.
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self) -> None:
+        """Build the error with :data:`NO_PROVIDER_MESSAGE`."""
+        super().__init__(NO_PROVIDER_MESSAGE)
+
+
+class HoldersRefusalError(Exception):
+    """A store change refused over the stored objects that hold what it would change.
+
+    ``head`` says what cannot be changed; ``holders`` are every place that refuses it, in the
+    referees' order. Nothing was changed.
     """
 
     __tai_error_kind__ = ErrorKind.CONFLICT
 
     def __init__(self, head: str, holders: Sequence[ReferenceHolder]) -> None:
-        """Refuse the delete ``head`` names over ``holders``."""
+        """Refuse the change ``head`` names over ``holders``."""
         self.head = head
         self.holders = list(holders)
         super().__init__("\n".join([head, *(holder.summary for holder in self.holders)]))
 
 
-class HolderUnreadableError(Exception):
-    """A delete refused because a holder of what it would remove could not be read.
+class StoredObjectHeldError(HoldersRefusalError):
+    """A delete refused because stored objects still name what it would remove."""
 
-    The text carries only the fault's type name, never its message (a raw parse error quotes
-    the value); the fault is the cause. Nothing was deleted.
+
+class StoredTextRefusedError(HoldersRefusalError):
+    """A write refused because stored objects that use the stored text do not accept its new content.
+
+    Each holder's summary says why it refuses the content.
+    """
+
+
+class HolderUnreadableError(Exception):
+    """A write or delete refused because a holder of what it would change could not be read.
+
+    The text carries only the fault's type name, never its message (a settings validation
+    error quotes the value); the fault is the cause. Nothing was written or deleted.
     """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
 
     def __init__(self, head: str, fault_type: str) -> None:
-        """Refuse the delete ``head`` names because a holder raised a ``fault_type``."""
+        """Refuse the write or delete ``head`` names because a holder raised a ``fault_type``."""
         self.head = head
         super().__init__(f"{head}: a holder could not be read ({fault_type})")
 

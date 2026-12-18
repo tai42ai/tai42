@@ -22,9 +22,10 @@ from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.backup.registry import import_mode, restoring
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.backup import import_states
+from tai42_skeleton.states.backup import import_states, restored_templates
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools import binding_save
@@ -38,6 +39,7 @@ from .fake_service_store import FakeStatesStore, _template_doc
 _BASE = {"type": "object", "properties": {"n": {"type": "integer"}}}
 _FRAGMENT = {"type": "object", "properties": {"y": {"type": "integer"}}}
 _CHECK = "true"
+_NOT_JQ = "not jq ((("
 
 
 @contextmanager
@@ -50,6 +52,7 @@ def _gated_service(monkeypatch: pytest.MonkeyPatch, store: Any) -> Iterator[Stat
         stage_stored_file(records, "x/schema", json.dumps(_BASE), owner="x")
         stage_stored_file(records, "x/fragment", json.dumps(_FRAGMENT), owner="x")
         stage_stored_file(records, "x/check", _CHECK, owner="x")
+        stage_stored_file(records, "x/prog", _NOT_JQ, owner="x")
         svc = StatesService(store=store)
         monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
         yield svc
@@ -124,6 +127,11 @@ async def _source(svc: StatesService) -> dict[str, Any]:
     }
 
 
+async def _restored(payload: dict[str, Any], mode: str = "overwrite") -> Any:
+    with import_mode(mode):  # type: ignore[arg-type]
+        return await import_states(payload)
+
+
 def _fresh() -> StatesService:
     fresh = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     instance.app._serving_core._states_service = fresh
@@ -138,7 +146,7 @@ async def test_an_admin_s_restore_of_another_maker_s_private_state_lands_every_r
     reads_before = len(_provider().calls)
 
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
 
     assert report.errors == []
     assert report.created == 3
@@ -153,7 +161,7 @@ async def test_the_restore_writes_its_attachments_inside_one_attachments_lock(ga
     fresh = _fresh()
 
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
 
     assert report.errors == []
     assert _rows(fresh).events == [("enter",), ("attach", "alerts", "frag-by-id"), ("exit",)]
@@ -166,7 +174,7 @@ async def test_a_declaration_row_without_its_effective_schema_is_refused_with_it
     del payload["declarations"][0]["effective_schema"]
     fresh = _fresh()
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors == [
         "declaration 'alerts': the declaration row carries no effective_schema object",
         "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it",
@@ -180,7 +188,7 @@ async def test_a_template_row_breaking_its_model_is_refused_naming_the_rule(gate
     payload["templates"][0] = {**payload["templates"][0], "views": {"secret": "s3cr3t"}}
     _fresh()
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors[0] == "template 'frag-by-id': Extra inputs are not permitted"
     assert all("s3cr3t" not in error and "input_value=" not in error for error in report.errors)
 
@@ -190,7 +198,7 @@ async def test_a_declaration_row_breaking_its_model_is_refused_naming_the_rule(g
     payload["declarations"][0] = {**payload["declarations"][0], "subject_kinds": "s3cr3t"}
     _fresh()
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors[0] == "declaration 'alerts': subject_kinds: Input should be a valid list"
     assert all("s3cr3t" not in error and "input_value=" not in error for error in report.errors)
 
@@ -201,11 +209,11 @@ async def test_a_payload_state_missing_a_target_attachment_is_refused_and_the_re
     payload = await _source(gated)
     payload["attachments"] = []
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors == [
         "declaration 'alerts': the target attaches 'frag-by-id' on it, which the backup does not restore"
     ]
-    assert report.details["templates"] == {"created": 0, "updated": 1, "failed": 0}
+    assert report.details["templates"] == {"created": 0, "updated": 1, "skipped_existing": 0, "failed": 0}
 
 
 async def test_a_changed_template_attached_on_a_target_state_the_payload_lacks_is_refused(
@@ -216,7 +224,7 @@ async def test_a_changed_template_attached_on_a_target_state_the_payload_lacks_i
     payload["declarations"] = []
     payload["attachments"] = []
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors == [
         "template 'frag-by-id': its body changes and the target state 'alerts' attaching it is not restored"
     ]
@@ -232,7 +240,7 @@ async def test_a_template_with_an_uncompilable_inline_body_is_refused_with_the_s
     }
     fresh = _fresh()
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.details["templates"]["failed"] == 1
     assert _rows(fresh).declarations == {}
     assert _rows(fresh).attachments == {}
@@ -270,7 +278,7 @@ async def test_with_records_present_a_restored_effective_schema_that_removes_a_f
     }
     payload["declarations"][0]["effective_schema"] = narrowed
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors[0].startswith("declaration 'alerts': state 'alerts' has records: removing or changing")
     assert _rows(gated).declarations["alerts"]["effective_schema"] != narrowed
 
@@ -282,7 +290,7 @@ async def test_with_records_present_an_unchanged_configuration_re_imports_over_t
     states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
     version_before = states_pg.declarations["alerts"]["version"]
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors == []
     assert states_pg.declarations["alerts"]["version"] > version_before
     assert states_pg.declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
@@ -302,5 +310,140 @@ async def test_a_state_held_by_a_failed_save_is_refused_naming_the_save(
 
     monkeypatch.setattr(configuration_restore, "drain_state", _held)
     with bound_caller_identity("root", is_admin=True):
-        report = await import_states(payload)
+        report = await _restored(payload)
     assert report.errors[0] == "declaration 'alerts': subject x of state 'alerts' has a failed pending save 7"
+
+
+def _by_id_program_template(name: str, resource_id: str) -> dict[str, Any]:
+    return {
+        "kind": "state-template",
+        "name": name,
+        "schema": _FRAGMENT,
+        "template_jq": {"uses": {"purpose": "input", "jq": {"id": resource_id}}},
+    }
+
+
+def _inline_program_template(name: str, program: str) -> dict[str, Any]:
+    return {
+        "kind": "state-template",
+        "name": name,
+        "schema": _FRAGMENT,
+        "template_jq": {"uses": {"purpose": "input", "jq": {"content": program}}},
+    }
+
+
+def _templates_only(*templates: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": 2,
+        "templates": list(templates),
+        "declarations": [],
+        "attachments": [],
+        "aliases": [],
+        "records": [],
+    }
+
+
+async def test_an_admin_s_restore_of_a_by_id_program_body_on_another_maker_s_private_text_lands_reading_nothing(
+    gated: StatesService,
+) -> None:
+    fresh = _fresh()
+    reads_before = len(_provider().calls)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(_templates_only(_by_id_program_template("by-id", "x/prog")))
+
+    assert report.errors == []
+    assert set(_rows(fresh).templates) == {"by-id"}
+    assert _provider().calls[reads_before:] == []
+
+
+async def test_an_inline_body_that_does_not_compile_refuses_its_row_with_the_compile_s_text_and_the_rest_lands(
+    gated: StatesService,
+) -> None:
+    fresh = _fresh()
+    payload = _templates_only(
+        _inline_program_template("broken", "undefined_def(1)"), _inline_program_template("sound", ".items")
+    )
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith("template 'broken': template 'broken' ")
+    assert "undefined_def/1 is not defined" in report.errors[0]
+    assert set(_rows(fresh).templates) == {"sound"}
+
+
+async def test_an_inline_body_including_a_stored_text_is_left_to_its_use(gated: StatesService) -> None:
+    fresh = _fresh()
+    reads_before = len(_provider().calls)
+    included = _inline_program_template("includes", '{% include "x/prog" %}')
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(_templates_only(included))
+
+    assert report.errors == []
+    assert set(_rows(fresh).templates) == {"includes"}
+    assert _provider().calls[reads_before:] == []
+
+
+async def test_a_skip_restore_leaves_a_held_state_its_attachments_and_its_template_as_stored(
+    gated: StatesService,
+) -> None:
+    payload = await _source(gated)
+    payload["templates"][0] = {**payload["templates"][0], "description": "changed"}
+    held = {
+        "templates": dict(_rows(gated).templates),
+        "declarations": dict(_rows(gated).declarations),
+        "attachments": dict(_rows(gated).attachments),
+    }
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+
+    assert report.errors == []
+    assert report.details["templates"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert report.details["declarations"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert report.details["attachments"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert dict(_rows(gated).templates) == held["templates"]
+    assert dict(_rows(gated).declarations) == held["declarations"]
+    assert dict(_rows(gated).attachments) == held["attachments"]
+
+
+async def test_a_skip_restore_lands_a_new_state_on_a_kept_template(gated: StatesService) -> None:
+    payload = await _source(gated)
+    fresh = _fresh()
+    with bound_caller_identity("x"):
+        await fresh.put_template(
+            _template_doc(
+                "frag-by-id",
+                schema={"id": "x/fragment"},
+                declarations={"schema": {"type": "object"}, "check": {"id": "x/check"}},
+            ),
+            replace=False,
+        )
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+
+    assert report.errors == []
+    assert report.details["templates"]["skipped_existing"] == 1
+    assert report.details["declarations"]["created"] == 1
+    assert report.details["attachments"]["created"] == 1
+    assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
+
+
+async def test_the_restored_templates_are_the_documents_the_import_in_progress_writes(gated: StatesService) -> None:
+    payload = await _source(gated)
+    payload["templates"].append(_inline_program_template("added", ".items"))
+
+    assert await restored_templates() == {}
+    with bound_caller_identity("root", is_admin=True):
+        with import_mode("overwrite"), restoring({"states": payload}):
+            overwritten = await restored_templates()
+        with import_mode("skip"), restoring({"states": payload}):
+            skipped = await restored_templates()
+
+    assert set(overwritten) == {"frag-by-id", "added"}
+    assert set(skipped) == {"added"}
+    assert set(_rows(gated).templates) == {"frag-by-id"}

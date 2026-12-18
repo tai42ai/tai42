@@ -41,7 +41,7 @@ from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 
 def _bind(monkeypatch: pytest.MonkeyPatch, manager: ScriptedResourceLoader) -> None:
@@ -108,7 +108,11 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = StorageRegistry()
     registry.register_storage(InMemoryTextStorage)
     real_manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(
         resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager))
@@ -170,7 +174,11 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = StorageRegistry()
     registry.register_storage(_BytesStorage)
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
@@ -202,7 +210,11 @@ def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) 
 
     provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
     manager = ResourceManager(
-        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider

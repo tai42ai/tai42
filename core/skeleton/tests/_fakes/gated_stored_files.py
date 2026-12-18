@@ -20,7 +20,7 @@ from .live_principals import every_owner_live
 from .ownership_check import set_ownership_gate
 from .recording_storage import RecordingStorage
 from .stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
-from .template_holders import app_held_by
+from .template_holders import app_held_templates, app_write_refused_by
 
 
 def stage_gated_stored_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
@@ -33,7 +33,8 @@ def stage_gated_stored_files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFil
         ResourceManager(
             provider,
             on_evicted=instance.app._fire_template_evicted,
-            held_by=app_held_by,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
             stored_uses=StoredFileUses,
         ),
     )

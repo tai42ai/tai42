@@ -62,13 +62,13 @@ def record_share_and_publish(monkeypatch: pytest.MonkeyPatch, bus: FakeBus) -> l
 def record_held_checks(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager, events: list[str]) -> None:
     """Append ``holders`` to ``events`` at each of ``manager``'s held checks, a delete's read inside its standing."""
     store_writes = manager._store_writes
-    real_held_by = store_writes._held_by
+    real_held_templates = store_writes._held_templates
 
-    async def recording_held_by(ids: frozenset[str]) -> list[ReferenceHolder]:
+    async def recording_held_templates() -> dict[str, list[ReferenceHolder]]:
         events.append("holders")
-        return await real_held_by(ids)
+        return await real_held_templates()
 
-    monkeypatch.setattr(store_writes, "_held_by", recording_held_by)
+    monkeypatch.setattr(store_writes, "_held_templates", recording_held_templates)
 
 
 def record_key_checks(monkeypatch: pytest.MonkeyPatch, provider: Storage, events: list[str]) -> None:

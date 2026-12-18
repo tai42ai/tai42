@@ -39,7 +39,7 @@ from .._fakes.local_storage import install_local_storage, install_provider_recor
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
 
@@ -59,7 +59,8 @@ async def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Storage:
         ResourceManager(
             provider,
             on_evicted=instance.app._fire_template_evicted,
-            held_by=app_held_by,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
             stored_uses=EveryStoredIdUsable,
         ),
     )

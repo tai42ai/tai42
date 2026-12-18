@@ -46,7 +46,8 @@ from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
     HELD_TEMPLATE_REFUSAL,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
 )
@@ -162,7 +163,8 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
             resource_manager=ResourceManager(
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
-                held_by=app_held_by,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
                 stored_uses=EveryStoredIdUsable,
             )
         )
@@ -192,7 +194,8 @@ def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
             resource_manager=ResourceManager(
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
-                held_by=app_held_by,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
                 stored_uses=EveryStoredIdUsable,
             )
         )
@@ -422,7 +425,11 @@ def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesSt
     provider = StoredFilesStorage(files)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     tm = ResourceManager(
-        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
@@ -543,3 +550,50 @@ async def test_get_without_the_files_extra_is_501_while_a_by_id_render_still_ren
     render = await router.render_template(json_body_stand_in({"text": {"id": "greet.j2", "kwargs": {"name": "Ada"}}}))
     assert render.status_code == 200
     assert response_data(render)["rendered"] == "Hello Ada"
+
+
+# --- no storage provider: every template door answers the storage doors' 501 ---
+
+_NO_PROVIDER = "storage needs a storage-provider plugin"
+
+
+@pytest.fixture
+def no_provider(monkeypatch) -> None:
+    """The route wired to a REAL ResourceManager with no storage provider registered (dead by default)."""
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    tm = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
+    monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
+    monkeypatch.setattr(instance.app, "_bus", FakeBus())
+
+
+@pytest.mark.usefixtures("no_provider")
+@pytest.mark.parametrize(
+    ("handler", "body"),
+    [
+        ("list_templates", None),
+        ("get_template", {"template_id": "a.j2"}),
+        ("upload_template", {"path": "a.j2", "content": "hi"}),
+        ("delete_template", {"path": "a.j2"}),
+        ("delete_template_dir", {"path": "docs"}),
+        ("render_template", {"text": {"id": "a.j2"}}),
+        ("render_template", {"text": {"content": "{% include 'a.j2' %}"}}),
+    ],
+)
+async def test_without_a_storage_provider_every_template_door_is_the_501(handler, body):
+    resp = await getattr(router, handler)(json_body_stand_in(body))
+    assert (resp.status_code, response_error(resp)) == (501, _NO_PROVIDER)
+
+
+@pytest.mark.usefixtures("no_provider")
+async def test_without_a_storage_provider_an_inline_render_with_no_stored_reference_still_renders():
+    resp = await router.render_template(
+        json_body_stand_in({"text": {"content": "Hello {{ name }}", "kwargs": {"name": "Ada"}}})
+    )
+    assert resp.status_code == 200
+    assert response_data(resp)["rendered"] == "Hello Ada"

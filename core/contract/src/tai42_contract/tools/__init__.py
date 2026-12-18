@@ -201,11 +201,21 @@ ToolDeleteCascade = Callable[[str], Awaitable[None]]
 #: any is non-empty.
 StateTemplateDetachReferee = Callable[[str, str], Awaitable[list[ReferenceHolder]]]
 
-#: A stored-template delete referee: given the set of ids a delete would remove, returns one
-#: :class:`ReferenceHolder` per place a stored object its owner holds names one of them (empty
-#: = allow, non-empty = VETO). It changes nothing. A referee raising is a hard failure of the
+#: A stored-template delete referee: answers every stored template id its owner's rows name,
+#: each with one :class:`ReferenceHolder` per place that names it (``{}`` = holds nothing). It
+#: is asked nothing and changes nothing: the platform decides which of those ids a delete
+#: breaks — one the delete removes, or one whose text includes, extends or imports a removed
+#: one at any depth — and names those holders. A referee raising is a hard failure of the
 #: delete — never a silent bypass.
-TemplateDeleteReferee = Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]]
+TemplateDeleteReferee = Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]]
+
+#: A jq library referee: called with the library a write would produce pinned as the current
+#: library, and every file the write names (id under the library place -> text, None = left
+#: out; a file named with its stored text included). Returns one line per stored jq program
+#: its owner holds that does not compile against that library (empty = allow, non-empty =
+#: VETO), naming the holder, the program and the compile error. It changes nothing. A referee
+#: raising is a hard failure of the write — never a silent bypass.
+JqLibraryReferee = Callable[[Mapping[str, str | None]], Awaitable[Sequence[str]]]
 
 
 @runtime_checkable
@@ -573,6 +583,7 @@ __all__ = [
     "ClientTool",
     "ClientToolError",
     "ComposedToolRef",
+    "JqLibraryReferee",
     "NestedDoorFrameError",
     "ReferenceHolder",
     "RunDelivery",

@@ -366,7 +366,7 @@ async def test_a_template_whose_pointer_is_not_an_array_index_is_refused_at_save
         f"JSON Schema rules: {_not_an_index(ref, '-1')}"
     )
     with pytest.raises(TemplateValidationError, match=re.escape(refusal)):
-        await validate_template({"kind": "state-template", "name": "t1", "schema": fragment})
+        validate_template({"kind": "state-template", "name": "t1", "schema": fragment})
 
 
 @pytest.mark.parametrize("segment", ["01", "00", "\uff11", "-1"])
@@ -539,7 +539,7 @@ async def test_a_template_under_a_meta_schema_identifier_is_refused_at_save() ->
     fragment = {"$id": _APPLICATOR, "type": "object", "properties": {"m": {"$ref": _M20}}}
     refusal = f"template 't1' schema fragment is not a valid object schema: {_taken(_APPLICATOR)}"
     with pytest.raises(TemplateValidationError, match=re.escape(refusal)):
-        await validate_template({"kind": "state-template", "name": "t1", "schema": fragment})
+        validate_template({"kind": "state-template", "name": "t1", "schema": fragment})
 
 
 def test_validate_schema_accepts_a_pointer_into_a_meta_schema_subschema_binding_no_dynamic_name() -> None:
@@ -591,7 +591,7 @@ def test_a_declared_schema_a_validator_cannot_use_is_refused(subschema: dict, me
 
 
 async def _shape_template():
-    return await validate_template(
+    return validate_template(
         {
             "kind": "state-template",
             "name": "shape",
@@ -701,7 +701,7 @@ async def test_record_validator_over_a_composed_effective_schema_with_trace() ->
     # A neutral consumer: a base schema and a tracing template parsed by the public template
     # parser, composed at a path into the effective schema a declared state validates against.
     base = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": False}
-    template = await validate_template(
+    template = validate_template(
         {
             "kind": "state-template",
             "name": "tag-box",

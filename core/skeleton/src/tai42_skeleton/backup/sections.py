@@ -54,7 +54,14 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
-from tai42_skeleton.backup.registry import BackupMode, _empty_report, current_import_mode, defer_to_import_end
+from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
+from tai42_skeleton.backup.registry import (
+    BackupMode,
+    _empty_report,
+    current_import_mode,
+    defer_to_import_end,
+    restored_view,
+)
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
 from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
@@ -322,10 +329,15 @@ def _reject_template(report: BackupSectionReport, path: str, reason: object) -> 
     logger.warning("backup restore skipped template path %r: %s", path, reason)
 
 
-def _accepted_storage_row(
-    report: BackupSectionReport, path: str, raw_entry: Any
-) -> tuple[bytes, _StoredObjectEntry] | None:
-    """The bytes and the entry a backup row restores, or ``None`` after recording its refusal."""
+class _StorageRowRefusedError(Exception):
+    """A backup row the restore does not write, with the reason."""
+
+
+def _storage_row_content(path: str, raw_entry: Any) -> tuple[bytes, _StoredObjectEntry]:
+    """The bytes and the entry a backup row restores.
+
+    A row the restore refuses raises :class:`_StorageRowRefusedError`.
+    """
     from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
     try:
@@ -333,19 +345,27 @@ def _accepted_storage_row(
         # root; guard each key BEFORE the write.
         safe_template_path(path)
     except UnsafeTemplatePathError as exc:
-        _reject_template(report, path, exc)
-        return None
+        raise _StorageRowRefusedError(str(exc)) from exc
     try:
         entry = _StoredObjectEntry.model_validate(raw_entry)
     except ValidationError as exc:
-        _reject_template(report, path, refusals_text(_StoredObjectEntry, exc))
-        return None
+        raise _StorageRowRefusedError(refusals_text(_StoredObjectEntry, exc)) from exc
     if entry.content_text is not None:
         return entry.content_text.encode("utf-8"), entry
     try:
         return base64.b64decode(entry.content_base64 or "", validate=True), entry
     except binascii.Error as exc:
-        _reject_template(report, path, f"content_base64 is not valid base64 ({exc})")
+        raise _StorageRowRefusedError(f"content_base64 is not valid base64 ({exc})") from exc
+
+
+def _accepted_storage_row(
+    report: BackupSectionReport, path: str, raw_entry: Any
+) -> tuple[bytes, _StoredObjectEntry] | None:
+    """The bytes and the entry a backup row restores, or ``None`` after recording its refusal."""
+    try:
+        return _storage_row_content(path, raw_entry)
+    except _StorageRowRefusedError as refused:
+        _reject_template(report, path, refused)
         return None
 
 
@@ -363,9 +383,12 @@ async def _restore_storage_row(
     file holds it; an existing stored file is left untouched in skip mode and, outside it, takes
     the backup's object, then its record, while its record is held, so a row refused at its
     object write, or by a configuration holding the file, changes nothing.
-    A key under the platform's reserved prefix is refused, as is a key or content the provider refuses.
+    A key on or under a platform place is refused, as is a key or content the provider refuses, and
+    content a stored object that uses the text refuses.
     """
     from tai42_contract.storage import StoragePathConflictError
+
+    from tai42_skeleton.template.errors import StoredTextRefusedError
 
     resource_manager = tai42_app.storage.resource_manager
 
@@ -386,12 +409,16 @@ async def _restore_storage_row(
         report.details["skipped_existing"] += 1
         return
     except (BadRequestError, ConflictError) as exc:
-        # A key under the platform's reserved prefix, a key or content the provider refuses, a key
+        # A key on or under a platform place, a key or content the provider refuses, a key
         # held by an object that is no stored file, or a file a configuration holds.
         _reject_template(report, path, exc)
         return
     except StoragePathConflictError as exc:
         # A key colliding with stored objects: a directory still holding objects, or a file above it.
+        _reject_template(report, path, exc)
+        return
+    except StoredTextRefusedError as exc:
+        # A stored object that uses the text refuses this content for it.
         _reject_template(report, path, exc)
         return
     if replaced:
@@ -442,6 +469,38 @@ async def _import_storage(payload: dict[str, Any]) -> BackupSectionReport:
     if deferred:
         defer_to_import_end(_STORAGE, partial(_restore_lowering_rows, deferred))
     return report
+
+
+async def restored_texts() -> dict[str, str]:
+    """The UTF-8 texts the storage restore in progress writes, by path; ``{}`` outside one.
+
+    Under ``skip`` a path that is a stored file when the restore began is left out: the restore keeps
+    the stored file there.
+    """
+    return await restored_view(_STORAGE, _texts_written) or {}
+
+
+async def _texts_written(payload: Any) -> dict[str, str]:
+    if not isinstance(payload, dict):
+        return {}
+    rows: dict[str, bytes] = {}
+    for path, raw_entry in payload.items():
+        try:
+            rows[path] = _storage_row_content(path, raw_entry)[0]
+        except _StorageRowRefusedError:
+            continue  # Never written: the stored object stays.
+    if current_import_mode() == "skip":
+        for path in await stored_file_ownership().get_many(list(rows)):
+            del rows[path]
+    texts: dict[str, str] = {}
+    for path, data in rows.items():
+        try:
+            texts[path] = data.decode("utf-8")
+        except UnicodeDecodeError:
+            # Not text: its own write is refused by every template that reads it, so judging
+            # against what is stored there now reaches the same answer.
+            continue
+    return texts
 
 
 # -- schedules ---------------------------------------------------------------
@@ -711,6 +770,9 @@ def register_core_sections(registry: Any) -> None:
     # end, against the configurations those sections leave.
     registry.register_section(_STORAGE, _export_storage, _import_storage)
     registry.register_section("env", _export_env, _import_env, secret=True)
+    # The jq library's files, one checked write: after ``storage``, before ``states``, whose templates' programs call
+    # the library's defs.
+    register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
     # States before every section that restores a binding: a restored binding attaches templates

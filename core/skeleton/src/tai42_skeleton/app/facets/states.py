@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from tai42_contract.states import ResolvedTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
+from tai42_skeleton.states.template_install import install_template, uninstall_template
+
 from .base import _Facet
 
 if TYPE_CHECKING:
@@ -110,13 +112,30 @@ class StatesFacet(_Facet):
         """The state-template document named ``name``, or ``None`` when absent."""
         return await self._app._states_service.get_template(name)
 
-    async def put_template(self, doc: StateTemplateDocument, *, replace: bool) -> StateTemplateDocument:
-        """Store ``doc`` and return it; ``replace`` overwrites an existing template of the same name."""
-        return await self._app._states_service.put_template(doc, replace=replace)
+    async def put_template(
+        self, doc: StateTemplateDocument, *, replace: bool, jq: str | None = None
+    ) -> StateTemplateDocument:
+        """Store ``doc`` with ``jq`` as its jq file and return it; ``replace`` overwrites a template of the same name.
+
+        The one write path of a template document: the jq file is a checked jq library write
+        (:func:`~tai42_skeleton.states.template_install.install_template`).
+        """
+        return await install_template(self._app._states_service, doc, jq, replace=replace)
 
     async def delete_template(self, name: str) -> None:
-        """Remove the state-template document named ``name``."""
-        return await self._app._states_service.delete_template(name)
+        """Remove the state-template document named ``name`` and its jq file.
+
+        The one delete path of a template document
+        (:func:`~tai42_skeleton.states.template_install.uninstall_template`).
+        """
+        await uninstall_template(self._app._states_service, name)
+
+    async def jq_library_referee(self, changes: Mapping[str, str | None]) -> list[str]:
+        """The state store's jq library referee: one line per stored template the library write breaks.
+
+        Skeleton-only (the referee the store registers), so it is off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.jq_library_referee(changes)
 
     async def get_rendered_template(self, name: str) -> RenderedStateTemplate | None:
         """The stored template ``name`` rendered (every body as jq text, input programs ordered), or ``None``."""
@@ -253,29 +272,46 @@ class StatesFacet(_Facet):
         """Drop the failed save, or the one awaiting its reply's outcome, ``row_id`` for good; ``None`` when neither."""
         return await self._app._states_service.discard_pending_save(row_id, principal=principal)
 
-    async def restore_configuration(self, payload: dict[str, Any], report: dict[str, Any]) -> None:
+    async def restore_configuration(self, payload: dict[str, Any], report: dict[str, Any], *, overwrite: bool) -> None:
         """The backup section's restore of its configuration rows; off the ``AppStates`` protocol.
 
         :func:`~tai42_skeleton.states.configuration_restore.restore_configuration`, tallying ``report``.
         """
         from tai42_skeleton.states.configuration_restore import restore_configuration
 
-        await restore_configuration(self._app._states_service, payload, report)
+        await restore_configuration(self._app._states_service, payload, report, overwrite=overwrite)
 
-    async def restore_aliases(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
+    async def restored_templates(
+        self, payload: dict[str, Any], *, overwrite: bool, stored_with_it: Collection[str]
+    ) -> dict[str, StateTemplateDocument]:
+        """The template documents the backup section's restore of ``payload`` writes; off the ``AppStates`` protocol.
+
+        :func:`~tai42_skeleton.states.configuration_restore.restored_templates`.
+        """
+        from tai42_skeleton.states.configuration_restore import restored_templates
+
+        return await restored_templates(
+            self._app._states_service, payload, overwrite=overwrite, stored_with_it=stored_with_it
+        )
+
+    async def restore_aliases(
+        self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
+    ) -> int:
         """The backup section's alias-restore path; off the ``AppStates`` protocol.
 
-        The ``restore_records`` precedent.
+        The ``restore_records`` precedent. The number of rows left untouched.
         """
-        return await self._app._states_service.restore_aliases(state, rows, origin=origin)
+        return await self._app._states_service.restore_aliases(state, rows, origin=origin, overwrite=overwrite)
 
-    async def restore_records(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
+    async def restore_records(
+        self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
+    ) -> int:
         """The backup section's record-restore path; off the ``AppStates`` protocol.
 
         A consumer writes records through :meth:`replace` / :meth:`merge` / :meth:`apply` — the
-        ``served_declaration`` precedent.
+        ``served_declaration`` precedent. The number of rows left untouched.
         """
-        return await self._app._states_service.restore_records(state, rows, origin=origin)
+        return await self._app._states_service.restore_records(state, rows, origin=origin, overwrite=overwrite)
 
     # -- records --
     async def read(self, state: str, subject: StateSubject) -> StateRecord | None:

@@ -343,16 +343,22 @@ class FakeStatesStore:
         self.records[key] = doc
         return (True, doc, 1.0, guarded_skipped)
 
-    async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn):
+    async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn, overwrite):
         _decl, entry = await self._entry(catalog, state)
         self.applied_origins.append(origin)
+        skipped = 0
         for row in rows:
             validate_document(entry.validator, row["data"])
             key = (state, row["target_kind"], row["target_name"], row["subject_kind"], row["subject_key"])
+            if key in self.records and not overwrite:
+                skipped += 1
+                continue
             self.records[key] = row["data"]
+        return skipped
 
-    async def restore_aliases(self, state, rows, *, admit_persons_in_txn):
+    async def restore_aliases(self, state, rows, *, admit_persons_in_txn, overwrite):
         self.restored_aliases = list(rows)
+        return 0
 
     async def replace(
         self,

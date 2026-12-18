@@ -86,8 +86,11 @@ _SERVICES = _PROFILE["services"]
 os.environ.update(engine_provider_env(_PROFILE))
 os.environ["TAI_SANDBOX_INTERNAL_CIDRS"] = _PROFILE["networks"]["sandbox-ctrl"]["ipam"]["config"][0]["subnet"]
 
-# Pinned by digest so the session base cannot float across a pull.
-TEST_IMAGE = "busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
+# Pinned by digest so the session base cannot float across a pull; the inner engine pulls it
+# itself, so it names the Docker Hub mirror.
+TEST_IMAGE = (
+    "mirror.gcr.io/library/busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5"
+)
 
 # The home every session names: the home of the test image's user.
 TEST_HOME = "/root"

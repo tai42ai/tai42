@@ -3,10 +3,10 @@
 Parses a raw JSON document into a :class:`~tai42_skeleton.states.templates.model.StateTemplate`:
 the document's shape (every section, the name law, no key outside the platform set) is the
 contract's :class:`~tai42_contract.states.models.StateTemplateDocument`; this module adds the
-rules that span sections or need jq — parameter markers against declared parameters, the
+rules that span sections — parameter markers against declared parameters, the
 fragment as an object schema, each parameter and declarations schema as a schema whose
 references resolve inside it, regime and program paths inside the fragment, program names and
-params as jq identifiers, and every inline jq body compiling. A consumer keeps its own documents
+params as jq identifiers, and every inline jq body non-empty. A consumer keeps its own documents
 beside the template under its own kind (validated through its registered attach validator).
 """
 
@@ -24,12 +24,9 @@ from tai42_contract.states.models import (
     StateTemplateReconcile,
 )
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_util import compile_check
 from tai42_kit.utils.data.jq_worker import is_empty_expression
 
 from tai42_skeleton.states.schema import check_document_rules, validate_schema
-from tai42_skeleton.states.templates.jq import compile_template_jq_inline
 from tai42_skeleton.states.templates.model import TEMPLATE_KIND, StateTemplate
 from tai42_skeleton.states.templates.parameters import iter_marker_names, substitute_parameters
 from tai42_skeleton.states.templates.regimes import validate_regime_path
@@ -62,18 +59,6 @@ def _require_type(value: Any, kind: type, *, where: str) -> Any:
     return value
 
 
-async def _compile_check_jq(expr: str, *, where: str) -> None:
-    """Compile-check the declarations ``check`` predicate.
-
-    Declares the named variables the attach seam binds at evaluation (``$parameters`` — the
-    effective attach parameters) so an author may reference them; a failure is a loud template error.
-    """
-    try:
-        await compile_check(expr, variables=DECLARATIONS_CHECK_VARIABLES)
-    except JqProgramError as exc:
-        raise TemplateValidationError(f"{where} is not a valid jq expression: {exc}") from exc
-
-
 def _check_value_schema(schema: dict[str, Any], *, where: str) -> None:
     """A schema an attach value is validated against holds the record schema's document rules.
 
@@ -87,19 +72,12 @@ def _check_value_schema(schema: dict[str, Any], *, where: str) -> None:
         raise TemplateValidationError(str(exc)) from exc
 
 
-async def _check_declarations(declarations: StateTemplateDeclarations) -> None:
-    """The declarations schema is a value schema (:func:`_check_value_schema`); an inline ``check`` compiles.
-
-    An inline ``check`` is a non-empty jq predicate that compiles. A by-id check is rendered and
-    compiled at the save door, which can fetch the stored resource.
-    """
+def _check_declarations(declarations: StateTemplateDeclarations) -> None:
+    """The declarations schema is a value schema (:func:`_check_value_schema`); an inline ``check`` is non-empty."""
     _check_value_schema(declarations.schema_, where="declarations schema")
     check = declarations.check
-    if check is None or check.content is None:
-        return
-    if is_empty_expression(check.content):
+    if check is not None and check.content is not None and is_empty_expression(check.content):
         raise TemplateValidationError("declarations check must be a non-empty jq predicate or omitted")
-    await _compile_check_jq(check.content, where="declarations check")
 
 
 def _check_identifier_list(values: list[str], *, where: str) -> None:
@@ -124,18 +102,13 @@ def _check_path_list(paths: list[list[str]], *, where: str) -> None:
 
 
 def _check_program_body(text: TemplatedText, *, where: str) -> None:
-    """An inline program body is non-empty; a by-id body is checked when the save door renders it."""
+    """An inline program body is non-empty."""
     if text.content is not None and is_empty_expression(text.content):
         raise TemplateValidationError(f"{where} must be a non-empty jq program")
 
 
-async def _check_template_jq(programs: dict[str, StateTemplateJq]) -> None:
-    """Each program name and its ``params`` are jq identifiers, each body non-empty, each path well formed.
-
-    An all-inline section then compiles over the sibling INPUT-purpose prelude (so any program may
-    call an input program as ``tjq_<name>({…})``); a by-id body defers the section's compile to the
-    save door, which can render the stored resources.
-    """
+def _check_template_jq(programs: dict[str, StateTemplateJq]) -> None:
+    """Each program name and its ``params`` are jq identifiers, each inline body non-empty, each path well formed."""
     for name, program in programs.items():
         where = f"template_jq {name!r}"
         if not _MEMBER_NAME_RE.fullmatch(name):
@@ -144,24 +117,12 @@ async def _check_template_jq(programs: dict[str, StateTemplateJq]) -> None:
         _check_identifier_list(program.params, where=f"{where} params")
         _check_path_list(program.reads, where=f"{where} reads")
         _check_path_list(program.writes, where=f"{where} writes")
-    await compile_template_jq_inline(programs)
 
 
-async def _check_reconcile(reconcile: StateTemplateReconcile) -> None:
-    """Each inline reconcile program is non-empty and compiles with its label's variables bound.
-
-    A by-id body defers its compile to the save door
-    (:meth:`~tai42_skeleton.states.service.StatesService._compile_by_id_reconcile`), the point that
-    can render the stored resource.
-    """
+def _check_reconcile(reconcile: StateTemplateReconcile) -> None:
+    """Each inline reconcile program is non-empty."""
     for label in ("orphans", "close", "resolutions"):
-        text: TemplatedText = getattr(reconcile, label)
-        _check_program_body(text, where=f"reconcile {label}")
-        if text.content is not None:
-            try:
-                await compile_check(text.content, variables=RECONCILE_JQ_VARIABLES[label])
-            except JqProgramError as exc:
-                raise TemplateValidationError(f"reconcile {label} is not a valid jq expression: {exc}") from exc
+        _check_program_body(getattr(reconcile, label), where=f"reconcile {label}")
 
 
 def _validate_fragment_schema(name: str, fragment: dict[str, Any]) -> None:
@@ -207,12 +168,14 @@ def _check_program_paths(programs: dict[str, StateTemplateJq], fragment: dict[st
                 raise TemplateValidationError(f"template_jq {program_name!r}: {exc}") from exc
 
 
-async def validate_template_document(doc: Any) -> StateTemplateDocument:
+def validate_template_document(doc: Any) -> StateTemplateDocument:
     """The checks of a state-template document that read the document alone, whatever its fragment.
 
     The document must carry ``kind == "state-template"``; each parameter and declarations
-    schema is a valid value schema, program names and params are jq identifiers, every inline jq
-    body compiles, and the reconcile programs compile. Raises
+    schema is a valid value schema, program names and params are jq identifiers, and every inline
+    jq body is non-empty. No body is compiled here: a body is a template the runtime renders before
+    it runs, so the save door renders and compiles every body
+    (:func:`~tai42_skeleton.states.service.program_compile.compile_programs`). Raises
     :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation. The
     document reaching here was parsed as a
     :class:`~tai42_contract.states.models.StateTemplateDocument` at its door, so a parse error is a
@@ -225,10 +188,10 @@ async def validate_template_document(doc: Any) -> StateTemplateDocument:
     for pname, param in typed.parameters.items():
         _check_value_schema(param.schema_, where=f"parameter {pname!r} schema")
     if typed.declarations is not None:
-        await _check_declarations(typed.declarations)
-    await _check_template_jq(dict(typed.template_jq or {}))
+        _check_declarations(typed.declarations)
+    _check_template_jq(dict(typed.template_jq or {}))
     if typed.reconcile is not None:
-        await _check_reconcile(typed.reconcile)
+        _check_reconcile(typed.reconcile)
     return typed
 
 
@@ -246,17 +209,17 @@ def validate_template_fragment(typed: StateTemplateDocument, schema: dict[str, A
     return defaults_fragment
 
 
-async def validate_template(doc: Any) -> StateTemplate:
+def validate_template(doc: Any) -> StateTemplate:
     """Parse and validate a raw platform state-template document into a :class:`StateTemplate`.
 
     The document must carry a dict fragment ``schema`` (a by-id fragment is resolved by the
     caller first); then :func:`validate_template_document` and :func:`validate_template_fragment`.
-    A by-id body is rendered and compiled at the save door. Raises
+    Every body is rendered and compiled at the save door. Raises
     :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation.
     """
     _require_type(doc, dict, where="template document")
     schema = _require_type(doc.get("schema"), dict, where="schema")
-    typed = await validate_template_document(doc)
+    typed = validate_template_document(doc)
     validate_template_fragment(typed, schema)
     template_jq = dict(typed.template_jq or {})
     return StateTemplate(

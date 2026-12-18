@@ -177,7 +177,7 @@ async def _unchecked_template(
 ) -> Any:
     # A template as the attach validators receive it, holding value schemas no write door saw:
     # the validators themselves must fetch nothing.
-    template = await validate_template(_parameter_doc({}).model_dump(by_alias=True))
+    template = validate_template(_parameter_doc({}).model_dump(by_alias=True))
     return dataclasses.replace(
         template,
         parameters={"cap": StateTemplateParameter.model_validate({"schema": parameter or {}})},

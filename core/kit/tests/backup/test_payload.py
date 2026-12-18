@@ -9,9 +9,8 @@ import pytest
 from tai42_kit.backup.payload import BackupPayloadVersionError, payload_timestamp, read_payload_version
 
 
-@pytest.mark.parametrize("version", [1, 2])
-def test_a_supported_version_is_returned(version: int) -> None:
-    assert read_payload_version({"version": version}, supported=2, section="alpha") == version
+def test_the_supported_version_is_returned() -> None:
+    assert read_payload_version({"version": 2}, supported=2, section="alpha") == 2
 
 
 @pytest.mark.parametrize("version", [None, True, False, 0, -1, "1", 1.0])
@@ -21,9 +20,13 @@ def test_a_missing_bool_or_non_positive_version_is_refused(version: object) -> N
         read_payload_version(payload, supported=1, section="alpha")
 
 
-def test_a_newer_version_is_refused_naming_both_versions() -> None:
-    with pytest.raises(BackupPayloadVersionError, match=r"alpha backup payload version 3 is newer .* \(2\)"):
-        read_payload_version({"version": 3}, supported=2, section="alpha")
+@pytest.mark.parametrize("version", [1, 3])
+def test_any_other_version_is_refused_naming_both_versions(version: int) -> None:
+    with pytest.raises(
+        BackupPayloadVersionError,
+        match=rf"the alpha backup payload version {version} is not read by this build, which reads 2$",
+    ):
+        read_payload_version({"version": version}, supported=2, section="alpha")
 
 
 def test_the_version_error_is_a_value_error() -> None:

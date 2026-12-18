@@ -39,7 +39,7 @@ from .._fakes.memory_storage import PathTypedStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 
 class _Store(PathTypedStorage):
@@ -76,7 +76,11 @@ def _install(monkeypatch: pytest.MonkeyPatch, items: dict[str, str], bus: FakeBu
     """Install ``items`` as the app's storage provider and a real manager over it on the app the doors read."""
     store = _Store(items)
     manager = ResourceManager(
-        store, on_evicted=instance.app._fire_template_evicted, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        store,
+        on_evicted=instance.app._fire_template_evicted,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)

@@ -1,12 +1,12 @@
 """Store writes, through their resource manager: an upload evicts the stale compiled entry it
 replaced; ``delete_template``, ``delete_objects`` and ``delete_template_dir`` delegate to storage
 and evict exactly the compiled entries they remove, even when a set delete fails part-way; a delete of an object a
-stored object names raises the template layer's typed refusal and deletes nothing. All storage is an
-in-memory ``Storage`` double."""
+stored object names, and a write of content a holder of the text refuses, raise the template layer's typed refusal
+and change nothing. All storage is an in-memory ``Storage`` double."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from typing import Any
 
@@ -18,15 +18,17 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_skeleton.template import (
     HolderUnreadableError,
     PartialDirectoryDeleteError,
-    ResourceManager,
     StoredObjectHeldError,
+    StoredTextRefusedError,
 )
 from tai42_skeleton.template import resource_manager as rm_mod
+from tai42_skeleton.template.errors import NoStorageProviderError
+from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.owner_share import record_held_checks
 from .._fakes.stored_use import EveryStoredIdUsable
-from ._manager_fixtures import _manager, _no_holders, compiled_cache_size
+from ._manager_fixtures import _manager, _no_holders, _no_write_refusals, compiled_cache_size
 
 
 async def _warm_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[ResourceManager, Any]:
@@ -205,11 +207,11 @@ async def test_delete_template_dir_with_caching_disabled_is_noop(monkeypatch: py
 _HOLDER = ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h' names 'dir/a.j2' at condition")
 
 
-async def _holds_dir_a(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return [_HOLDER] if "dir/a.j2" in ids else []
+async def _holds_dir_a() -> dict[str, list[ReferenceHolder]]:
+    return {"dir/a.j2": [_HOLDER]}
 
 
-async def _unreadable(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def _unreadable() -> dict[str, list[ReferenceHolder]]:
     raise ValueError("bad value 'secret'")
 
 
@@ -217,12 +219,12 @@ class _RefereeOwnError(OperationError):
     status = 409
 
 
-async def _answers_its_own_error(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def _answers_its_own_error() -> dict[str, list[ReferenceHolder]]:
     raise _RefereeOwnError("a referee's own typed answer")
 
 
 async def test_a_held_object_raises_the_held_error_and_deletes_nothing() -> None:
-    manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
         await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert caught.value.head == "file dir/a.j2 cannot be deleted"
@@ -233,7 +235,7 @@ async def test_a_held_object_raises_the_held_error_and_deletes_nothing() -> None
 
 
 async def test_a_held_directory_raises_the_held_error_and_deletes_nothing() -> None:
-    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_by=_holds_dir_a)
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
         await manager.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext())
     assert caught.value.head == "directory 'dir' cannot be deleted"
@@ -243,7 +245,7 @@ async def test_a_held_directory_raises_the_held_error_and_deletes_nothing() -> N
 
 
 async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_deletes_nothing() -> None:
-    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_by=_holds_dir_a)
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_holds_dir_a)
     with pytest.raises(StoredObjectHeldError) as caught:
         await manager.delete_objects(["dir/b.j2", "dir/a.j2"], standing=nullcontext())
     assert caught.value.head == "file dir/a.j2 cannot be deleted"
@@ -254,7 +256,7 @@ async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_delete
 
 
 async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_fault() -> None:
-    manager, store = _manager({"dir/a.j2": "A"}, held_by=_unreadable)
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:
         await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert str(caught.value) == "file dir/a.j2 cannot be deleted: a holder could not be read (ValueError)"
@@ -263,14 +265,14 @@ async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_f
 
 
 async def test_a_referees_own_operation_error_passes_through_as_it_is() -> None:
-    manager, store = _manager({"dir/a.j2": "A"}, held_by=_answers_its_own_error)
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_answers_its_own_error)
     with pytest.raises(_RefereeOwnError, match="a referee's own typed answer"):
         await manager.delete_object("dir/a.j2", standing=nullcontext())
     assert store.deleted == []
 
 
 async def test_a_referees_own_operation_error_on_a_directory_delete_passes_through_as_it_is() -> None:
-    manager, store = _manager({"dir/a.j2": "A"}, held_by=_answers_its_own_error)
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_answers_its_own_error)
     with pytest.raises(_RefereeOwnError, match="a referee's own typed answer"):
         await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
     assert store.deleted == []
@@ -326,7 +328,7 @@ async def test_a_held_delete_reads_its_holders_inside_the_standing_and_deletes_n
     monkeypatch: pytest.MonkeyPatch, delete: Any
 ) -> None:
     events: list[str] = []
-    manager, store = _manager({"dir/a.j2": "A"}, held_by=_holds_dir_a)
+    manager, store = _manager({"dir/a.j2": "A"}, held_templates=_holds_dir_a)
 
     with pytest.raises(StoredObjectHeldError):
         await delete(manager, _recording(monkeypatch, events, manager, store))
@@ -341,14 +343,17 @@ async def test_a_delete_with_no_provider_registered_fails_inside_the_standing_wi
 ) -> None:
     events: list[str] = []
     unregistered = ResourceManager(
-        None, on_evicted=lambda _eviction: None, held_by=_no_holders, stored_uses=EveryStoredIdUsable
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=_no_holders,
+        write_refused_by=_no_write_refusals,
+        stored_uses=EveryStoredIdUsable,
     )
     _, unused = _manager()
 
-    with pytest.raises(RuntimeError, match="no Storage provider registered") as caught:
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await delete(unregistered, _recording(monkeypatch, events, unregistered, unused))
 
-    assert type(caught.value) is RuntimeError
     assert events == ["standing entered", "holders"]
 
 
@@ -412,3 +417,67 @@ async def test_a_standing_refused_at_entry_deletes_and_evicts_nothing(
 
     assert compiled_cache_size(manager) == 1
     assert store.items == {"dir/a.j2": "{{ x }}"}
+
+
+# --- a write a holder refuses is refused with the template layer's typed errors --------
+
+_WRITE_HOLDER = ReferenceHolder(
+    kind="state template", tag="states", name="t", summary="state template 't' uses 'dir/a.j2' at check; it fails"
+)
+
+
+async def _refuses_bad_at_dir_a(path: str, content: str | bytes) -> list[ReferenceHolder]:
+    return [_WRITE_HOLDER] if path == "dir/a.j2" and content in ("bad", b"bad") else []
+
+
+async def _write_unreadable(path: str, content: str | bytes) -> list[ReferenceHolder]:
+    raise ValueError("bad value 'secret'")
+
+
+async def _write_answers_its_own_error(path: str, content: str | bytes) -> list[ReferenceHolder]:
+    raise _RefereeOwnError("a referee's own typed answer")
+
+
+async def _upload_text(manager: ResourceManager) -> None:
+    await manager.upload_template("dir/a.j2", "bad")
+
+
+async def _upload_bytes(manager: ResourceManager) -> None:
+    await manager.upload_bytes("dir/a.j2", b"bad")
+
+
+@pytest.mark.parametrize("upload", [_upload_text, _upload_bytes])
+async def test_a_refused_write_raises_the_refused_error_and_writes_nothing(
+    upload: Callable[[ResourceManager], Awaitable[None]],
+) -> None:
+    manager, store = _manager({"dir/a.j2": "A"}, write_refused_by=_refuses_bad_at_dir_a)
+    with pytest.raises(StoredTextRefusedError) as caught:
+        await upload(manager)
+    assert caught.value.head == "stored text 'dir/a.j2' cannot be written"
+    assert caught.value.holders == [_WRITE_HOLDER]
+    assert str(caught.value) == (
+        "stored text 'dir/a.j2' cannot be written\nstate template 't' uses 'dir/a.j2' at check; it fails"
+    )
+    assert store.items == {"dir/a.j2": "A"}
+
+
+async def test_a_write_no_holder_refuses_is_stored() -> None:
+    manager, store = _manager({"dir/a.j2": "A"}, write_refused_by=_refuses_bad_at_dir_a)
+    await manager.upload_template("dir/a.j2", "good")
+    await manager.upload_bytes("dir/b.j2", b"bad")
+    assert store.items == {"dir/a.j2": "good", "dir/b.j2": "bad"}
+
+
+async def test_a_write_holder_that_cannot_be_read_refuses_the_write() -> None:
+    manager, store = _manager({"dir/a.j2": "A"}, write_refused_by=_write_unreadable)
+    with pytest.raises(HolderUnreadableError) as caught:
+        await manager.upload_template("dir/a.j2", "good")
+    assert str(caught.value) == "stored text 'dir/a.j2' cannot be written: a holder could not be read (ValueError)"
+    assert store.items == {"dir/a.j2": "A"}
+
+
+async def test_a_write_referees_own_operation_error_passes_through_as_it_is() -> None:
+    manager, store = _manager({"dir/a.j2": "A"}, write_refused_by=_write_answers_its_own_error)
+    with pytest.raises(_RefereeOwnError, match="a referee's own typed answer"):
+        await manager.upload_bytes("dir/a.j2", b"good")
+    assert store.items == {"dir/a.j2": "A"}

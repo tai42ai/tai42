@@ -20,7 +20,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 # A PNG signature: the 0x89 lead byte is not valid UTF-8.
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
@@ -38,7 +38,11 @@ def _manager(storage: type[Storage]) -> ResourceManager:
     registry = StorageRegistry()
     registry.register_storage(storage)
     return ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
 

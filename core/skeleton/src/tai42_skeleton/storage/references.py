@@ -20,6 +20,7 @@ from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import check_stored_file_use
+from tai42_skeleton.template.concurrent_faults import faults_as_themselves
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 _NOT_STORED = " is not a stored template"
@@ -66,18 +67,14 @@ async def _fault_lines(
 
     De-duplicated by (id, site); a non-canonical id answers the path guard's line unasked; each
     distinct canonical id is asked once, every ask in flight at once in one task group. A store
-    failure cancels the asks still in flight and propagates: a lone failure as itself, failures
-    that landed together as their ``ExceptionGroup``.
+    failure cancels the asks still in flight and propagates as
+    :func:`~tai42_skeleton.template.concurrent_faults.faults_as_themselves` raises it.
     """
     refs = list(refs)
     asked = canonical_stored_ids(refs)
-    try:
+    with faults_as_themselves():
         async with asyncio.TaskGroup() as group:
             checks = [group.create_task(fault(resource_id)) for resource_id in asked]
-    except ExceptionGroup as failed:
-        if len(failed.exceptions) == 1:
-            raise failed.exceptions[0] from None
-        raise
     faults: dict[str, str | None] = {ref.id: _path_fault(ref.id) for ref in refs}
     faults.update({resource_id: check.result() for resource_id, check in zip(asked, checks, strict=True)})
     return _lines(refs, faults)

@@ -5,8 +5,10 @@ A text outside the subset raises :class:`UnboundedProgramError` naming the first
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
+from types import MappingProxyType
 from typing import Final
 
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
@@ -16,6 +18,7 @@ __all__ = [
     "Token",
     "literal_string",
     "scan_string_literal",
+    "spell",
     "tokenize",
     "walk_tokens",
 ]
@@ -148,6 +151,35 @@ def tokenize(text: str) -> list[Token]:
             append(Token(kind, m.group(kind)))  # type: ignore[arg-type]
     append(Token("eof", ""))
     return tokens
+
+
+_SIGILS: Final = {"field": ".", "var": "$", "fmt": "@"}
+_NO_RENAMES: Final[Mapping[str, str]] = MappingProxyType({})
+
+
+def spell(tokens: Sequence[Token], renames: Mapping[str, str] = _NO_RENAMES) -> str:
+    """The jq text of ``tokens`` (ending in ``eof``), one space between tokens.
+
+    The text compiles to the program the tokens were read from; comments are gone. A call ``NAME(`` whose name
+    ``renames`` maps is spelled with the new name, in string interpolations too; every other token keeps its text.
+    """
+    words: list[str] = []
+    for tok, following in pairwise(tokens):
+        if tok.kind == "ident" and following.kind == "op" and following.text == "(":
+            words.append(renames.get(tok.text, tok.text))
+        elif tok.kind == "str" and tok.interpolations:
+            words.append(_spelled_string(tok, renames))
+        else:
+            words.append(_SIGILS.get(tok.kind, "") + tok.text)
+    return " ".join(words)
+
+
+def _spelled_string(tok: Token, renames: Mapping[str, str]) -> str:
+    parts = [tok.segments[0]]
+    for program, segment in zip(tok.interpolations, tok.segments[1:], strict=True):
+        parts.append(f"\\({spell(program, renames)})")
+        parts.append(segment)
+    return '"' + "".join(parts) + '"'
 
 
 def walk_tokens(tokens: Iterable[Token]) -> Iterable[Token]:

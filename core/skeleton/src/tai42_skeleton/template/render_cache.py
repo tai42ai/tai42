@@ -20,19 +20,29 @@ from tai42_kit.utils.async_cache import AsyncCache
 
 from tai42_skeleton.template.absent_ids import AbsentTemplateIds
 from tai42_skeleton.template.dependency_names import DependencyNames
+from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 logger = logging.getLogger(__name__)
 
 
-class CompiledTemplate(NamedTuple):
-    """A compiled template and the names of the templates it includes, extends or imports by a literal name.
+class TemplateReferences(NamedTuple):
+    """The templates a source includes, extends or imports.
 
-    A dependency named by an expression is not among ``dependencies``: it is known only at render.
+    ``literal`` holds the store key of every template named by a literal (a name the path guard
+    refuses names no stored template); ``computed`` says a name is also given by an expression,
+    known only at render.
     """
 
+    literal: frozenset[str]
+    computed: bool
+
+
+class CompiledTemplate(NamedTuple):
+    """A compiled template and the templates it includes, extends or imports."""
+
     template: JinjaTemplate
-    dependencies: frozenset[str]
+    references: TemplateReferences
 
 
 class CompiledCacheInfo(NamedTuple):
@@ -42,8 +52,42 @@ class CompiledCacheInfo(NamedTuple):
     maxsize: int | None
 
 
-def _literal_dependencies(ast: nodes.Template) -> frozenset[str]:
-    return frozenset(name for name in meta.find_referenced_templates(ast) if name is not None)
+def _store_key(name: str) -> str | None:
+    try:
+        return safe_template_path(name)
+    except UnsafeTemplatePathError:
+        return None
+
+
+def _references(ast: nodes.Template) -> TemplateReferences:
+    names = list(meta.find_referenced_templates(ast))
+    keys = {_store_key(name) for name in names if name is not None}
+    return TemplateReferences(frozenset(key for key in keys if key is not None), None in names)
+
+
+def source_references(env: Environment, source: str) -> TemplateReferences:
+    """The templates ``source`` includes, extends or imports, parsed in ``env``.
+
+    A source that does not parse is the author's body fault
+    (:class:`~tai42_contract.template.TemplateBodyError`).
+    """
+    try:
+        return _references(env.parse(source))
+    except Exception as exc:
+        raise TemplateBodyError(str(exc)) from exc
+
+
+def compile_source(env: Environment, source: str) -> CompiledTemplate:
+    """Compile ``source`` in ``env``.
+
+    Compiling reads nothing, so every fault it raises is the author's body fault
+    (:class:`~tai42_contract.template.TemplateBodyError`).
+    """
+    try:
+        ast = env.parse(source)
+        return CompiledTemplate(env.from_string(ast), _references(ast))
+    except Exception as exc:
+        raise TemplateBodyError(str(exc)) from exc
 
 
 class RenderCache:
@@ -66,6 +110,10 @@ class RenderCache:
         # condition/expr (e.g. a hook rendered on every fire) is re-parsed on
         # every render.
         self.inline: Callable[[str], CompiledTemplate] = lru_cache(maxsize=settings.max_size)(self._compile)
+        # Parse-only references of a source that is not stored (yet), such as a text a write judges.
+        self.references: Callable[[str], TemplateReferences] = lru_cache(maxsize=settings.max_size)(
+            self._source_references
+        )
 
         # Only cache if we have BOTH storage space (>0) AND retention time (>0).
         # If ttl is 0, items expire instantly, making caching useless.
@@ -99,27 +147,23 @@ class RenderCache:
             self.absent.add(template_id)
             raise TemplateNotFoundError(f"Template '{template_id}' not found.") from exc
         compiled = self._compile(content)
-        self._names.remember(template_id, compiled.dependencies)
+        self._names.remember(template_id, compiled.references.literal)
         return compiled
 
     def _compile(self, source: str) -> CompiledTemplate:
-        """Compile ``source`` in the manager's environment.
+        """Compile ``source`` in the manager's environment."""
+        return compile_source(self._env, source)
 
-        Compiling reads nothing, so every fault it raises is the author's body fault.
-        """
-        try:
-            ast = self._env.parse(source)
-            return CompiledTemplate(self._env.from_string(ast), _literal_dependencies(ast))
-        except Exception as exc:
-            raise TemplateBodyError(str(exc)) from exc
+    def _source_references(self, source: str) -> TemplateReferences:
+        return source_references(self._env, source)
 
     def dependencies_of(self, name: str, source: str) -> frozenset[str]:
-        """The literal dependency names of the stored template ``name`` whose text is ``source``.
+        """The store keys of the templates the stored template ``name`` whose text is ``source`` names by a literal.
 
         A source that cannot be parsed is the author's body fault, as it is when the render reaches it.
         """
         try:
-            names = _literal_dependencies(self._env.parse(source, name=name))
+            names = _references(self._env.parse(source, name=name)).literal
         except Exception as exc:
             raise TemplateBodyError(str(exc)) from exc
         self._names.remember(name, names)

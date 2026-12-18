@@ -1,11 +1,13 @@
-"""The errors of an author's jq program, raised on both sides of the jq seam.
+"""The errors of an author's jq program, raised on both sides of the jq seam, and of the jq library's proof.
 
-Each is the author's input failing, never the platform's transport: they are stamped
+Each program error is the author's input failing, never the platform's transport: they are stamped
 ``BAD_INPUT`` and carry no transport marker. A failure of the compute pool that runs the
-program is the pool's own error and never one of these.
+program is the pool's own error and never one of these. The compile that proves a chunk of the jq library ran
+past ``JQ_TIMEOUT_SECONDS`` and its worker was killed raises :class:`JqLibraryProofTimeoutError`, ``UNAVAILABLE``:
+the library is not refused, it is unproven, and the next proof may pass.
 """
 
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import ErrorKind, UnavailableError
 
 
 class JqProgramError(ValueError):
@@ -20,6 +22,20 @@ class JqProgramError(ValueError):
 
 class JqCompileError(JqProgramError):
     """The program does not compile: jq's compile error located in the author's lines, or the seam's refusal."""
+
+
+class JqLibraryError(JqCompileError):
+    """The jq library does not build: a library file or def is refused, named in the message.
+
+    Every program that composes the library raises it until the library changes.
+    """
+
+
+class JqLibraryProofTimeoutError(UnavailableError):
+    """The compile that proves a chunk of the jq library ran past ``JQ_TIMEOUT_SECONDS`` and its worker was killed.
+
+    The library is not refused: it is unproven, and the next proof may pass.
+    """
 
 
 class JqEvaluationError(JqProgramError):
@@ -37,4 +53,12 @@ class JqNoOutputError(JqProgramError):
     """The program emitted nothing where one value is required."""
 
 
-__all__ = ["JqBudgetExceededError", "JqCompileError", "JqEvaluationError", "JqNoOutputError", "JqProgramError"]
+__all__ = [
+    "JqBudgetExceededError",
+    "JqCompileError",
+    "JqEvaluationError",
+    "JqLibraryError",
+    "JqLibraryProofTimeoutError",
+    "JqNoOutputError",
+    "JqProgramError",
+]

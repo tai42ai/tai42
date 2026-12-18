@@ -367,9 +367,11 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     await api.put(
         f"/api/state-templates/{template}",
         json={
-            "kind": "state-template",
-            "name": template,
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+            "document": {
+                "kind": "state-template",
+                "name": template,
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+            }
         },
     )
     binding = {"states": [{"state": state, "subject_expr": {"content": ".x"}, "templates": [template]}]}
@@ -391,7 +393,7 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     )
     config_body = {"multichannel": False, "greeting_template": None, "state_binding": binding}
     await api.put(f"/api/conversation-configs/tool/{preset}", json=config_body)
-    sections = ["states", "webhooks", "conversation_target_config", "versioned_documents"]
+    sections = ["jq_library", "states", "webhooks", "conversation_target_config", "versioned_documents"]
     export = await api.request_raw("POST", "/api/backup/export", json={"sections": sections})
     assert export.status_code == 200, export.text
     document = export.json()
@@ -523,3 +525,67 @@ async def test_a_storage_import_refuses_a_row_without_its_record_and_a_non_canon
     assert (report["created"], report["skipped"]) == (0, 2), report
     assert (await api.get("/api/storage/resources"))["resources"] == before
     await api.get(f"/api/storage/entries/{recordless}", expect=404)
+
+
+@pytest.mark.needs("kind:storage", "kind:states")
+async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_backup(
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
+) -> None:
+    """The ``jq_library`` section carries every file under the library's place, the uploaded file
+    and the template's jq file, each by its key relative to the place; the ``states`` section the
+    template's document, the state and the attachment. Both are exported, the template and the
+    library file are removed, and a restore of the two sections brings the library back in one
+    checked write and the template's document after it, so the program evaluates again."""
+    stack = fresh_stack(build_backup_storage_stack)
+    api = stack.api()
+    prefix = uniq("rt")
+    library_key = f"rt/{prefix}.jq"
+    state = uniq("status")
+    template = uniq("rt-tpl").replace("_", "-")
+    await api.put("/api/jq-library/files", json={"files": {library_key: f"def {prefix}_base: 40;\n"}})
+    await api.put(
+        f"/api/states/{state}",
+        json={
+            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+            "subject_kinds": ["thread"],
+            "default_subject_kind": "thread",
+        },
+    )
+    document = {
+        "kind": "state-template",
+        "name": template,
+        "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+        "template_jq": {"plus": {"purpose": "input", "params": ["n"], "jq": {"content": f"{prefix}_plus($params)"}}},
+    }
+    jq_file = f"def {prefix}_plus($params): {prefix}_base + $params.n;\n"
+    await api.put(f"/api/state-templates/{template}", json={"document": document, "jq": jq_file})
+    await api.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
+    program = f"/api/states/{state}/records/agent/a-42/thread/t1/template-jq/plus?n=2"
+    assert (await api.get(program))["value"] == 42
+
+    sections = ["jq_library", "states"]
+    export = await api.request_raw("POST", "/api/backup/export", json={"sections": sections})
+    assert export.status_code == 200, export.text
+    backup = export.json()
+    assert backup["errors"] == {}, backup["errors"]
+    assert backup["sections"]["jq_library"]["files"] == {
+        f"files/{library_key}": f"def {prefix}_base: 40;\n",
+        f"state-templates/{template}.jq": jq_file,
+    }
+    assert any(t["name"] == template for t in backup["sections"]["states"]["templates"])
+
+    await api.delete(f"/api/states/{state}/attachments/{template}")
+    await api.delete(f"/api/state-templates/{template}")
+    await api.put("/api/jq-library/files", json={"files": {}})
+    emptied = await api.request_raw("POST", "/api/backup/export", json={"sections": ["jq_library"]})
+    assert emptied.status_code == 200, emptied.text
+    assert emptied.json()["sections"]["jq_library"]["files"] == {}
+
+    result = await api.post("/api/backup/import", json={"document": backup, "sections": sections, "mode": "overwrite"})
+    assert result["ok"], result
+    assert all(result["sections"][name]["errors"] == [] for name in sections), result
+    assert result["sections"]["jq_library"]["details"]["files"]["created"] == 2, result
+    assert result["sections"]["states"]["details"]["templates"]["created"] == 1, result
+
+    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
+    assert (await api.get(program))["value"] == 42

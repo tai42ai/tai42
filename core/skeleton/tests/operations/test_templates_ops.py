@@ -49,6 +49,7 @@ from tai42_skeleton.operations.templates import (
 )
 from tai42_skeleton.template import (
     HolderUnreadableError,
+    NoStorageProviderError,
     PartialDirectoryDeleteError,
     ResourceManager,
 )
@@ -65,7 +66,7 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
 from .._fakes.recording_storage import PartialDeleteStorage, RecordingStorage
 from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
@@ -80,7 +81,8 @@ from .._fakes.template_holders import (
     HELD_TEMPLATE_REFUSAL,
     STORE_UNAVAILABLE_FAULT,
     STORED_PRESET_FAULT,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
     hook_referee,
@@ -194,7 +196,11 @@ def entry_store(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnershi
     provider = StoredFilesStorage(files)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     tm = ResourceManager(
-        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     return provider
@@ -281,7 +287,7 @@ async def test_get_template_refuses_a_non_canonical_key(entry_store: StoredFiles
 
 async def test_get_template_without_a_provider_is_the_501(entry_store: StoredFilesStorage, monkeypatch) -> None:
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await get_template("a.j2")
 
 
@@ -466,7 +472,13 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
 
@@ -499,7 +511,13 @@ async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     files.own("x.j2")
     files.own("prompts/archive/a.j2")
-    manager = ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    manager = ResourceManager(
+        provider,
+        on_evicted=lambda _: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
     events = record_share_and_publish(monkeypatch, bus)
     record_held_checks(monkeypatch, manager, events)
@@ -522,7 +540,13 @@ async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_sh
     fresh_referees(monkeypatch)
     provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
     records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
-    manager = ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    manager = ResourceManager(
+        provider,
+        on_evicted=lambda _: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
     events = record_share_and_publish(monkeypatch, bus)
     record_held_checks(monkeypatch, manager, events)
@@ -545,7 +569,13 @@ def fork_child(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
+        ResourceManager(
+            provider,
+            on_evicted=lambda _: None,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),  # type: ignore[arg-type]
         fork_child_bus(),
     )
     return SimpleNamespace(provider=provider, bus=bus)
@@ -610,7 +640,13 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     evicted: list[object] = []
     bus = _install(
         monkeypatch,
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),  # type: ignore[arg-type]
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
     )
     return SimpleNamespace(provider=provider, records=records, evicted=evicted, bus=bus)
@@ -732,7 +768,7 @@ async def test_list_templates_returns_the_stored_files_ids_in_reach(files: Memor
 
 async def test_list_templates_without_a_provider_is_the_501(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await list_templates()
 
 
@@ -778,3 +814,29 @@ def test_upload_and_delete_project_with_destructive_hint() -> None:
     assert app.tools.registered["delete_template"]["annotations"].destructiveHint is True
     assert app.tools.registered["delete_template_dir"]["annotations"].destructiveHint is True
     assert app.tools.registered["get_template"]["annotations"] is None  # read, not destructive
+
+
+# -- no storage provider: the tool edge answers the storage doors' message --------
+
+
+async def test_without_a_storage_provider_a_projected_template_tool_raises_the_storage_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastmcp.exceptions import ToolError
+
+    tm = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
+    _install(monkeypatch, tm)  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    reg = OperationRegistry()
+    reg.register(operation_metadata_of(list_templates))
+
+    tools = projected_operation_tools(reg, ApiToolsConfig())
+
+    with pytest.raises(ToolError, match=r"^storage needs a storage-provider plugin$"):
+        await tools["list_templates"]()

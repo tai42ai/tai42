@@ -402,14 +402,17 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 def _register_storage_lifecycles(app: TaiMCP) -> None:
     """Register the storage declarations every epoch's fresh registries need.
 
-    The platform's template-delete referees re-arm at boot and on every reload, into the
-    epoch's fresh referee registry; consulted only by the delete gates, after boot, so their
-    order among the handlers is free.
+    The platform's template-delete referees and its jq library referee re-arm at boot and on
+    every reload, into the epoch's fresh referee registries; consulted only by the delete gates
+    and the library writes, after boot, so their order among the handlers is free.
     """
     from tai42_skeleton.app.template_delete_referees import register_platform_template_delete_referees
+    from tai42_skeleton.states.template_install import register_states_jq_library_referee
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
+    app.lifecycle.on_startup(register_states_jq_library_referee)
+    app.lifecycle.on_reload(register_states_jq_library_referee)
 
 
 def _register_platform_state_seams(app: TaiMCP) -> None:

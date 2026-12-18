@@ -28,4 +28,21 @@ def stored_ids_named(text: TemplatedText) -> list[str]:
     return list(dict.fromkeys(name for name in meta.find_referenced_templates(parsed) if name is not None))
 
 
-__all__ = ["stored_ids_named"]
+def reads_stored_text(text: TemplatedText) -> bool:
+    """Whether a render of ``text`` reads a stored text: its ``id``, or any load its inline body makes.
+
+    A load of a computed name counts, since its target is known only at render time; a body that does
+    not parse reads none, and its render refuses it.
+    """
+    if text.id is not None:
+        return True
+    if not text.content:
+        return False
+    try:
+        parsed = _PARSER.parse(text.content)
+    except TemplateSyntaxError:
+        return False
+    return any(True for _name in meta.find_referenced_templates(parsed))
+
+
+__all__ = ["reads_stored_text", "stored_ids_named"]

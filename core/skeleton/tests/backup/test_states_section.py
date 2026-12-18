@@ -29,7 +29,7 @@ async def test_import_refuses_when_feature_off(monkeypatch: pytest.MonkeyPatch) 
     # gate check comes after version validation, so drive with a valid version
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: False)
     with pytest.raises(RuntimeError, match="bind the 'states' component"):
-        await import_states({"version": 1})
+        await import_states({"version": 2})
 
 
 @pytest.mark.parametrize("version", [0, "1", None, -1])
@@ -39,7 +39,7 @@ async def test_import_refuses_invalid_version(version) -> None:
 
 
 async def test_import_refuses_newer_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(BackupPayloadVersionError, match="newer than this build"):
+    with pytest.raises(BackupPayloadVersionError, match="version 99 is not read by this build, which reads 2"):
         await import_states({"version": 99})
 
 

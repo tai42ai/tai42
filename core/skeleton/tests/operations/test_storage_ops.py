@@ -41,6 +41,7 @@ from tai42_skeleton.operations.storage import (
 )
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import HolderUnreadableError, PartialDirectoryDeleteError, ResourceManager
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 from .._fakes.bus import FakeBus, fork_child_bus
 from .._fakes.content_fixtures import (
@@ -65,7 +66,8 @@ from .._fakes.template_holders import (
     HELD_TEMPLATE_REFUSAL,
     STORE_UNAVAILABLE_FAULT,
     STORED_PRESET_FAULT,
-    app_held_by,
+    app_held_templates,
+    app_write_refused_by,
     fresh_referees,
     hold_jq_gate,
     hook_referee,
@@ -135,7 +137,8 @@ def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
             ResourceManager(
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
-                held_by=app_held_by,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
                 stored_uses=EveryStoredIdUsable,
             ),
         )
@@ -162,7 +165,7 @@ async def test_list_resources_returns_sorted_resources_object(install, files) ->
 
 async def test_list_resources_501_without_provider(install) -> None:
     install(None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await list_resources()
 
 
@@ -302,7 +305,13 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
     records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
@@ -403,7 +412,13 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=evicted.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
+        ResourceManager(
+            provider,
+            on_evicted=evicted.append,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
 
@@ -478,7 +493,13 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
     monkeypatch.setattr(
         instance.app,
         "_resource_manager_cache",
-        ResourceManager(provider, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable),
+        ResourceManager(
+            provider,
+            on_evicted=lambda _: None,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
+        ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
     events = record_share_and_publish(monkeypatch, bus)
@@ -624,7 +645,7 @@ async def test_read_resource_of_a_stored_file_whose_object_is_missing_is_not_fou
 
 async def test_read_resource_without_a_provider_is_the_501(install) -> None:
     install(None)
-    with pytest.raises(NotSupportedError):
+    with pytest.raises(NoStorageProviderError):
         await read_resource("a.txt")
 
 

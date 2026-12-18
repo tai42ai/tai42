@@ -32,6 +32,7 @@ CORE_DOORS = frozenset(
         "api:extensions",
         "api:hooks",
         "api:interactions",
+        "api:jq-library",
         "api:keys",
         "api:limits",
         "api:login",

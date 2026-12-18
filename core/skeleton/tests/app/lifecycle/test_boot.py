@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, JqLibraryProvider, bind_library_provider
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.instance import app
@@ -88,6 +90,41 @@ def test_start_binds_global_handle_and_loads_tools():
             assert "greet" in tools
 
     asyncio.run(run())
+
+
+class _ProbeProvider:
+    """A stand-in bound for a moment to read which provider it replaced."""
+
+    async def current(self) -> JqLibrary:
+        return NO_LIBRARY
+
+    def note_reads(self, files: Iterable[str]) -> None:
+        """Nothing is recorded."""
+
+
+def _library_provider() -> JqLibraryProvider:
+    """The provider the kit asks for the jq library right now."""
+    current = bind_library_provider(_ProbeProvider())
+    bind_library_provider(current)
+    return current
+
+
+def test_only_a_started_app_is_the_jq_library_provider():
+    from tai42_skeleton.app.server import TaiMCP
+
+    before = _library_provider()
+    throwaway = TaiMCP(name="built-not-started")
+    assert _library_provider() is before
+
+    async def run() -> None:
+        async with throwaway.app_context(Manifest.model_validate({})):
+            assert _library_provider() is throwaway._jq_library
+
+    try:
+        with tai42_app.bound(None):
+            asyncio.run(run())
+    finally:
+        bind_library_provider(before)
 
 
 def test_start_clears_cached_resource_manager():

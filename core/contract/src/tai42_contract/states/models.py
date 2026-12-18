@@ -502,7 +502,7 @@ class StateTemplateDocument(BaseModel):
 
     ``reads`` is the read side of the write regimes. ``programs`` declares that the record subtree
     under each attachment of the template is read only by the template's own ``input`` programs
-    (the platform evaluates them over the record) and changed only by its ``update`` programs
+    (the platform's door evaluates them, or a consumer's jq calls them) and changed only by its ``update`` programs
     (applied through the platform's apply chokepoint): a consumer's own jq never holds that
     subtree, whether or not its text reads it. ``free`` (the default) puts no limit on who reads
     the subtree. The model carries the value; the doors that admit consumer jq enforce it.

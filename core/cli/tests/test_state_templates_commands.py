@@ -1,7 +1,8 @@
 """The ``tai state-templates`` remote command group, exercised against a fake
 ``/api/state-templates*`` server: each command shapes its request to the door it
-@covers, the document commands read their body from ``--data`` / ``--file`` / stdin,
-and typed errors surface as a non-zero exit carrying the server message.
+@covers, the document commands read their body from ``--data`` / ``--file`` / stdin and
+send it in the ``{"document", "jq"}`` envelope beside the ``--jq`` file's text, and typed
+errors surface as a non-zero exit carrying the server message.
 """
 
 from __future__ import annotations
@@ -31,11 +32,12 @@ def test_get_reads_one_template(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/state-templates/counters"
-        return data_response({"name": "counters", "schema": {"type": "object"}})
+        return data_response({"document": {"name": "counters", "schema": {"type": "object"}}, "jq": "def size: 1;"})
 
     result = run_cli(monkeypatch, handler, ["state-templates", "get", "counters"])
     assert result.exit_code == 0, result.output
     assert "counters" in result.output
+    assert "def size: 1;" in result.output
 
 
 def test_put_reads_data_and_omits_replace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -44,7 +46,8 @@ def test_put_reads_data_and_omits_replace(monkeypatch: pytest.MonkeyPatch) -> No
         assert request.url.path == "/api/state-templates/counters"
         # No --replace given: the door is called without the replace flag.
         assert "replace" not in request.url.params
-        assert json.loads(request.content) == {"schema": {"type": "object"}}
+        # No --jq given: the envelope carries the document alone.
+        assert json.loads(request.content) == {"document": {"schema": {"type": "object"}}}
         return data_response({"name": "counters"})
 
     result = run_cli(
@@ -73,7 +76,7 @@ def test_put_reads_the_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     doc.write_text('{"schema": {"type": "object"}}')
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content) == {"schema": {"type": "object"}}
+        assert json.loads(request.content) == {"document": {"schema": {"type": "object"}}}
         return data_response({"name": "counters"})
 
     result = run_cli(monkeypatch, handler, ["state-templates", "put", "counters", "--file", str(doc)])
@@ -82,7 +85,7 @@ def test_put_reads_the_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
 def test_put_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content) == {"schema": {}}
+        assert json.loads(request.content) == {"document": {"schema": {}}}
         return data_response({"name": "counters"})
 
     result = run_cli(
@@ -92,6 +95,41 @@ def test_put_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
         stdin='{"schema": {}}',
     )
     assert result.exit_code == 0, result.output
+
+
+def test_put_sends_the_jq_file_beside_the_document(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    library = tmp_path / "counters.jq"
+    library.write_text("def counters_total($params): $params.items | length;\n")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.url.path == "/api/state-templates/counters"
+        assert request.url.params["replace"] == "true"
+        assert json.loads(request.content) == {
+            "document": {"schema": {}},
+            "jq": "def counters_total($params): $params.items | length;\n",
+        }
+        return data_response({"name": "counters"})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["state-templates", "put", "counters", "--data", '{"schema": {}}', "--jq", str(library), "--replace"],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_put_refuses_a_missing_jq_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request should be made when the jq file is missing")
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["state-templates", "put", "counters", "--data", "{}", "--jq", str(tmp_path / "absent.jq")],
+    )
+    assert result.exit_code != 0
+    assert "absent.jq" in visible(result.output)
 
 
 def test_put_rejects_both_data_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -148,4 +186,4 @@ def test_state_templates_put_reads_its_document_as_utf8_whatever_the_locale(tmp_
     exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=document)
 
     assert exit_code == 0, output
-    assert bodies == [{"label": "caf\u00e9"}]
+    assert bodies == [{"document": {"label": "caf\u00e9"}}]

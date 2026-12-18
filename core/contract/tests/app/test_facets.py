@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 197 (sub-protocol, member) pairs over 190
+# The frozen facade surface: the 198 (sub-protocol, member) pairs over 191
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
@@ -80,13 +80,14 @@ EXPECTED_FACADE = {
     "sandbox",
     "require_sandbox",
     "sandbox_policy",
-    # storage (10)
+    # storage (11)
     "register_storage",
     "resource_manager",
     "resolve_image",
     "on_template_evicted",
     "template_reads",
     "register_template_delete_referee",
+    "register_jq_library_referee",
     # connectors (6)
     "register_connector",
     "register_connect_ask_step",
@@ -402,12 +403,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 197 (sub-protocol, member) pairs over 190 distinct names — ``store`` is exposed
+    # 198 (sub-protocol, member) pairs over 191 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 190, f"union={len(union)}"
-    assert total == 197 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 191, f"union={len(union)}"
+    assert total == 198 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_eight_namespaces():
@@ -953,10 +954,20 @@ def test_tool_decorator_takes_a_template_refs_extractor_beside_tool_refs():
     ) in source
 
 
-def test_template_delete_referee_signature():
+def test_storage_referee_signatures():
     from tai42_contract.app import AppStorage
 
     assert list(inspect.signature(AppStorage.register_template_delete_referee).parameters) == ["self", "referee"]
+    assert list(inspect.signature(AppStorage.register_jq_library_referee).parameters) == ["self", "referee"]
+
+
+def test_a_template_delete_referee_is_asked_nothing_and_answers_holders_by_held_id():
+    from collections.abc import Awaitable
+    from typing import get_args
+
+    from tai42_contract.tools import ReferenceHolder, TemplateDeleteReferee
+
+    assert get_args(TemplateDeleteReferee) == ([], Awaitable[dict[str, list[ReferenceHolder]]])
 
 
 def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields():
@@ -979,7 +990,7 @@ def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields
 def test_template_reference_types_are_exported():
     import tai42_contract.tools as tools
 
-    for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee"):
+    for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee", "JqLibraryReferee"):
         assert name in tools.__all__
         assert hasattr(tools, name)
 

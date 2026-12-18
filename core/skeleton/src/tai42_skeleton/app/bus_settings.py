@@ -32,7 +32,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from packaging.version import Version
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.access_control.identity import ReadinessTarget
 from tai42_kit.clients import RedisConnectionSettings
@@ -119,10 +119,41 @@ class BusSettings(TaiBaseSettings):
         ),
     )
 
+    # A fleet lock's hold spans its holder's fleet broadcast (up to ``apply_timeout``), so the
+    # lease is heartbeat-refreshed and a waiter's bound covers a whole hold.
+    lock_lease_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "Seconds a fleet lock outlives its holder's last refresh; a crashed holder's lock frees after this time."
+        ),
+    )
+    lock_refresh_seconds: float = Field(
+        default=10.0,
+        gt=0,
+        description="Seconds between refreshes of a held fleet lock; must be below the lock lease.",
+    )
+    lock_wait_seconds: float = Field(
+        default=120.0,
+        gt=0,
+        description=(
+            "Seconds a change waits for a fleet lock another worker holds before it is refused as unavailable."
+        ),
+    )
+
     # The skeleton major these settings were built under, read by looking up
     # :func:`skeleton_major` each time a value is built and fixed for its life like every
     # other value of this frozen group.
     _major: int = PrivateAttr(default_factory=lambda: skeleton_major())
+
+    @model_validator(mode="after")
+    def _lock_refresh_below_lease(self) -> BusSettings:
+        if self.lock_refresh_seconds >= self.lock_lease_seconds:
+            raise ValueError(
+                f"TAI_BUS_LOCK_REFRESH_SECONDS ({self.lock_refresh_seconds}) must be below "
+                f"TAI_BUS_LOCK_LEASE_SECONDS ({self.lock_lease_seconds}): a held lock would lapse between refreshes"
+            )
+        return self
 
     @property
     def enabled(self) -> bool:
@@ -196,6 +227,19 @@ class BusSettings(TaiBaseSettings):
     def gen_key(self, name: str) -> str:
         """The monotonic generation counter for the slot ``name``."""
         return f"{self.gen_prefix}{name}"
+
+    def lock_key(self, name: str) -> str:
+        """The lease key of the fleet lock ``name``."""
+        return f"{self.key_root}:bus:lock:{name}"
+
+    def shared_value_key(self, name: str) -> str:
+        """The key of the value ``name`` every worker of the fleet reads and writes."""
+        return f"{self.key_root}:bus:shared:{name}"
+
+    @property
+    def lock_released_channel(self) -> str:
+        """The channel a fleet lock's release is announced on, carrying the lock's name."""
+        return f"{self.key_root}:bus:lock-released"
 
     def env_readers_key(self, digest: str) -> str:
         """The key holding the env-reader description a presence row names by ``digest``."""

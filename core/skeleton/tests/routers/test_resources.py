@@ -22,7 +22,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from .._http_responses import response_data, response_error, response_json
 from ._json_body_stand_in import json_body_stand_in
 
@@ -88,7 +88,11 @@ async def test_render_media_is_400(bind):
 def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> RecordingStorage:
     provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
     manager = ResourceManager(
-        provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider

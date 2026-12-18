@@ -1,7 +1,8 @@
 """The stored template ids a state declaration and a state template document name, at their sites.
 
-The state write doors check these before anything renders, and the template delete doors
-read the same lists to find what still names an id.
+The state write doors check these before anything renders, the template delete doors
+read the same lists to find what still names an id, and a stored-text write walks the program
+bodies to find the templates whose programs read the text it writes.
 """
 
 from __future__ import annotations
@@ -29,18 +30,38 @@ def declaration_template_refs(decl: StateDeclaration) -> list[TemplateRef]:
 def state_template_template_refs(doc: StateTemplateDocument) -> list[TemplateRef]:
     """Every slot of ``doc`` given by stored id, in document order.
 
-    Sites: ``schema``, ``declarations.check``, ``template_jq.<name>.jq`` and
-    ``reconcile.orphans|close|resolutions``.
+    Sites: ``schema``, then the program bodies of :func:`state_template_program_refs`.
     """
-    refs = _ref(doc.schema_, "schema")
-    if doc.declarations is not None:
-        refs += _ref(doc.declarations.check, "declarations.check")
-    for name, program in (doc.template_jq or {}).items():
-        refs += _ref(program.jq, f"template_jq.{name}.jq")
+    return _ref(doc.schema_, "schema") + state_template_program_refs(doc)
+
+
+def state_template_program_refs(doc: StateTemplateDocument) -> list[TemplateRef]:
+    """Every jq program body of ``doc`` given by stored id, in document order.
+
+    Sites: those of :func:`state_template_program_bodies`.
+    """
+    return [ref for site, text in state_template_program_bodies(doc) for ref in _ref(text, site)]
+
+
+def state_template_program_bodies(doc: StateTemplateDocument) -> list[tuple[str, TemplatedText]]:
+    """Every jq program body of ``doc``, by id or inline, with its site, in document order.
+
+    Sites: ``declarations.check``, ``template_jq.<name>.jq`` and ``reconcile.orphans|close|resolutions``.
+    """
+    bodies: list[tuple[str, TemplatedText]] = []
+    if doc.declarations is not None and doc.declarations.check is not None:
+        bodies.append(("declarations.check", doc.declarations.check))
+    bodies.extend((f"template_jq.{name}.jq", program.jq) for name, program in (doc.template_jq or {}).items())
     if doc.reconcile is not None:
-        for slot in ("orphans", "close", "resolutions"):
-            refs += _ref(getattr(doc.reconcile, slot), f"reconcile.{slot}")
-    return refs
+        bodies.extend(
+            (f"reconcile.{slot}", getattr(doc.reconcile, slot)) for slot in ("orphans", "close", "resolutions")
+        )
+    return bodies
 
 
-__all__ = ["declaration_template_refs", "state_template_template_refs"]
+__all__ = [
+    "declaration_template_refs",
+    "state_template_program_bodies",
+    "state_template_program_refs",
+    "state_template_template_refs",
+]

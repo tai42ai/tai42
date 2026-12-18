@@ -18,6 +18,7 @@ from typing import cast
 import pytest
 from starlette.requests import Request
 from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.tools import ReferenceHolder
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.app import instance
@@ -47,7 +48,11 @@ from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
     HELD_TEMPLATE_REFUSAL,
-    app_held_by,
+    HOOK_HOLDER,
+    PRESET_HOLDER,
+    app_held_templates,
+    app_write_refused_by,
+    fresh_referees,
     hold_jq_gate,
 )
 from .._http_requests import http_request, path_params_request
@@ -111,7 +116,8 @@ def install(monkeypatch, files: MemoryStoredFileOwnership):
             ResourceManager(
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
-                held_by=app_held_by,
+                held_templates=app_held_templates,
+                write_refused_by=app_write_refused_by,
                 stored_uses=EveryStoredIdUsable,
             ),
         )
@@ -360,6 +366,22 @@ async def test_a_held_delete_is_409_naming_its_holders(files, install, monkeypat
     assert list(fake.objects) == ["jq/gate"]
 
 
+async def test_a_held_id_naming_a_directory_does_not_hold_an_unrelated_delete(files, install, monkeypatch):
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake.objects = {"jq/gate": (b".a", None), "a.txt": (b"x", None)}
+    for staged in fake.objects:
+        files.own(staged)
+    registry = fresh_referees(monkeypatch)
+
+    async def directory_held() -> dict[str, list[ReferenceHolder]]:
+        return {"jq": [HOOK_HOLDER], "jq/gate/inner": [PRESET_HOLDER]}
+
+    registry.register(directory_held)
+    resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
+    assert response_json(resp) == {"data": {"id": "a.txt", "deleted": True}}
+    assert list(fake.objects) == ["jq/gate"]
+
+
 async def test_delete_dir_404_missing(install):
     install(_FakeStorage())
     resp = await router.delete_dir(path_params_request(dir_path="nope"))
@@ -566,6 +588,25 @@ async def test_an_unconfigured_provider_is_501_naming_the_variable(install, file
     for call in ("list", "stat", "load_range", "load_bytes", "load_object", "upload", "upload_bytes", "delete"):
         monkeypatch.setattr(fake, call, unset)
     resp = await getattr(router, door)(request_())
+    assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
+
+
+async def test_a_delete_reading_several_held_texts_from_an_unconfigured_provider_is_501(files, install, monkeypatch):
+    fake = install(_FakeStorage())
+    files.own("a.txt")
+    registry = fresh_referees(monkeypatch)
+
+    async def two_held() -> dict[str, list[ReferenceHolder]]:
+        return {"jq/a": [HOOK_HOLDER], "jq/b": [PRESET_HOLDER]}
+
+    registry.register(two_held)
+
+    async def unset(*_args, **_kwargs):
+        raise NotConfiguredError(_UNSET)
+
+    for call in ("load", "load_bytes", "load_object", "stat", "delete"):
+        monkeypatch.setattr(fake, call, unset)
+    resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
     assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
 
 

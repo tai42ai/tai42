@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Final
 from tai42_kit.compute import compute_pool
 from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqNoOutputError
+from tai42_kit.utils.data.jq_library import compose_prelude
 from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
 from tai42_kit.utils.data.jq_worker import (
     JqSource,
@@ -135,17 +136,20 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
     jq resolves variable references at compile time, so an expression that will read a
     ``$name`` bound only at evaluation must have that name declared here or it fails to
     compile; the bound VALUES are irrelevant to a compile check. ``prelude`` is the run of
-    ``def`` declarations the expression may call, as in :func:`run_jq_first`. Raises
+    ``def`` declarations the expression may call, as in :func:`run_jq_first`; the jq library defs
+    the expression reaches are composed in front of it. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` on a syntax error, a reference to a
     variable outside ``variables``, or a reserved name. The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
     and leaves the program in that worker's cache.
     """
     names = tuple(sorted(set(variables)))
-    key = _program_key(expression, prelude, names)
+    composition = await compose_prelude(expression, prelude)
+    key = _program_key(expression, composition.prelude, names)
+    source = JqSource(expression, composition.prelude, names, composition.library)
     timeout = jq_settings().timeout_seconds
     try:
-        await compute_pool().run(compile_job, key, JqSource(expression, prelude, names), timeout=timeout)
+        await compute_pool().run(compile_job, key, source, timeout=timeout)
     except TimeoutError as exc:
         # The pool's timeout of a jq job is the author's program running past its budget.
         raise _budget_exceeded("compile", timeout, expression) from exc
@@ -154,18 +158,20 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
 async def _evaluate(expression: str, payload: Any, prelude: str, variables: dict[str, Any], count: int) -> list[Any]:
     """The first ``count`` values ``expression`` emits over ``payload``, evaluated in a compute worker.
 
-    The worker is sent the program's digest and the envelope text; only when it holds no
-    program under that digest is the source sent, compiled there and cached.
+    The jq library defs ``expression`` reaches are composed in front of ``prelude`` before the
+    digest is taken. The worker is sent the program's digest and the envelope text; only when it
+    holds no program under that digest is the source sent, compiled there and cached.
     """
     names = tuple(sorted(variables))
-    key = _program_key(expression, prelude, names)
+    composition = await compose_prelude(expression, prelude)
+    key = _program_key(expression, composition.prelude, names)
     input_text = _envelope_text(envelope(payload, variables, count))
     timeout = jq_settings().timeout_seconds
     pool = compute_pool()
     try:
         values = await pool.run(evaluate_cached_job, key, input_text, timeout=timeout)
         if values is None:
-            source = JqSource(expression, prelude, names)
+            source = JqSource(expression, composition.prelude, names, composition.library)
             values = await pool.run(compile_and_evaluate_job, key, source, input_text, timeout=timeout)
     except TimeoutError as exc:
         raise _budget_exceeded("evaluation", timeout, expression) from exc

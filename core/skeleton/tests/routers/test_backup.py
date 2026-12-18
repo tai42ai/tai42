@@ -130,6 +130,8 @@ class _FakeResourceManager:
     the content type it was written with. ``text_only`` models a store that holds text only,
     whose bytes write strict-decodes UTF-8 exactly as the contract's text bridge does."""
 
+    has_provider = True
+
     def __init__(self, templates=None, *, text_only: bool = False):
         self.objects: dict[str, tuple[bytes, str | None]] = {
             path: (content.encode("utf-8"), "text/plain; charset=utf-8") for path, content in (templates or {}).items()
@@ -208,9 +210,19 @@ def _no_mount_change_listeners(monkeypatch):
     monkeypatch.setattr(sub_mcp_service, "_mount_change_listeners", [])
 
 
-def _storage(manager) -> SimpleNamespace:
-    """The storage facet the ``storage`` section reads: the resource manager and its provider."""
-    return SimpleNamespace(resource_manager=manager, provider=manager.provider)
+class _StorageFacet:
+    """The storage facet the ``storage`` section reads: the resource manager, asked for its provider at each read."""
+
+    def __init__(self, manager: Any) -> None:
+        self.resource_manager = manager
+
+    @property
+    def provider(self) -> Any:
+        return self.resource_manager.provider
+
+
+def _storage(manager: Any) -> _StorageFacet:
+    return _StorageFacet(manager)
 
 
 @pytest.fixture
@@ -242,7 +254,10 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
     monkeypatch.setattr(tai42_app, "_impl", impl)
     if "storage" in facets:
         # The stored file's create asks the app's provider whether a key holds an object.
-        monkeypatch.setattr(instance.app._storage_registry, "_provider", facets["storage"].provider)
+        manager = facets["storage"].resource_manager
+        monkeypatch.setattr(
+            instance.app._storage_registry, "_provider", manager.provider if manager.has_provider else None
+        )
     if "sub_app" in facets:
         # The store-first service binds through the process app's own router.
         monkeypatch.setattr(instance.build_app(), "_mcp_sub_app_router", facets["sub_app"].mcp_sub_app_router)
@@ -260,12 +275,13 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     sections = response_data(resp)
     by_name = {s["name"]: s["secret"] for s in sections}
     # Exactly the registered core sections, in their replay order: ``storage`` restores right
-    # after ``manifest``, before every section naming a stored file, and ``states`` before every
-    # section that restores a binding.
+    # after ``manifest``, before every section naming a stored file, ``jq_library`` before ``states``,
+    # and ``states`` before every section that restores a binding.
     assert [s["name"] for s in sections] == [
         "manifest",
         "storage",
         "env",
+        "jq_library",
         "access_control",
         "sub_mcp",
         "states",
@@ -859,6 +875,42 @@ async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch
     doc = response_json(resp)
     assert "absent" not in doc["sections"]
     assert "backing subsystem is not installed" in doc["errors"]["absent"]
+
+
+def _no_provider_storage() -> _StorageFacet:
+    """The storage facet with a REAL resource manager and no storage provider registered (dead by default)."""
+    from tai42_skeleton.template import ResourceManager
+
+    from .._fakes.stored_use import EveryStoredIdUsable
+    from .._fakes.template_holders import app_held_templates, app_write_refused_by
+
+    manager = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
+    return _storage(manager)
+
+
+async def test_storage_export_without_a_provider_records_the_storage_message_as_the_section_error(monkeypatch):
+    _install(monkeypatch, storage=_no_provider_storage())
+
+    resp = await export_backup(backup_post({"sections": ["storage"]}))
+    assert resp.status_code == 200
+    doc = response_json(resp)
+    assert "storage" not in doc["sections"]
+    assert doc["errors"] == {"storage": "storage needs a storage-provider plugin"}
+
+
+async def test_storage_import_without_a_provider_reports_the_storage_message(monkeypatch):
+    _install(monkeypatch, storage=_no_provider_storage())
+    document = {"version": 1, "sections": {"storage": {"a.j2": _row(content_text="hi")}}}
+
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["storage"]})))
+    assert data["ok"] is False
+    assert data["sections"]["storage"]["errors"] == ["storage needs a storage-provider plugin"]
 
 
 # -- access_control pattern + validation -------------------------------------

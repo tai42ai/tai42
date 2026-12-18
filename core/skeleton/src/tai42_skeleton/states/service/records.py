@@ -539,10 +539,14 @@ class _RecordMixin(_StatesServiceBase):
             )
         return PruneResult(pruned=counts, held=[held for held, _row in held_rows])
 
-    async def restore_records(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
-        """Restore record rows for ``state`` under the completed origin, validating each document against the schema.
+    async def restore_records(
+        self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
+    ) -> int:
+        """Restore record rows for ``state`` under the completed origin, validating each row written against the schema.
 
-        The backup section's own record-restore path (off the ``AppStates`` protocol).
+        The backup section's own record-restore path (off the ``AppStates`` protocol). A record
+        already stored is replaced under ``overwrite`` and left untouched, its document not
+        validated, otherwise; returns the number of rows left untouched.
 
         EVERY row's subject is validated (declared kind, non-empty key, and — for kind
         ``person`` — a known person of the row's target) through the declaration's admission check
@@ -579,8 +583,13 @@ class _RecordMixin(_StatesServiceBase):
         completed = self._complete_origin(origin)
         # A restore must not interleave with a held save it would overwrite.
         await drain_state(self, state, _deadline(), held="raise", scan="restore")
-        await self._store.restore_records(
-            state, row_list, origin=completed, catalog=self._catalog, admit_persons_in_txn=self._admit_persons
+        return await self._store.restore_records(
+            state,
+            row_list,
+            origin=completed,
+            catalog=self._catalog,
+            admit_persons_in_txn=self._admit_persons,
+            overwrite=overwrite,
         )
 
     async def drain_pending_saves(self, state: str, *, held: HeldMode, scan: str) -> list[HeldPendingSave]:
@@ -598,15 +607,21 @@ class _RecordMixin(_StatesServiceBase):
         self._ensure_available()
         return await drain_for_erase(self, target_kind, target_name, subjects, _deadline())
 
-    async def restore_aliases(self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin) -> None:
+    async def restore_aliases(
+        self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
+    ) -> int:
         """Restore subject-alias rows for ``state`` verbatim (identity, not a write).
 
         The backup section's restore path, off the ``AppStates`` protocol. A row whose alias or
         canonical subject is a person being erased refuses the whole restore with
-        :class:`PersonErasingError`, nothing written; nothing else is checked.
+        :class:`PersonErasingError`, nothing written; nothing else is checked. An alias already
+        stored is replaced under ``overwrite`` and left untouched otherwise; returns the number of
+        rows left untouched.
         """
         self._ensure_available()
-        await self._store.restore_aliases(state, list(rows), admit_persons_in_txn=self._refuse_erasing_persons)
+        return await self._store.restore_aliases(
+            state, list(rows), admit_persons_in_txn=self._refuse_erasing_persons, overwrite=overwrite
+        )
 
     async def settle_person_writes(self, target_kind: str, target_name: str, person_id: str) -> None:
         """Wait out every write on the ``person`` subject ``person_id`` that took its person gate before this call.

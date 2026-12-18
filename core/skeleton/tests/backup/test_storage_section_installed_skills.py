@@ -23,7 +23,7 @@ from tai42_skeleton.template import ResourceManager
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 _SKILL_DIR = f"{INSTALLED_SKILLS_DIR_ID}/notes-skill/1.0.0"
 _SKILL_MD = f"{_SKILL_DIR}/SKILL.md"
@@ -43,7 +43,13 @@ def records(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
 def _serving(store: RecordingStorage, monkeypatch: pytest.MonkeyPatch):
     """Make ``store`` the app's provider and bind its resource manager for the block."""
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
-    manager = ResourceManager(store, on_evicted=lambda _: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    manager = ResourceManager(
+        store,
+        on_evicted=lambda _: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
     return tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
 

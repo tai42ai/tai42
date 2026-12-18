@@ -316,7 +316,7 @@ class AsyncLocalDriver:
                 break
 
     async def read_file(self, path: str) -> str:
-        """Read the UTF-8 text file at ``path``."""
+        """Read the UTF-8 text file at ``path``; an id that is not a regular file is not found."""
 
         def _read() -> str:
             _, target, _ = self._object_at(path)
@@ -330,7 +330,7 @@ class AsyncLocalDriver:
         await self._write_whole(path, content.encode("utf-8"))
 
     async def read_bytes(self, path: str) -> bytes:
-        """Read the raw bytes of the file at ``path``."""
+        """Read the raw bytes of the file at ``path``; an id that is not a regular file is not found."""
 
         def _read() -> bytes:
             _, target, _ = self._object_at(path)

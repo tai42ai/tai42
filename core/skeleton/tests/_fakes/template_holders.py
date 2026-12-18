@@ -1,7 +1,8 @@
 """Template-delete referees for the delete doors' tests: a hook and a preset naming ``jq/gate``.
 
-:func:`app_held_by` is the held check a test's own ``ResourceManager`` reads: the app's referee
-registry, resolved at call time as the app's own manager resolves it.
+:func:`app_held_templates` is the held check a test's own ``ResourceManager`` reads: the app's
+referee registry, resolved at call time as the app's own manager resolves it. :func:`app_write_refused_by`
+is its write check: the platform's stored-text write referee the app's own manager reads.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
 from tai42_skeleton.operations import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import holder_kinds
@@ -50,28 +52,33 @@ STORED_PRESET_FAULT = OperationFailedError("stored preset 'p': its tool argument
 STORE_UNAVAILABLE_FAULT = UnavailableError("the store a referee reads is unavailable")
 
 
-def app_held_by(ids: frozenset[str]) -> Awaitable[list[ReferenceHolder]]:
-    """Every holder of one of ``ids`` the app's live referee registry answers."""
-    return instance.app._template_delete_referee_registry.holders_of(ids)
+def app_held_templates() -> Awaitable[dict[str, list[ReferenceHolder]]]:
+    """Every held stored id with its holders, as the app's live referee registry answers."""
+    return instance.app._template_delete_referee_registry.held_templates()
 
 
-async def hook_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return [HOOK_HOLDER] if HELD_ID in ids else []
+def app_write_refused_by(template_id: str, content: str | bytes) -> Awaitable[list[ReferenceHolder]]:
+    """Every holder that refuses ``content`` at ``template_id``, as the app's own manager reads it."""
+    return stored_text_write_refusals(template_id, content)
 
 
-async def preset_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return [PRESET_HOLDER] if HELD_ID in ids else []
+async def hook_referee() -> dict[str, list[ReferenceHolder]]:
+    return {HELD_ID: [HOOK_HOLDER]}
 
 
-async def value_error_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def preset_referee() -> dict[str, list[ReferenceHolder]]:
+    return {HELD_ID: [PRESET_HOLDER]}
+
+
+async def value_error_referee() -> dict[str, list[ReferenceHolder]]:
     raise ValueError("bad value 'x'")
 
 
-async def stored_preset_fault_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def stored_preset_fault_referee() -> dict[str, list[ReferenceHolder]]:
     raise STORED_PRESET_FAULT
 
 
-async def store_unavailable_referee(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def store_unavailable_referee() -> dict[str, list[ReferenceHolder]]:
     raise STORE_UNAVAILABLE_FAULT
 
 

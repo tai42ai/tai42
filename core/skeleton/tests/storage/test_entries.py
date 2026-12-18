@@ -13,7 +13,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.storage import entries
 from tai42_skeleton.storage.entries import read_stored_entry
-from tai42_skeleton.template import file_loading
+from tai42_skeleton.template import NoStorageProviderError, file_loading
 
 from .._fakes.content_fixtures import (
     FILES_INSTALL_LINE,
@@ -188,7 +188,7 @@ async def test_a_non_canonical_key_is_refused_before_any_read(store: StoredFiles
 
 async def test_no_provider_is_the_501(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
-    with pytest.raises(NotSupportedError, match="storage needs a storage-provider plugin"):
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await read_stored_entry("a.txt")
 
 

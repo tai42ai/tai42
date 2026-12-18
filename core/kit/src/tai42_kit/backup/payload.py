@@ -1,8 +1,8 @@
 """Reading a backup section's payload: its format version and its timestamps.
 
-A section payload carries an integer ``version`` naming its format. A section reads every
-version from 1 up to the one it writes; a payload without a usable version, or of a newer
-format, is refused before any write.
+A section payload carries an integer ``version`` naming its format. A section reads only the
+version it writes; a payload without a usable version, or of any other version, is refused
+before any write.
 """
 
 from __future__ import annotations
@@ -17,16 +17,16 @@ class BackupPayloadVersionError(ValueError):
 
 
 def read_payload_version(payload: Mapping[str, Any], *, supported: int, section: str) -> int:
-    """The payload's format version, refused unless it is an integer from 1 to ``supported``.
+    """The payload's format version, refused unless it is exactly ``supported``.
 
     A bool is refused explicitly: it is an ``int`` subclass, so ``true`` would read as 1.
     """
     version = payload.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise BackupPayloadVersionError(f"the {section} backup payload carries no valid version (got {version!r})")
-    if version > supported:
+    if version != supported:
         raise BackupPayloadVersionError(
-            f"the {section} backup payload version {version} is newer than this build supports ({supported})"
+            f"the {section} backup payload version {version} is not read by this build, which reads {supported}"
         )
     return version
 

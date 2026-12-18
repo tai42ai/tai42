@@ -46,7 +46,7 @@ from .._fakes.stored_file_ownership import (
 )
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -126,7 +126,13 @@ def _bound(manager: object):
 
 def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) -> ResourceManager:
     sink = evictions if evictions is not None else []
-    return ResourceManager(store, on_evicted=sink.append, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    return ResourceManager(
+        store,
+        on_evicted=sink.append,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
 
 
 @pytest.fixture

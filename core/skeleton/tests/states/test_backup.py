@@ -19,6 +19,7 @@ import pytest
 from tai42_contract.states.errors import StatesError
 
 import tai42_skeleton.app.instance as instance_mod
+from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states.backup import export_states, import_states
 
@@ -27,7 +28,7 @@ class _FakeExportStore:
     """A store stand-in returning canned rows for the exporter's five reads."""
 
     def __init__(self) -> None:
-        self._templates = [{"body": {"kind": "state-template", "name": "m"}}]
+        self._templates = [{"name": "m", "body": {"kind": "state-template", "name": "m"}}]
         self._declarations = [
             {
                 "name": "alerts",
@@ -104,32 +105,42 @@ async def test_export_states_reads_the_whole_store(monkeypatch: pytest.MonkeyPat
 
 
 class _FakeStatesFacet:
-    """A facet stand-in recording import calls; states in ``fail`` refuse their alias and record restores."""
+    """A facet stand-in recording import calls.
 
-    def __init__(self, *, fail: set[str] | None = None) -> None:
+    States in ``fail`` refuse their alias and record restores, and the alias and record rows of a state in
+    ``stored_rows`` are already stored (left untouched without ``overwrite``).
+    """
+
+    def __init__(self, *, fail: set[str] | None = None, stored_rows: set[str] | None = None) -> None:
         self.fail = fail or set()
-        self.configurations: list[dict[str, Any]] = []
+        self.stored_rows = stored_rows or set()
+        self.configurations: list[tuple[dict[str, Any], bool]] = []
         self.restored_aliases: list[tuple[str, int]] = []
         self.restored_records: list[tuple[str, int]] = []
+        self.restore_overwrite_seen: list[bool] = []
         self.drained: list[tuple[str, str, str]] = []
 
     async def drain_pending_saves(self, state, *, held, scan):
         self.drained.append((state, held, scan))
         return []
 
-    async def restore_configuration(self, payload, report):
-        self.configurations.append(payload)
+    async def restore_configuration(self, payload, report, *, overwrite):
+        self.configurations.append((payload, overwrite))
         report["templates"]["created"] += len(payload.get("templates") or [])
 
-    async def restore_aliases(self, state, rows, *, origin):
+    async def restore_aliases(self, state, rows, *, origin, overwrite):
         if state in self.fail:
             raise StatesError(f"aliases for {state} refused")
         self.restored_aliases.append((state, len(rows)))
+        self.restore_overwrite_seen.append(overwrite)
+        return len(rows) if state in self.stored_rows and not overwrite else 0
 
-    async def restore_records(self, state, rows, *, origin):
+    async def restore_records(self, state, rows, *, origin, overwrite):
         if state in self.fail:
             raise StatesError(f"records for {state} refused")
         self.restored_records.append((state, len(rows)))
+        self.restore_overwrite_seen.append(overwrite)
+        return len(rows) if state in self.stored_rows and not overwrite else 0
 
 
 def _wire(monkeypatch: pytest.MonkeyPatch, facet: _FakeStatesFacet) -> None:
@@ -175,10 +186,10 @@ async def test_import_restores_the_configuration_rows_then_the_aliases_and_recor
     _wire(monkeypatch, facet)
     payload = _payload()
     report = await import_states(payload)
-    assert facet.configurations == [payload]
-    assert report.details["templates"] == {"created": 1, "updated": 0, "failed": 0}
-    assert report.details["aliases"] == {"restored": 1, "failed": 0}
-    assert report.details["records"] == {"restored": 1, "failed": 0}
+    assert facet.configurations == [(payload, False)]
+    assert report.details["templates"] == {"created": 1, "updated": 0, "skipped_existing": 0, "failed": 0}
+    assert report.details["aliases"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
+    assert report.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
     assert report.errors == []
     assert facet.restored_records == [("alerts", 1)]
 
@@ -243,12 +254,11 @@ async def test_import_groups_alias_and_record_rows_by_state(monkeypatch: pytest.
             },
         ],
         declarations=[],
-        templates=[],
         attachments=[],
     )
     report = await import_states(payload)
-    assert report.details["aliases"] == {"restored": 3, "failed": 0}
-    assert report.details["records"] == {"restored": 2, "failed": 0}
+    assert report.details["aliases"] == {"restored": 3, "skipped_existing": 0, "failed": 0}
+    assert report.details["records"] == {"restored": 2, "skipped_existing": 0, "failed": 0}
     assert sorted(facet.restored_aliases) == [("alerts", 2), ("status", 1)]
     assert sorted(facet.restored_records) == [("alerts", 1), ("status", 1)]
 
@@ -257,5 +267,35 @@ async def test_import_tolerates_absent_sections(monkeypatch: pytest.MonkeyPatch)
     facet = _FakeStatesFacet()
     _wire(monkeypatch, facet)
     report = await import_states({"version": 2})
-    assert report.details["templates"] == {"created": 0, "updated": 0, "failed": 0}
+    assert report.details["templates"] == {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 0}
     assert report.errors == []
+
+
+async def test_an_overwrite_import_hands_its_mode_to_the_configuration_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    facet = _FakeStatesFacet()
+    _wire(monkeypatch, facet)
+    payload = _payload()
+    with import_mode("overwrite"):
+        await import_states(payload)
+    assert facet.configurations == [(payload, True)]
+
+
+async def test_a_skip_restore_leaves_stored_alias_and_record_rows_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
+    facet = _FakeStatesFacet(stored_rows={"alerts"})
+    _wire(monkeypatch, facet)
+    with import_mode("skip"):
+        report = await import_states(_payload(declarations=[], attachments=[]))
+    assert facet.restore_overwrite_seen == [False, False]
+    assert report.details["aliases"] == {"restored": 0, "skipped_existing": 1, "failed": 0}
+    assert report.details["records"] == {"restored": 0, "skipped_existing": 1, "failed": 0}
+    assert report.errors == []
+
+
+async def test_an_overwrite_restore_replaces_stored_alias_and_record_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    facet = _FakeStatesFacet(stored_rows={"alerts"})
+    _wire(monkeypatch, facet)
+    with import_mode("overwrite"):
+        report = await import_states(_payload(declarations=[], attachments=[]))
+    assert facet.restore_overwrite_seen == [True, True]
+    assert report.details["aliases"] == {"restored": 1, "skipped_existing": 0, "failed": 0}
+    assert report.details["records"] == {"restored": 1, "skipped_existing": 0, "failed": 0}

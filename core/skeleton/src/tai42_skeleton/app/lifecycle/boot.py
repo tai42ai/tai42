@@ -12,6 +12,7 @@ from fastmcp.tools import Tool
 from tai42_contract.app import tai42_app
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
 from tai42_kit.doors import reset_registry as reset_door_registry
+from tai42_kit.utils.data.jq_library import bind_library_provider
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.applied_env import applied_env_keys
@@ -47,8 +48,10 @@ class BootMixin(LifecycleState):
         """Boot the app from ``manifest``: claim the global ``tai42_app`` handle and bring up its components."""
         # Booting is the composition root: this is where the running impl claims
         # the global ``tai42_app`` handle. Constructing a ``TaiMCP`` must not — only
-        # start()/app_context binds, so building a throwaway app can't hijack it.
+        # start()/app_context binds, so building a throwaway app can't hijack it. The kit's
+        # jq library provider is claimed the same way.
         tai42_app.bind(self)
+        bind_library_provider(self._jq_library)
         # Before any store read of the build and before any manifest module imports: put
         # the plugin layer on ``sys.path``, refuse a loaded plugin whose required platform
         # feature is off, and gate the schema — a pending or diverged chain refuses with the
@@ -244,6 +247,7 @@ class BootMixin(LifecycleState):
         self._delete_cascade_registry.reset()
         self._detach_referee_registry.reset()
         self._template_delete_referee_registry.reset()
+        self._jq_library_referee_registry.reset()
         self._seed_registry.reset()
 
         # Reset the state store's consumer-owned registries (attach validators, attach

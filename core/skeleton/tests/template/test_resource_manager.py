@@ -9,11 +9,11 @@ import pytest
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_by
+from .._fakes.template_holders import app_held_templates, app_write_refused_by
 
 
 async def test_dead_by_default_raises_loudly() -> None:
@@ -22,11 +22,12 @@ async def test_dead_by_default_raises_loudly() -> None:
     manager = ResourceManager(
         StorageRegistry().provider,
         on_evicted=lambda _eviction: None,
-        held_by=app_held_by,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
         stored_uses=EveryStoredIdUsable,
     )  # provider is None
 
-    with pytest.raises(RuntimeError, match="no Storage provider registered"):
+    with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
         await manager.fetch_template("greeting.j2")
 
 
@@ -40,7 +41,11 @@ async def test_render_by_id_with_registered_provider() -> None:
             super().__init__({"greeting.j2": "Hello {{ name }}!"})
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     rendered = await manager.render_by_id("greeting.j2", {"name": "World"})
@@ -52,7 +57,8 @@ async def test_render_by_content_needs_no_provider() -> None:
     manager = ResourceManager(
         StorageRegistry().provider,
         on_evicted=lambda _eviction: None,
-        held_by=app_held_by,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
         stored_uses=EveryStoredIdUsable,
     )
 
@@ -66,7 +72,11 @@ async def test_upload_then_render() -> None:
     registry.register_storage(InMemoryTextStorage)
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     await manager.upload_template("msg.j2", "Count: {{ n }}")
@@ -86,7 +96,11 @@ async def test_load_rejects_traversal_id() -> None:
     registry = StorageRegistry()
     registry.register_storage(InMemoryTextStorage)
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     with pytest.raises(UnsafeTemplatePathError):
@@ -102,7 +116,11 @@ async def test_load_accepts_clean_id() -> None:
             super().__init__({"clean/name.j2": "hello"})
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     data, _mime = await manager.load("clean/name.j2", with_mime=False)
     assert data == b"hello"
@@ -120,7 +138,11 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
             super().__init__({"a": "x", "b": "y", "a/b.txt": "z"})
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     message = f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     with pytest.raises(UnsafeTemplatePathError) as loaded:
@@ -139,7 +161,11 @@ async def test_resolve_image_rejects_traversal_id() -> None:
     registry = StorageRegistry()
     registry.register_storage(InMemoryTextStorage)
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     with pytest.raises(UnsafeTemplatePathError):
@@ -164,7 +190,11 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
             super().__init__({"greeting.j2": "Hello {{ name }}!"})
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     with pytest.raises(TemplateNotFoundError) as fetched:
@@ -196,7 +226,11 @@ async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:
             raise FileNotFoundError(f"Object not found: {path}")
 
     manager = ResourceManager(
-        registry.provider, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        registry.provider,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
 
     # No raise despite the provider raising FileNotFoundError for the absent key.
@@ -205,10 +239,18 @@ async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:
 
 def test_every_manager_carries_a_new_epoch() -> None:
     first = ResourceManager(
-        None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     second = ResourceManager(
-        None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
     )
     assert second.epoch > first.epoch
     assert first.generation == second.generation == 0
@@ -223,7 +265,13 @@ def test_every_manager_carries_a_new_epoch() -> None:
     ],
 )
 def test_each_local_eviction_seam_bumps_the_generation_once(evict) -> None:
-    rm = ResourceManager(None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable)
+    rm = ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        write_refused_by=app_write_refused_by,
+        stored_uses=EveryStoredIdUsable,
+    )
     evict(rm)
     assert rm.generation == 1
     evict(rm)
@@ -237,14 +285,22 @@ def test_cache_enabled_reads_the_settings(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(rm_module, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0))
     assert (
         ResourceManager(
-            None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+            None,
+            on_evicted=lambda _eviction: None,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
         ).cache_enabled
         is False
     )
     monkeypatch.setattr(rm_module, "template_cache_settings", lambda: TemplateCacheSettings(ttl=None, max_size=10))
     assert (
         ResourceManager(
-            None, on_evicted=lambda _eviction: None, held_by=app_held_by, stored_uses=EveryStoredIdUsable
+            None,
+            on_evicted=lambda _eviction: None,
+            held_templates=app_held_templates,
+            write_refused_by=app_write_refused_by,
+            stored_uses=EveryStoredIdUsable,
         ).cache_enabled
         is True
     )

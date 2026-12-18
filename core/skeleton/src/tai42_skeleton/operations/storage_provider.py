@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from tai42_contract.storage import Storage
 
-from tai42_skeleton.operations import NotSupportedError
-
-NO_PROVIDER_MESSAGE = "storage needs a storage-provider plugin"
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 
 def storage_provider() -> Storage | None:
@@ -18,8 +16,8 @@ def storage_provider() -> Storage | None:
 
 
 def require_storage_provider() -> Storage:
-    """The registered provider, or a loud ``501`` when none is installed."""
+    """The registered provider, or a loud :class:`NoStorageProviderError` (``501``) when none is installed."""
     provider = storage_provider()
     if provider is None:
-        raise NotSupportedError(NO_PROVIDER_MESSAGE)
+        raise NoStorageProviderError
     return provider

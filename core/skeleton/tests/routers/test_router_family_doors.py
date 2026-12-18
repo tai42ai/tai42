@@ -41,6 +41,7 @@ _FAMILY_DOORS = {
     "interactions.listing": "api:interactions",
     "interactions.media": "continuation",
     "interactions.stream": "api:interactions",
+    "jq_library": "api:jq-library",
     "limits": "api:limits",
     "manifest": "api:manifest",
     "marketplace": "api:marketplace",

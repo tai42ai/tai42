@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
@@ -28,10 +29,12 @@ from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
+from .forked import fork_child
 from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN
 from .held_job import a_job_holding_its_worker
 
 _WORKER_MODULES = Path(__file__).parent / "worker_modules"
+_FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
 
 @pytest.fixture
@@ -195,7 +198,7 @@ async def test_a_stopped_pool_raises(pool: ComputePool) -> None:
 async def test_stop_fails_the_jobs_still_running(pool: ComputePool, tmp_path: Path) -> None:
     async with a_job_holding_its_worker(pool.run, tmp_path) as job:
         queued = asyncio.ensure_future(pool.run(time.sleep, 30))
-        await poll_until(lambda: len(pool._in_flight) == 2)
+        await poll_until(lambda: len(pool._held) == 2)
         await asyncio.to_thread(pool.stop)
 
     for pending in (job, queued):
@@ -232,9 +235,82 @@ async def test_a_job_scheduled_as_an_idle_worker_dies_raises_unavailable(
 
     monkeypatch.setattr(ProcessPool, "_check_pool_status", break_after_the_check)
 
-    with pytest.raises(ComputePoolUnavailableError, match="broke while running"):
+    with pytest.raises(ComputePoolUnavailableError, match="broke before the job finished"):
         await asyncio.wait_for(pool.run(operator.add, 1, 1), WAIT_TIMEOUT_S)
     assert pool.broken
+
+
+async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to_a_worker(pool: ComputePool) -> None:
+    worker = await pool.run(os.getpid)
+    os.kill(worker, signal.SIGSTOP)
+    # Payloads larger than a pipe's buffer: the library's sending thread blocks on the first one and the rest wait
+    # in its queue, never registered with it, when the worker dies holding no job.
+    jobs = [asyncio.ensure_future(pool.run(len, "x" * 1_000_000)) for _ in range(4)]
+    await asyncio.sleep(0.3)
+    os.kill(worker, signal.SIGKILL)
+
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+
+    assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
+    assert pool.broken
+
+
+@pytest.mark.filterwarnings(_FORK_WARNING)
+async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_from_its_process_lives() -> None:
+    pool = ComputePool(1, max_tasks=10_000)
+    pool.start()
+    gate_read, gate_write = os.pipe()
+    try:
+        worker = await pool.run(os.getpid)
+
+        def wait_for_the_gate() -> int:
+            os.close(gate_write)
+            return len(os.read(gate_read, 1))
+
+        # The child holds a copy of every descriptor the pool's process held at the fork.
+        child = fork_child(wait_for_the_gate)
+        os.kill(worker, signal.SIGSTOP)
+        # Payloads larger than a pipe's buffer: the library's sending thread blocks writing the first one.
+        jobs = [asyncio.ensure_future(pool.run(len, "x" * 1_000_000)) for _ in range(4)]
+        await asyncio.sleep(0.3)
+        os.kill(worker, signal.SIGKILL)
+
+        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+
+        assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
+        await asyncio.wait_for(asyncio.to_thread(pool.stop), 10)
+    finally:
+        os.close(gate_write)
+        os.close(gate_read)
+    assert child.result() == 0
+    pool.stop()
+
+
+async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_end_fails_the_others(
+    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The library holds both jobs and never settles them.
+    monkeypatch.setattr(ProcessPool, "schedule", lambda *_, **__: ProcessFuture())
+    settle = Future.set_running_or_notify_cancel
+    cancelled_by_its_caller: list[Future[object]] = []
+
+    def cancelled_as_the_end_settles_it(future: Future[object]) -> bool:
+        # The first job's caller cancels it right after the end took it from the jobs the pool holds.
+        if not cancelled_by_its_caller:
+            cancelled_by_its_caller.append(future)
+            assert future.cancel()
+        return settle(future)
+
+    monkeypatch.setattr(Future, "set_running_or_notify_cancel", cancelled_as_the_end_settles_it)
+    jobs = [asyncio.ensure_future(pool.run(operator.add, 1, 1)) for _ in range(2)]
+    await asyncio.sleep(0)
+
+    pool.stop()
+
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    assert cancelled_by_its_caller
+    assert sum(isinstance(outcome, asyncio.CancelledError) for outcome in outcomes) == 1, outcomes
+    assert sum(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes) == 1, outcomes
 
 
 async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
@@ -252,29 +328,16 @@ async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
         await pool.run(operator.add, 1, 1)
 
 
-class _CancelledAsItIsFailed(ProcessFuture):
-    """A job's future whose caller cancels it the instant before the pool fails it."""
+async def test_a_broken_pool_does_not_start_again(pool: ComputePool) -> None:
+    os.kill(await pool.run(os.getpid), signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while not pool.broken:
+        assert time.monotonic() < deadline, "the library never reported the pool broken"
+        await asyncio.sleep(0.05)
 
-    def set_exception(self, exception: BaseException | None) -> None:
-        self.cancel()
-        super().set_exception(exception)
-
-
-async def test_a_job_cancelled_as_the_pool_stops_stays_cancelled_and_the_rest_fail(
-    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    futures = iter((_CancelledAsItIsFailed(), ProcessFuture()))
-    monkeypatch.setattr(ProcessPool, "schedule", lambda *_, **__: next(futures))
-    cancelled_meanwhile = asyncio.ensure_future(pool.run(operator.add, 1, 1))
-    queued = asyncio.ensure_future(pool.run(operator.add, 1, 1))
-    await asyncio.sleep(0)
-
-    await asyncio.to_thread(pool.stop)
-
-    with pytest.raises(asyncio.CancelledError):
-        await cancelled_meanwhile
-    with pytest.raises(ComputePoolUnavailableError, match="stopped before the job finished"):
-        await queued
+    with pytest.raises(ComputePoolUnavailableError, match="broke; a broken pool does not start again"):
+        pool.start()
+    assert pool.broken
 
 
 def test_a_pool_not_started_running_or_stopped_is_not_broken(pool: ComputePool) -> None:

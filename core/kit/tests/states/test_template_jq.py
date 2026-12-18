@@ -21,7 +21,8 @@ from tai42_kit.states.template_jq import (
     select_template_jq,
     template_jq_prelude,
 )
-from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_errors import JqLibraryError, JqProgramError
+from tai42_kit.utils.data.jq_library import JqLibrary, bind_library_provider, build_library, pinned
 
 _STATE = "status"
 
@@ -487,3 +488,29 @@ async def test_an_update_program_is_not_refused_for_a_faulty_input_sibling() -> 
         await compile_template_jq(programs, {"add": "[]", "b": "("})
 
     assert raised.value.program == "b"
+
+
+async def test_a_program_calling_a_library_def_runs_it_and_is_handed_what_the_def_reads(
+    handed_run: _HandedRun,
+) -> None:
+    library = build_library({"lib/scale.jq": "def scaled($parameters): .n * $parameters.limit;"})
+    record = _Record({"probe": {"n": 2, "unread": True}})
+    with pinned(library):
+        assert await evaluate_input_program(_bound("scaled($parameters) + 1"), {}, record) == 7
+    assert handed_run.handed == [({"n": 2}, {"parameters": {"limit": 3}, "declarations": None, "params": None})]
+
+
+async def test_a_library_that_fails_to_load_is_the_programs_refusal() -> None:
+    class _Broken:
+        async def current(self) -> JqLibrary:
+            raise JqLibraryError("jq library file 'lib/x.jq' is not a run of top-level defs: refused")
+
+        def note_reads(self, files: object) -> None:
+            raise AssertionError(files)
+
+    replaced = bind_library_provider(_Broken())
+    try:
+        with pytest.raises(ValueValidationError, match=r"failed to evaluate: jq library file 'lib/x.jq'"):
+            await evaluate_input_program(_bound("."), {}, _Record({"probe": {}}))
+    finally:
+        bind_library_provider(replaced)

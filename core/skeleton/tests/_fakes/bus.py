@@ -15,7 +15,8 @@ op-start census (taken from ``census``, so mutating a row mid-apply is observabl
 Every census row names env readers: this process's own row names the digest this process
 publishes, and a remote row left at ``""`` names the same digest, as a sibling running the same
 build does. ``env_readers`` answers with the bodies in ``reader_bodies`` plus this process's own,
-recording each requested digest list in ``env_reader_calls``.
+recording each requested digest list in ``env_reader_calls``. ``shared_value`` and ``share_value``
+read and write the fleet's values in ``shared_values``.
 
 ``census`` (and the ``rows`` accessor) synthesizes full :class:`WorkerRow` rows
 (identity fields + presence value) with a SETTABLE per-row PTTL, so a test can drive
@@ -32,6 +33,8 @@ explicit list — empty included — models a configured bus with those siblings
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -51,6 +54,7 @@ from tai42_skeleton.app.bus import (
     WorkerState,
     presence_fresh,
 )
+from tai42_skeleton.app.bus.exclusive import process_exclusive
 from tai42_skeleton.app.bus.exit_latch import ExitLatch
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.bus_settings import BusSettings
@@ -213,11 +217,25 @@ class FakeBus(GracefulExit):
         # Reader bodies the bus holds besides this process's own, by digest.
         self.reader_bodies: dict[str, tuple[EnvReader, ...]] = {}
         self.env_reader_calls: list[list[str]] = []
+        # The values the fleet holds, by name, as ``WorkerBus.shared_value`` reads them.
+        self.shared_values: dict[str, str] = {}
         super().__init__()
 
     @property
     def identity(self) -> WorkerIdentity:
         return self._identity
+
+    @asynccontextmanager
+    async def exclusive(self, name: str) -> AsyncIterator[None]:
+        """The fleet lock ``name`` as one process holds it: the bus's in-process twin."""
+        async with process_exclusive(name, wait_seconds=self.settings.lock_wait_seconds):
+            yield
+
+    async def shared_value(self, name: str) -> str | None:
+        return self.shared_values.get(name)
+
+    async def share_value(self, name: str, value: str) -> None:
+        self.shared_values[name] = value
 
     @property
     def member_identity(self) -> WorkerIdentity:

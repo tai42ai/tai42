@@ -23,7 +23,6 @@ from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -35,6 +34,7 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.conversations.turn import target as target_module
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
@@ -78,7 +78,7 @@ def env(monkeypatch):
         pair_codes_module,
         target_config_module,
         throttle_module,
-        thread_lease_module,
+        redis_lease_module,
     ):
         monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)

@@ -288,11 +288,32 @@ async def test_a_restore_of_several_roles_holds_their_files_once_through_its_com
 # -- a delete raced by a configuration's write naming the file ----------------------------------
 
 
-async def _configuration_holders(ids: frozenset[str]) -> list[ReferenceHolder]:
-    holders: list[ReferenceHolder] = []
+async def _configuration_holders() -> dict[str, list[ReferenceHolder]]:
+    held: dict[str, list[ReferenceHolder]] = {}
     for referee in CONFIGURATION_REFEREES:
-        holders.extend(await referee(ids))
-    return holders
+        for resource_id, holders in (await referee()).items():
+            held.setdefault(resource_id, []).extend(holders)
+    return held
+
+
+async def _reaching_none(_roots: frozenset[str], _ids: frozenset[str]) -> frozenset[str]:
+    return frozenset()
+
+
+async def _refusing_no_write(_path: str, _content: str | bytes) -> list[ReferenceHolder]:
+    return []
+
+
+def _store_writes(objects: RecordingStorage, held_templates) -> StoreWrites:
+    """The store writes over ``objects``, every delete's holders read from ``held_templates``."""
+    return StoreWrites(
+        lambda: objects,
+        held_templates=held_templates,
+        roots_reaching=_reaching_none,
+        write_refused_by=_refusing_no_write,
+        evict_id=lambda _path: None,
+        evict_dir=lambda _path: None,
+    )
 
 
 @pytest.fixture
@@ -302,9 +323,7 @@ def objects() -> RecordingStorage:
 
 async def _deletes(objects: RecordingStorage, resource_id: str, maker: str) -> None:
     """The maker's delete of ``resource_id``, its holders read from the configuration referees."""
-    writes = StoreWrites(
-        lambda: objects, held_by=_configuration_holders, evict_id=lambda _path: None, evict_dir=lambda _path: None
-    )
+    writes = _store_writes(objects, _configuration_holders)
     with bound_caller_identity(maker):
         await delete_stored_file(resource_id, lambda standing: writes.delete_object(resource_id, standing=standing))
 
@@ -674,12 +693,12 @@ async def test_a_delete_whose_gather_runs_while_guarded_writes_arrive_deletes_an
     body = await _governed_body(governed)
     writers: list[asyncio.Task[Any]] = []
 
-    async def held_by(ids: frozenset[str]) -> list[ReferenceHolder]:
+    async def held_templates() -> dict[str, list[ReferenceHolder]]:
         writers.extend(_guarded_writes(governed, body, pool_size))
         await _guarded_writes_wait(pool_size)
-        return await _configuration_holders(ids)
+        return await _configuration_holders()
 
-    writes = StoreWrites(lambda: objects, held_by=held_by, evict_id=lambda _p: None, evict_dir=lambda _p: None)
+    writes = _store_writes(objects, held_templates)
     with bound_caller_identity(maker):
         await asyncio.wait_for(
             delete_stored_file(resource_id, lambda standing: writes.delete_object(resource_id, standing=standing)),

@@ -61,7 +61,6 @@ from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import thread_lease as thread_lease_module
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
@@ -87,6 +86,7 @@ from tai42_skeleton.operations.conversations import threads_delete as threads_de
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.configuration_race import Pause
@@ -520,7 +520,7 @@ def record_redis(monkeypatch) -> FakeRecordRedis:
     fake = FakeRecordRedis()
     ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
-    monkeypatch.setattr(thread_lease_module, "client_ctx", ctx)
+    monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fake
 
@@ -1291,7 +1291,7 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
         pair_codes_module,
         target_config_module,
         throttle_module,
-        thread_lease_module,
+        redis_lease_module,
         overlap_module,
         manager_module,
         send_receipts_module,
@@ -1319,7 +1319,7 @@ def serve_conversations_from_fake_redis(monkeypatch: pytest.MonkeyPatch) -> Fake
     monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(thread_lease_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(pair_codes_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(throttle_module, "client_ctx", client_ctx_yielding(fake))

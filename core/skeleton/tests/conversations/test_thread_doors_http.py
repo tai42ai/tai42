@@ -240,7 +240,7 @@ def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestCl
     fake.seed_route("chat")
     ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
-    monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.thread_lease"), "client_ctx", ctx)
+    monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
     router = conversations_router()
 
@@ -380,7 +380,7 @@ async def test_delete_thread_door_answers_503_when_a_foreign_worker_holds_the_le
     caps_module._CAPS_CACHE.clear()
 
     key = ConversationsSettings().keyspace.thread_lease_key(_DELETE_THREAD)
-    tl = importlib.import_module("tai42_skeleton.conversations.thread_lease")
+    tl = importlib.import_module("tai42_skeleton.utils.redis_lease")
     async with tl.client_ctx(object, None) as r:
         await r.set(key, "foreign-token", px=120_000, nx=True)
 
@@ -408,7 +408,7 @@ def person_delete_client(
     ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
-    monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.thread_lease"), "client_ctx", ctx)
+    monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
     router = conversations_router()
 
     seam_pkg = router._delete_conversation_person_op.__globals__["_pkg"]
