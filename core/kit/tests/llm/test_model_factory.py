@@ -17,8 +17,6 @@ from langchain_core.runnables import Runnable
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from typing_extensions import TypedDict
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.classifier import (
@@ -505,7 +503,6 @@ def test_an_ollama_embedding_recording_names_the_vector_size_and_context(monkeyp
 
 
 def test_a_google_embedding_recording_names_the_vector_size_and_task(monkeypatch, tmp_path):
-    pytest.importorskip("langchain_google_genai")
     set_replay(monkeypatch, "replay", tmp_path)
     shape = {"output_dimensionality": 256, "task_type": "CLUSTERING"}
     built = embedding._build_embedding("google", model="e", google_api_key="k", **shape)

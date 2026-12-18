@@ -4,11 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-from tai42_kit.backend.testing import StoredTemplates
-
-pytest.importorskip("langgraph")
-
 from langchain.agents.middleware import (
     ContextEditingMiddleware,
     SummarizationMiddleware,
@@ -20,6 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.llm.middleware import context_overflow as co
 from tai42_kit.llm.middleware.context_overflow import (
     areduce_context,

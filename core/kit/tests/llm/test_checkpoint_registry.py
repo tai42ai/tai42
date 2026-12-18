@@ -6,8 +6,6 @@ import asyncio
 
 import pytest
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
 

@@ -26,10 +26,6 @@ from zoneinfo import ZoneInfo
 import orjson
 import pydantic
 import pytest
-from pydantic_core import TzInfo
-
-pytest.importorskip("langgraph.checkpoint.redis")
-
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde import _msgpack as lg_msgpack
@@ -37,6 +33,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.pregel._algo import _coerce_pending_error
 from langgraph.types import Interrupt
+from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint import codec, reads
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, _GuardedSerializer

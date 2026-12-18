@@ -23,9 +23,6 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langchain_typesafe")
-
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage, TraceContext, ambient_trace_context
 from tai42_contract.tools import collect_dispatch_usage
 

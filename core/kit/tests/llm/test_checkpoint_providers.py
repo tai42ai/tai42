@@ -8,8 +8,6 @@ from typing import Any, ClassVar
 
 import pytest
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm.checkpoint import (
     CheckpointProvider,
     CheckpointProviderFacts,

@@ -13,8 +13,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-pytest.importorskip("redis")
-
 from tai42_kit.clients.impl.redis import hgetall, hset_mapping, scan_iter
 
 if TYPE_CHECKING:

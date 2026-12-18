@@ -11,9 +11,6 @@ from typing import Any
 
 import orjson
 import pytest
-
-pytest.importorskip("langgraph.checkpoint.redis")
-
 from langgraph.checkpoint.redis.jsonplus_redis import JsonPlusRedisSerializer
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot

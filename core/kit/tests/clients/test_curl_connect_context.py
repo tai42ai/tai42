@@ -15,10 +15,6 @@ import gc
 import weakref
 from collections.abc import Callable
 
-import pytest
-
-pytest.importorskip("curl_cffi")
-
 from tai42_kit.clients.impl.curl import CurlClient
 
 from .._event_loops import on_every_loop  # noqa: TID252 shared with the sandbox host tests

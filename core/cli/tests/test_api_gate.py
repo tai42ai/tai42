@@ -1,14 +1,14 @@
-"""Unit tests for the release API-diff gate. Hermetic: the pure decision helpers
-are tested directly, the git-backed helpers against a throwaway repo built under
-``tmp_path``, and the full griffe end-to-end run is guarded by ``importorskip``
-(griffe rides the ``api-gate`` extra). No network and no real PyPI or tag are
-touched."""
+"""Unit tests for the release API-diff gate (griffe rides the ``api-gate`` extra). Hermetic:
+the pure decision helpers are tested directly, the git-backed helpers and the full griffe
+end-to-end run against a throwaway repo built under ``tmp_path``. No network and no real
+PyPI or tag are touched."""
 
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
 
+import griffe
 import pytest
 
 from tai42_cli import api_gate, api_gate_values
@@ -714,7 +714,6 @@ def test_end_to_end_breaking_removal(
     new: str,
     should_fail: bool,
 ):
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode=mode,
@@ -758,7 +757,6 @@ def test_is_logger_binding(value: str | None, expected: bool):
 
 
 def test_end_to_end_module_logger_removal_passes_at_minor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="label-honesty",
@@ -770,7 +768,6 @@ def test_end_to_end_module_logger_removal_passes_at_minor(monkeypatch: pytest.Mo
 
 
 def test_end_to_end_additive_change_passes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="strict",
@@ -795,7 +792,6 @@ _LITERAL_NEW = 'from typing import Literal\n\nStatus = Literal["a", "b", "c"]\n'
 def test_end_to_end_literal_growth_passes_at_minor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     # A Literal type alias gaining members: the gate reports the changed value, the
     # additive-literal-growth filter drops it, so a minor under label-honesty at >=1.0 passes.
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="label-honesty",
@@ -826,7 +822,6 @@ _FIELD_DEFAULT_NEW = (
 def test_end_to_end_field_description_only_passes_at_patch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     # Only a Field description changed: the gate reports the changed value, the
     # doc-only filter drops it, so even a patch under strict passes.
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="strict",
@@ -845,7 +840,6 @@ def test_end_to_end_field_description_only_passes_at_patch(monkeypatch: pytest.M
 
 def test_end_to_end_field_default_change_stays_breaking_at_patch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     # A real Field default change is surface, so a patch under strict still fails.
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="strict",
@@ -869,7 +863,6 @@ def test_end_to_end_field_default_change_stays_breaking_at_patch(monkeypatch: py
 
 
 def _load_pair(tmp_path: Path, package: str, old_files: dict[str, str], new_files: dict[str, str]):
-    griffe = pytest.importorskip("griffe")
     for side, files in (("old", old_files), ("new", new_files)):
         for rel, body in files.items():
             path = tmp_path / side / rel
@@ -980,7 +973,6 @@ def test_explain_value_change_uses_the_one_line_shape(monkeypatch: pytest.Monkey
 def test_end_to_end_constant_value_change_fails_at_patch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_release_repo(tmp_path, mode="strict", old_version="1.0.0", old_body="LIMIT = 1\n", new_body="LIMIT = 2\n")
     with pytest.raises(SystemExit):
         _run_main(monkeypatch, tmp_path, package="widget", member_dir="core/widget", version="1.0.1")
@@ -992,7 +984,6 @@ def test_end_to_end_constant_value_change_fails_at_patch(
 def test_end_to_end_constant_value_change_passes_at_major(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path, mode="label-honesty", old_version="1.0.0", old_body="LIMIT = 1\n", new_body="LIMIT = 2\n"
     )
@@ -1005,7 +996,6 @@ def test_end_to_end_constant_value_change_passes_at_major(
 def test_end_to_end_constant_losing_its_value_fails_at_patch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_release_repo(tmp_path, mode="strict", old_version="1.0.0", old_body="LIMIT = 1\n", new_body="LIMIT: int\n")
     with pytest.raises(SystemExit):
         _run_main(monkeypatch, tmp_path, package="widget", member_dir="core/widget", version="1.0.1")
@@ -1017,7 +1007,6 @@ def test_end_to_end_constant_losing_its_value_fails_at_patch(
 def test_end_to_end_griffe_breakage_and_value_change_are_both_listed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_release_repo(
         tmp_path,
         mode="strict",
@@ -1171,7 +1160,6 @@ def test_main_first_release_passes_without_prior_tag(monkeypatch: pytest.MonkeyP
 def test_main_reports_removed_top_level_module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     # A whole shipped top-level module dropped between the tag and the worktree is a
     # removal finding; a minor bump under label-honesty may not carry it.
-    pytest.importorskip("griffe")
     _write_pyproject(tmp_path / "core" / "widget", "widget")
     src_root = tmp_path / "core" / "widget" / "src"
     (src_root / "widget").mkdir(parents=True)
@@ -1241,7 +1229,6 @@ def test_first_party_dependencies_refuse_a_package_without_a_pyproject(tmp_path:
 
 
 def test_end_to_end_a_field_moved_into_the_first_party_base_passes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    pytest.importorskip("griffe")
     _build_workspace(
         tmp_path,
         base_old=_BASE_WITH_ONE,
@@ -1258,7 +1245,6 @@ def test_end_to_end_a_field_moved_into_the_first_party_base_passes(monkeypatch: 
 def test_end_to_end_a_member_removed_from_the_first_party_base_is_reported(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_workspace(
         tmp_path,
         base_old=_BASE_WITH_TWO,
@@ -1273,7 +1259,6 @@ def test_end_to_end_a_member_removed_from_the_first_party_base_is_reported(
 def test_end_to_end_an_inherited_first_party_value_change_is_reported(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
-    pytest.importorskip("griffe")
     _build_workspace(
         tmp_path,
         base_old=_BASE_WITH_ONE,

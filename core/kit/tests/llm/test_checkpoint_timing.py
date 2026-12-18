@@ -12,9 +12,6 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
     ChannelVersions,

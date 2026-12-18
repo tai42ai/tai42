@@ -352,7 +352,6 @@ HARNESS_API = {
 
 
 def test_harness_public_api_present():
-    pytest.importorskip("tai42_e2e", reason="tai42-e2e not installed in this venv")
     import importlib
 
     for module_name, names in HARNESS_API.items():

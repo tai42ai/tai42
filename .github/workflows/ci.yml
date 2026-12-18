@@ -230,7 +230,7 @@ jobs:
           # job with the variable set; empty -> it carries none.
           read -r -d '' TABLE <<'EOF' || true
           contract|core/contract|tai42-contract||--extra dev|arq,celery,rq|cov|
-          kit|core/kit|tai42-kit||--extra dev --extra llm --extra jq --extra uvicorn --extra redis --extra curl --extra postgres --extra langgraph-checkpoint-postgres --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring|arq,celery,rq|cov|TAI42_KIT_PROCESS_NAMESPACE
+          kit|core/kit|tai42-kit||--extra dev --extra llm --extra jq --extra uvicorn --extra redis --extra curl --extra postgres --extra langgraph-checkpoint-postgres --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring --extra anthropic --extra mistral --extra google --extra xai --extra ollama|arq,celery,rq|cov|TAI42_KIT_PROCESS_NAMESPACE
           cli|core/cli|tai42-cli||--extra dev --extra api-gate|arq,celery,rq|cov|
           skeleton|core/skeleton|tai42-skeleton||--extra dev|arq,celery,rq|cov|
           accounts-postgres|plugins/accounts-postgres|tai42-accounts-postgres|tai42_accounts_postgres|--extra dev|arq|cov|

@@ -14,9 +14,6 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis.asyncio.retry as async_retry_mod
 import redis.retry as sync_retry_mod
 from redis.backoff import ExponentialBackoff

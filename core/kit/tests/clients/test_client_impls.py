@@ -1,14 +1,10 @@
 """Concrete pooled-client impls: construction, the serializable pool key, close,
 and the per-impl disconnection set. The network driver is always mocked — no
 real Redis/Postgres/curl/MCP connection is opened.
-
-Impls whose extra is not installed (redis/curl/postgres) importorskip, matching
-the conformance-test pattern.
 """
 
 import asyncio
-import importlib
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 import httpx
 import pytest
@@ -16,20 +12,16 @@ from pydantic import SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ErrorKind, error_kind, is_transport_error
 
-# httpx/fastmcp ride on base deps and import unconditionally; redis/curl/postgres
-# are loaded lazily in their sections via importorskip.
+from tai42_kit.clients.impl import curl as curl_mod
 from tai42_kit.clients.impl import http as http_mod
 from tai42_kit.clients.impl import mcp as mcp_mod
+from tai42_kit.clients.impl import postgres as pg_mod
+from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.settings import PostgresConnectionSettings, RedisConnectionSettings
 from tai42_kit.settings import NotConfiguredError
 from tai42_kit.settings.cache_registry import reset_all_settings
 
 from ._postgres_probe import FakeProbe
-
-if TYPE_CHECKING:
-    # Type-only: the runtime handle comes from the importorskip helper below, and
-    # a module-level variable is not a valid type expression.
-    from redis.asyncio import Redis as AsyncRedis
 
 
 # ---------------------------------------------------------------------------
@@ -88,15 +80,9 @@ async def test_httpx_close_calls_aclose(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Redis client (extra `redis` — importorskip)
+# Redis client (extra `redis`)
 # ---------------------------------------------------------------------------
-def _redis_mod():
-    pytest.importorskip("redis")
-    return importlib.import_module("tai42_kit.clients.impl.redis")
-
-
 def test_redis_validate_url_errors():
-    redis_mod = _redis_mod()
     with pytest.raises(KeyError):
         redis_mod._validate_url({})
     # An empty URL is an unconfigured connection: the named error tells the
@@ -111,19 +97,16 @@ def test_redis_validate_url_errors():
 
 def test_redis_validate_url_names_the_store_env_prefix():
     # env_prefix rides in the kwargs so a store-specific missing URL names its own var.
-    redis_mod = _redis_mod()
     with pytest.raises(NotConfiguredError, match=r"set CHANNEL_TELEGRAM_REDIS_URL \(or TAI_DEFAULT_REDIS_URL\)\."):
         redis_mod._validate_url({"url": "", "env_prefix": "CHANNEL_TELEGRAM_"})
 
 
 async def test_redis_create_rejects_unknown_kwarg():
-    redis_mod = _redis_mod()
     with pytest.raises(ValueError, match="unknown connection kwarg"):
         await redis_mod.RedisClient()._create(url="redis://localhost:6379/0", bogus=1)
 
 
 async def test_redis_async_create_builds_through_the_kit_client_builder(monkeypatch):
-    redis_mod = _redis_mod()
     captured = {}
 
     class _FakeAsyncRedis:
@@ -143,7 +126,6 @@ async def test_redis_async_create_builds_through_the_kit_client_builder(monkeypa
 async def test_redis_create_accepts_socket_connect_timeout(monkeypatch):
     # The kwarg is in _ALLOWED_KWARGS, so it is not rejected and flows through to
     # the client builder (which forwards it to the connection natively).
-    redis_mod = _redis_mod()
     assert "socket_connect_timeout" in redis_mod._ALLOWED_KWARGS
     captured = {}
 
@@ -161,7 +143,6 @@ async def test_redis_create_accepts_socket_connect_timeout(monkeypatch):
 
 
 async def test_redis_async_close_calls_aclose():
-    redis_mod = _redis_mod()
     closed = []
 
     class _C:
@@ -169,12 +150,11 @@ async def test_redis_async_close_calls_aclose():
             closed.append(True)
 
     # The fake only implements aclose(), the single method _close() invokes.
-    await redis_mod.RedisClient()._close(cast("AsyncRedis", _C()))
+    await redis_mod.RedisClient()._close(cast(redis_mod.KitAsyncRedis, _C()))
     assert closed == [True]
 
 
 async def test_redis_sync_create_and_close(monkeypatch):
-    redis_mod = _redis_mod()
 
     class _FakeSyncRedis:
         def __init__(self):
@@ -191,7 +171,6 @@ async def test_redis_sync_create_and_close(monkeypatch):
 
 
 def test_redis_disconnection_exceptions():
-    redis_mod = _redis_mod()
     from redis.exceptions import ConnectionError as RedisConnectionError
     from redis.exceptions import TimeoutError as RedisTimeoutError
 
@@ -218,7 +197,6 @@ def test_redis_pool_identity_is_the_full_connection_configuration():
     # max_connections, the socket timeouts and the retry options. A caller that differs
     # in any of these keys a different pool; an identical configuration shares one. This
     # holds for both the async and the sync client.
-    redis_mod = _redis_mod()
 
     class StoreA(RedisConnectionSettings):
         model_config = SettingsConfigDict(env_prefix="STORE_A_")
@@ -254,7 +232,6 @@ def test_redis_env_prefix_alone_never_splits_a_pool():
     # the same connection configuration share ONE pooled client (equal key). A Redis
     # client carries no build options, so the pool's conflict guard can never fire for it.
     # This holds for both the async and the sync client.
-    redis_mod = _redis_mod()
 
     class StoreA(RedisConnectionSettings):
         model_config = SettingsConfigDict(env_prefix="STORE_A_")
@@ -276,7 +253,6 @@ async def test_redis_async_distinct_configurations_get_distinct_pooled_clients(m
     # End to end through current(): two callers on one URL with different max_connections
     # (or socket timeouts) each get their own pooled client; an identical configuration
     # shares one; env_prefix alone never splits a pool.
-    redis_mod = _redis_mod()
     from tai42_kit.loop_bound import release_loop_bound_resources
 
     class _FakeAsyncRedis:
@@ -310,7 +286,6 @@ async def test_redis_async_distinct_configurations_get_distinct_pooled_clients(m
 
 async def test_redis_sync_distinct_configurations_get_distinct_pooled_clients(monkeypatch):
     # The sync client pools by the same full-configuration identity as its async peer.
-    redis_mod = _redis_mod()
     from tai42_kit.loop_bound import release_loop_bound_resources
 
     class _FakeSyncRedis:
@@ -556,15 +531,9 @@ def test_mcp_dead_session_messages_evict():
 
 
 # ---------------------------------------------------------------------------
-# curl client (extra `curl` — importorskip)
+# curl client (extra `curl`)
 # ---------------------------------------------------------------------------
-def _curl_mod():
-    pytest.importorskip("curl_cffi")
-    return importlib.import_module("tai42_kit.clients.impl.curl")
-
-
 async def test_curl_create_builds_the_session_from_session_params_only(monkeypatch):
-    curl_mod = _curl_mod()
     captured = {}
 
     class _FakeSession:
@@ -585,18 +554,16 @@ async def test_curl_create_builds_the_session_from_session_params_only(monkeypat
     assert captured == {"timeout": 10}
     assert caller_params == {"session_params": {"timeout": 10}, "share_key": "shared-a"}
     await curl_mod.CurlClient()._close(session)
-    assert session.closed is True
+    assert cast(_FakeSession, session).closed is True
     assert session.acurl._curlm is None  # the client closed the AsyncCurl it supplied
 
 
 async def test_curl_create_refuses_a_caller_supplied_async_curl():
-    curl_mod = _curl_mod()
     with pytest.raises(TypeError, match="async_curl"):
         await curl_mod.CurlClient()._create(session_params={"async_curl": object()})
 
 
 def test_curl_share_key_is_part_of_the_pool_identity():
-    curl_mod = _curl_mod()
     client = curl_mod.CurlClient()
     params = {"timeout": 10}
     assert client.pool_key(session_params=params, share_key="a") == client.pool_key(
@@ -609,7 +576,6 @@ def test_curl_share_key_is_part_of_the_pool_identity():
 
 
 async def test_curl_callers_with_different_share_keys_lease_different_sessions(monkeypatch):
-    curl_mod = _curl_mod()
 
     class _FakeSession:
         def __init__(self, **kwargs):
@@ -631,7 +597,6 @@ async def test_curl_callers_with_different_share_keys_lease_different_sessions(m
 
 
 async def test_curl_session_params_reach_the_session_verbatim_so_an_unknown_one_fails_loudly():
-    curl_mod = _curl_mod()
     with pytest.raises(TypeError):
         await curl_mod.CurlClient()._create(session_params={"not_a_session_option": "x"})
 
@@ -639,19 +604,16 @@ async def test_curl_session_params_reach_the_session_verbatim_so_an_unknown_one_
 async def test_curl_create_rejects_unknown_kwarg():
     # An unknown connection kwarg is a typo that would split the pool key into a
     # separate mis-configured session — reject it loudly instead.
-    curl_mod = _curl_mod()
     with pytest.raises(ValueError, match="unknown connection kwarg"):
         await curl_mod.CurlClient()._create(session_params={"timeout": 10}, bogus=1)
 
 
 async def test_curl_close_noop_on_falsy():
-    curl_mod = _curl_mod()
     # A falsy client short-circuits (no .close call) without error.
-    await curl_mod.CurlClient()._close(None)
+    await curl_mod.CurlClient()._close(cast(curl_mod.requests.AsyncSession, None))
 
 
 def test_curl_disconnection_exceptions():
-    curl_mod = _curl_mod()
     import anyio
     from curl_cffi.requests.exceptions import SessionClosed
 
@@ -664,7 +626,6 @@ def test_curl_disconnection_exceptions():
 
 
 def test_curl_runtime_error_matched_by_message_only():
-    curl_mod = _curl_mod()
     from curl_cffi.requests.exceptions import SessionClosed
 
     client = curl_mod.CurlClient()
@@ -678,21 +639,14 @@ def test_curl_runtime_error_matched_by_message_only():
 
 
 # ---------------------------------------------------------------------------
-# Postgres client (extra `postgres` — importorskip)
+# Postgres client (extra `postgres`)
 # ---------------------------------------------------------------------------
-def _pg_mod():
-    pytest.importorskip("psycopg_pool")
-    return importlib.import_module("tai42_kit.clients.impl.postgres")
-
-
 async def test_pg_create_requires_dsn():
-    pg_mod = _pg_mod()
     with pytest.raises(KeyError, match="dsn"):
         await pg_mod.PostgresClient()._create()
 
 
 async def test_pg_create_rejects_empty_or_nonstring_dsn():
-    pg_mod = _pg_mod()
     with pytest.raises(ValueError, match="non-empty string"):
         await pg_mod.PostgresClient()._create(dsn="")
     with pytest.raises(ValueError, match="non-empty string"):
@@ -700,13 +654,11 @@ async def test_pg_create_rejects_empty_or_nonstring_dsn():
 
 
 async def test_pg_create_rejects_unknown_kwarg():
-    pg_mod = _pg_mod()
     with pytest.raises(ValueError, match="unknown connection kwarg"):
         await pg_mod.PostgresClient()._create(dsn="postgresql://u@h/db", bogus=1)
 
 
 async def test_pg_create_proves_connection_then_opens_pool_and_close(monkeypatch):
-    pg_mod = _pg_mod()
     captured = {}
     order = []
 
@@ -738,6 +690,7 @@ async def test_pg_create_proves_connection_then_opens_pool_and_close(monkeypatch
     monkeypatch.setattr(pg_mod.AsyncConnection, "connect", _fake_connect)
     monkeypatch.setattr(pg_mod, "_CancelSurfacingPool", _FakePool)
     pool = await pg_mod.PostgresClient()._create(dsn="postgresql://u@h/db", min_size=3, max_size=7)
+    fake = cast(_FakePool, pool)
     # The first connection is proven — with the SAME DSN, closed at once — BEFORE the pool is built.
     assert order == [("probe", "postgresql://u@h/db"), ("pool", None)]
     assert probe.closed is True
@@ -746,17 +699,16 @@ async def test_pg_create_proves_connection_then_opens_pool_and_close(monkeypatch
     assert captured["max_size"] == 7
     assert captured["open"] is False  # opened explicitly after construction
     assert captured["check"] is _FakePool.check_connection  # liveness check on checkout
-    assert pool.opened is True
+    assert fake.opened is True
     # The initial fill is awaited here (wait=True) so a one-shot command can exit,
     # bounded by the DSN-derived budget (this DSN sets no connect_timeout → 30.0).
-    assert pool.open_wait is True
-    assert pool.open_timeout == pg_mod._open_timeout("postgresql://u@h/db", 3)
+    assert fake.open_wait is True
+    assert fake.open_timeout == pg_mod._open_timeout("postgresql://u@h/db", 3)
     await pg_mod.PostgresClient()._close(pool)
-    assert pool.closed is True
+    assert fake.closed is True
 
 
 def test_pg_disconnection_exceptions():
-    pg_mod = _pg_mod()
     import psycopg
 
     assert pg_mod.PostgresClient()._disconnection_exceptions() == (psycopg.OperationalError,)
@@ -779,7 +731,6 @@ def _pg_fake_pool(monkeypatch, pg_mod):
 
 
 def test_pg_pool_timeout_is_an_unavailable_transport_error():
-    _pg_mod()
     from psycopg_pool import PoolTimeout
 
     timeout = PoolTimeout("couldn't get a connection after 30.00 sec")
@@ -805,7 +756,6 @@ def _pg_pool_timeout_error() -> Exception:
     ids=["operational_error", "pool_timeout"],
 )
 async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make_error):
-    pg_mod = _pg_mod()
 
     from tai42_kit.loop_bound import release_loop_bound_resources
 

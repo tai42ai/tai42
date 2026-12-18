@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
-pytest.importorskip("langgraph")
 pytest.importorskip("langchain_huggingface")
 
 import langchain_huggingface  # pyright: ignore[reportMissingImports]

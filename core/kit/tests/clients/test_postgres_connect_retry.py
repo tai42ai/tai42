@@ -16,12 +16,8 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-import pytest
-
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 import psycopg
+import pytest
 from pydantic import SecretStr
 from tai42_contract.errors import ClientDisconnectedError
 

@@ -4,9 +4,6 @@ import asyncio
 
 import pytest
 
-pytest.importorskip("langgraph")
-
-
 from tai42_kit.llm.replay import ModelCallNotRecordedError, replay_embeddings_class
 
 from ._model_replay import CountingEmbeddings, files, read_json, set_replay

@@ -9,9 +9,8 @@ import sys
 import types
 from typing import Any
 
+import langgraph.store.redis as store_mod
 import pytest
-
-pytest.importorskip("langgraph")
 
 from tai42_kit.llm.store import store as st
 from tai42_kit.llm.store.store_registry import StoreRegistry
@@ -363,7 +362,6 @@ async def test_real_redis_store_never_closes_an_injected_client():
     # store is not its owner and its teardown leaves it open — so the kit must
     # close it, and closing it is not a double-close. Construction and teardown
     # of a non-owning store do no I/O, so no live Redis is needed.
-    store_mod = pytest.importorskip("langgraph.store.redis")
     from redis.asyncio import Redis as AsyncRedis
 
     closes = []

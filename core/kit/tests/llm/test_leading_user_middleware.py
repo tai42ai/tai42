@@ -5,10 +5,6 @@ The rule (:func:`lead_with_user`) is pinned directly and through the ``wrap_mode
 stay untouched, so nothing reaches checkpoint state.
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 
 from tai42_kit.llm.middleware.leading_user import _CONVERSATION_START_MARKER, LeadingUserMiddleware, lead_with_user

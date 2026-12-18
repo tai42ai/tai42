@@ -11,11 +11,8 @@ unsupported root state raises the vendor's ``TypeError`` at call time.
 import asyncio
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
-
-pytest.importorskip("langchain_typesafe")
-
 from langchain_typesafe import Question
+from pydantic import TypeAdapter, ValidationError
 
 from tai42_kit.llm import classifier
 from tai42_kit.llm.classifier import (

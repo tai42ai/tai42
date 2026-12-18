@@ -6,8 +6,6 @@ reset_all_settings afterward keeps the cached singletons from leaking.
 import pytest
 from pydantic import ValidationError
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.clients.settings import ClientSettings, MCPClientSettings, mcp_client_settings
 from tai42_kit.llm import settings as llm_settings_mod
 from tai42_kit.logging.settings import LoggingSettings, logging_settings

@@ -3,9 +3,6 @@
 import pytest
 from pydantic import ValidationError
 
-pytest.importorskip("langgraph")
-
-
 from tai42_kit.llm.replay import replay_chat_model_class, replay_embeddings_class
 from tai42_kit.llm.settings import ModelReplaySettings, model_replay_settings
 

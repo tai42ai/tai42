@@ -10,9 +10,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis
 from redis.backoff import ExponentialBackoff, NoBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError

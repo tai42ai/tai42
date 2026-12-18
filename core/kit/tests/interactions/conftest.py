@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
+import fakeredis
 import pytest
 from tai42_contract.app import tai42_app
 
@@ -17,7 +18,6 @@ REDELIVERY_HORIZON_SECONDS = 500
 
 @pytest.fixture
 def fake_redis() -> Any:
-    fakeredis = pytest.importorskip("fakeredis")
     return fakeredis.FakeAsyncRedis(decode_responses=True)
 
 

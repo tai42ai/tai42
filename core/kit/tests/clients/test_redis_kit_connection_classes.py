@@ -13,9 +13,6 @@ import gc
 import weakref
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis
 from redis.asyncio import Connection as AsyncConnection
 from redis.asyncio import Redis as AsyncRedis

@@ -10,11 +10,8 @@ import math
 import uuid
 from typing import Any, NamedTuple
 
-import pytest
-
-pytest.importorskip("jq")
-
 import numpy as np
+import pytest
 
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope

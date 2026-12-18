@@ -12,9 +12,6 @@ import asyncio
 import logging
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.exceptions import AuthenticationError
 
 from tai42_kit.clients.impl import redis as redis_mod

@@ -19,11 +19,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-import pytest
-
-pytest.importorskip("langchain_typesafe")
-
 import httpx2
+import pytest
 from pydantic import JsonValue
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind

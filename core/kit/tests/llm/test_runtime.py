@@ -6,11 +6,8 @@ from datetime import datetime
 from typing import cast
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, SystemMessage
+from pydantic import BaseModel, Field, ValidationError
 
 from tai42_kit.llm.runtime import (
     build_agent_input,

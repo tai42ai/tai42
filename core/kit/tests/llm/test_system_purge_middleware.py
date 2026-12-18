@@ -2,10 +2,6 @@
 before the model call, no-op on a system-free history.
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime

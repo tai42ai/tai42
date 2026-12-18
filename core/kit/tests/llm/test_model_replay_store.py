@@ -6,9 +6,6 @@ import threading
 
 import pytest
 
-pytest.importorskip("langgraph")
-
-
 from tai42_kit.llm.replay import ModelCallNotRecordedError, ModelReplayFormatError
 from tai42_kit.llm.replay import _store as store_module
 from tai42_kit.llm.replay._calls import ReplayCalls

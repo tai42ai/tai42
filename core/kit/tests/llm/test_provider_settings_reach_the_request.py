@@ -17,8 +17,6 @@ from typing import Any, ClassVar
 import httpx
 import pytest
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm import embedding, models
 from tai42_kit.time_testing import poll_until_blocking
 
@@ -320,7 +318,6 @@ def test_a_setting_reaches_the_request_or_is_refused_at_build(stub: _Stub, provi
     expected = _EXPECTED[provider][setting]
     value = _VALUES[setting]
     if expected is _REFUSED:
-        pytest.importorskip(_PROVIDERS[provider][0])
         with pytest.raises(ValueError, match=rf"{provider}: .*'{setting}'"):
             _build(provider, stub, **{setting: value})
         assert stub.requests == []
@@ -522,7 +519,6 @@ def test_an_embedding_setting_reaches_the_request_or_is_refused_at_build(
     expected = _EMBEDDING_EXPECTED[provider][setting]
     value = _EMBEDDING_VALUES[setting]
     if expected is _REFUSED:
-        pytest.importorskip(_EMBEDDING_PROVIDERS[provider][0])
         with pytest.raises(ValueError, match=rf"{provider}: .*'{setting}'"):
             _build_embedding(provider, stub, **{setting: value})
         assert stub.requests == []
@@ -663,7 +659,6 @@ def _ollama_settings(stub: _Stub, settings: dict[str, Any]) -> dict[str, Any]:
 def test_an_ollama_chat_option_set_twice_is_refused_naming_both(
     stub: _Stub, settings: dict[str, Any], names: str
 ) -> None:
-    pytest.importorskip("langchain_ollama")
     with pytest.raises(ValueError, match=rf"ollama: {names} are the same setting given twice"):
         models._build_llm("ollama", model="m", **_ollama_settings(stub, settings))
     assert stub.requests == []
@@ -673,14 +668,12 @@ def test_an_ollama_chat_option_set_twice_is_refused_naming_both(
 def test_an_ollama_embedding_option_set_twice_is_refused_naming_both(
     stub: _Stub, settings: dict[str, Any], names: str
 ) -> None:
-    pytest.importorskip("langchain_ollama")
     with pytest.raises(ValueError, match=rf"ollama: {names} are the same setting given twice"):
         embedding._build_embedding("ollama", model="m", **_ollama_settings(stub, settings))
     assert stub.requests == []
 
 
 def test_a_mistral_embedding_base_url_given_twice_is_refused_naming_both(stub: _Stub) -> None:
-    pytest.importorskip("langchain_mistralai")
     with pytest.raises(ValueError, match=r"mistral: 'base_url' and 'endpoint' are the same setting given twice"):
         embedding._build_embedding("mistral", model="m", api_key="k", base_url=stub.url, endpoint=stub.url)
     assert stub.requests == []
@@ -698,7 +691,6 @@ _HEADER_TWICE: list[Any] = [
 def test_an_embedding_user_agent_given_twice_in_any_letter_case_is_refused(
     stub: _Stub, provider: str, container: str
 ) -> None:
-    pytest.importorskip(_EMBEDDING_PROVIDERS[provider][0])
     with pytest.raises(
         ValueError,
         match=rf"{provider}: 'user_agent' and \"{container}\['User-Agent'\]\" are the same setting given twice",
@@ -731,14 +723,12 @@ def test_the_huggingface_embedding_key_and_a_flat_token_are_refused_naming_both(
 def test_an_openai_embedding_user_agent_also_in_extra_headers_is_refused(
     stub: _Stub, settings: dict[str, Any], place: str
 ) -> None:
-    pytest.importorskip("langchain_openai")
     with pytest.raises(ValueError, match=rf"openai: 'user_agent' and \"{place}\" are the same setting given twice"):
         _build_embedding("openai", stub, user_agent="ua-flat", **settings)
     assert stub.requests == []
 
 
 def test_an_unread_field_inside_model_kwargs_is_refused(stub: _Stub) -> None:
-    pytest.importorskip("langchain_mistralai")
     with pytest.raises(ValueError, match=r"mistral: 'max_concurrent_requests' cannot reach the provider"):
         _build("mistral", stub, model_kwargs={"max_concurrent_requests": 2})
     assert stub.requests == []

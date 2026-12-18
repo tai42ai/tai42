@@ -4,10 +4,6 @@ Settings-test style: set the env, construct the group, assert the fields. The
 ``api_key`` stays a ``SecretStr`` so it is masked upstream of the build seam.
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from pydantic import SecretStr
 
 from tai42_kit.llm.settings import ClassifierSettings, LLMProviderSettings

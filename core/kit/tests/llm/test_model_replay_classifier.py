@@ -3,9 +3,6 @@
 import asyncio
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain_core.runnables import RunnableLambda
 
 from tai42_kit.llm import classifier

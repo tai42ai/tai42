@@ -15,9 +15,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 from tai42_kit.clients.impl import postgres as pg_mod
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 

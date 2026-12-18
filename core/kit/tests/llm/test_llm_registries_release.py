@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm import checkpoint_registry, store_registry
 from tai42_kit.loop_bound import release_loop_bound_resources
 

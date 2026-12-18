@@ -1,9 +1,6 @@
 """What makes two model calls the same call."""
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from tai42_kit.llm.replay._errors import ModelReplayKeyError

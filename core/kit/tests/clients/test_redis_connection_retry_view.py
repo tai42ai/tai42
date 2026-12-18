@@ -12,9 +12,6 @@ import logging
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.backoff import ExponentialBackoff
 from redis.exceptions import ConnectionError as RedisConnectionError
 

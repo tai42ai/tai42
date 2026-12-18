@@ -12,9 +12,6 @@ from collections.abc import AsyncIterator, Collection, Mapping
 from typing import Any, ClassVar, cast
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer

@@ -14,9 +14,6 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis
 import redis.asyncio.connection as async_connection_mod
 import redis.connection as sync_connection_mod

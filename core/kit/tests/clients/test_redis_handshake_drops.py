@@ -13,9 +13,6 @@ import logging
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod

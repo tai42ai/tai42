@@ -76,7 +76,6 @@ async def test_httpx_force_closed_at_deadline_despite_held_lease():
 # curl_cffi — same lease-idle close on the real AsyncSession
 # ---------------------------------------------------------------------------
 async def test_curl_session_closes_on_lease_release_under_drain():
-    pytest.importorskip("curl_cffi")
     from tai42_kit.clients.impl.curl import CurlClient
 
     inst = CurlClient()
@@ -106,7 +105,6 @@ async def test_curl_session_closes_on_lease_release_under_drain():
 # redis — async aclose + the sync close offloaded to a worker thread
 # ---------------------------------------------------------------------------
 async def test_async_redis_closes_under_drain():
-    pytest.importorskip("redis")
     from tai42_kit.clients.impl.redis import RedisClient
 
     inst = RedisClient()
@@ -117,7 +115,6 @@ async def test_async_redis_closes_under_drain():
 
 
 async def test_sync_redis_close_offloads_to_thread(monkeypatch):
-    pytest.importorskip("redis")
     from tai42_kit.clients.impl.redis import SyncRedisClient
 
     calls = []
@@ -188,7 +185,6 @@ def _fake_postgres_cls():
 
 
 async def test_postgres_close_fires_on_last_lease_release():
-    pytest.importorskip("psycopg_pool")
     inst = _fake_postgres_cls()()
     holder = {}
     async with inst.current(dsn="x") as pool:
@@ -200,7 +196,6 @@ async def test_postgres_close_fires_on_last_lease_release():
 
 
 async def test_postgres_force_closed_at_deadline_despite_held_lease():
-    pytest.importorskip("psycopg_pool")
     inst = _fake_postgres_cls()()
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -247,7 +242,6 @@ def _fake_mcp_cls():
 
 
 async def test_mcp_close_waits_for_all_leases():
-    pytest.importorskip("fastmcp")
     inst = _fake_mcp_cls()()
     entered_one = asyncio.Event()
     entered_two = asyncio.Event()
@@ -276,7 +270,6 @@ async def test_mcp_close_waits_for_all_leases():
 
 
 async def test_mcp_force_closed_at_deadline_despite_held_lease():
-    pytest.importorskip("fastmcp")
     inst = _fake_mcp_cls()()
     entered = asyncio.Event()
     release = asyncio.Event()

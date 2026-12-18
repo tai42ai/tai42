@@ -15,10 +15,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 from psycopg_pool import PoolTimeout
 
 from tai42_kit.clients.impl import postgres as pg_mod

@@ -6,10 +6,6 @@ non-serializable kwarg. Unwrapping must reveal secrets at any depth for the
 constructor.
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from pydantic import SecretStr
 
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs

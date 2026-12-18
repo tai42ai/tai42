@@ -5,8 +5,6 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
-pytest.importorskip("jq")
-
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until

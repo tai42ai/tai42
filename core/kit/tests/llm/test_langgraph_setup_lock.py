@@ -6,8 +6,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("psycopg")
-
 from tai42_kit.llm import _langgraph_postgres
 from tai42_kit.llm._langgraph_postgres import serialised_setup
 

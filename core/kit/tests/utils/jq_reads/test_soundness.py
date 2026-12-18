@@ -4,10 +4,6 @@ patterns."""
 
 import random
 
-import pytest
-
-pytest.importorskip("jq")
-
 from tai42_kit.utils.data.jq_reads import DocumentTyping, parse
 from tai42_kit.utils.data.jq_util import compile_check
 

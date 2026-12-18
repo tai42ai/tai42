@@ -12,9 +12,6 @@ import logging
 from typing import Any, cast
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis
 from redis.asyncio import ConnectionPool as AsyncConnectionPool
 from redis.asyncio.retry import Retry as AsyncRetry

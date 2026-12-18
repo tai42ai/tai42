@@ -13,12 +13,8 @@ import contextlib
 import socket
 from collections.abc import Iterator
 
-import pytest
-
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 import psycopg
+import pytest
 from psycopg_pool import PoolTimeout
 from pydantic import SecretStr
 

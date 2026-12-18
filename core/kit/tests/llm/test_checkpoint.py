@@ -12,9 +12,8 @@ import types
 from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
+import langgraph.checkpoint.redis as saver_mod
 import pytest
-
-pytest.importorskip("langgraph")
 
 from tai42_kit.llm.checkpoint import checkpoint as cp
 from tai42_kit.llm.checkpoint import checkpoint_provider
@@ -409,7 +408,6 @@ async def test_real_redis_saver_never_closes_an_injected_client():
     # saver is not its owner and its teardown leaves it open — so the kit must
     # close it, and closing it is not a double-close. Construction and teardown
     # of a non-owning saver do no I/O, so no live Redis is needed.
-    saver_mod = pytest.importorskip("langgraph.checkpoint.redis")
     from redis.asyncio import Redis as AsyncRedis
 
     closes = []

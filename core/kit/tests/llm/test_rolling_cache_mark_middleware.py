@@ -7,10 +7,6 @@ sees the stripped messages while the original state messages stay untouched (the
 mark is never removed from checkpoint state, so each turn re-rolls it).
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware, roll_cache_marks

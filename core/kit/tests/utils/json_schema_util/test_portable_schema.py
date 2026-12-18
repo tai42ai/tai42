@@ -6,7 +6,7 @@ enums, a ``$defs`` reference; no business words) is rewritten so no list-valued
 carrying their own keywords, and ``$defs`` is recursed — all WITHOUT changing the set
 of instances the schema accepts (validation equivalence over a corpus). A type-less
 node raises; a map object is reported non-representable; the Anthropic transform
-accepts the portable form (oracle, skipped when the SDK is not installed).
+accepts the portable form (oracle).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+import anthropic.lib._parse._transform as transform
 import pytest
 
 from tai42_kit.utils.data.json_schema_util import (
@@ -275,7 +276,6 @@ def test_fully_typed_schema_is_representable() -> None:
 
 
 def test_anthropic_transform_accepts_the_portable_form() -> None:
-    transform = pytest.importorskip("anthropic.lib._parse._transform")
     portable = to_portable_schema(_turn_intake_schema())
     # The Anthropic native converter accepts the portable form (no assert_never on a list type).
     transform.transform_schema(portable)

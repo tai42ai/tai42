@@ -13,9 +13,6 @@ from typing import Any, cast
 
 import orjson
 import pytest
-
-pytest.importorskip("langgraph.checkpoint.redis")
-
 from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
