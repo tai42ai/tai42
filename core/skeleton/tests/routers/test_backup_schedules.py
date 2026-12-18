@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import in_platform_schedule_write
 
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup
@@ -191,7 +191,7 @@ def _bound_row(name: str, state: str) -> dict:
 
 def _patch_binding_validation(monkeypatch, error_for=None) -> list:
     """Patch the restore's save region: record each admitted ``(binding, holder)``, raise ``error_for(binding)``."""
-    return patch_binding_save(monkeypatch, sections, error_for).calls
+    return patch_binding_save(monkeypatch, schedules_section, error_for).calls
 
 
 async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_reported(monkeypatch):

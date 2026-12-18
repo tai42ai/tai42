@@ -31,7 +31,7 @@ from tai42_contract.backend import (
 
 from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.backup.sections import _export_schedules, _import_schedules
+from tai42_skeleton.backup.schedules_section import _export_schedules, _import_schedules
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotFoundError, OperationFailedError
 from tai42_skeleton.operations import schedules as schedules_ops

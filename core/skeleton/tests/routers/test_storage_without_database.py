@@ -28,7 +28,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.error_envelope import install_error_handlers
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
@@ -420,7 +420,7 @@ async def test_a_restore_s_row_under_the_reserved_prefix_is_refused_and_the_rest
     }
 
     with tai42_app.bound(instance.app), import_mode(mode):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert report.errors == [
         f"template {reserved!r}: key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"

@@ -19,7 +19,7 @@ import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.registry import import_mode
-from tai42_skeleton.backup.sections import _import_storage
+from tai42_skeleton.backup.storage_section import _import_storage
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import ResourceManager

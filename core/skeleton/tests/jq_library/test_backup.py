@@ -20,7 +20,7 @@ from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library, restored_library
 from tai42_skeleton.backup.registry import import_mode, restoring
-from tai42_skeleton.backup.sections import _export_storage
+from tai42_skeleton.backup.storage_section import _export_storage
 from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.states import backup as states_backup

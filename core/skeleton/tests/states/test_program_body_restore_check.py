@@ -20,7 +20,7 @@ from tai42_kit.utils.data.jq_library import bind_library_provider
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.registry import import_mode, restoring
-from tai42_skeleton.backup.sections import _import_storage
+from tai42_skeleton.backup.storage_section import _import_storage
 from tai42_skeleton.operations import state_templates as state_templates_ops
 
 from .._fakes.stored_programs import (

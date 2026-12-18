@@ -17,7 +17,7 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import schedules_section
 
 from .._fakes.binding_save_seam import patch_binding_save
 
@@ -81,7 +81,7 @@ def _row(name: str, runs_as: str | None = None, fingerprint: str | None = None) 
 async def test_a_row_naming_a_key_is_refused_with_access_control_off(import_tool: _ImportTool) -> None:
     keyed, keyless = _row("keyed", "k", "f"), _row("keyless")
 
-    report = await sections._import_schedules([keyed, keyless])
+    report = await schedules_section._import_schedules([keyed, keyless])
 
     assert import_tool.forwarded == [[keyless]]
     assert report.errors == [f"schedule 'keyed' (row 0): {RUNS_AS_NOT_HELD}"]
@@ -92,11 +92,11 @@ async def test_a_row_naming_a_key_is_refused_with_access_control_off(import_tool
 async def test_a_row_with_a_malformed_state_binding_is_refused_naming_the_rule_never_the_value(
     import_tool: _ImportTool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    patch_binding_save(monkeypatch, sections)
+    patch_binding_save(monkeypatch, schedules_section)
     malformed = _row("bound")
     malformed["kwargs"][SCHEDULE_STATE_BINDING_ARG] = {"states": [], "secret": "s3cr3t"}
 
-    report = await sections._import_schedules([malformed])
+    report = await schedules_section._import_schedules([malformed])
 
     assert import_tool.forwarded == [[]]
     [error] = report.errors
@@ -113,7 +113,7 @@ async def test_a_row_with_no_key_or_no_fingerprint_is_refused(policy_store, gate
     policy_store.add_policy("k-fire", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
     keyless, bare, bound = _row("keyless"), _row("bare", "k-fire"), _row("bound", "k-fire", "fp")
 
-    report = await sections._import_schedules([keyless, bare, bound])
+    report = await schedules_section._import_schedules([keyless, bare, bound])
 
     assert gated_import_tool.forwarded == [[bound]]
     assert report.errors[0] == "schedule 'keyless' (row 0): a schedule needs a key to run as: set runs_as"
@@ -129,7 +129,7 @@ async def test_a_row_whose_fingerprint_no_longer_matches_is_refused(
     policy_store.add_policy("svc", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "F2"})
     stale, fresh = _row("stale", "svc", "F1"), _row("fresh", "svc", "F2")
 
-    report = await sections._import_schedules([stale, fresh])
+    report = await schedules_section._import_schedules([stale, fresh])
 
     assert gated_import_tool.forwarded == [[fresh]]
     (error,) = report.errors
@@ -141,7 +141,7 @@ async def test_a_row_naming_an_unusable_key_is_refused(policy_store, gated_impor
     policy_store.add_policy("k-blind", condition={"content": _UNEVALUABLE}, policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
     blind, ghost = _row("blind", "k-blind", "fp"), _row("ghost", "k-ghost", "fp")
 
-    report = await sections._import_schedules([blind, ghost])
+    report = await schedules_section._import_schedules([blind, ghost])
 
     assert gated_import_tool.forwarded == [[]]
     assert "unusable at a fire" in report.errors[0]
@@ -153,7 +153,7 @@ async def test_one_key_named_by_two_rows_is_read_once(policy_store, gated_import
     policy_store.add_policy("k-fire", scopes=["hooks"], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
     first, second = _row("first", "k-fire", "fp"), _row("second", "k-fire", "fp")
 
-    report = await sections._import_schedules([first, second])
+    report = await schedules_section._import_schedules([first, second])
 
     assert gated_import_tool.forwarded == [[first, second]]
     assert report.errors == []

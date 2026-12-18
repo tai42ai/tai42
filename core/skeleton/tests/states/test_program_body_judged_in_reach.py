@@ -32,7 +32,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.backup.jq_library_section import import_jq_library
 from tai42_skeleton.backup.registry import import_mode
-from tai42_skeleton.backup.sections import _import_storage
+from tai42_skeleton.backup.storage_section import _import_storage
 from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.operations import ConflictError, ValidationRejectedError
 from tai42_skeleton.operations import holders as holders_module

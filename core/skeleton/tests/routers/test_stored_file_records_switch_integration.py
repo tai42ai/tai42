@@ -25,7 +25,7 @@ from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.routers import storage as router
@@ -114,7 +114,7 @@ async def test_a_file_stored_under_one_store_is_no_stored_file_under_the_other(
         "ownership": StoredFileOwnership(owner="deployment").model_dump(mode="json"),
     }
     with tai42_app.bound(instance.app), import_mode("overwrite"):
-        report = await sections._import_storage({key: row})
+        report = await storage_section._import_storage({key: row})
     assert report.errors == [f"template {key!r}: {refusal}"]
 
     assert sorted(await provider.list()) == objects

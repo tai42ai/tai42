@@ -16,7 +16,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, in_platform_schedule_write
 
-from tai42_skeleton.backup import schedule_input_restore, sections, webhooks_section
+from tai42_skeleton.backup import schedule_input_restore, schedules_section, webhooks_section
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.interactions.record_media_claims import RecordClaims
@@ -222,7 +222,7 @@ async def test_a_restored_schedule_at_a_session_not_its_owner_s_is_refused_and_n
     monkeypatch.setattr("tai42_skeleton.operations.conversations.target_reference.read_record", bob_s)
     foreign, sound = _schedule("foreign", "session", "s-9", **_held()), _schedule("sound", "tool", "notify")
 
-    report = await sections._import_schedules([foreign, sound])
+    report = await schedules_section._import_schedules([foreign, sound])
 
     assert backend.forwarded == [[sound]]
     assert report.errors == ["schedule 'foreign' (row 0): session s-9 is not yours"]
@@ -233,7 +233,7 @@ async def test_a_restored_schedule_whose_media_is_gone_is_refused_and_not_forwar
 ) -> None:
     media.lost.add("m-gone")
 
-    report = await sections._import_schedules([_schedule("digest", **_held("m-gone"))])
+    report = await schedules_section._import_schedules([_schedule("digest", **_held("m-gone"))])
 
     assert backend.forwarded == [[]]
     assert report.errors == ["schedule 'digest' (row 0): media m-gone is unknown, expired or not yours"]
@@ -245,7 +245,7 @@ async def test_a_restored_schedule_settles_its_claims_only_where_the_backend_wro
     backend.outcome = {1: "error", 2: "existing"}
     rows = [_schedule(name, **_held(f"m-{name}")) for name in ("written", "refused", "existing")]
 
-    report = await sections._import_schedules(rows)
+    report = await schedules_section._import_schedules(rows)
 
     assert media.checked == [("agent", "helper", "alice")] * 3
     assert media.claimed == [
@@ -264,7 +264,7 @@ async def test_a_restored_schedule_the_backend_did_not_write_leaves_the_claim_it
     backend.outcome = {0: "existing"}
     media.standing.add("m-stored")
 
-    await sections._import_schedules([_schedule("existing", **_held("m-stored", "m-new"))])
+    await schedules_section._import_schedules([_schedule("existing", **_held("m-stored", "m-new"))])
 
     assert media.dropped == [("schedule", "existing", ["m-new"])]
     assert media.settled == []
@@ -277,7 +277,7 @@ async def test_a_schedule_restore_whose_backend_write_fails_drops_every_row_s_cl
     rows = [_schedule(name, **_held(f"m-{name}")) for name in ("first", "second")]
 
     with pytest.raises(ConnectionError, match=r"^backend unreachable$"):
-        await sections._import_schedules(rows)
+        await schedules_section._import_schedules(rows)
 
     assert media.dropped == [("schedule", "first", ["m-first"]), ("schedule", "second", ["m-second"])]
     assert (media.settled, media.released) == ([], [])
@@ -289,7 +289,7 @@ async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held
     backend.stored = [_schedule("digest", **_held("m-old", "m-kept"))]
 
     with import_mode("overwrite"):
-        report = await sections._import_schedules([_schedule("digest", **_held("m-kept"))])
+        report = await schedules_section._import_schedules([_schedule("digest", **_held("m-kept"))])
 
     assert report.errors == []
     assert media.released == [("schedule", "digest", "m-old")]
@@ -367,7 +367,7 @@ async def test_a_schedule_at_its_owner_s_private_template_restores_under_an_admi
     restoring_admin.records["helper"] = _ALICE_S
     row = _schedule("digest", **_held())
 
-    report = await sections._import_schedules([row])
+    report = await schedules_section._import_schedules([row])
 
     assert (report.errors, backend.forwarded) == ([], [[row]])
 
@@ -377,7 +377,7 @@ async def test_a_schedule_at_a_template_only_the_administrator_reaches_is_refuse
 ) -> None:
     restoring_admin.records["helper"] = _ROOT_S
 
-    report = await sections._import_schedules([_schedule("digest", **_held())])
+    report = await schedules_section._import_schedules([_schedule("digest", **_held())])
 
     assert backend.forwarded == [[]]
     assert report.errors == [f"schedule 'digest' (row 0): {_FOREIGN}"]

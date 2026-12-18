@@ -220,7 +220,7 @@ async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
     except BackupPayloadVersionError:
         return {}
     from tai42_skeleton.backup.jq_library_section import restored_library
-    from tai42_skeleton.backup.sections import restored_texts
+    from tai42_skeleton.backup.storage_section import restored_texts
 
     restored = await restored_library()
     library = None if restored is None else restored.library

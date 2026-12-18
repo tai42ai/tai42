@@ -31,7 +31,7 @@ from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.conversations.target_config import write_target_config
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
@@ -454,7 +454,7 @@ async def test_a_schedules_restore_judges_and_writes_its_rows_in_one_region_and_
         _schedule_row("d", binding(custom="named")),
     ]
     with tai42_app.bound(SimpleNamespace(storage=InlineStorage(), tools=tool)):
-        report = await sections._import_schedules(rows)
+        report = await schedules_section._import_schedules(rows)
     assert tool.calls == [["a", "d"]]
     assert events == [("enter",), ("write",), ("exit",)]
     assert await _attached(svc) == [TEMPLATE]

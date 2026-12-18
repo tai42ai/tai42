@@ -26,7 +26,7 @@ from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError
 from tai42_contract.template import TemplateEviction
 
 from tai42_skeleton.app import instance, template_delete_referees
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode, take_deferred_imports
 from tai42_skeleton.storage.ownership import StoredFileOwnership, StoredFileRecordHomeRefusalError
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
@@ -168,7 +168,7 @@ async def test_export_reads_each_stored_file_with_its_type_in_one_provider_read(
     records.own("assets/logo")
 
     with _bound(_manager(store)):
-        await sections._export_storage()
+        await storage_section._export_storage()
 
     assert sorted(store.calls) == [("load_object", "assets/logo"), ("load_object", "greeting.j2")]
 
@@ -184,7 +184,7 @@ async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_st
     records.own("assets/logo")
 
     with _bound(_manager(store)):
-        payload = await sections._export_storage()
+        payload = await storage_section._export_storage()
 
     assert payload == {
         "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8"),
@@ -199,7 +199,7 @@ async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
     records.own("notes/b.txt")
 
     with _bound(_manager(store)):
-        payload = await sections._export_storage()
+        payload = await storage_section._export_storage()
 
     assert payload == {"notes/b.txt": _row(content_text="kept", content_type="text/plain")}
     assert store.calls == [("load_object", "notes/b.txt")]
@@ -208,7 +208,7 @@ async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
 async def test_export_of_a_record_whose_object_is_gone_raises_naming_it(records: MemoryStoredFileOwnership) -> None:
     records.own("gone.txt")
     with _bound(_manager(_MemoryStorage())), pytest.raises(RuntimeError, match=r"stored file 'gone.txt' has"):
-        await sections._export_storage()
+        await storage_section._export_storage()
 
 
 async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored_object(
@@ -219,7 +219,7 @@ async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored
     records.own("notes:2026.txt")
 
     with _bound(_manager(store)):
-        payload = await sections._export_storage()
+        payload = await storage_section._export_storage()
 
     assert payload == {"notes:2026.txt": _row(content_text="plain", content_type="text/plain")}
 
@@ -230,7 +230,7 @@ async def test_export_storage_failure_propagates(records: MemoryStoredFileOwners
     records.own("greeting.j2")
 
     with _bound(_manager(store)), pytest.raises(ConnectionError, match="store unreachable"):
-        await sections._export_storage()
+        await storage_section._export_storage()
 
 
 async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_its_type_and_record(
@@ -242,14 +242,14 @@ async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_
     records.own("greeting.j2", "alice", visibility="shared", shared_with=["bob"])
     records.own("assets/logo")
     with _bound(_manager(source)):
-        payload = await sections._export_storage()
+        payload = await storage_section._export_storage()
 
     before = dict(records.records)
     records.records.clear()
     target = app_provider(_MemoryStorage())
     evictions: list[TemplateEviction] = []
     with _bound(_manager(target, evictions)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.updated, report.skipped, report.errors) == (2, 0, 0, [])
     assert target.objects == source.objects
@@ -266,7 +266,7 @@ async def test_a_restore_in_skip_mode_leaves_an_existing_stored_file_untouched(
     await target.upload_bytes("a.txt", b"live", "text/plain")
     live = records.own("a.txt", "alice")
     with _bound(_manager(target)), import_mode("skip"):
-        report = await sections._import_storage({"a.txt": _row(content_text="old", content_type=None)})
+        report = await storage_section._import_storage({"a.txt": _row(content_text="old", content_type=None)})
 
     assert report.details["skipped_existing"] == 1
     assert target.objects == {"a.txt": b"live"}
@@ -283,7 +283,7 @@ async def test_a_row_without_its_ownership_record_is_refused_and_the_rest_restor
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == ["template 'old.txt': ownership: Field required"]
@@ -302,7 +302,7 @@ async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == [
@@ -324,7 +324,7 @@ async def test_a_row_under_the_reserved_prefix_is_refused_and_the_rest_restores(
     }
 
     with _bound(_manager(target)), import_mode(mode):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == [
@@ -344,7 +344,7 @@ async def test_a_restore_in_overwrite_mode_writes_the_backup_s_record_and_object
     row = {"content_text": "from the backup", "content_type": None, "ownership": backed_up.model_dump(mode="json")}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage({"a.txt": row})
+        report = await storage_section._import_storage({"a.txt": row})
 
     assert (report.created, report.updated, report.errors) == (0, 1, [])
     assert target.objects == {"a.txt": b"from the backup"}
@@ -380,7 +380,7 @@ async def test_an_overwrite_row_whose_stored_file_was_deleted_before_its_row_is_
     row = {"content_text": "from the backup", "content_type": None, "ownership": backed_up.model_dump(mode="json")}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage({"a.txt": row})
+        report = await storage_section._import_storage({"a.txt": row})
 
     assert (report.created, report.updated, report.errors) == (1, 0, [])
     assert target.objects == {"a.txt": b"from the backup"}
@@ -418,7 +418,7 @@ async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritte
     }
 
     with _bound(_manager(target)), import_mode(mode):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     if mode == "overwrite":
         assert (report.created, report.updated, report.errors) == (1, 1, [])
@@ -442,7 +442,7 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
         import_mode(mode),
         pytest.raises(StoredFileRecordLandingError) as caught,
     ):
-        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+        await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
 
     assert str(caught.value) == (
         "stored a.txt; the landing of its record raised, so it may or may not stand: "
@@ -464,7 +464,7 @@ async def test_a_new_row_whose_record_the_home_refuses_removes_its_object_and_ra
         import_mode(mode),
         pytest.raises(StoredFileRecordHomeRefusalError, match=HomeRefusedClaimLandings.HOME_REFUSAL),
     ):
-        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+        await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
 
     assert target.objects == {}
     assert records.records == {}
@@ -485,7 +485,7 @@ async def test_an_overwrite_row_whose_held_record_fails_to_land_raises_the_landi
         import_mode("overwrite"),
         pytest.raises(ConnectionError, match=FailingClaimOrHoldLandings.LANDING_ERROR) as caught,
     ):
-        await sections._import_storage({"a.txt": row})
+        await storage_section._import_storage({"a.txt": row})
 
     assert type(caught.value) is ConnectionError
     assert target.objects == {"a.txt": b"from the backup"}
@@ -506,7 +506,7 @@ async def test_an_overwrite_row_a_text_only_store_cannot_hold_leaves_the_live_re
     row = _shared_row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png")
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage({"a.bin": row})
+        report = await storage_section._import_storage({"a.bin": row})
 
     assert (report.updated, report.skipped) == (0, 1)
     assert report.errors == ["template 'a.bin': the storage provider holds text only and cannot store this object"]
@@ -522,7 +522,9 @@ async def test_an_overwrite_row_colliding_with_a_directory_leaves_the_live_recor
     live = records.own("a/b", "alice")
 
     with _bound(renderer), import_mode("overwrite"):
-        report = await sections._import_storage({"a/b": _shared_row(content_text="from the backup", content_type=None)})
+        report = await storage_section._import_storage(
+            {"a/b": _shared_row(content_text="from the backup", content_type=None)}
+        )
 
     assert (report.updated, report.skipped) == (0, 1)
     assert report.errors == ["template 'a/b': " + str(StoragePathConflictError("a/b", ["a/b/child.j2"]))]
@@ -551,7 +553,7 @@ async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(
     payload = {"broken.bin": entry, "clean.j2": _row(content_text="fine", content_type="text/plain")}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert len(report.errors) == 1
@@ -571,7 +573,7 @@ async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection_leavi
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == [
@@ -613,7 +615,7 @@ async def test_a_new_row_whose_key_the_provider_refuses_is_a_per_path_rejection_
     }
 
     with _bound(_manager(target)), import_mode(mode):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert (report.created, report.skipped) == (2, 1)
     assert report.errors == ["template 'b.txt': key b.txt is kept by the store"]
@@ -630,7 +632,7 @@ async def test_an_overwrite_row_the_provider_refuses_to_write_leaves_the_live_re
     live = records.own("a.txt", "alice")
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(
+        report = await storage_section._import_storage(
             {"a.txt": _shared_row(content_text="from the backup", content_type=None)}
         )
 
@@ -665,7 +667,7 @@ async def test_restore_conflict_is_recorded_and_restore_continues(
     }
 
     with _bound(renderer), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     # The colliding id is a per-path skip with a loud error; the clean id still restores.
     assert report.skipped == 1
@@ -681,7 +683,7 @@ async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemorySt
     payload = {path: _row(content_text="sneaky", content_type=None)}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     message = f"non-canonical store key {path!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     assert report.errors == [f"template {path!r}: {message}"]
@@ -735,7 +737,7 @@ async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s
     backed_up = _owned(left)
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage({"a.txt": _owned_row("from the backup", backed_up)})
+        report = await storage_section._import_storage({"a.txt": _owned_row("from the backup", backed_up)})
         assert (report.created, report.updated, report.errors) == (0, 0, [])
         assert (target.objects, records.records["a.txt"]) == ({"a.txt": b"live"}, _owned("*"))
         await _run_deferred(report)
@@ -758,7 +760,7 @@ async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_
     payload = {"a.txt": _owned_row("from the backup", _owned(left)), "b.txt": _row(content_text="b", content_type=None)}
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
         stored_env[PROMPT_ENV] = json.dumps({"id": "a.txt"})
         await _run_deferred(report)
 
@@ -788,7 +790,7 @@ async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_th
     }
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
         assert take_deferred_imports() == []
 
     assert (report.created, report.updated, report.errors) == (1, 2, [])
@@ -805,7 +807,7 @@ async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouche
     records.records["a.txt"] = _owned("*")
 
     with _bound(_manager(target)), import_mode("skip"):
-        report = await sections._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
+        report = await storage_section._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
         assert take_deferred_imports() == []
 
     assert report.details["skipped_existing"] == 1
@@ -820,7 +822,7 @@ async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_una
     records.records["a.txt"] = _owned("*")
 
     with _bound(_manager(target)), import_mode("overwrite"):
-        report = await sections._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
+        report = await storage_section._import_storage({"a.txt": _owned_row("from the backup", _owned(None))})
         records.records["a.txt"] = _owned(["carol"])
         stored_env[PROMPT_ENV] = json.dumps({"id": "a.txt"})
         await _run_deferred(report)
@@ -843,5 +845,5 @@ async def test_a_lowering_row_s_records_read_failure_fails_the_section_before_an
         import_mode("overwrite"),
         pytest.raises(ConnectionError, match="records unreachable"),
     ):
-        await sections._import_storage({"a.txt": _row(content_text="a", content_type=None)})
+        await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
     assert target.objects == {}

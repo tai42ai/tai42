@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import storage_section
 from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
 from tai42_skeleton.storage.ownership import StoredFileOwnership
@@ -59,7 +59,7 @@ async def _exported_installed_skill(records: MemoryStoredFileOwnership, monkeypa
     for key in _INSTALLED:
         records.own(key, "deployment", visibility="shared", shared_with="*")
     with _serving(source, monkeypatch):
-        return await sections._export_storage()
+        return await storage_section._export_storage()
 
 
 async def test_an_installed_skill_s_files_are_exported_with_their_records(
@@ -90,7 +90,7 @@ async def test_a_restore_writes_an_installed_skill_s_rows_again_or_leaves_them_p
     payload[reserved] = payload[_SKILL_MD]
 
     with _serving(target, monkeypatch), import_mode(mode):
-        report = await sections._import_storage(payload)
+        report = await storage_section._import_storage(payload)
 
     assert report.errors == [
         f"template {reserved!r}: key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"

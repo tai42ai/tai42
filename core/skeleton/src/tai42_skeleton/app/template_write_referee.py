@@ -65,7 +65,7 @@ async def _refusals(
     stored texts at their ids, ``content`` at ``template_id``.
     """
     from tai42_skeleton.app import instance
-    from tai42_skeleton.backup.sections import restored_texts
+    from tai42_skeleton.backup.storage_section import restored_texts
     from tai42_skeleton.states.backup import restored_templates
 
     templates = {**stored, **await restored_templates()}

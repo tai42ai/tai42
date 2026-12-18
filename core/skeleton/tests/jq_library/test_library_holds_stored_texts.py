@@ -29,7 +29,7 @@ import tai42_skeleton.operations.storage as storage_ops
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import import_jq_library
 from tai42_skeleton.backup.registry import import_mode, restoring
-from tai42_skeleton.backup.sections import _import_storage
+from tai42_skeleton.backup.storage_section import _import_storage
 from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import holders as holders_module

@@ -84,7 +84,7 @@ async def restored_library() -> RestoredLibrary | None:
 
 
 async def _library_left(payload: Any) -> RestoredLibrary | None:
-    from tai42_skeleton.backup.sections import restored_texts
+    from tai42_skeleton.backup.storage_section import restored_texts
 
     if not isinstance(payload, dict):
         return None
