@@ -12,7 +12,7 @@ from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImp
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
-from tai42_kit.sandbox import MARKER_SANDBOX, ComputeMarkers, put_reach_in_force
+from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX, ComputeMarkers, put_reach_in_force
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.settings import SandboxSettings
 
@@ -447,6 +447,23 @@ async def test_a_failed_apply_whose_sessions_cannot_be_listed_raises_the_install
     with pytest.raises(SandboxError, match="line 3 failed") as raised:
         await sandbox._apply_reach_policy(_OPEN_REACH)
     assert "list failed" in str(raised.value.__cause__)
+
+
+async def test_a_failed_apply_over_a_running_container_whose_markers_do_not_read_raises_naming_it(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = _provider(fake_docker)
+    fake_docker.helper_answer = lambda script: (2, "", "iptables-restore: line 3 failed")
+    unread = FakeContainer(
+        container_id=fake_docker.next_id(),
+        name=None,
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_NETWORK: "egress", MARKER_ROW: "row-1"}},
+    )
+    unread.running = True
+    fake_docker.store_containers.append(unread)
+    with pytest.raises(SandboxError, match="line 3 failed") as raised:
+        await sandbox._apply_reach_policy(_OPEN_REACH)
+    assert f"the session container {unread.id} does not carry the kit's markers" in str(raised.value.__cause__)
 
 
 async def test_an_apply_whose_helper_image_cannot_be_had_returns_the_running_sessions(
