@@ -23,9 +23,9 @@ _STRIP_CATEGORIES = {"Cc", "Cf"}
 _WHITESPACE_RUN = re.compile(r"\s+")
 
 
-def strip_control(value: str) -> str:
-    """Drop control and format characters from an untrusted string."""
-    return "".join(ch for ch in value if unicodedata.category(ch) not in _STRIP_CATEGORIES)
+def strip_control(value: str, *, keep: str = "") -> str:
+    """Drop control and format characters from an untrusted string, except those in ``keep``."""
+    return "".join(ch for ch in value if ch in keep or unicodedata.category(ch) not in _STRIP_CATEGORIES)
 
 
 def _cell(value: Any) -> str:

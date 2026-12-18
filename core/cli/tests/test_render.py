@@ -24,6 +24,10 @@ def test_strip_control_removes_escape_and_control_chars() -> None:
     assert cleaned == "a[31mred[0mb"
 
 
+def test_strip_control_keeps_the_named_characters() -> None:
+    assert render.strip_control("a\n\tb\r\x1b\u200bc", keep="\n\t") == "a\n\tbc"
+
+
 def test_render_json_is_parseable_and_escapes_controls() -> None:
     payload = {"name": "tool\x1bx", "items": [1, 2]}
     text = render.render_json(payload)
