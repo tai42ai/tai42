@@ -10,9 +10,10 @@ spelling round-trips.
 
 The paging/order and refusal arms are driven over twilio deliberately: the read doors are
 the SKELETON's, so they lean on the most-proven inbound path rather than on any one channel
-plugin. The transcript read is grant-gated: any authenticated grant-holder reads it, so the
-channel arm proves a scoped non-admin reads the transcript while the thread LISTING stays an
-outright 403 (admin-only).
+plugin. The transcript read is grant-gated: any authenticated grant-holder reads it. The thread
+LISTING is the route's readers': the channel arm proves a scoped non-admin key of the route's
+owner reads it, the api arm that a caller who neither owns nor is shared the route gets the
+route's own 404.
 
 The api door composes its thread id out of the authenticated caller's principal, percent-
 encoded with ``safe=''``. The read authorizes from a grant, not that principal, but the id
@@ -183,20 +184,20 @@ async def test_unknown_route_and_thread_are_uniform_404s(bridge: BridgeHarness, 
 
 @MOCK_TWILIO_ONLY
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio")
-async def test_channel_listing_is_admin_only_and_transcript_reads_for_a_grant_holder(
+async def test_channel_listing_is_the_route_readers_and_transcript_reads_for_a_grant_holder(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     route_name, identity = await _channel_route(bridge, uniq)
     await _two_exchanges(bridge, uniq, identity)
     thread_id = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"][0]["thread_id"]
 
-    # A scoped key reaches the doors (the route table maps them to e2e-all) but is not an
-    # administrator. The listing spans every caller on the route, so it stays admin-only and
-    # refuses the scoped key with a 403; the transcript read is grant-gated, so the scoped
-    # key reads it. An absent thread is still the uniform 404.
+    # A scoped key the root mints is the root's own: it reaches the doors (the route table maps
+    # them to e2e-all) but is not an administrator. The listing is the route's readers' and the
+    # key acts as the route's owner, so it reads the listing; the transcript read is
+    # grant-gated, so the key reads it too. An absent thread is still the uniform 404.
     scoped = await bridge.mint_key(user_id=uniq("l13-scoped"), scopes=["e2e-all"])
     reader = bridge.api(token=scoped)
-    await reader.get(f"/api/conversations/{route_name}/threads", expect=403)
+    assert (await reader.get(f"/api/conversations/{route_name}/threads", expect=200))["total"] == 1
     real = await reader.get(transcript_path(route_name, thread_id), expect=200)
     assert real["total"] == 2
     # A route-keyed thread aggregates no linked person.
@@ -205,7 +206,7 @@ async def test_channel_listing_is_admin_only_and_transcript_reads_for_a_grant_ho
     assert absent.status_code == 404
     assert absent.json() == {"error": "conversation thread not found: 'bridge:nope'"}, absent.text
 
-    # The admin reads both too.
+    # The root's own client reads both too.
     assert (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["total"] == 1
     assert (await bridge.api().get(transcript_path(route_name, thread_id)))["total"] == 2
 
@@ -258,9 +259,9 @@ async def test_api_door_caller_reads_their_own_transcript(bridge: BridgeHarness,
     # Grant-gated, not per-principal: a second scoped grant-holder reads the same thread.
     stranger = bridge.api(token=await bridge.mint_key(user_id=uniq("l13-stranger"), scopes=["e2e-all"]))
     assert (await stranger.get(transcript_path(route_name, thread_id), expect=200))["total"] == len(exchanges)
-    # The thread LISTING stays admin-only: it spans every caller on the route, so the scoped
-    # key gets a 403.
-    await caller.get(f"/api/conversations/{route_name}/threads", expect=403)
+    # The thread LISTING is the route's readers': the caller neither owns the route nor is
+    # shared it, so it gets the route's own not-found.
+    await caller.get(f"/api/conversations/{route_name}/threads", expect=404)
     (listed,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     assert listed["thread_id"] == thread_id
     assert listed["client_address"] == f"{encoded}/{end_user}"

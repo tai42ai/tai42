@@ -174,5 +174,5 @@ async def test_another_url_refuses_the_write_on_an_agent_or_a_session_target(
     body = refused.json()
     assert body["error"].startswith(f"attachment 1 {_NOT_OURS}"), body
     assert body["field"] == "attachments"
-    assert (await bridge.api().get(f"/api/conversations/{route}/threads"))["items"] == []
+    assert (await api.get(f"/api/conversations/{route}/threads"))["items"] == []
     assert await _served(bridge, photo) == 404
