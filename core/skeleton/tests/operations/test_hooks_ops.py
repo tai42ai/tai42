@@ -191,7 +191,7 @@ async def test_register_then_list_and_unregister(manager: InMemoryHooksManager) 
 
 async def test_register_rejects_invalid_jq_condition(manager: InMemoryHooksManager) -> None:
     # The manager's jq compile failure is a client-input 400, not a raw crash.
-    with pytest.raises(BadRequestError, match="not valid jq"):
+    with pytest.raises(BadRequestError, match="condition is refused"):
         await hooks_ops.register_hook(
             name="bad",
             topic="t",

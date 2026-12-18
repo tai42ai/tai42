@@ -609,7 +609,7 @@ async def test_create_rejects_unknown_tool(wired):
 
 
 async def test_create_rejects_invalid_start_expr(wired):
-    with pytest.raises(BadRequestError, match="invalid start_expr"):
+    with pytest.raises(BadRequestError, match="start_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
             door="api",
@@ -622,7 +622,7 @@ async def test_create_rejects_invalid_start_expr(wired):
 
 
 async def test_create_rejects_invalid_reply_expr(wired):
-    with pytest.raises(BadRequestError, match="invalid reply_expr"):
+    with pytest.raises(BadRequestError, match="reply_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
             door="api",
@@ -656,7 +656,7 @@ async def test_create_compiles_the_door_exprs_with_their_declared_variables(wire
 async def test_create_rejects_a_reply_expr_reading_an_undeclared_variable(wired):
     # ``$asks`` is a reply_expr variable, not a start_expr one: a start_expr referencing it is an
     # undeclared reference and fails to compile, proving the declarations are scoped per field.
-    with pytest.raises(BadRequestError, match="invalid start_expr"):
+    with pytest.raises(BadRequestError, match="start_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
             door="api",
@@ -1607,7 +1607,7 @@ async def test_a_duplicate_channel_claim_reads_the_full_prefixed_text(wired):
 
 
 async def test_an_uncompilable_start_expr_reads_the_full_prefixed_text(wired):
-    with pytest.raises(BadRequestError, match=r"^invalid conversation route: invalid start_expr: "):
+    with pytest.raises(BadRequestError, match=r"^invalid conversation route: start_expr is refused: "):
         await ops.create_conversation_route(
             route_name="chat",
             door="api",

@@ -13,8 +13,14 @@ pytest.importorskip("jq")
 
 from tai42_contract.errors import ErrorKind, error_kind
 
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_library
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryProofTimeoutError
+from tai42_kit.utils.data.jq_errors import (
+    JqCacheBoundError,
+    JqCompileError,
+    JqLibraryError,
+    JqLibraryProofTimeoutError,
+)
 from tai42_kit.utils.data.jq_library import (
     NO_LIBRARY,
     JqLibrary,
@@ -347,7 +353,8 @@ def test_a_name_in_a_string_or_a_comment_reaches_its_def() -> None:
     assert composition.files == frozenset({"lib/base.jq", "lib/math.jq", "lib/words.jq"})
 
 
-def test_a_ten_megabyte_program_composes_in_a_bounded_time() -> None:
+def test_a_ten_megabyte_program_composes_in_a_bounded_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(16 * 1024 * 1024))
     unit = '{"field_name": .input.value | tostring, "other": (.items | map(.x + 1))} | '
     program = unit * (10_000_000 // len(unit)) + "double"
     library = build_library(_LIBRARY_FILES)
@@ -362,6 +369,78 @@ def test_a_composition_is_memoized_per_library() -> None:
     first = library.compose("double", "")
     assert library.compose("double", "") is first
     assert build_library(_LIBRARY_FILES).compose("double", "") is not first
+
+
+def _composition_bytes(text: str, composition: jq_library.Composition) -> int:
+    """The weight a composition takes in its library's memo: the bytes of the program text it stands for."""
+    return len(text.encode("utf-8")) + len(composition.prelude.encode("utf-8"))
+
+
+def _bound_memo_to(monkeypatch: pytest.MonkeyPatch, source_bytes: int) -> None:
+    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(source_bytes))
+    reset_all_settings()
+
+
+def _count_compositions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every program text a library composes afresh, in order."""
+    composed: list[str] = []
+    real = JqLibrary._composed
+
+    def _counting(self: JqLibrary, text: str, prelude: str) -> jq_library.Composition:
+        composed.append(text)
+        return real(self, text, prelude)
+
+    monkeypatch.setattr(JqLibrary, "_composed", _counting)
+    return composed
+
+
+def test_the_composition_memo_holds_at_most_the_bound_in_bytes_of_program_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    weigh = build_library(_LIBRARY_FILES)
+    bound = (
+        _composition_bytes("double", weigh.compose("double", ""))
+        + _composition_bytes("shout", weigh.compose("shout", ""))
+        - 1
+    )
+    _bound_memo_to(monkeypatch, bound)
+    composed = _count_compositions(monkeypatch)
+    library = build_library(_LIBRARY_FILES)
+    library.compose("double", "")
+    library.compose("shout", "")
+    library.compose("shout", "")
+    library.compose("double", "")
+    assert composed == ["double", "shout", "double"]
+
+
+def test_compositions_reaching_no_library_def_are_bounded_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound_memo_to(monkeypatch, 1024)
+    composed = _count_compositions(monkeypatch)
+    library = build_library(_LIBRARY_FILES)
+    for n in range(1000):
+        library.compose(f".a{n}", "")
+    library.compose(".a0", "")
+    assert composed.count(".a0") == 2
+
+
+def test_a_composition_heavier_than_the_bound_raises_at_compose(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound_memo_to(monkeypatch, 64)
+    library = build_library(_LIBRARY_FILES)
+    library.compose("double", "")
+    program = "double + " + "1 + " * 20 + "1"
+    with pytest.raises(JqCacheBoundError) as exc:
+        library.compose(program, "")
+    size = _composition_bytes(program, build_library(_LIBRARY_FILES)._composed(program, ""))
+    assert str(exc.value) == (
+        f"jq composed program text is {size} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES=64; "
+        "raise the bound or shrink the program"
+    )
+
+
+async def test_a_lone_surrogate_in_a_composed_program_is_the_compiles_to_refuse(provider: _Provider) -> None:
+    provider.library = build_library(_LIBRARY_FILES)
+    with pytest.raises(JqCompileError, match="not valid Unicode text"):
+        await compile_check('double, "\ud800"')
 
 
 def test_the_empty_library_composes_the_prelude_unchanged() -> None:

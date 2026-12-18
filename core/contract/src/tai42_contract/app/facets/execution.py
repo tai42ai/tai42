@@ -205,7 +205,7 @@ class AppStorage(Protocol):
 
         Called with the library the write would produce pinned as the current library and every
         file the write names (a file named with its stored text included), a referee answers one
-        line per stored jq program it owns that does not compile against that library, ``[]`` for
+        line per stored jq program it owns that the jq compile check refuses against that library, ``[]`` for
         none, and changes nothing. Any line refuses the write and every line is named. A referee
         that cannot answer raises, and the write fails. Registering the same referee object twice raises loudly.
         """

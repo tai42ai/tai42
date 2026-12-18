@@ -2,7 +2,6 @@
 
 import importlib
 import json
-from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
@@ -11,7 +10,6 @@ import pytest
 pytest.importorskip("jq")
 
 from tai42_kit.compute import ComputePool
-from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 from tai42_kit.utils.data.jq_worker import JqSource, compile_and_evaluate_job, envelope
 
@@ -34,13 +32,6 @@ def jobs(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """The job module, importable by name here and in a spawned worker, which starts with this path."""
     monkeypatch.syspath_prepend(str(_JOB_MODULES))
     return importlib.import_module("jq_evaluation_round")
-
-
-@pytest.fixture(autouse=True)
-def _empty_cache() -> Iterator[None]:
-    jq_worker._compiled.clear()
-    yield
-    jq_worker._compiled.clear()
 
 
 def test_a_first_value_run_keeps_no_input_alive(jobs: ModuleType) -> None:

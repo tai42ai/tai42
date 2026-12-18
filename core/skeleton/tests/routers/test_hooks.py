@@ -307,7 +307,7 @@ async def test_register_hook_maps_manager_jq_error_to_400(
 
     class _RaisingManager(_MgmtManager):
         async def register(self, params: HookParams) -> bool:
-            raise ValueError(f"hook {params.name!r}: condition is not valid jq")
+            raise ValueError(f"hook {params.name!r}: condition is refused")
 
     manager = _RaisingManager()
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
@@ -320,7 +320,7 @@ async def test_register_hook_maps_manager_jq_error_to_400(
     }
     response = await hooks.register_hook(cast(Request, _JsonReq(payload)))
     assert response.status_code == 400
-    assert "not valid jq" in _body(response)["error"]
+    assert "condition is refused" in _body(response)["error"]
 
 
 async def test_register_hook_refuses_a_condition_id_the_store_lacks(

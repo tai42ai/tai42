@@ -61,7 +61,7 @@ class BaseHooksManager(ABC):
 
     @staticmethod
     async def validate_jq_fields(params: HookParams) -> None:
-        """Reject inline jq that does not compile, at registration time.
+        """Reject inline jq the jq compile check refuses, at registration time.
 
         A broken condition or door-contract expression would otherwise surface only as a hook
         that never fires (indistinguishable from a false condition). A templated text naming a
@@ -75,7 +75,7 @@ class BaseHooksManager(ABC):
             try:
                 await compile_check(condition.content)
             except JqProgramError as exc:
-                raise ValueError(f"hook {params.name!r}: condition is not valid jq: {exc}") from exc
+                raise ValueError(f"hook {params.name!r}: condition is refused: {exc}") from exc
         for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr"):
             text: TemplatedText | None = getattr(params, field)
             if text is None or not text.content:
@@ -83,7 +83,7 @@ class BaseHooksManager(ABC):
             try:
                 await compile_check(text.content, variables=(PARKED_VARIABLE,))
             except JqProgramError as exc:
-                raise ValueError(f"hook {params.name!r}: {field} is not valid jq: {exc}") from exc
+                raise ValueError(f"hook {params.name!r}: {field} is refused: {exc}") from exc
 
     async def _check_condition(self, hook: HookParams, payload: dict[str, Any]) -> bool:
         writer = get_monitoring().writer

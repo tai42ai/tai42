@@ -14,15 +14,22 @@ import hashlib
 import heapq
 import importlib.metadata
 import re
-from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 from typing import Final, Protocol
 
+from cachetools import LRUCache
+
 from tai42_kit.compute import compute_pool
-from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryProofTimeoutError
+from tai42_kit.utils.data.jq_errors import (
+    JqCacheBoundError,
+    JqCompileError,
+    JqLibraryError,
+    JqLibraryProofTimeoutError,
+)
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.free_calls import free_calls
 from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, prelude_definitions, reach
@@ -84,6 +91,13 @@ class Composition:
         return library_lines(self.library)
 
 
+@dataclass(frozen=True, slots=True)
+class _Memoized:
+    composition: Composition
+    weight: int
+    """The UTF-8 length of the program text the composition stands for."""
+
+
 @dataclass(frozen=True, eq=False)
 class JqLibrary:
     """A built library: its defs in dependency order, each after every library def it calls."""
@@ -97,30 +111,35 @@ class JqLibrary:
     """The defs of each name, over every arity, in library order."""
     files: tuple[str, ...]
     """The ids of the files the library was built from, sorted."""
-    _compositions: OrderedDict[tuple[str, str], Composition] = field(
-        default_factory=OrderedDict, init=False, repr=False
-    )
+
+    @cached_property
+    def _compositions(self) -> LRUCache[tuple[str, str], _Memoized]:
+        """This library's compositions, holding at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program text."""
+        return LRUCache(maxsize=jq_settings().compiled_cache_source_bytes, getsizeof=lambda entry: entry.weight)
 
     def compose(self, text: str, prelude: str) -> Composition:
         """The prelude of the program ``text``: the library defs it reaches, then ``prelude``.
 
         A def is reached by a name ``text`` or ``prelude`` holds and, transitively, by a call of a reached def. A name
         is any identifier in the text, a string's, a comment's and a field's included: a def reached that way and
-        never called is dropped by jq. Memoized per library, holding as many compositions as a worker holds compiled
-        programs.
+        never called is dropped by jq. Memoized per library, holding as many bytes of program text (``text`` and the
+        composed prelude) as a worker holds of compiled program source, the least recently used dropped first; a
+        program whose text alone is larger raises :class:`JqCacheBoundError`, as the worker would.
         """
         if not self.defs:
             return Composition(prelude, ())
         key = (text, prelude)
         memo = self._compositions
-        composition = memo.get(key)
-        if composition is not None:
-            memo.move_to_end(key)
-            return composition
+        entry = memo.get(key)
+        if entry is not None:
+            return entry.composition
         composition = self._composed(text, prelude)
-        memo[key] = composition
-        if len(memo) > jq_settings().compiled_cache_size:
-            memo.popitem(last=False)
+        # surrogatepass weighs text that is not valid Unicode too; refusing it is the compile's to do.
+        weight = len(text.encode("utf-8", "surrogatepass")) + len(composition.prelude.encode("utf-8", "surrogatepass"))
+        bound = int(memo.maxsize)
+        if weight > bound:
+            raise JqCacheBoundError.over_bound("composed program text", weight, bound)
+        memo[key] = _Memoized(composition, weight)
         return composition
 
     def _composed(self, text: str, prelude: str) -> Composition:

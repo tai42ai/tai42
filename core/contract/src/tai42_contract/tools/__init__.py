@@ -188,8 +188,8 @@ TemplateDeleteReferee = Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]
 #: A jq library referee: called with the library a write would produce pinned as the current
 #: library, and every file the write names (id under the library place -> text, None = left
 #: out; a file named with its stored text included). Returns one line per stored jq program
-#: its owner holds that does not compile against that library (empty = allow, non-empty =
-#: VETO), naming the holder, the program and the compile error. It changes nothing. A referee
+#: its owner holds that the jq compile check refuses against that library (empty = allow, non-empty =
+#: VETO), naming the holder, the program and the compile check's error. It changes nothing. A referee
 #: raising is a hard failure of the write — never a silent bypass.
 JqLibraryReferee = Callable[[Mapping[str, str | None]], Awaitable[Sequence[str]]]
 

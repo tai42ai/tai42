@@ -4,7 +4,7 @@ The route's caller rules (the target's existence on the live registries, the cal
 delegate the execution key) stay at the door that has a caller; this service judges the route
 itself. Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
-(an expression that does not compile, an ``our_identity`` that is not an address or is already
+(an expression the jq compile check refuses, an ``our_identity`` that is not an address or is already
 routed), and :class:`DoorFlipRefusedError` from the store's own write. Anything else is not a
 refusal of the route and propagates.
 """
@@ -94,7 +94,7 @@ async def _assert_exprs_compile(route: ConversationRoute) -> None:
         try:
             await compile_check(program, variables=variables)
         except JqProgramError as exc:
-            raise RouteWriteRefusedError(f"invalid {field}: {exc}") from exc
+            raise RouteWriteRefusedError(f"{field} is refused: {exc}") from exc
 
 
 async def _unclaimed_channel_identity(

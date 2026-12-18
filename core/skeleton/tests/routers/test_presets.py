@@ -25,6 +25,9 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.compute import ComputePool
+from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.data import jq_util
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
@@ -3662,7 +3665,7 @@ def test_create_refuses_a_map_that_does_not_compile(pg, emit, field):
         async with instance.app.app_context(_maps_manifest()):
             resp = await router.create_preset(_request("POST", "/api/presets", body=_mapped_body("m", **{field: "{"})))
             assert resp.status_code == 400
-            assert _err(resp).startswith(f"{field} does not compile: ")
+            assert _err(resp).startswith(f"{field} is refused: ")
             assert _non_role_documents(pg) == []
 
     asyncio.run(run())
@@ -3721,10 +3724,33 @@ def test_save_version_refuses_a_map_that_does_not_compile(pg, emit):
             await _create_mapped("m")
             resp = await _save("m", {"output_map": "{"})
             assert resp.status_code == 400
-            assert _err(resp).startswith("output_map does not compile: ")
+            assert _err(resp).startswith("output_map is refused: ")
             assert (await instance.app.presets.store.get_preset("m")).active_version == 1
 
     asyncio.run(run())
+
+
+def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(pg, emit, monkeypatch):
+    # A pool whose worker starts with a 1 KiB compiled cache stands in for the process's own.
+    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "1024")
+    reset_all_settings()
+    pool = ComputePool(1, max_tasks=1_000)
+    pool.start()
+    monkeypatch.setattr(jq_util, "compute_pool", lambda: pool)
+
+    async def run():
+        async with instance.app.app_context(_maps_manifest()):
+            await _create_mapped("m")
+            resp = await _save("m", {"output_map": '"' + "x" * 4096 + '"'})
+            assert resp.status_code == 400
+            assert _err(resp).startswith("output_map is refused: jq program source is ")
+            assert "over JQ_COMPILED_CACHE_SOURCE_BYTES=1024" in _err(resp)
+            assert (await instance.app.presets.store.get_preset("m")).active_version == 1
+
+    try:
+        asyncio.run(run())
+    finally:
+        pool.stop()
 
 
 def test_the_save_version_emptiness_refusal_names_the_maps(pg, emit):
@@ -3774,7 +3800,7 @@ def test_validate_judges_the_maps_in_both_modes(pg, emit):
             assert _data(await _validate({"name": "m", "input_schema": None})) == {"valid": False, "error": _PAIRING}
             verdict = _data(await _validate({"name": "m", "output_map": "{"}))
             assert verdict["valid"] is False
-            assert verdict["error"].startswith("output_map does not compile: ")
+            assert verdict["error"].startswith("output_map is refused: ")
             assert _non_role_documents(pg)[0]["name"] == "m"
             assert len(_non_role_documents(pg)) == 1
 

@@ -178,8 +178,8 @@ async def test_the_templates_door_refusal_names_the_template_the_site_and_the_co
 @pytest.mark.parametrize(
     ("path", "site", "refusal"),
     [
-        (_CHECK, "declarations.check", "template 'd' declarations check is not a valid jq expression"),
-        (_ORPHANS, "reconcile.orphans", "template 'd' reconcile orphans is not a valid jq expression"),
+        (_CHECK, "declarations.check", "template 'd' declarations check is refused"),
+        (_ORPHANS, "reconcile.orphans", "template 'd' reconcile orphans is refused"),
     ],
 )
 async def test_the_declarations_check_and_the_reconcile_programs_judge_a_write_of_their_text(

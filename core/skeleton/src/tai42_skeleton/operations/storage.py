@@ -233,7 +233,7 @@ async def upload_resource(
     tool edge carries it too; the HTTP route's extractor passes the raw body through
     to the same checks. The stored id's render state is evicted fleet-wide. A stored
     object that uses the text and refuses the new content (a state template whose program
-    body is the text or includes it at any depth, when the content does not compile there)
+    body is the text or includes it at any depth, when the jq compile check refuses the content there)
     refuses the write with a ``409`` naming it and why, storing nothing; a holder that
     cannot be read fails it with a ``500``.
     """

@@ -7,21 +7,19 @@ keeps serving while a program runs and a runaway program is stopped. The program
 per-worker compiled cache live in :mod:`~tai42_kit.utils.data.jq_worker`.
 
 The author's program's failure — it does not compile, it raised while it ran, it ran past
-``JQ_TIMEOUT_SECONDS``, or it emitted nothing where a value is required — raises a
-:class:`~tai42_kit.utils.data.jq_errors.JqProgramError` (``JqCompileError``, ``JqEvaluationError``,
-``JqBudgetExceededError``, ``JqNoOutputError``): bad input, never a transport failure. A failure of
-the pool to run it raises the pool's own error and is never reworded here. A caller catches
-``JqProgramError``, never ``ValueError`` or ``TimeoutError``.
+``JQ_TIMEOUT_SECONDS``, it is larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``, or it emitted nothing where a value is
+required — raises a :class:`~tai42_kit.utils.data.jq_errors.JqProgramError` (``JqCompileError``,
+``JqEvaluationError``, ``JqBudgetExceededError``, ``JqCacheBoundError``, ``JqNoOutputError``): bad input, never a
+transport failure. A failure of the pool to run it raises the pool's own error and is never reworded here. A caller
+catches ``JqProgramError``, never ``ValueError`` or ``TimeoutError``.
 """
 
 import hashlib
 import json
 from collections.abc import Iterable
-from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from tai42_kit.compute import compute_pool
-from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqNoOutputError
 from tai42_kit.utils.data.jq_library import compose_prelude
 from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
@@ -32,9 +30,6 @@ from tai42_kit.utils.data.jq_worker import (
     envelope,
     evaluate_cached_job,
 )
-
-if TYPE_CHECKING:
-    from functools import _lru_cache_wrapper
 
 __all__ = ["JqSettings", "compile_check", "jq_settings", "run_jq_bounded", "run_jq_first"]
 
@@ -88,7 +83,9 @@ def _envelope_text(document: Any) -> str:
 
 
 def _digest(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
-    """sha256 over each part's length and bytes, so no two sources share a digest by concatenation.
+    """The digest a worker caches the program built from these three under.
+
+    sha256 over each part's length and bytes, so no two sources share a digest by concatenation.
 
     Any ``str`` hashes, a lone surrogate included: whether the text is valid is the compile's to say.
     """
@@ -98,29 +95,6 @@ def _digest(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
     return digest.hexdigest()
-
-
-# The memo of :func:`_digest`, holding as many digests as a worker holds compiled programs
-# (``JQ_COMPILED_CACHE_SIZE``); made on first use and dropped on a settings reset.
-_program_key_memo: "_lru_cache_wrapper[str] | None" = None
-
-
-@register_settings_reset
-def _drop_program_key_memo() -> None:
-    global _program_key_memo
-    _program_key_memo = None
-
-
-def _program_key(expression: str, prelude: str, variables: tuple[str, ...]) -> str:
-    """The digest a worker caches the program built from these three under.
-
-    Memoized so a warm caller re-hashes no program text.
-    """
-    global _program_key_memo
-    memo = _program_key_memo
-    if memo is None:
-        memo = _program_key_memo = lru_cache(maxsize=jq_settings().compiled_cache_size)(_digest)
-    return memo(expression, prelude, variables)
 
 
 def _budget_exceeded(stage: str, timeout: float, expression: str) -> JqBudgetExceededError:
@@ -141,11 +115,12 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
     :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` on a syntax error, a reference to a
     variable outside ``variables``, or a reserved name. The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
-    and leaves the program in that worker's cache.
+    and leaves the program in that worker's cache. A program larger than ``JQ_COMPILED_CACHE_SOURCE_BYTES``
+    raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`, from the composition or from the worker.
     """
     names = tuple(sorted(set(variables)))
     composition = await compose_prelude(expression, prelude)
-    key = _program_key(expression, composition.prelude, names)
+    key = _digest(expression, composition.prelude, names)
     source = JqSource(expression, composition.prelude, names, composition.library)
     timeout = jq_settings().timeout_seconds
     try:
@@ -160,11 +135,14 @@ async def _evaluate(expression: str, payload: Any, prelude: str, variables: dict
 
     The jq library defs ``expression`` reaches are composed in front of ``prelude`` before the
     digest is taken. The worker is sent the program's digest and the envelope text; only when it
-    holds no program under that digest is the source sent, compiled there and cached.
+    holds no program under that digest is the source sent, compiled there and cached. Past
+    ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; a program larger
+    than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`, from
+    the composition or from the worker.
     """
     names = tuple(sorted(variables))
     composition = await compose_prelude(expression, prelude)
-    key = _program_key(expression, composition.prelude, names)
+    key = _digest(expression, composition.prelude, names)
     input_text = _envelope_text(envelope(payload, variables, count))
     timeout = jq_settings().timeout_seconds
     pool = compute_pool()
@@ -194,8 +172,9 @@ async def run_jq_first(
     """Compile (cached per worker) and evaluate ``expression`` over ``payload`` in a compute worker.
 
     Bounded by ``JQ_TIMEOUT_SECONDS`` (the worker is killed past it and
-    :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` raises); returns the first
-    emitted value.
+    :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` raises); a program larger than
+    ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`; returns
+    the first emitted value.
 
     ``variables`` predeclares named jq variables: each key ``k`` is readable as ``$k`` in
     the expression, bound to its value delivered per call through the evaluation envelope.
