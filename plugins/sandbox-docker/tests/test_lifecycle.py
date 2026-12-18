@@ -354,6 +354,34 @@ async def test_the_disks_of_a_key_are_removed_unforced_and_once(fake_docker: Fak
     assert [(volume.deleted, volume.delete_forced) for volume in volumes] == [(True, False), (True, False)]
 
 
+async def test_a_disk_in_use_raises_and_the_other_disk_is_still_removed(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_disks("wsI", session_spec(workspace_key="wsI", durability="persistent"))
+    workspace = fake_docker.store_volumes[workspace_volume_name("wsI")]
+    workspace.in_use = True
+
+    with pytest.raises(SandboxError, match="in use"):
+        await sandbox._remove_disks("wsI")
+
+    assert not workspace.deleted
+    assert fake_docker.store_volumes[home_volume_name("wsI")].deleted
+
+
+async def test_two_disks_in_use_raise_the_first_with_the_second_noted(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_disks("wsJ", session_spec(workspace_key="wsJ", durability="persistent"))
+    for volume in fake_docker.store_volumes.values():
+        volume.in_use = True
+
+    with pytest.raises(SandboxError, match="in use") as raised:
+        await sandbox._remove_disks("wsJ")
+
+    assert len(raised.value.__notes__) == 1
+    assert raised.value.__notes__[0].startswith("also failed: SandboxError(")
+
+
 async def test_a_create_over_kept_disks_comes_up_over_both(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
     sandbox = docker_sandbox(fake_docker)

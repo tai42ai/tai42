@@ -786,6 +786,29 @@ async def test_a_preparation_s_leftovers_are_ended_by_its_cache_key(
     assert caplog.messages == [f"ended the compute {directory} left on prepared environment {_CACHE_KEY}"]
 
 
+async def test_a_leftover_whose_end_fails_raises_once_every_other_leftover_is_ended(
+    computes: HostComputes, spawn_holder: SpawnHolder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = [spawn_holder(), spawn_holder()]
+    directories = [(await _held(computes, process))[0] for process in held]
+    tried: list[ProviderRef] = []
+
+    async def first_end_fails(ref: ProviderRef) -> bool:
+        tried.append(ref)
+        if len(tried) == 1:
+            raise SandboxError("the first end failed")
+        return await end_compute(ref)
+
+    monkeypatch.setattr(computes_module, "end_compute", first_end_fails)
+
+    with pytest.raises(SandboxError, match="the first end failed"):
+        await computes.end_leftovers(_session(), no_claim_to_lose)
+
+    assert len(tried) == 2
+    assert [directory.exists() for directory in directories].count(True) == 1
+    assert [_ended(process) for process in held].count(True) == 1
+
+
 async def test_a_leftover_another_worker_ended_meanwhile_is_not_named(
     computes: HostComputes,
     spawn_holder: SpawnHolder,

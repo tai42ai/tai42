@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import fcntl
+import functools
 import logging
 import os
 import shutil
@@ -45,6 +46,7 @@ from tai42_kit.sandbox import (
     write_compute_record,
 )
 from tai42_kit.sandbox.host_compute_record import LOCK_WAIT_SECONDS, RECORD_NAME, current_boot_id
+from tai42_kit.utils.attempt_each import attempt_each
 
 logger = logging.getLogger(__name__)
 
@@ -175,12 +177,20 @@ class HostComputes:
         return bool(self._directories_on_key(markers))
 
     async def end_on(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
-        """End every compute standing on the key of ``markers``; return the directories this call removed."""
-        return [
-            compute.directory
-            for compute in await self._read(self._directories_on_key(markers))
-            if await end_compute(compute.provider_ref)
-        ]
+        """End every compute standing on the key of ``markers``, each whatever the others' outcome.
+
+        Returns the directories this call removed; the first failed end raises, the rest noted on it.
+        """
+        removed: list[Path] = []
+
+        async def end(compute: StandingCompute) -> None:
+            if await end_compute(compute.provider_ref):
+                removed.append(compute.directory)
+
+        await attempt_each(
+            functools.partial(end, compute) for compute in await self._read(self._directories_on_key(markers))
+        )
+        return removed
 
     def _directories_on_key(self, markers: ComputeMarkers | EnvironmentMarkers) -> list[Path]:
         return list_compute_directories_of_key(self._parent_of(markers), markers.key)

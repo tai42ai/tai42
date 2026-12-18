@@ -152,7 +152,10 @@ class ProviderPrimitives(ABC):
         """End the compute and every exec in it, its durable disks kept; return whether this call ended it."""
 
     async def _remove_disks(self, workspace_key: str) -> None:
-        """Remove both durable disks of ``workspace_key``."""
+        """Remove both durable disks of ``workspace_key``, each whatever the other's outcome.
+
+        The first failed removal raises, the other noted on it.
+        """
         raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
 
     @abstractmethod

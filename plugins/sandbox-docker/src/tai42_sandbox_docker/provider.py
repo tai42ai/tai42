@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
@@ -58,6 +59,7 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach
 from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.utils.attempt_each import attempt_each
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
@@ -584,18 +586,24 @@ class DockerSandbox(ManagedSandbox):
         await self._remove_volumes([workspace_volume_name(workspace_key), home_volume_name(workspace_key)])
 
     async def _remove_volumes(self, names: Sequence[str]) -> None:
-        """Remove the durable volumes ``names``; one already gone is removed."""
+        """Remove each durable volume of ``names`` whatever the others' outcome.
+
+        The first failed removal raises, the rest noted on it.
+        """
         docker = await self._engine.client()
+        await attempt_each(functools.partial(self._remove_volume, docker, name) for name in names)
+
+    async def _remove_volume(self, docker: Any, name: str) -> None:
+        """Remove the durable volume ``name``; one already gone is removed."""
         async with self._engine.typed_errors():
-            for name in names:
-                try:
-                    volume = await docker.volumes.get(name)
-                    # UNFORCED: the engine's own "volume in use" refusal is the cross-worker
-                    # reference guard — surface it, never retry with force.
-                    await volume.delete(force=False)
-                except DockerError as exc:
-                    if exc.status != 404:
-                        raise
+            try:
+                volume = await docker.volumes.get(name)
+                # UNFORCED: the engine's own "volume in use" refusal is the cross-worker
+                # reference guard — surface it, never retry with force.
+                await volume.delete(force=False)
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
 
     async def _list_objects(self) -> list[ProviderObject]:
         """The session containers that still stand, ``created`` or ``running``, and the built environment images.

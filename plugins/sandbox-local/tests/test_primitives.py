@@ -152,7 +152,8 @@ async def test_two_disks_that_cannot_be_removed_raise_the_first_with_the_second_
     with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.workspace cannot be removed: ") as raised:
         await sandbox._remove_disks("ws")
     home = local_root.resolve() / "tai-sbx.ws.home"
-    assert raised.value.__notes__ == [f"{home} cannot be removed: the host kept tai-sbx.ws.home"]
+    left = SandboxError(f"{home} cannot be removed: the host kept tai-sbx.ws.home")
+    assert raised.value.__notes__ == [f"also failed: {left!r}"]
 
 
 async def test_a_disk_that_cannot_be_removed_is_named_and_the_other_removed(

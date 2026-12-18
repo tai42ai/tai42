@@ -29,6 +29,7 @@ runtime.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 from collections.abc import Callable, Iterator, Sequence
@@ -72,6 +73,7 @@ from tai42_kit.sandbox.environment import MaterialisationCommand, materialisatio
 from tai42_kit.sandbox.host_tree_removal import remove_host_tree
 from tai42_kit.sandbox.ledger import LedgerClientFactory, SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.utils.attempt_each import attempt_each
 
 from tai42_sandbox_local.computes import HostComputes, RecordedHolder, end_compute, record_holder
 from tai42_sandbox_local.environments import HostEnvironments, materialise
@@ -180,17 +182,9 @@ class LocalSandbox(ManagedSandbox):
 
     async def _remove_disks(self, workspace_key: str) -> None:
         root = self._root()
-        failures: list[SandboxError] = []
-        for disk in SANDBOX_DISKS:
-            try:
-                _remove_tree(_durable_disk(root, workspace_key, disk))
-            except SandboxError as failed:
-                failures.append(failed)
-        if failures:
-            first, *others = failures
-            for other in others:
-                first.add_note(str(other))
-            raise first
+        await attempt_each(
+            functools.partial(_remove_disk, _durable_disk(root, workspace_key, disk)) for disk in SANDBOX_DISKS
+        )
 
     # -- the compute --------------------------------------------------------------
 
@@ -477,6 +471,11 @@ def _environment_mount(environment: ReadyEnvironment | None) -> DiskMount | None
     if not isinstance(directory, str) or environment.mount is None:
         raise SandboxError(f"the prepared environment {environment!r} names no directory of this provider")
     return DiskMount(directory, environment.mount, read_only=True)
+
+
+async def _remove_disk(path: Path) -> None:
+    """Remove the durable disk ``path``; one already gone is the removal done."""
+    _remove_tree(path)
 
 
 def _remove_tree(path: Path) -> None:
