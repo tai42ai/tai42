@@ -16,7 +16,6 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
     SuspendedInteraction,
@@ -36,9 +35,10 @@ from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.mcp_surface import clean_server
 
-pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform")
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound", clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform"
+)
 
-tai42_app.bind(app)
 
 _TOOLS = "tests.tools._client_handle_fixtures"
 _PAUSE_TOOLS = "tests.app._fixtures.pause_tools"

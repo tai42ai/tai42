@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fakeredis import aioredis
-from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.doors import lookup_door
@@ -35,7 +34,7 @@ from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.template_holders import fresh_referees
 from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
-tai42_app.bind(instance.build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 @pytest.fixture(autouse=True)

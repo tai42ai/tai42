@@ -1362,7 +1362,7 @@ def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "true")
     monkeypatch.setenv("TAI_IDENTITY_REDIS_URL", "redis://127.0.0.1:1/0")
     reset_all_settings()
-    # The app bound at import holds its own scaffold core's settings for the process life;
+    # The process app holds its own scaffold core's settings for the process life;
     # move past the epoch it was read under so only this test's generations are swept.
     advance_client_epoch()
 

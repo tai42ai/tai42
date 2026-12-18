@@ -20,7 +20,6 @@ from unittest.mock import AsyncMock
 import fakeredis
 import pytest
 from fakeredis import aioredis
-from tai42_contract.app import tai42_app
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus as bus_module
@@ -34,12 +33,11 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.graceful_exit import depart
-from tai42_skeleton.app.instance import app
 
 from .._fakes.client_ctx import client_ctx_on_server
 from ._lifecycle_without_server import LifecycleWithoutServer
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _NOW = "2026-01-01T00:00:00+00:00"
 

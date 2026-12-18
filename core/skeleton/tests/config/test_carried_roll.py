@@ -23,7 +23,6 @@ from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_kit.time_testing import (
     WAIT_TIMEOUT_S,
     park_until,
@@ -50,7 +49,7 @@ from .._fakes.hanging_call import hang_signalling
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 
-tai42_app.bind(instance.app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
 _CHANGE = "this config change"

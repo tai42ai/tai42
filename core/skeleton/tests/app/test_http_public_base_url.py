@@ -15,6 +15,8 @@ from tests.app._fixtures import public_address_reader
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
+pytestmark = pytest.mark.usefixtures("process_app_bound")
+
 
 def test_a_plugin_reads_the_normalised_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
     set_public_base_url(monkeypatch, "HTTPS://Edge.Example.com:443/base/")

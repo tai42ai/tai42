@@ -17,7 +17,6 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import served_media
@@ -208,8 +207,7 @@ async def test_no_bound_never_refuses_on_size(inbound):
     assert (await load_served_media(media_id, max_bytes=None)).data == big
 
 
-async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outbound):
-    tai42_app.bind(build_app())
+async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outbound, process_app_bound):
     media_id = await store_data_image(outbound.store, outbound.redis, _DATA_PNG, ttl_seconds=60)
     stored = await tai42_app.media.read_media(media_id, max_bytes=1_000)
     assert stored == StoredMedia(mime="image/png", data=_PNG)

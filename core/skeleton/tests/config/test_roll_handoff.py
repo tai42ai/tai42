@@ -24,7 +24,6 @@ from typing import Any, cast
 
 import pytest
 from redis.exceptions import ResponseError
-from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
@@ -51,8 +50,7 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
 
-# A dispatched job admits itself on the bound app's lifecycle.
-tai42_app.bind(instance.app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
 _CHANGE = "this config change"

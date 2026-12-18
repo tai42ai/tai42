@@ -38,6 +38,7 @@ def test_under_the_no_op_writer_it_is_none() -> None:
     assert current_trace_parent() is None
 
 
+@pytest.mark.usefixtures("process_app_bound")
 def test_inside_a_run_under_a_lineage_its_config_names_it_is_that_lineage(writer: OtelWriter) -> None:
     lineage = TraceContext(trace_id="1" * 32, parent_span_id="c" * 16)
     config = {

@@ -1,15 +1,8 @@
-"""Preset-engine test wiring.
-
-The router/extension test dirs bind the process app singleton at collection so the
-``@tai42_app`` decorators (routes, tools, extensions) that fire at module import land
-on a live app; the preset-engine tests import ``_fixtures`` (which decorates tools
-+ extensions) the same way, so bind here too.
-"""
+"""Preset-engine test wiring: every test leaves no preset and no tool on the process app."""
 
 from __future__ import annotations
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.presets import PresetSpec
 
 import tai42_skeleton.runs.chokepoint as chokepoint
@@ -18,8 +11,6 @@ from tai42_skeleton.app import instance
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
-
-tai42_app.bind(instance.build_app())
 
 
 @pytest.fixture(autouse=True)

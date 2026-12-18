@@ -710,6 +710,7 @@ def local_evict(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(backup_ops, "_evict_templates_fleetwide", _local_evict)
 
 
+@pytest.mark.usefixtures("process_app_bound")
 @pytest.mark.usefixtures("local_evict")
 async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_the_rows_naming_it(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage
@@ -727,6 +728,7 @@ async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_t
 @pytest.mark.parametrize(
     "ownership", [{"owner": "owner-1"}, {"owner": "owner-1", "visibility": "shared", "shared_with": ["owner-3"]}]
 )
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_with_everyone_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     pg: FakeAccessControlPg,
@@ -746,6 +748,7 @@ async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_
     assert "k-gated" not in provider.identities
 
 
+@pytest.mark.usefixtures("process_app_bound")
 @pytest.mark.usefixtures("local_evict")
 async def test_with_access_control_off_a_restored_principal_naming_the_one_principal_s_private_file_restores(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage

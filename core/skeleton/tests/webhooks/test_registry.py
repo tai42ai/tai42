@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.webhooks.registry import WebhookVerifierRegistry
 
 from .._fakes.webhook_verifier import RecordingVerifier
@@ -37,13 +38,10 @@ def test_reset_clears() -> None:
     assert reg.names() == []
 
 
-def test_facet_registers_and_resolves_through_app() -> None:
+def test_facet_registers_and_resolves_through_app(process_app_bound: TaiMCP) -> None:
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
+    app = process_app_bound
     app._webhook_verifier_registry.reset()
     try:
         v = RecordingVerifier()
@@ -53,13 +51,8 @@ def test_facet_registers_and_resolves_through_app() -> None:
         app._webhook_verifier_registry.reset()
 
 
-def test_shared_secret_lifecycle_module_registers() -> None:
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
+def test_shared_secret_lifecycle_module_registers(process_app_bound: TaiMCP) -> None:
+    app = process_app_bound
     app._webhook_verifier_registry.reset()
     try:
         # The manifest loads the lifecycle module via ``import_or_reload_package``

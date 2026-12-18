@@ -11,7 +11,6 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.storage import StorageRegistry
@@ -22,7 +21,7 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 @pytest.fixture

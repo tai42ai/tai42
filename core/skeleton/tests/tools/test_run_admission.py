@@ -11,7 +11,6 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration, DoorMayNotStartError, DoorRunKind, MissingDoorContextError
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_RUN_KIND, UndeclarableRunKindError
@@ -26,11 +25,11 @@ from tai42_skeleton.tools.run_admission import detached_submit_run
 from .._fakes.mcp_surface import clean_server
 
 pytestmark = [
+    pytest.mark.usefixtures("process_app_bound"),
     pytest.mark.usefixtures("preset_use_admitted", "as_the_platform"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 
-tai42_app.bind(app)
 
 _TOOLS = "tests.app._fixtures.run_kind_tools"
 _EXTENSIONS = "tests.app._fixtures.pause_extensions"

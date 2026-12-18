@@ -16,9 +16,9 @@ from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import moved_clock, no_claim_to_lose, overridden_settings, wrapped_primitive
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tests._process_app import bind_app_with_empty_manifest
 
 import tai42_skeleton.sandbox.reaper as reaper_mod
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.sandbox.reaper import run_sandbox_reap_loop
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -56,9 +56,8 @@ class _ReapStub:
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch):
-    app = bind_app_with_empty_manifest(monkeypatch)
-    return app
+def bound_app(process_app_with_empty_manifest: TaiMCP):
+    return process_app_with_empty_manifest
 
 
 async def _run_until_fired(stub: _ReapStub) -> asyncio.Task[None]:

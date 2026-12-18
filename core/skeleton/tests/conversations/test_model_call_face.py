@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.turn.model_call import ModelCallFace, model_call_face
@@ -19,11 +18,11 @@ from tai42_skeleton.manifest import Manifest
 from .._fakes.mcp_surface import clean_server
 
 pytestmark = [
+    pytest.mark.usefixtures("process_app_bound"),
     pytest.mark.usefixtures("preset_use_admitted", "as_the_platform"),
     pytest.mark.usefixtures(clean_server.__name__),
 ]
 
-tai42_app.bind(app)
 
 _MANIFEST = {"tools": [{"title": "run-kinds", "module": "tests.app._fixtures.run_kind_tools"}]}
 _QUESTION_SCHEMA = {

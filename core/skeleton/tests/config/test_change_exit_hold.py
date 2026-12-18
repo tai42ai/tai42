@@ -20,7 +20,6 @@ import asyncio
 from typing import Any, cast
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -39,7 +38,7 @@ from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 
-tai42_app.bind(instance.app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
 _RECYCLE_OP_REASON = "a fleet recycle op"

@@ -43,9 +43,9 @@ from tai42_kit.db import database_settings
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
-from tests._process_app import bind_app_with_empty_manifest
 
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.channels.notifications_sink import read_notifications
@@ -1157,7 +1157,11 @@ def worlds_database() -> Iterator[str]:
 
 @pytest.fixture
 async def world(
-    monkeypatch: pytest.MonkeyPatch, ledger_redis: object, open_reach: None, worlds_database: str
+    monkeypatch: pytest.MonkeyPatch,
+    ledger_redis: object,
+    open_reach: None,
+    worlds_database: str,
+    process_app_with_empty_manifest: TaiMCP,
 ) -> AsyncIterator[SessionWorld]:
     require_real_pg("the session actor's real stores")
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_DB", worlds_database)
@@ -1169,7 +1173,7 @@ async def world(
     from tai42_kit.db import apply_migrations
 
     await apply_migrations([skeleton_entry()])
-    app = bind_app_with_empty_manifest(monkeypatch)
+    app = process_app_with_empty_manifest
     sandbox = PreparingSandbox()
     sandbox.bind_policy(resolve_sandbox_policy())
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)

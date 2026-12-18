@@ -4,6 +4,7 @@ hash + pipeline seam.
 
 from __future__ import annotations
 
+import pytest
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -21,6 +22,7 @@ def _manager(monkeypatch, fake) -> RedisHooksManager:
     return RedisHooksManager(HooksSettings())
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_register_writes_hook_and_topic_map(monkeypatch, fake_redis):
     manager = _manager(monkeypatch, fake_redis)
     assert (
@@ -44,6 +46,7 @@ async def test_register_writes_hook_and_topic_map(monkeypatch, fake_redis):
     assert await manager.list_hooks_by_topic("empty") == {}
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_register_rejects_invalid_jq(monkeypatch, fake_redis):
     import pytest
 

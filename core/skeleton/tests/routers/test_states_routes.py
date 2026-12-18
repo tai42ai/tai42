@@ -48,7 +48,7 @@ from .._http_requests import json_request
 from .._http_responses import response_data, response_json
 from ._json_body_stand_in import json_body_stand_in
 
-tai42_app.bind(instance.build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 def _run[T](awaitable: Awaitable[T]) -> T:

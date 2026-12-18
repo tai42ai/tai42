@@ -8,7 +8,6 @@ from collections.abc import Iterator
 
 import pytest
 from starlette.types import ASGIApp
-from tai42_contract.app import tai42_app
 from tai42_kit.access_control import registry as identity_registry
 from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.clients.base import current_client_epoch
@@ -19,7 +18,6 @@ from tests._fakes.rebuild import no_rebuild
 from tai42_skeleton.app import applied_env, instance, registry_staging
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.connectors.providers import registry as connector_registry
@@ -27,8 +25,7 @@ from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.plugins import registry as studio_registry
 
-# Bind the process app handle so the build primitive's imports resolve as in production.
-tai42_app.bind(build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _MARKER = "TAI_EPOCH_ENV_RESTORE_MARKER"
 

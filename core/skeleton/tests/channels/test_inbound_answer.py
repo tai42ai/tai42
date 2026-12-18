@@ -798,6 +798,7 @@ def _record_posts(monkeypatch) -> _RecordingClient:
     return client
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_the_forwarded_body_names_the_quoted_message_only_when_there_is_one(monkeypatch):
     client = _record_posts(monkeypatch)
 

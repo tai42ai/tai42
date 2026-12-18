@@ -5,14 +5,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.mcp_surface import clean_server
-
-tai42_app.bind(app)
 
 _MANIFEST = {
     "tools": [
@@ -24,7 +21,7 @@ _MANIFEST = {
     ]
 }
 
-pytestmark = pytest.mark.usefixtures(clean_server.__name__)
+pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__)
 
 
 def test_ask_declares_it_can_pause_and_the_park_doors_do_not():

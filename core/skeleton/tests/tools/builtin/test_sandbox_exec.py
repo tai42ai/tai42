@@ -48,6 +48,7 @@ def test_declares_input_schema_support_and_fenced_tier_at_load() -> None:
         assert tai42_app.presets.registration_tier("sandbox_exec") == "fenced"
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_sandbox_exec_is_loud_without_a_provider() -> None:
     # The tool builds no policy of its own: with no provider registered on the bare app, the
     # acquisition chokepoint raises loudly rather than silently degrading. (The run-time

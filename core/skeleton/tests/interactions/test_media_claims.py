@@ -41,7 +41,7 @@ from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from .._fakes.template_holders import fresh_referees
 from ..conversations.conftest import media_meta_on_fakeredis
 
-tai42_app.bind(instance.build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _TEXT = b"plain notes"
 _NOTE = "note"

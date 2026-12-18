@@ -35,7 +35,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from ._boot_generation import epoch_state_reset, install_boot
 from ._drain_report import DRAIN_ERROR
 
-pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__, "serving_here")
+pytestmark = pytest.mark.usefixtures("process_app_bound", epoch_state_reset.__name__, "serving_here")
 
 
 class _Job:

@@ -45,8 +45,6 @@ from tai42_skeleton.operations import hooks as hooks_ops
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.registry import operation_registry
 
-tai42_app.bind(instance.build_app())
-
 
 @pytest.fixture(autouse=True)
 def _isolate_registries():

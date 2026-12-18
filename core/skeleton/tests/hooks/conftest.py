@@ -30,27 +30,18 @@ from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.hooks.runs.models import ReplayClaim
 
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._fakes.tool_hand_over import visit_handed_over
 
-
-def _bind_app_and_load_tool_runs() -> None:
-    """Bind the process app singleton and import the tool-run operation module at
-    collection, mirroring the operations/routers conftests.
-
-    The hook firing path lazily imports ``operations.tool_runs`` (for ``run_recorded``),
-    and that module registers an app-lifecycle shutdown handler at import — so its ONE-time
-    import must land under a real app, never mid-fire under a test's fake ``tai42_app``."""
-    from tai42_skeleton.app import instance
-
-    tai42_app.bind(instance.build_app())
+# The hook firing path imports ``operations.tool_runs`` lazily, and that import registers an
+# app-lifecycle shutdown handler on the bound handle: imported here under the process app,
+# never mid-fire under a test's fake ``tai42_app``.
+with tai42_app.bound(instance.build_app()):
     import tai42_skeleton.operations.tool_runs  # noqa: F401
-
-
-_bind_app_and_load_tool_runs()
 
 
 @pytest.fixture(autouse=True)
@@ -408,7 +399,6 @@ def make_app(monkeypatch: pytest.MonkeyPatch):
 
     The ``by_id`` resources are also what the storage provider holds, so the register
     door's stored-id check finds them."""
-    from tai42_contract.app import tai42_app
     from tests._fakes.recording_storage import MappedStorage
 
     with ExitStack() as stack:

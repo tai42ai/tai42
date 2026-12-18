@@ -130,6 +130,7 @@ async def test_a_restored_hook_whose_media_is_gone_is_refused_and_the_rest_resto
     assert set(await store.manager.list_hooks()) == {"sound"}
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_hook_restore_refused_after_the_claim_drops_the_claims_it_made(store, media: SimpleNamespace) -> None:
     report = await webhooks_section._import_webhooks(
         _hooks(_hook("beacon", input={"text": "hi", "attachments": ["m1"]}, start_expr={"content": ".foo |"}))

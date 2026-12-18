@@ -22,6 +22,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.route_registry import CORE_OWNER, RouteAction, RouteRegistry
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.routers import interactions as router
@@ -184,19 +185,15 @@ async def _seed_bound_question(fake, settings, ticket: str, verifier: dict) -> s
     return "i1"
 
 
-def test_post_only_empty_body_query_answer_denied_unauthenticated(guarded_client, interactions_seam):
+def test_post_only_empty_body_query_answer_denied_unauthenticated(
+    guarded_client, interactions_seam, process_app_bound: TaiMCP
+):
     # The security fix holds through the real middleware stack with NO credentials:
     # a post_only verifier + empty body + ``?approved=true`` is denied (400), the
     # answer never injected — proving the public route still reaches the handler.
     import asyncio
 
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
-    reg = app._webhook_verifier_registry
+    reg = process_app_bound._webhook_verifier_registry
     reg.register("prov", RecordingVerifier(post_only=True))
     try:
         asyncio.run(

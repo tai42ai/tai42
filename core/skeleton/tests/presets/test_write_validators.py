@@ -8,6 +8,7 @@ from collections.abc import Sequence
 import pytest
 from tai42_contract.presets import PresetBody
 
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.presets.write_validators import PresetWriteValidatorRegistry
 
 
@@ -40,13 +41,10 @@ def test_reset_clears() -> None:
     assert reg.get("weather") is None
 
 
-def test_facet_registers_and_resolves_through_app() -> None:
+def test_facet_registers_and_resolves_through_app(process_app_bound: TaiMCP) -> None:
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
+    app = process_app_bound
     app._write_validator_registry.reset()
     try:
         tai42_app.presets.register_write_validator("weather", _pass)

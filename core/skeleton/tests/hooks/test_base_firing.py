@@ -331,6 +331,7 @@ async def test_condition_rendered_via_template_id(hook_runs, make_app):
     assert app.tools.runs == []
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_validate_jq_accepts_valid_expr_and_condition():
     await BaseHooksManager.validate_jq_fields(
         HookParams(
@@ -359,6 +360,7 @@ async def test_validate_jq_accepts_valid_expr_and_condition():
     )
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_validate_jq_rejects_bad_expr():
     bad = HookParams(
         owner="k-fire",

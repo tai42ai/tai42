@@ -1,20 +1,10 @@
-"""Binds the process app singleton to the ``tai42_app`` contract handle before
-the test modules are imported: the router modules (imported by
-``test_universal_webhook``) register their routes through the handle at import
-time, exactly as external plugins do, and the runtime imports them only after
-``start()`` binds the handle.
-"""
+"""Unit test wiring: the connectors the managed dispatch entries reference."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 
 import pytest
-from tai42_contract.app import tai42_app
-
-from tai42_skeleton.app import instance
-
-tai42_app.bind(instance.build_app())
 
 
 @pytest.fixture

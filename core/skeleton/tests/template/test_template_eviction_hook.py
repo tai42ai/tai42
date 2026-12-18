@@ -11,7 +11,6 @@ from collections.abc import Iterator
 from contextlib import nullcontext
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateEviction
 
 from tai42_skeleton.app.bus.ops import ClearTemplateCache, EvictTemplate
@@ -25,7 +24,7 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 @pytest.fixture

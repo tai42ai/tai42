@@ -7,18 +7,18 @@ import pytest
 from starlette.requests import Request
 
 from tai42_skeleton.app.kind_status import KindStatus
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.routers import system_kinds as router
 
 from .._http_requests import http_request
 from .._http_responses import response_json
-from .._process_app import bind_app_with_empty_manifest
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch):
+def bound_app(process_app_with_empty_manifest: TaiMCP):
     """The process app singleton bound to ``tai42_app`` with an empty live manifest,
     so the collector reads a started app the way the route does at runtime."""
-    return bind_app_with_empty_manifest(monkeypatch)
+    return process_app_with_empty_manifest
 
 
 def _get_request() -> Request:

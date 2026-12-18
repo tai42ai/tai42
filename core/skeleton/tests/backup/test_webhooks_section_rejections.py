@@ -261,6 +261,7 @@ async def test_non_string_tombstone_per_item_error_section_proceeds(store) -> No
     assert store.redis._get_str(store.settings.trigger_tomb_key("a" * 64)) is not None
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> None:
     # An inline jq that does not compile is a bad RECORD: refused per hook, never an
     # abort that leaves earlier hooks written while the router reports nothing created.

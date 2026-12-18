@@ -106,7 +106,7 @@ async def test_route_create_seam_binds_extractor_to_the_operation(wired):
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
     # The conversations router registers its routes against the ``tai42_app`` handle at
-    # import time (as the runtime and the routers test conftest do), so bind a built app for
+    # import time (as the runtime does), so bind a built app for
     # that one-shot import; the extractor and the operation themselves need no bound app to
     # run, and the operation still resolves its agents/manager through the ``wired`` fakes.
     with tai42_app.bound(instance.build_app()):

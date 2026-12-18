@@ -15,18 +15,16 @@ from typing import Any, cast
 import fakeredis
 import pytest
 from fakeredis import aioredis
-from tai42_contract.app import tai42_app
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.ops import Recycle
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
-from tai42_skeleton.app.instance import app
 
 from .._fakes.client_ctx import client_ctx_on_server
 from ._lifecycle_without_server import LifecycleWithoutServer
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 def _make_bus(kind: WorkerKind = WorkerKind.serve) -> WorkerBus:

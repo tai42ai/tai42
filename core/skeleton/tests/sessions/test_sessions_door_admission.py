@@ -8,7 +8,6 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorMayNotStartError
 from tai42_kit.doors import lookup_door
 
@@ -20,9 +19,7 @@ from tai42_skeleton.tools.door_run import nested_in_open_run
 
 from .conftest import SESSIONS_DOOR
 
-tai42_app.bind(app)
-
-pytestmark = pytest.mark.usefixtures("as_the_platform")
+pytestmark = pytest.mark.usefixtures("process_app_bound", "as_the_platform")
 
 _TOOLS = "tests.app._fixtures.run_kind_tools"
 

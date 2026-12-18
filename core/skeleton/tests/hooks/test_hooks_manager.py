@@ -35,6 +35,7 @@ def test_redis_manager_satisfies_contract_protocol():
     assert isinstance(manager, HooksManager)
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_in_memory_register_list_unregister():
     manager = InMemoryHooksManager(_settings())
     hook = HookParams(
@@ -60,6 +61,7 @@ async def test_in_memory_register_list_unregister():
     assert await manager.unregister("h1") is False
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_register_rejects_invalid_jq():
     manager = InMemoryHooksManager(_settings())
     bad = HookParams(

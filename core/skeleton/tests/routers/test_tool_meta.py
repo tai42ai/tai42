@@ -5,8 +5,7 @@ Each handler is driven directly with a built request, live over the true
 ``pg`` fixture, whose ``FakeToolMetaPg`` is reused from the store suite). So the
 HTTP-edge merge-patch extraction, the blank-display-name refusal, the tri-state
 ``hidden``, and the folder error→status mapping are exercised end-to-end, not
-mocked. The app singleton is bound at import so the ``@tai42_app`` route
-decorators land on a live app.
+mocked. Each test runs with the process app bound.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import NotFoundError, NotSupportedError
@@ -27,7 +25,7 @@ from .._http_requests import json_request
 from .._http_responses import response_data, response_error
 from ..tool_meta.conftest import FakeToolMetaPg, serve_fake_tool_meta_pg
 
-tai42_app.bind(instance.build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 @pytest.fixture(autouse=True)

@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 from fastmcp import Client
-from tai42_contract.app import tai42_app
 from tests.app._fixtures.fenced_runs import FENCED_RUNS
 
 import tai42_skeleton.operations._authority as authority
@@ -25,9 +24,9 @@ from .._fakes.mcp_surface import clean_server
 from .._fakes.run_index_store import RecordingRunIndexStore
 from .._fakes.sub_mcp_servers import build_sub_mcp_server
 
-tai42_app.bind(app)
-
-pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "as_the_platform")
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound", clean_server.__name__, "preset_use_admitted", "as_the_platform"
+)
 
 
 @pytest.fixture(autouse=True)

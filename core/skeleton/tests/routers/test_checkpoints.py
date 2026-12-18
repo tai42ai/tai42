@@ -18,6 +18,7 @@ from .._http_requests import path_params_request
 from .._http_responses import response_json
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_sweep_route_envelopes_result(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.llm.checkpoint import liveness
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry

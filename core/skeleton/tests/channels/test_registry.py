@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.channels import SendOutcome
 
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.channels.registry import ChannelRegistry, declared_identity_hint
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
@@ -50,13 +51,10 @@ def test_reset_clears() -> None:
     assert reg.names() == []
 
 
-def test_facet_registers_and_resolves_through_app() -> None:
+def test_facet_registers_and_resolves_through_app(process_app_bound: TaiMCP) -> None:
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
+    app = process_app_bound
     app._channel_registry.reset()
     try:
         c = _Chan()

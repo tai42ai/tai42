@@ -3,7 +3,7 @@
 Drives the route handlers directly with the caller contextvar bound and the
 management backends faked, covering the admin discriminator, the non-admin
 create/edit/revoke/list matrix, the laundered-key pin, and the capabilities/roles
-routes. The router modules are bound by ``tests/routers/conftest.py``.
+routes.
 """
 
 from __future__ import annotations

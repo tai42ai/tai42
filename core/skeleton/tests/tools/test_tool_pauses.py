@@ -15,7 +15,6 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools.base import ToolResult
-from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
     SuspendedInteraction,
@@ -32,9 +31,10 @@ from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
 from .._fakes.mcp_surface import clean_server
 
-pytestmark = pytest.mark.usefixtures(clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform")
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound", clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform"
+)
 
-tai42_app.bind(app)
 
 _TOOLS = "tests.app._fixtures.pause_tools"
 _EXTENSIONS = "tests.app._fixtures.pause_extensions"

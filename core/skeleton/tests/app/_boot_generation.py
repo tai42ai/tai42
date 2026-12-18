@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_kit.clients.base import current_client_epoch
 
 from tai42_skeleton.app import applied_env
@@ -15,11 +14,8 @@ from tai42_skeleton.app import retired_generations as retired_mod
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.instance import build_app
 
-# The process app, bound so the retire path's ``tool_runs`` import (which registers an
-# ``on_shutdown`` handler on the bound handle) resolves; ``install_boot`` builds each
-# boot generation's serving core from it.
+# The process app ``install_boot`` builds each boot generation's serving core from.
 _APP = build_app()
-tai42_app.bind(_APP)
 
 
 class SentinelServingApp:

@@ -8,6 +8,7 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import SendOutcome
 
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.routers import channels as router
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
@@ -21,14 +22,10 @@ class _Chan(DeliverOnlyChannel):
 
 
 @pytest.fixture
-def registry():
+def registry(process_app_bound: TaiMCP):
     """The process app's channel registry, with ``tai42_app`` bound to that same
     app so the route resolves channels from it; cleared after the test."""
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
-    reg = app._channel_registry
+    reg = process_app_bound._channel_registry
     reg.reset()
     try:
         yield reg

@@ -6,18 +6,24 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.app import tai42_app
 
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media as served_media_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
-from tai42_skeleton.routers import interactions as router
 
 from ..._deployment_settings import set_public_base_url
 from ..._fakes.caller_identity import deployment_caller
 from ..._fakes.settling_channel import record_settles
 from ..._interactions_store import configure_interactions_store
+
+# The router registers its routes on the bound handle at import, so it is imported under the process app.
+with tai42_app.bound(instance.build_app()):
+    from tai42_skeleton.routers import interactions as router
 
 
 @pytest.fixture(autouse=True)
@@ -60,16 +66,10 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
 
 
 @pytest.fixture
-def verifier_registry():
+def verifier_registry(process_app_bound: TaiMCP):
     """The process app's verifier registry with ``tai42_app`` bound to it; the
     callback route resolves verifiers from here. Cleared after the test."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
-    reg = app._webhook_verifier_registry
+    reg = process_app_bound._webhook_verifier_registry
     try:
         yield reg
     finally:

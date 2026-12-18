@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Collection
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.app.instance import app
@@ -20,7 +19,7 @@ from tai42_skeleton.template import ResourceManager
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 class _CountingRecords(MemoryStoredFileOwnership):

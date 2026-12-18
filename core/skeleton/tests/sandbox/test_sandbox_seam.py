@@ -36,8 +36,8 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.settings import reset_all_settings
-from tests._process_app import bind_app_with_empty_manifest
 
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations.sandbox import sandbox_info
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sandbox.registry import SandboxHolder
@@ -171,8 +171,8 @@ def test_resolved_policy_defaults_are_the_open_platform_posture(monkeypatch: pyt
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch, ledger_redis: object):
-    app = bind_app_with_empty_manifest(monkeypatch)
+def bound_app(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, process_app_with_empty_manifest: TaiMCP):
+    app = process_app_with_empty_manifest
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", None)
     return app
 

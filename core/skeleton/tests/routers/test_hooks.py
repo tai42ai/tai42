@@ -18,6 +18,7 @@ from tai42_contract.ownership import RecordDisabledError
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.hooks.managers.base_hooks_manager import TopicFiresNoHookError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
@@ -429,16 +430,10 @@ class _TopicDelReq:
 
 
 @pytest.fixture
-def registry():
+def registry(process_app_bound: TaiMCP):
     """The process app's webhook-verifier registry, with ``tai42_app`` bound to that
     same app so the route resolves verifiers from it; cleared after the test."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
-    tai42_app.bind(app)
-    reg = app._webhook_verifier_registry
+    reg = process_app_bound._webhook_verifier_registry
     # The registry lives on the process app singleton, and importing a builtin verifier
     # module (e.g. shared_secret) registers onto it as a side effect. Reset at BOTH ends so
     # the test sees exactly the verifiers it registers, independent of any prior import.

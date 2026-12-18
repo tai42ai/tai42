@@ -65,6 +65,7 @@ from typing import Any
 import fakeredis
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_contract.app import tai42_app
 from tai42_contract.config.manager import CONFIG_DIR_ENV
 from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 from tai42_contract.states import StateContext
@@ -94,11 +95,13 @@ from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.runs.chokepoint import RunRecord
@@ -193,6 +196,32 @@ def ac_env(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg = FakeAccessControlPg()
     install_access_control_stores(monkeypatch, pg, AccessControlRedis())
     return pg
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[Any]:
+    """Collect a node with the process app bound, as the runtime imports every module under it.
+
+    A sub-folder's conftest loads before this hook reaches the folder, so one importing such a
+    module binds the process app around that import itself.
+    """
+    with tai42_app.bound(app_instance.build_app()):
+        return (yield)
+
+
+@pytest.fixture
+def process_app_bound() -> Iterator[TaiMCP]:
+    """The process app bound onto ``tai42_app`` for the test, the binding on entry restored after it."""
+    app = app_instance.build_app()
+    with tai42_app.bound(app):
+        yield app
+
+
+@pytest.fixture
+def process_app_with_empty_manifest(process_app_bound: TaiMCP, monkeypatch: pytest.MonkeyPatch) -> TaiMCP:
+    """The process app bound for the test with an empty live manifest, as a started app reads it."""
+    monkeypatch.setattr(process_app_bound, "_manifest", Manifest.model_validate({}), raising=False)
+    return process_app_bound
 
 
 @pytest.fixture
@@ -444,8 +473,6 @@ def active_auth_providers() -> Iterator[dict[str, Any]]:
 def register_channel() -> Iterator[Callable[[str, Any], Any]]:
     """Empty the channel registry and yield a function that registers a channel under a name through the
     ``tai42_app`` handle, bound to the process app for the test; the registry is emptied again after it."""
-    from tai42_contract.app import tai42_app
-
     from tai42_skeleton.app import instance
 
     instance.app._channel_registry.reset()
@@ -773,9 +800,9 @@ def _load_full_route_universe():
     process-wide dedup map of every registered route. The shared importer fills that map
     from the WHOLE ``tai42_skeleton.routers`` package in an unbound/offline process, but
     a STARTED app narrows the import to its manifest's effective router set. The process
-    app is a singleton whose ``_manifest`` a boot sets and never clears, and the test
-    conftests bind that singleton onto ``tai42_app`` at import time, so a test that boots
-    a narrow manifest leaves the singleton answering a narrowed effective set. A later
+    app is a singleton whose ``_manifest`` a boot sets and never clears, and tests bind
+    that singleton onto ``tai42_app``, so a test that boots a narrow manifest leaves the
+    singleton answering a narrowed effective set. A later
     offline reader on the same xdist worker then takes the narrowed import branch, and if
     no full import has run first the dedup map is missing the routers the narrow boot
     omitted — a ``@covers`` attribution, a generated route-column table, or an OpenAPI
@@ -787,8 +814,6 @@ def _load_full_route_universe():
     never removed, and a narrow boot only pops and re-registers its own subset — so one
     load per worker keeps every offline reader enumerating the full surface each expects,
     independent of boot order."""
-    from tai42_contract.app import tai42_app
-
     from tai42_skeleton.app.route_registry import _import_all_router_modules, _SpecApp
 
     with tai42_app.bound(_SpecApp()):
@@ -1031,8 +1056,6 @@ def unbound_with_registries_restored():
 
     An app left bound reports ``effective_routers`` as its own router alone, pinning every later
     ``load_*_routes()`` in the process to the registry restored here."""
-    from tai42_contract.app import tai42_app
-
     from tai42_skeleton.app.route_registry import route_registry
     from tai42_skeleton.operations.registry import operation_registry
 

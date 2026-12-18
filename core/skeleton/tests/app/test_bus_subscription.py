@@ -84,7 +84,7 @@ from .._fakes.template_holders import app_held_templates, app_write_refused_by
 from .._worker_bus import enable_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
-tai42_app.bind(app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 # -- _build_bus: local when unconfigured, real when configured ----------------
