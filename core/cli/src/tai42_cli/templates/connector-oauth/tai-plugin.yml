@@ -8,7 +8,7 @@ icon: https://example.invalid/icon.png
 license: Apache-2.0
 homepage: https://example.invalid
 repository: https://example.invalid
-contract: '>=37.0,<38'
+contract: '>=38.0,<39'
 categories: [connectors]
 tags: [connector, oauth]
 permissions: {network: false, subprocess: false, filesystem: false}

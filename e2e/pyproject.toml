@@ -28,11 +28,11 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=37.0,<38",
+    "tai42-contract>=38.0,<39",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=34.0,<35",
-    "tai42-skeleton[toolbox,files]>=59.0,<60",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=35.0,<36",
+    "tai42-skeleton[toolbox,files]>=60.0,<61",
     "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=7.0,<8",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
@@ -49,9 +49,9 @@ dependencies = [
     # accounts auth stacks load.
     "tai42-accounts-postgres>=11.0,<12",
     # The Backend plugins the matrix legs run — one per TAI_E2E_BACKEND value.
-    "tai42-backend-arq>=12.0,<13",
-    "tai42-backend-celery>=12.0,<13",
-    "tai42-backend-rq>=12.0,<13",
+    "tai42-backend-arq>=13.0,<14",
+    "tai42-backend-celery>=13.0,<14",
+    "tai42-backend-rq>=13.0,<14",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
     "tai42-storage-local>=7.0,<8",
