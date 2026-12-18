@@ -40,8 +40,11 @@ class RunsExportSettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_RUNS_EXPORT_")
 
-    # An export the caller's scope and filters match more rows than this is refused, never cut.
-    max_rows: int = Field(default=10000, gt=0)
+    max_rows: int = Field(
+        default=10000,
+        gt=0,
+        description="Most runs one export of the run list returns; an export matching more is refused, never cut.",
+    )
 
 
 @settings_cache
