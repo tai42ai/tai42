@@ -338,9 +338,9 @@ _NOTHING_INSTALLED = InstalledPackages(top_levels={}, editable_sources={}, distr
 
 def _run_import_pass(app: TaiMCP, entries: list[tuple[str, str]]) -> None:
     """Drive the import pass over ``(module, kind)`` rows: every compat refusal, then every drop, then each import."""
+    for module, kind in entries:
+        app._refuse_incompatible_manifest_module(module, kind, _NOTHING_INSTALLED)
     rows = [app._manifest_row(module, kind) for module, kind in entries]
-    for row in rows:
-        app._refuse_incompatible_manifest_module(row, _NOTHING_INSTALLED)
     for row in rows:
         app._drop_manifest_module(row)
     for row in rows:
@@ -439,7 +439,7 @@ def test_accounts_shape_runs_each_mounted_route_module_once_per_pass(
 def test_an_import_pass_reads_the_distribution_map_once(
     plugin_dist: RouteRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The pass takes one snapshot, and every row's compat verdict reads it: a multi-row pass
+    # The pass takes one snapshot, and every module's compat verdict reads it: a multi-row pass
     # walks the installed distributions once, never once per row.
     from tai42_skeleton.marketplace import compat
 
@@ -451,7 +451,6 @@ def test_an_import_pass_reads_the_distribution_map_once(
 
     monkeypatch.setattr(compat, "distribution_map", counted_distribution_map)
     app = TaiMCP(name="snapshot-pass")
-    app._mount_map = {}
     installed = compat.distribution_map()
     for module, kind in [
         ("multi_router_plugin", "lifecycle"),
@@ -459,5 +458,5 @@ def test_an_import_pass_reads_the_distribution_map_once(
         (_USERS_LEAF, "router"),
         (_SIBLING_LEAF, "channel"),
     ]:
-        app._refuse_incompatible_manifest_module(app._manifest_row(module, kind), installed)
+        app._refuse_incompatible_manifest_module(module, kind, installed)
     assert len(reads) == 1

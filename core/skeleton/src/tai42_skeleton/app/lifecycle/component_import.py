@@ -115,14 +115,19 @@ class ComponentImportMixin(LifecycleState):
         for entry in manifest.connectors:
             tai42_app.connectors.register_connector(entry)
 
-        # Every row's compat verdict is read before any row's modules leave ``sys.modules``. Then
-        # every row's cached modules leave ``sys.modules`` before any row imports, so each module
-        # body runs once per pass, whichever row or import reaches it first: a row's import runs
-        # only the modules this pass has not imported yet.
-        roles = self._manifest_role_rows()
+        # Every module's compat verdict is read before any row reads its packaged spec, so an
+        # incompatible plugin is refused with its compat reason, its spec unread. Then every row's
+        # cached modules leave ``sys.modules`` before any row imports, so each module body runs once
+        # per pass, whichever row or import reaches it first: a row's import runs only the modules
+        # this pass has not imported yet.
+        role_modules = self._manifest_role_modules()
+        for kind, modules in role_modules.items():
+            for module in modules:
+                self._refuse_incompatible_manifest_module(module, kind, installed)
+        roles = {
+            kind: [self._manifest_row(module, kind) for module in modules] for kind, modules in role_modules.items()
+        }
         rows = [row for kind_rows in roles.values() for row in kind_rows]
-        for row in rows:
-            self._refuse_incompatible_manifest_module(row, installed)
         for row in rows:
             self._drop_manifest_module(row)
 
@@ -172,8 +177,8 @@ class ComponentImportMixin(LifecycleState):
 
         self._validate_tool_registry()
 
-    def _manifest_role_rows(self) -> dict[str, list[ManifestRow]]:
-        """Every row the manifest names for this pass, by kind, each kind's rows in import order.
+    def _manifest_role_modules(self) -> dict[str, list[str]]:
+        """Every module the manifest names for this pass, by kind, each kind's modules in import order.
 
         The kinds are the additive roles (lifecycle/webhook_verifier/channel/router/middleware/
         extensions/tools/agents) and the scalar slots (backend/sandbox/storage/monitoring); an unset
@@ -181,7 +186,7 @@ class ComponentImportMixin(LifecycleState):
         """
         manifest = self._require_manifest()
         slots = {kind: getattr(manifest, f"{kind}_module") for kind in _CORE_SLOT_KINDS}
-        modules = {
+        return {
             "lifecycle": list(manifest.lifecycle_modules or []),
             "webhook_verifier": list(manifest.webhook_verifier_modules or []),
             "channel": list(manifest.channel_modules or []),
@@ -191,10 +196,6 @@ class ComponentImportMixin(LifecycleState):
             "extensions": list(manifest.extensions_modules or []),
             "tools": [cfg.module for cfg in manifest.tools],
             "agents": [cfg.module for cfg in manifest.agents],
-        }
-        return {
-            kind: [self._manifest_row(module, kind) for module in kind_modules]
-            for kind, kind_modules in modules.items()
         }
 
     def _manifest_row(self, module: str, kind: str) -> ManifestRow:
@@ -290,14 +291,14 @@ class ComponentImportMixin(LifecycleState):
             return frozenset()
         return _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
 
-    def _refuse_incompatible_manifest_module(self, row: ManifestRow, installed: "InstalledPackages") -> None:
-        """Refuse ``row`` when its module is incompatible against the pass's ``installed`` snapshot.
+    def _refuse_incompatible_manifest_module(self, module: str, kind: str, installed: "InstalledPackages") -> None:
+        """Refuse the ``kind`` ``module`` when it is incompatible against the pass's ``installed`` snapshot.
 
         The import is function-local to keep the app import chain free of the marketplace package.
         """
         from tai42_skeleton.marketplace.compat import refuse_incompatible
 
-        refuse_incompatible(row.module, row.kind, installed)
+        refuse_incompatible(module, kind, installed)
 
     def _drop_manifest_module(self, row: ManifestRow) -> None:
         """Drop the cached modules of ``row`` from ``sys.modules``.
