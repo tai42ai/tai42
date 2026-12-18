@@ -39,7 +39,7 @@ vendor app in the marketplace once the item is installed.
 ## Install
 
 ```bash
-tai plugins install tai42/connector-atlassian
+tai marketplace install tai42/connector-atlassian
 ```
 
 See `docs/index.mdx` for the full setup, the vendor app,

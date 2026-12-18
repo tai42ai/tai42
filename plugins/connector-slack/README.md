@@ -26,7 +26,7 @@ sub-service, each served with the acting user's own connection. Nothing is pip-i
 See `docs/index.mdx`. In short:
 
 ```bash
-tai plugins install tai42/connector-slack
+tai marketplace install tai42/connector-slack
 ```
 
 ## License

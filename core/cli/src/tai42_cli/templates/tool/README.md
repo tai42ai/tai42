@@ -1,6 +1,6 @@
 # __PLUGIN_NAME__
 
-A tools plugin scaffolded by `tai plugins init`: the `acme-tools` package and the module
+A tools plugin scaffolded by `tai marketplace init`: the `acme-tools` package and the module
 `acme_tools.tools`, which registers its tool when the host imports it.
 
 Replace the placeholder identifiers (`acme`, `acme-tools`, `acme_tools`), the endpoints
@@ -8,4 +8,4 @@ Replace the placeholder identifiers (`acme`, `acme-tools`, `acme_tools`), the en
 `docs/index.mdx` before publishing.
 
 Validate the descriptor and its docs with the marketplace tooling, and inspect the schema with
-`tai plugins schema`.
+`tai marketplace schema`.

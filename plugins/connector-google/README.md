@@ -43,7 +43,7 @@ Program enrollment, redirect URI).
 ## Install
 
 ```bash
-tai plugins install tai42/connector-google
+tai marketplace install tai42/connector-google
 ```
 
 See `docs/index.mdx` for the full setup, the vendor app,

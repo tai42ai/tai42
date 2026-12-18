@@ -13,7 +13,7 @@ seals the tokens, and reaches the MCP server over Streamable HTTP.
 Install the descriptor into the running server with the CLI:
 
 ```bash
-tai plugins install tai42/connector-slack
+tai marketplace install tai42/connector-slack
 ```
 
 ## Create the Slack app
@@ -37,7 +37,7 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 
 Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
 administrator sets its client id and secret in the marketplace on the installed item
-(`PUT /api/marketplace/items/{item}/connectors/{connector}/vendor-app`, item and connector `slack`). The
+(`tai marketplace connector vendor-app set slack slack --client-id <id> --client-secret-file <path|->`). The
 secret is stored sealed and never shown again; the platform's own callback above is the one
 redirect URI every connection uses. Each user then connects their own account under Connections
 (`tai connections connect slack`).
