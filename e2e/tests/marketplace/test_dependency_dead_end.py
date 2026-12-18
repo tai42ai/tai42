@@ -5,11 +5,11 @@ Zeta is installed online, so its install-store row, its plugin layer build and i
 entry all exist. The image then moves under it: the layer's current build holds a zeta whose
 declared contract range still covers the running contract but whose ``Requires-Dist`` pins
 ``tai42-contract`` to a line the image does not run, and the store row names that version. A
-fresh serve process refuses to start, naming the unmet requirement; the real ``tai plugins
+fresh serve process refuses to start, naming the unmet requirement; the real ``tai marketplace
 rebuild`` stops with pip's conflict, because the plugin's range keeps it in the layer and its
 pin cannot resolve against the image. The running-server uninstall cannot be reached.
 
-``tai plugins uninstall --offline`` is the way out: run on the host with the deployment's env,
+``tai marketplace uninstall --offline`` is the way out: run on the host with the deployment's env,
 it removes the row, rebuilds the layer without zeta and strips zeta from the manifest, and the
 same serve process then starts and serves.
 
@@ -80,10 +80,10 @@ _NEXT_START = "a server loads the uninstall on its next start"
 
 
 def _run_offline_uninstall(stack: TaiStack, home: Path, ref: str) -> subprocess.CompletedProcess[str]:
-    """Run the real ``tai --json plugins uninstall --offline <ref>`` with the deployment's env, as
+    """Run the real ``tai --json marketplace uninstall --offline <ref>`` with the deployment's env, as
     an operator on the host does: no server URL and no API key."""
     return subprocess.run(
-        [tai_bin(), "--json", "plugins", "uninstall", "--offline", ref],
+        [tai_bin(), "--json", "marketplace", "uninstall", "--offline", ref],
         env=host_command_env(stack, home),
         capture_output=True,
         text=True,

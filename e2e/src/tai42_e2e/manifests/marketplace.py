@@ -113,7 +113,7 @@ def build_marketplace_quarantine_stack(res: StackResources, variants: Variants) 
     seeds its attribution row, forging the state a core upgrade strands an
     installed plugin in — present on disk, wired in the manifest, attributed in
     the store, its declared contract range excluding the running contract — then runs
-    ``tai plugins rebuild``, which leaves zeta out of the layer."""
+    ``tai marketplace rebuild``, which leaves zeta out of the layer."""
     from tai42_e2e.fixture_catalog import ZETA_TOOLS_MODULE
 
     base = build_marketplace_stack(res, variants)

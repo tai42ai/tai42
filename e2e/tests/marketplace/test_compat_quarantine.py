@@ -3,7 +3,7 @@
 
 A core upgrade strands an installed plugin whose declared contract range excludes the
 running contract: a core upgrade leaves the layer holding it; boot refuses until
-``tai plugins rebuild``, which leaves the plugin out of the layer and reports it; the
+``tai marketplace rebuild``, which leaves the plugin out of the layer and reports it; the
 inventory then shows it incompatible, and upgrade-all reports the honest
 ``no-compatible-version`` outcome — this module's registry publishes ONLY the narrow-range
 zeta 0.2.0, so no published version supports the running core.
@@ -100,11 +100,11 @@ def _forge_strand(stack: TaiStack, narrow_wheel: BuiltWheel) -> None:
 
 
 def _rebuilt(stack: TaiStack, home: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``tai plugins rebuild`` for ``stack``, raising with its output when it fails."""
+    """Run ``tai marketplace rebuild`` for ``stack``, raising with its output when it fails."""
     rebuilt = run_rebuild(stack, home)
     if rebuilt.returncode != 0:
         raise RuntimeError(
-            f"tai plugins rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"
+            f"tai marketplace rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"
         )
     return rebuilt
 
@@ -151,7 +151,7 @@ def strand_recovery(
 ) -> Iterator[StrandRecovery]:
     """The marketplace stack (zeta NOT wired into the manifest) stranded by a core upgrade and
     recovered: zeta's layer and row are forged under the running stack, a fresh serve start
-    is attempted, ``tai plugins rebuild`` runs, and serve starts again."""
+    is attempted, ``tai marketplace rebuild`` runs, and serve starts again."""
     with boot_seeded_stack(
         infra,
         tmp_path_factory.mktemp("marketplace-stranded"),

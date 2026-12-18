@@ -1,7 +1,7 @@
 """Skeleton ↔ tai42-marketplace registry over HTTP. Opt-in: collects only with
 ``TAI_E2E_MARKETPLACE=1``.
 
-``tai plugins`` covers-parity: the real venv ``tai`` binary drives the same
+``tai marketplace`` covers-parity: the real venv ``tai`` binary drives the same
 ``/api/marketplace/*`` surface the HTTP specs use, from browse through the full
 install → advisory → update → uninstall lifecycle, ending clean.
 """
@@ -64,7 +64,7 @@ _TOOL = "e2e_market_probe"
     "setting:MARKETPLACE_ADVISORIES_INTERVAL_S=1",
     "setting:fixture-plugin:alpha",
 )
-async def test_cli_plugins_parity(
+async def test_cli_marketplace_parity(
     marketplace_service: MarketplaceService,
     marketplace_stack: TaiStack,
     uniq: Callable[[str], str],
@@ -157,10 +157,10 @@ _EPSILON_ITEM = "e2e_epsilon_router"
 
 
 def _run_cli_plain(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``tai plugins <args>`` WITHOUT ``--json`` so the human table renders — the
+    """Run ``tai marketplace <args>`` WITHOUT ``--json`` so the human table renders — the
     ``--dry-run`` preview prints its route table only in the non-json form."""
     return subprocess.run(
-        [tai_bin(), "plugins", *args],
+        [tai_bin(), "marketplace", *args],
         env=env,
         capture_output=True,
         text=True,
@@ -170,14 +170,14 @@ def _run_cli_plain(env: dict[str, str], *args: str) -> subprocess.CompletedProce
 
 
 @pytest.mark.needs("setting:fixture-plugin:epsilon")
-async def test_cli_plugins_route_mounting(
+async def test_cli_marketplace_route_mounting(
     marketplace_service: MarketplaceService,
     marketplace_stack: TaiStack,
     package_index: FixturePackageIndex,
     fixture_artifacts: FixtureArtifacts,
     tmp_path: Path,
 ) -> None:
-    """The ``tai plugins install`` route-mounting flags: ``--dry-run`` prints the
+    """The ``tai marketplace install`` route-mounting flags: ``--dry-run`` prints the
     resolved-route table (with ``--mount`` remapping the base), the install refuses a
     declared public route without ``--accept-public-routes``, and accepts it with the
     flag — ending clean."""
@@ -243,14 +243,14 @@ async def test_cli_plugins_route_mounting(
 
 
 @pytest.mark.needs("setting:fixture-plugin:epsilon")
-async def test_cli_plugins_dry_run_collision(
+async def test_cli_marketplace_dry_run_collision(
     marketplace_service: MarketplaceService,
     marketplace_stack: TaiStack,
     package_index: FixturePackageIndex,
     fixture_artifacts: FixtureArtifacts,
     tmp_path: Path,
 ) -> None:
-    """``tai plugins install --dry-run`` at a base that collides with an already
+    """``tai marketplace install --dry-run`` at a base that collides with an already
     installed plugin renders the collision row in the table AND exits NON-ZERO (so a
     scripted dry-run gates on it), without installing anything."""
     stack = marketplace_stack

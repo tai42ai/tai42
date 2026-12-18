@@ -6,7 +6,7 @@ compatible) and zeta installed at 0.1.0 (0.2.0 published but declaring a narrow
 future contract range), one sweep upgrades alpha in place and leaves zeta
 untouched, reporting a per-ref outcome for both — ``upgraded`` for the move,
 ``up-to-date`` with the blocked newer version named for the install whose only
-newer version needs a newer core. The HTTP door and the ``tai plugins upgrade
+newer version needs a newer core. The HTTP door and the ``tai marketplace upgrade
 --all`` CLI drive the same path, each proven on the live process (the SAME
 probe tools answer the expected dist versions after the sweep) and ending
 clean. The ``no-compatible-version`` outcome is exercised by the compat

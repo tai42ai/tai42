@@ -3,14 +3,14 @@ Opt-in: collects only with ``TAI_E2E_MARKETPLACE=1``.
 
 An installed plugin whose plugin layer has lost its ``current`` build no longer matches the
 install store: a fresh serve process refuses to start, naming the out-of-date layer and
-``tai plugins rebuild``. The real ``tai plugins rebuild``, run with the deployment's env,
+``tai marketplace rebuild``. The real ``tai marketplace rebuild``, run with the deployment's env,
 builds the layer again from the store, and the same serve process then starts and serves
 the plugin's tool from the rebuilt layer.
 
 Server environments another Python built are a finding the rebuild repairs: with two
 mcp-server packages installed (eta and omicron), each server environment is made to read
 as one an image with an older Python minor version built. A fresh serve process refuses to
-start, naming each environment, the two Python versions and ``tai plugins rebuild``; the
+start, naming each environment, the two Python versions and ``tai marketplace rebuild``; the
 real rebuild builds both again for this image, and the same serve process then starts with
 both servers live.
 """
@@ -95,7 +95,7 @@ async def test_a_serve_start_refuses_an_out_of_date_layer_until_it_is_rebuilt(
     text = str(refused.value)
     assert "plugin environment is out of date — refusing to start" in text, text
     assert "no current build" in text, text
-    assert "Run 'tai plugins rebuild' against this deployment, then start again" in text, text
+    assert "Run 'tai marketplace rebuild' against this deployment, then start again" in text, text
 
     rebuilt = run_rebuild(stack, tmp_path)
     assert rebuilt.returncode == 0, f"rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"
@@ -160,7 +160,7 @@ async def test_a_serve_start_refuses_server_environments_another_python_built_un
     assert f"was built for Python {older}" in text, text
     assert f"but this image runs Python {running}" in text, text
     assert "refusing to start" in text, text
-    assert "Run 'tai plugins rebuild' against this image" in text, text
+    assert "Run 'tai marketplace rebuild' against this image" in text, text
 
     rebuilt = run_rebuild(stack, tmp_path / "home")
     assert rebuilt.returncode == 0, f"rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"

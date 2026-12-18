@@ -15,8 +15,8 @@ every spec that proves where an install landed.
 The eta fixture's MCP-server drivers (its go-live wait over ``/api/mcp-status`` and
 ``/mcp``) live here too, shared by the mcp-server install and update specs.
 
-The ``tai plugins`` CLI drivers (the real venv ``tai`` binary against a stack, and
-``tai plugins rebuild`` run with a stack's own deployment env)
+The ``tai marketplace`` CLI drivers (the real venv ``tai`` binary against a stack, and
+``tai marketplace rebuild`` run with a stack's own deployment env)
 and the plugin-compat response readers (the resolve path with a ``contract``
 pin, the per-ref upgrade-all outcomes, an installed row's compat block) live
 here too, shared by the CLI-parity and compat specs.
@@ -341,7 +341,7 @@ async def uninstall_and_assert_clean(
     )
 
 
-# ---- tai plugins CLI drivers --------------------------------------------
+# ---- tai marketplace CLI drivers ----------------------------------------
 
 
 def tai_bin() -> str:
@@ -368,9 +368,9 @@ def cli_env(stack: TaiStack, home: Path) -> dict[str, str]:
 
 
 def run_cli(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``tai --json plugins <args>`` and return the completed process."""
+    """Run ``tai --json marketplace <args>`` and return the completed process."""
     return subprocess.run(
-        [tai_bin(), "--json", "plugins", *args],
+        [tai_bin(), "--json", "marketplace", *args],
         env=env,
         capture_output=True,
         text=True,
@@ -380,16 +380,16 @@ def run_cli(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]
 
 
 def host_command_env(stack: TaiStack, home: Path) -> dict[str, str]:
-    """The env an operator runs a host-side ``tai plugins`` command with: the env the stack's
+    """The env an operator runs a host-side ``tai marketplace`` command with: the env the stack's
     serve process runs with (its config mode and directory, its manifest, its deployment env),
     with ``home`` as its home and temp directory."""
     return {**child_env(stack, str(home), "serve"), "HOME": str(home)}
 
 
 def run_rebuild(stack: TaiStack, home: Path) -> subprocess.CompletedProcess[str]:
-    """Run the real ``tai plugins rebuild`` with the deployment's env, as an operator does."""
+    """Run the real ``tai marketplace rebuild`` with the deployment's env, as an operator does."""
     return subprocess.run(
-        [tai_bin(), "plugins", "rebuild"],
+        [tai_bin(), "marketplace", "rebuild"],
         env=host_command_env(stack, home),
         capture_output=True,
         text=True,
