@@ -1,4 +1,4 @@
-"""The resources of a stack the harness's tests build and never boot: every address one nothing serves."""
+"""A stack the harness's tests build and never boot: the local infra's usual coordinates, the stubs unserved."""
 
 from __future__ import annotations
 
