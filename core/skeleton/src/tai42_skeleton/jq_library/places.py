@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Final
 
-from tai42_contract.storage import directory_prefix
 from tai42_kit.utils.data.jq_errors import JqLibraryError
+
+from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
 
 __all__ = [
     "JQ_FILE_SUFFIX",
@@ -26,7 +27,7 @@ __all__ = [
     "uploaded_file_id",
 ]
 
-LIBRARY_DIR_ID: Final = "jq-library"
+LIBRARY_DIR_ID: Final = JQ_LIBRARY_PLACE.directory
 """The stored directory the jq library is loaded from."""
 LIBRARY_FILES_DIR_ID: Final = f"{LIBRARY_DIR_ID}/files"
 """Where the uploaded library files live, each under its own key."""
@@ -46,7 +47,7 @@ def check_library_file_ids(file_ids: Iterable[str]) -> None:
 
 def in_library_place(resource_id: str) -> bool:
     """Whether ``resource_id`` is :data:`LIBRARY_DIR_ID` or a key under it."""
-    return resource_id == LIBRARY_DIR_ID or resource_id.startswith(directory_prefix(LIBRARY_DIR_ID))
+    return JQ_LIBRARY_PLACE.holds(resource_id)
 
 
 def uploaded_file_id(key: str) -> str:

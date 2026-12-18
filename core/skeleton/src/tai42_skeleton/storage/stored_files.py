@@ -18,6 +18,7 @@ from tai42_skeleton.operations.errors import BadRequestError, ConflictError, Not
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
+from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
 from tai42_skeleton.storage.ownership import (
     FILE_FEATURE,
     FILE_KIND,
@@ -114,16 +115,10 @@ def _refuse_platform_place(resource_id: str) -> None:
 
     The places are the records' reserved prefix and the jq library's place: no stored file is written under either.
     """
-    # The jq library's package reaches the worker bus, whose start imports this module.
-    from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, in_library_place
-
     if is_reserved_key(resource_id):
         raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
-    if in_library_place(resource_id):
-        raise BadRequestError(
-            f"'{resource_id}' is under the jq library's place '{LIBRARY_DIR_ID}', which is written only through "
-            "PUT /api/jq-library/files, PUT /api/state-templates/{name} and DELETE /api/state-templates/{name}"
-        )
+    if JQ_LIBRARY_PLACE.holds(resource_id):
+        raise BadRequestError(JQ_LIBRARY_PLACE.refusal(resource_id))
 
 
 async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:

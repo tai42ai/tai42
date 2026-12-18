@@ -2,25 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Final, NamedTuple
-
-from tai42_contract.storage import directory_prefix
+from typing import Final
 
 from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
 from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.storage.own_door_places import OwnDoorPlace
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
-
-class _OwnDoorPlace(NamedTuple):
-    """A place of the store that its own doors alone write."""
-
-    directory: str
-    name: str
-    doors: str
-
-
 _OWN_DOOR_PLACES: Final = (
-    _OwnDoorPlace(
+    OwnDoorPlace(
         INSTALLED_SKILLS_DIR_ID,
         "the installed skills' place",
         "POST /api/marketplace/install, /update, /upgrade-all and /uninstall",
@@ -44,8 +34,6 @@ def writable_store_key(key: object) -> str:
     """
     checked = checked_store_key(key)
     for place in _OWN_DOOR_PLACES:
-        if checked == place.directory or checked.startswith(directory_prefix(place.directory)):
-            raise BadRequestError(
-                f"'{checked}' is under {place.name} '{place.directory}', which is written only through {place.doors}"
-            )
+        if place.holds(checked):
+            raise BadRequestError(place.refusal(checked))
     return checked
