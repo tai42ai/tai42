@@ -36,7 +36,7 @@ from tai42_contract.states.rendered import (
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.states.template_jq import input_order, template_jq_prelude
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.render import resolve_schema_body
+from tai42_kit.utils.render import SchemaBodyError, resolve_schema_body
 
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import TemplateEntry
@@ -257,9 +257,9 @@ class _TemplateMixin(_StatesServiceBase):
         as its save compiled them, by the acting principal, except the templates whose own jq file the write names:
         the door that names a template's file installs or removes that template's document in the same write. A
         template whose program does not compile is one line naming it and its first failing program; a template
-        whose body meets a stored text out of the acting principal's reach is not judged by this write
-        (:func:`judged_at_use`), but where it renders, as its user; any other failure raises. ``[]`` when the states
-        feature is off.
+        whose body or by-id ``schema`` fragment meets a stored text out of the acting principal's reach is not judged
+        by this write (:func:`judged_at_use`), but where it renders, as its user; any other failure raises. ``[]``
+        when the states feature is off.
         """
         from tai42_skeleton.jq_library import template_name
         from tai42_skeleton.states import service as _pkg
@@ -276,7 +276,7 @@ class _TemplateMixin(_StatesServiceBase):
                 resolved_body, _by_id = await self._resolve_template_body(name, body)
                 template = validate_template(resolved_body)
                 await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
-            except TemplateValidationError as exc:
+            except (TemplateValidationError, SchemaBodyError) as exc:
                 if judged_at_use(exc):
                     continue
                 if not isinstance(exc.__cause__, JqProgramError):

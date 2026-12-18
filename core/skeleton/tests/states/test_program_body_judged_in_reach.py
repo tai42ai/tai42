@@ -2,13 +2,15 @@
 
 Access control on, the real use check. A template whose body reaches the written text only through a text out
 of the writer's reach is not judged by the write: it is judged where it renders, as its user, and fails there
-loudly. A restore renders no stored file: a template reading a restored text through one out of the restorer's
-reach does not hold the row back. The jq library is the platform's own: a principal whose role reads no stored
-file renders a template whose program calls a library def.
+loudly; so is a template whose by-id ``schema`` fragment is out of reach, while a reached fragment that is no JSON
+object still raises. A restore renders no stored file: a template reading a restored text through one out of the
+restorer's reach does not hold the row back. The jq library is the platform's own: a principal whose role reads no
+stored file renders a template whose program calls a library def.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -19,15 +21,18 @@ from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 from tai42_contract.template import TemplateEviction
 from tai42_kit.utils.data.jq_library import JqLibraryProvider, bind_library_provider
+from tai42_kit.utils.render import SchemaBodyError
 
 import tai42_skeleton.operations.storage as storage_ops
 from tai42_skeleton.app import instance
+from tai42_skeleton.backup.jq_library_section import import_jq_library
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.backup.sections import _import_storage
 from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.operations import ConflictError, ValidationRejectedError
 from tai42_skeleton.operations import holders as holders_module
 from tai42_skeleton.operations.jq_library import put_jq_library_files
+from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
@@ -207,6 +212,68 @@ async def test_a_library_write_breaking_a_template_its_writer_reaches_is_refused
 
         await staged.service.delete_template("reached")
         await put_jq_library_files({})
+
+    assert _LIBRARY_FILE not in staged.provider.objects
+
+
+async def _store_private_fragment_template(staged: _Staged) -> None:
+    """``a`` stores a template whose ``schema`` is ``a``'s private fragment ``a/frag``."""
+    stage_stored_file(staged.records, "a/frag", json.dumps(_SCHEMA), owner="a")
+    document = StateTemplateDocument.model_validate(
+        {
+            "kind": "state-template",
+            "name": "private-fragment",
+            "schema": {"id": "a/frag"},
+            "template_jq": {"uses": {"purpose": "input", "jq": {"content": _GOOD}}},
+        }
+    )
+    with bound_caller_identity("a"):
+        await staged.service.put_template(document, replace=False)
+
+
+async def test_a_library_write_lands_over_a_template_whose_fragment_is_out_of_its_writer_s_reach(
+    staged: _Staged,
+) -> None:
+    await _store_private_fragment_template(staged)
+
+    with bound_caller_identity("b"):
+        await put_jq_library_files({"base.jq": "def g: 1;"})
+
+    assert staged.text(_LIBRARY_FILE) == "def g: 1;"
+
+
+async def test_a_template_write_with_a_jq_file_lands_over_a_template_whose_fragment_is_out_of_its_writer_s_reach(
+    staged: _Staged,
+) -> None:
+    await _store_private_fragment_template(staged)
+
+    with bound_caller_identity("b"):
+        await put_state_template("other", _inline("other", "t_one > 0").model_dump(by_alias=True), jq="def t_one: 1;")
+
+    assert staged.text("jq-library/state-templates/other.jq") == "def t_one: 1;"
+
+
+async def test_an_admin_s_library_restore_lands_over_a_template_whose_fragment_is_out_of_the_restorer_s_reach(
+    staged: _Staged,
+) -> None:
+    await _store_private_fragment_template(staged)
+
+    with bound_caller_identity("root", is_admin=True), import_mode("overwrite"):
+        report = await import_jq_library({"version": 3, "files": {"files/base.jq": "def g: 1;"}})
+
+    assert report.errors == []
+    assert staged.text(_LIBRARY_FILE) == "def g: 1;"
+
+
+async def test_a_library_write_over_a_template_whose_reached_fragment_is_no_json_object_raises(
+    staged: _Staged,
+) -> None:
+    await _store_private_fragment_template(staged)
+    staged.provider.put("a/frag", b"[]")
+    instance.app.storage.resource_manager.clear_cache()
+
+    with bound_caller_identity("a"), pytest.raises(SchemaBodyError, match=r"rendered to a list, not a JSON object"):
+        await put_jq_library_files({"base.jq": "def g: 1;"})
 
     assert _LIBRARY_FILE not in staged.provider.objects
 

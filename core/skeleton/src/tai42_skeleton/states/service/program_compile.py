@@ -17,6 +17,7 @@ from tai42_contract.template import TemplatedText, TemplateNotFoundError, Templa
 from tai42_kit.states.template_jq import TemplateJqCompileError, compile_template_jq
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
+from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.states.templates import DECLARATIONS_CHECK_VARIABLES, RECONCILE_JQ_VARIABLES, StateTemplate
 from tai42_skeleton.states.templates.jq import template_jq_refusal
@@ -62,11 +63,12 @@ async def compile_programs_reading_no_stored_text(
     await _compile_reconcile(template, render, _reads_no_stored_text)
 
 
-def judged_at_use(exc: TemplateValidationError) -> bool:
-    """Whether the compile refusal ``exc`` is a body that met a stored text out of the acting principal's reach.
+def judged_at_use(exc: TemplateValidationError | SchemaBodyError) -> bool:
+    """Whether the refusal ``exc`` met a stored text out of the acting principal's reach.
 
-    A text out of reach answers as one not stored, so the two are one answer: such a body is not judged by
-    this compile but where it renders, as its user, and its failure there is loud.
+    ``exc`` is a program body's compile refusal or a by-id ``schema`` fragment's resolution refusal. A text
+    out of reach answers as one not stored, so the two are one answer: such a template is not judged here but
+    where it renders, as its user, and its failure there is loud.
     """
     return isinstance(exc.__cause__, TemplateNotFoundError)
 
