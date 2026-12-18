@@ -21,8 +21,9 @@ def get_message(
     """Read one conversation answer record.
 
     Read by the route's owner and those it is shared with, and on an api-door route by the
-    principal that posted the record's thread. The route's owner gets the whole record; every
-    other reader the caller-safe projection, with the internal error detail withheld.
+    principal the record's address names, a linked person's records included. The route's owner
+    gets the whole record; every other reader the caller-safe projection, with the internal error
+    detail withheld.
 
     Example: ``tai conversations get-message chat-line 4f1c...``
     """

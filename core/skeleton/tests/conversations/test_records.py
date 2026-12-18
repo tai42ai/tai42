@@ -750,7 +750,7 @@ async def test_pending_work_moves_a_corrupt_row_to_terminal_failed(monkeypatch):
     # Control fields fine, ``data`` unparseable: the whole-row parse must not hand it to a
     # delivery that re-reads it unguarded and re-drives it every lease forever. Instead the
     # sweep moves it to the terminal failed state, so it leaves the pending scan for good and
-    # surfaces on the admin failed listing as an unreadable row.
+    # surfaces on the failed-delivery listing as an unreadable row.
     fake = FakeRecordRedis()
     store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
     settings = ConversationsSettings()

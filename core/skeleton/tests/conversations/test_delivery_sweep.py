@@ -244,7 +244,7 @@ async def test_stopping_the_sweep_cancels_and_clears_it(monkeypatch):
 async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, delivery_redis, store):
     """A corrupt ``pending_delivery`` index member the sweep cannot parse is moved to the
     terminal ``failed`` state, so it leaves the pending scan for good and surfaces on the
-    admin failed listing as an unreadable row — never re-skipped every pass."""
+    failed-delivery listing as an unreadable row — never re-skipped every pass."""
     _wire_channel(monkeypatch, ScriptedSendChannel())
     settings = ConversationsSettings()
     delivery_redis.seed_hash(

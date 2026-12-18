@@ -56,7 +56,7 @@ def client(monkeypatch) -> TestClient:
     )
     router = conversations_router()
     # The deployment's own principal owns every route with access control off: the one check admits the
-    # route reads, whose readers ``test_read_doors`` covers.
+    # route reads.
     set_access_control(monkeypatch, enable=False)
 
     async def _resolve():
