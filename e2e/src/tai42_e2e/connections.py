@@ -6,6 +6,7 @@ first ends any connection the caller holds of it (:func:`disconnect_all`) and th
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -13,6 +14,11 @@ import httpx
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import FIXTURE_VENDOR_CLIENT_ID, FIXTURE_VENDOR_CLIENT_SECRET
+
+
+def field_fingerprint(value: str) -> str:
+    """What the fake connector tools answer for a connection's field holding ``value``."""
+    return hashlib.sha256(value.encode()).hexdigest()[:12]
 
 
 def vendor_app_path(item: str, connector_id: str) -> str:

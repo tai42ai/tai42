@@ -13,13 +13,12 @@
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
 import pytest
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
-from tai42_e2e.connections import disconnect_all, start_connect
+from tai42_e2e.connections import disconnect_all, field_fingerprint, start_connect
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, TOOL_CONNECTOR, WIDGETS_CONNECTOR
 from tai42_e2e.runs_index import listed
@@ -37,10 +36,6 @@ pytestmark = pytest.mark.needs(
 
 _IN_HAND = "e2e_connection_in_hand"
 _CHANNEL_IN_HAND = "e2e_channel_connection_in_hand"
-
-
-def _fingerprint(value: str) -> str:
-    return hashlib.sha256(value.encode()).hexdigest()[:12]
 
 
 async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any] | None = None) -> tuple[bool, Any, str]:
@@ -81,7 +76,7 @@ async def test_a_tool_is_handed_the_callers_connection_else_the_shared_one(conne
         "connector_id": TOOL_CONNECTOR,
         "way": "token",
         "shared": False,
-        "fields": {"token": _fingerprint("SENTINEL-first")},
+        "fields": {"token": field_fingerprint("SENTINEL-first")},
     }
     # The run's row records the connection the call used.
     assert {"connection_id": first["connection_id"], "shared": False} in await _connections_on_runs(api)
@@ -118,7 +113,10 @@ async def test_a_many_connectors_tool_acts_as_the_connection_its_call_names(conn
     assert one["connection_id"] in refusal, refusal
     assert two["connection_id"] in refusal, refusal
     named = await _in_hand(stack, _CHANNEL_IN_HAND, {"connection": two["connection_id"]})
-    assert (named["id"], named["fields"]) == (two["connection_id"], {"account_token": _fingerprint("SENTINEL-two")})
+    assert (named["id"], named["fields"]) == (
+        two["connection_id"],
+        {"account_token": field_fingerprint("SENTINEL-two")},
+    )
 
     # The deployment's shared connection is one of the candidates.
     await api.post(f"/api/connections/{one['connection_id']}/share", json={"with": "*"})
