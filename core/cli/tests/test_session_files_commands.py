@@ -1,15 +1,17 @@
-"""``tai session files`` exercised against a fake ``/api/*`` server: a file, a folder as a tar, a listing."""
+"""``tai session files`` exercised against a fake ``/api/*`` server: a file, a directory as a tar, a listing."""
 
 from __future__ import annotations
 
 import io
+import json
+import os
 import tarfile
 from pathlib import Path
 
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli
+from .remote_harness import data_response, error_response, run_cli
 
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
 _ROUTE = f"/api/sessions/{_ID}/files/"
@@ -23,12 +25,13 @@ def test_put_sends_a_file_s_bytes(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     def handler(request: httpx.Request) -> httpx.Response:
         assert (request.method, request.url.path) == ("PUT", f"{_ROUTE}notes.txt")
         seen["type"] = request.headers["content-type"]
+        seen["encoding"] = request.headers["transfer-encoding"]
         seen["body"] = request.content
         return data_response({"path": "notes.txt", "bytes": 5})
 
     result = run_cli(monkeypatch, handler, ["session", "files", "put", _ID, str(local), "notes.txt"])
     assert result.exit_code == 0, result.output
-    assert seen == {"type": "application/octet-stream", "body": b"hello"}
+    assert seen == {"type": "application/octet-stream", "encoding": "chunked", "body": b"hello"}
 
 
 def test_put_sends_a_folder_as_a_tar_rooted_at_its_content(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -93,3 +96,83 @@ def test_get_without_a_local_path_writes_the_workspace_file_s_name_here(
     result = run_cli(monkeypatch, handler, ["session", "files", "get", _ID, "out/report.md"])
     assert result.exit_code == 0, result.output
     assert (tmp_path / "report.md").read_bytes() == b"report"
+
+
+def _tar(*members: tuple[str, bytes, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, kind, data in members:
+            info = tarfile.TarInfo(name)
+            info.type, info.size, info.linkname = kind, len(data), "absent"
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def _get(monkeypatch: pytest.MonkeyPatch, response: httpx.Response, *args: str, json_output: bool = False):
+    command = ["session", "files", "get", _ID, *args]
+    return run_cli(monkeypatch, lambda _request: response, command, json_output=json_output)
+
+
+def _tar_response(*members: tuple[str, bytes, bytes]) -> httpx.Response:
+    return httpx.Response(200, content=_tar(*members), headers={"content-type": "application/x-tar"})
+
+
+def test_put_of_a_directory_with_an_entry_that_cannot_be_read_fails_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def unreadable(folder: object) -> object:
+        raise PermissionError(13, "Permission denied", str(folder))
+
+    monkeypatch.setattr(os, "scandir", unreadable)
+    result = run_cli(
+        monkeypatch, lambda request: data_response({}), ["session", "files", "put", _ID, str(tmp_path), "notes"]
+    )
+    assert result.exit_code == 1
+    assert "Permission denied" in result.stderr
+
+
+def test_get_of_a_directory_without_a_local_path_lands_under_its_name_here(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = _get(monkeypatch, _tar_response(("b.md", tarfile.REGTYPE, b"b")), "out/notes")
+    assert (result.exit_code, result.output) == (0, "out/notes -> notes\n")
+    assert (tmp_path / "notes" / "b.md").read_bytes() == b"b"
+
+
+def test_get_prints_one_object_under_json(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    local = str(tmp_path / "r.md")
+    result = _get(monkeypatch, httpx.Response(200, content=b"new"), "out/r.md", local, json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"path": "out/r.md", "local": local}
+
+
+def test_get_replaces_a_file_and_a_refused_get_leaves_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    local = tmp_path / "r.md"
+    local.write_bytes(b"the old and longer text")
+    result = _get(monkeypatch, error_response("r.md is not in the workspace", 404), "r.md", str(local))
+    assert result.exit_code == 1
+    assert "r.md is not in the workspace" in result.stderr
+    assert local.read_bytes() == b"the old and longer text"
+    result = _get(monkeypatch, httpx.Response(200, content=b"new"), "r.md", str(local))
+    assert result.exit_code == 0, result.output
+    assert local.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "reason"),
+    [
+        ("../e\x1b[31mvil", tarfile.REGTYPE, "outside the destination"),
+        ("link", tarfile.LNKTYPE, "hard link to 'absent', which is not there"),
+    ],
+)
+def test_get_prints_a_refused_member_and_keeps_the_members_before_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, kind: bytes, reason: str
+) -> None:
+    response = _tar_response(("ok", tarfile.REGTYPE, b"ok"), (name, kind, b""), ("after", tarfile.REGTYPE, b"after"))
+    result = _get(monkeypatch, response, "dir", str(tmp_path / "d"))
+    assert result.exit_code == 1
+    assert reason in result.stderr
+    assert "\x1b" not in result.stderr
+    assert "->" not in result.stdout
+    assert [path.name for path in (tmp_path / "d").iterdir()] == ["ok"]
