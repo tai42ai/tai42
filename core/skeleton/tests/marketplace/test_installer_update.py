@@ -28,6 +28,7 @@ from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
+from tai42_skeleton.template import NoStorageProviderError
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.owned_records import FixtureRecord, registered_records
@@ -746,15 +747,15 @@ def _no_stored_file_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("unset", "refusal"),
+    ("unset", "refused", "refusal"),
     [
-        (_no_storage_provider, r"^storage needs a storage-provider plugin$"),
-        (_no_stored_file_store, r"^the stored file store is not configured: set TAI_DATABASE_"),
+        (_no_storage_provider, NoStorageProviderError, r"^storage needs a storage-provider plugin$"),
+        (_no_stored_file_store, NotSupportedError, r"^the stored file store is not configured: set TAI_DATABASE_"),
     ],
     ids=["no-storage-provider", "no-stored-file-store"],
 )
 async def test_an_update_adding_a_skill_item_where_no_stored_files_are_kept_refuses_before_pip(
-    monkeypatch: pytest.MonkeyPatch, unset: Any, refusal: str
+    monkeypatch: pytest.MonkeyPatch, unset: Any, refused: type[Exception], refusal: str
 ) -> None:
     with skill_world(monkeypatch) as world:
         tools_only = [tool_item(module="skillpack.tools.x")]
@@ -763,9 +764,9 @@ async def test_an_update_adding_a_skill_item_where_no_stored_files_are_kept_refu
         world.h.registry.resolved = make_resolved(skill_spec(version="2.0.0", provides=[skill_item(), *tools_only]))
         unset(monkeypatch)
 
-        with pytest.raises(NotSupportedError, match=refusal):
+        with pytest.raises(refused, match=refusal):
             await world.h.installer().update("tai42/toolbox")
-        with pytest.raises(NotSupportedError, match=refusal):
+        with pytest.raises(refused, match=refusal):
             await world.h.installer().preview("tai42/toolbox")
 
     assert_no_pip(world.h)

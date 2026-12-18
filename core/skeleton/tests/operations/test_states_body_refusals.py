@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.operations import ValidationRejectedError
+from tai42_skeleton.operations import ValidationRejectedError, state_templates
 from tai42_skeleton.operations import states as ops
 
 _SENT = "secret-value"
@@ -52,7 +52,7 @@ def test_a_fold_target_the_model_refuses_names_each_field_path() -> None:
 
 
 def test_a_template_document_the_model_refuses_names_each_field_path() -> None:
-    assert _refusal(ops.put_state_template("notes", {"regimes": _SENT, "parameters": {"limit": 7}})) == (
+    assert _refusal(state_templates.put_state_template("notes", {"regimes": _SENT, "parameters": {"limit": 7}})) == (
         "invalid template document: "
         "parameters: Input should be a valid dictionary or instance of StateTemplateParameter; "
         "regimes: Input should be a valid list"

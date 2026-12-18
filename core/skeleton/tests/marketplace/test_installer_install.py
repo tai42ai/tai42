@@ -29,6 +29,7 @@ from tai42_skeleton.marketplace.errors import (
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
+from tai42_skeleton.template import NoStorageProviderError
 
 from ._installer_fakes import (
     GH_ARTIFACT,
@@ -857,9 +858,9 @@ async def test_an_install_without_a_storage_provider_refuses_a_skill_item_before
         spec = skill_spec()
         world.h.registry.resolved = make_resolved(spec)
 
-        with pytest.raises(NotSupportedError, match=r"^storage needs a storage-provider plugin$"):
+        with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
             await world.h.installer().install("tai42/toolbox")
-        with pytest.raises(NotSupportedError, match=r"^storage needs a storage-provider plugin$"):
+        with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
             await world.h.installer().preview("tai42/toolbox")
 
     assert_no_pip(world.h)

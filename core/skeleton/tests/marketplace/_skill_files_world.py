@@ -91,8 +91,8 @@ class SkillWorld:
             name="h", locator={"template": resource_id, "site": "condition"}, summary=f"hook 'h' names {resource_id!r}"
         )
 
-        async def referee(ids: frozenset[str]) -> list[ReferenceHolder]:
-            return [holder] if resource_id in ids else []
+        async def referee() -> dict[str, list[ReferenceHolder]]:
+            return {resource_id: [holder]}
 
         held_records_shared_with_everyone(monkeypatch)
         fresh_referees(monkeypatch).register(referee)
