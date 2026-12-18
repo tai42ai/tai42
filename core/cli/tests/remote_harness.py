@@ -55,6 +55,12 @@ def table_cell(output: str, column: str) -> str:
     return first[start:end].strip()
 
 
+def field_table(output: str) -> dict[str, str]:
+    """The field/value table as a mapping."""
+    _header, _separator, *rows = output.splitlines()
+    return {field: value.strip() for field, _, value in (row.partition(" ") for row in rows)}
+
+
 def data_response(payload: Any, status_code: int = 200) -> httpx.Response:
     """A ``{"data": ...}`` success envelope response."""
     return httpx.Response(status_code, json={"data": payload})

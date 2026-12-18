@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from .remote_harness import Handler, data_response, error_response, run_cli, visible
+from .remote_harness import Handler, data_response, error_response, field_table, run_cli, visible
 
 _GROUP = ["marketplace", "connector", "vendor-app"]
 _ROUTE = "/api/marketplace/items/team_tools/connectors/remote/vendor-app"
@@ -40,19 +40,13 @@ def _unreached(request: httpx.Request) -> httpx.Response:
     raise AssertionError(f"no request is sent, got {request.method} {request.url}")
 
 
-def _table(output: str) -> dict[str, str]:
-    """The field/value table as a mapping."""
-    _header, _separator, *rows = output.splitlines()
-    return {field: value.strip() for field, _, value in (row.partition(" ") for row in rows)}
-
-
 @pytest.mark.parametrize(("verb", "method"), [("get", "GET"), ("remove", "DELETE")])
 def test_get_and_remove_print_the_vendor_app(monkeypatch: pytest.MonkeyPatch, verb: str, method: str) -> None:
     seen: dict[str, Any] = {}
     result = run_cli(monkeypatch, _capture(seen, _VIEW), [*_GROUP, verb, "team_tools", "remote"])
     assert result.exit_code == 0, result.output
     assert seen == {"request": (method, _ROUTE), "body": None}
-    assert _table(result.output) == {
+    assert field_table(result.output) == {
         "client_id": "app",
         "token_endpoint_auth_method": "client_secret_basic",
         "issuer": "https://auth.example.com",
@@ -87,7 +81,7 @@ def test_set_reads_the_secret_from_stdin(monkeypatch: pytest.MonkeyPatch) -> Non
             "issuer": "https://auth.example.com",
         },
     }
-    assert _table(result.output)["secret_set"] == "true"
+    assert field_table(result.output)["secret_set"] == "true"
     assert _SECRET not in result.output
 
 
@@ -139,7 +133,7 @@ def test_discover_prints_how_the_connector_signs_in(monkeypatch: pytest.MonkeyPa
     result = run_cli(monkeypatch, _capture(seen, answer), [*_GROUP, "discover", "team_tools", "remote"])
     assert result.exit_code == 0, result.output
     assert seen == {"request": ("GET", f"{_ROUTE}/discovery"), "body": None}
-    assert _table(result.output) == {
+    assert field_table(result.output) == {
         "authorization_servers": '["https://auth.example.com"]',
         "redirect_uri": redirect_uri or "",
         "client_set": "false",

@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 
-from .remote_harness import Handler, data_response, error_response, run_cli, visible
+from .remote_harness import Handler, data_response, error_response, field_table, run_cli, visible
 
 _ADDRESS = "https://mcp.example.com/mcp"
 _FOUND = {
@@ -65,19 +65,13 @@ def _recording(answer: dict[str, Any]) -> tuple[Handler, list[tuple[str, str, An
     return handler, requests
 
 
-def _table(output: str) -> dict[str, str]:
-    """The field/value table as a mapping."""
-    _header, _separator, *rows = output.splitlines()
-    return {field: value.strip() for field, _, value in (row.partition(" ") for row in rows)}
-
-
 @pytest.mark.parametrize("redirect_uri", ["https://tai.example.com/callback", None])
 def test_discover_prints_what_the_look_up_found(monkeypatch: pytest.MonkeyPatch, redirect_uri: str | None) -> None:
     handler, requests = _recording({**_FOUND, "redirect_uri": redirect_uri})
     result = run_cli(monkeypatch, handler, ["marketplace", "discover", _ADDRESS])
     assert result.exit_code == 0, result.output
     assert requests == [("POST", "/api/marketplace/discover", {"address": _ADDRESS})]
-    table = _table(result.output)
+    table = field_table(result.output)
     assert table.keys() == _FOUND.keys()
     assert table["suggested_id"] == "mcp_example_com"
     assert table["authorization_servers"] == '["https://auth.example.com", "https://other.example.com"]'
