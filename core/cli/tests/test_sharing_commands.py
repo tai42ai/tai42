@@ -74,7 +74,7 @@ def test_share_takes_principals_or_everyone_and_not_both_nor_neither(
 @pytest.mark.parametrize(
     ("group", "share", "unshare", "record"),
     [
-        ("agents", "share", "unshare", "an agent template"),
+        ("agents", "share", "unshare", "an agent"),
         ("hooks", "share", "unshare", "a hook"),
         ("hooks", "share-trigger-link", "unshare-trigger-link", "a trigger link"),
         ("schedules", "share", "unshare", "a schedule"),
@@ -87,5 +87,7 @@ def test_share_and_unshare_help_names_the_record_with_its_article(
     group: str, share: str, unshare: str, record: str
 ) -> None:
     noun = cast(click.Group, app_module.app.commands[group])
-    assert (noun.commands[share].help or "").startswith(f"Share {record} with ")
-    assert (noun.commands[unshare].help or "").startswith(f"Return {record} to private;")
+    assert (noun.commands[share].help or "").split("\n\n")[0] == (
+        f"Share {record} with everyone or with named principals."
+    )
+    assert (noun.commands[unshare].help or "").split("\n\n")[0] == f"Stop sharing {record}."

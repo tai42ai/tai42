@@ -148,9 +148,8 @@ async def test_an_installed_skill_reaches_a_session_through_a_template_and_leave
     assert (listed["name"], listed["version"]) == (RHO_SKILL, RHO_V1_VERSION)
 
     agent = uniq("skilled").replace("_", "-")
-    created = run_tai(
-        stack.origin(), key.token, tmp_path, "agents", "create", agent, "--template", json.dumps(_skill_body())
-    )
+    document = {"name": agent, **_skill_body()}
+    created = run_tai(stack.origin(), key.token, tmp_path, "agents", "create", "--body", json.dumps(document))
     assert created.returncode == 0, created.stderr
     [pinned] = json.loads(created.stdout)["skills"]
     assert (pinned["version"], pinned["source"]) == (RHO_V1_VERSION, f"{_PLACE}/{RHO_SKILL}/{RHO_V1_VERSION}")

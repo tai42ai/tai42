@@ -49,12 +49,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("GET", "/api/manifest/preserved"),  # studio manifest-screen MCP editor read
     ("GET", "/api/manifest/mcp-env-refs"),  # studio mcp !ENV-refs checklist (names/booleans only)
     ("POST", "/api/mcp-config/secret-env"),  # studio combined env+manifest secret write
-    # The agent-template doors ``tai agents`` carries no command for (its verbs: list, get, create, versions,
-    # rollback, rename, delete, share, unshare, defaults, kinds).
-    ("POST", "/api/agents/{name}/versions"),  # a template's new version
-    ("GET", "/api/agents/{name}/versions/{version}"),  # one version of a template
-    ("PUT", "/api/agents/{name}/versions/{version}/tags"),  # a version's tags
-    ("POST", "/api/agents/validate"),  # a draft checked against the template's refusals
 }
 
 

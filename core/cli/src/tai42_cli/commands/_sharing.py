@@ -41,7 +41,7 @@ def register_sharing_commands(
 
     ``path`` is the record's route template with one path parameter (``/api/hooks/{name}``); the
     verbs post to ``{path}/share`` and ``{path}/unshare``. ``noun_with_article`` names the record
-    in help (``a hook``, ``an agent template``).
+    in help (``a hook``, ``an agent``).
     ``encode`` puts the name into the path: one segment, or a multi-segment key for a ``:path``
     parameter.
     """
@@ -52,12 +52,10 @@ def register_sharing_commands(
         return _PATH_PARAMETER.sub(lambda _match: encode(name), template, count=1)
 
     share_help = (
-        f"Share {noun_with_article} with the principals named, or with the whole deployment; the owner's act.\n\n"
+        f"Share {noun_with_article} with everyone or with named principals.\n\n"
         f"Example: ``tai {group} {share_name} <name> --with <principal>``"
     )
-    unshare_help = (
-        f"Return {noun_with_article} to private; the owner's act.\n\nExample: ``tai {group} {unshare_name} <name>``"
-    )
+    unshare_help = f"Stop sharing {noun_with_article}.\n\nExample: ``tai {group} {unshare_name} <name>``"
 
     @app.command(share_name, help=share_help)
     @covers(("POST", share_path))
