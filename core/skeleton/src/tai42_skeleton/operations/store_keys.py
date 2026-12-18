@@ -13,7 +13,7 @@ _OWN_DOOR_PLACES: Final = (
     OwnDoorPlace(
         INSTALLED_SKILLS_DIR_ID,
         "the installed skills' place",
-        "POST /api/marketplace/install, /update, /upgrade-all and /uninstall",
+        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import",
     ),
 )
 
@@ -29,8 +29,8 @@ def checked_store_key(key: object) -> str:
 def writable_store_key(key: object) -> str:
     """Return ``key`` when a door's mutating act may write it; otherwise raise ``BadRequestError``.
 
-    The key is canonical (:func:`checked_store_key`) and neither a place its own doors alone
-    write nor under one.
+    The key is canonical (:func:`checked_store_key`) and neither on nor under a place where
+    stored files live but only that place's own doors write.
     """
     checked = checked_store_key(key)
     for place in _OWN_DOOR_PLACES:

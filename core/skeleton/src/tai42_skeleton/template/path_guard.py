@@ -1,11 +1,7 @@
 """The one guard for a caller-supplied store key.
 
-What a store key is has one rule, ``tai42_contract.storage.canonical_store_key``. Every
-door that takes a key runs it through :func:`safe_template_path` (operations map it with
-``checked_store_key``): the storage file actions and their download route, the template
-operations, both entry doors through the entry reader, the backup importer, the read seam
-in ``ResourceManager.load`` (the builtin upload tool, includes, agent tool loads and file
-loading by id), and the storage prefix-mark declarations.
+What a store key is has one rule, ``tai42_contract.storage.canonical_store_key``. A key a
+caller supplies reaches the store only after :func:`safe_template_path` accepts it.
 """
 
 from __future__ import annotations

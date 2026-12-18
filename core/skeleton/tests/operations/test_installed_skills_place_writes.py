@@ -40,7 +40,7 @@ _DOORS: dict[str, Callable[[str], Awaitable[Any]]] = {
 def _refusal(key: str) -> str:
     return (
         f"'{key}' is under the installed skills' place '.tai42-skills', which is written only through "
-        "POST /api/marketplace/install, /update, /upgrade-all and /uninstall"
+        "POST /api/marketplace/install, /update, /upgrade-all, /uninstall and POST /api/backup/import"
     )
 
 

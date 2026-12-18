@@ -28,6 +28,9 @@ class OwnDoorPlace(NamedTuple):
 JQ_LIBRARY_PLACE: Final = OwnDoorPlace(
     "jq-library",
     "the jq library's place",
-    "PUT /api/jq-library/files, PUT /api/state-templates/{name} and DELETE /api/state-templates/{name}",
+    (
+        "PUT /api/jq-library/files, PUT /api/state-templates/{name}, DELETE /api/state-templates/{name}"
+        " and POST /api/backup/import"
+    ),
 )
 """Where the jq library's files live: the platform's own objects, so no stored file is written on or under it."""
