@@ -19,6 +19,7 @@ from tai42_kit.sandbox import ListedEnvironment, ManagedSandbox, ManagedSandboxS
 from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_harness import with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionLedger, SessionRow
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .ledger_cases import _as_running, _asleep, _creating
 from .seam_provider import BareSandbox, DeclaringSandbox, listed
@@ -204,7 +205,7 @@ class _EndingSandbox(DeclaringSandbox):
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         ended = await super()._destroy_compute(provider_ref)
         self.compute_gone.set()
-        await self.release.wait()
+        await asyncio.wait_for(self.release.wait(), WAIT_TIMEOUT_S)
         return ended
 
 
@@ -212,7 +213,7 @@ async def test_a_read_while_an_end_removes_the_compute_is_the_row_s() -> None:
     sandbox = _EndingSandbox()
     row = await _running(_ledger(sandbox), "ws-1")
     ending = asyncio.create_task(sandbox.destroy_session(row.id))
-    await sandbox.compute_gone.wait()
+    await asyncio.wait_for(sandbox.compute_gone.wait(), WAIT_TIMEOUT_S)
 
     gone = SandboxResourceReading(
         reason=f"the compute the row {row.id} records could not be read: SandboxError: the compute own is gone"
