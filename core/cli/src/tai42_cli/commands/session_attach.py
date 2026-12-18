@@ -29,7 +29,7 @@ from tai42_cli.client import ApiClient, ApiError, ConflictError
 from tai42_cli.commands._common import app_context, covers, print_frame, seg
 from tai42_cli.commands._session_cursor import SessionCursor
 from tai42_cli.commands._session_event_lines import SessionEventLines
-from tai42_cli.context import (
+from tai42_cli.commands._session_reconnect import (
     DEFAULT_RECONNECT_ATTEMPTS,
     DEFAULT_RECONNECT_INTERVAL_SECONDS,
     RECONNECT_ATTEMPTS_ENV,

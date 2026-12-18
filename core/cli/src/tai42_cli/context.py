@@ -17,10 +17,6 @@ leaks through ``ps``/``/proc`` and shell history.
 Read-timeout resolution order: ``--timeout`` flag → ``TAI_CLI_TIMEOUT_SECONDS``
 env → the client's default. The override tunes only the read window; the connect
 window stays snappy so a dead server still fails fast.
-
-A session attach's reconnecting resolves the same way: ``--reconnect-interval`` flag →
-``TAI_CLI_RECONNECT_INTERVAL_SECONDS`` env → :data:`DEFAULT_RECONNECT_INTERVAL_SECONDS`, and
-``--reconnect-attempts`` flag → ``TAI_CLI_RECONNECT_ATTEMPTS`` env → :data:`DEFAULT_RECONNECT_ATTEMPTS`.
 """
 
 import math
@@ -38,11 +34,6 @@ from tai42_cli.client import DEFAULT_READ_TIMEOUT_SECONDS, ApiClient
 SERVER_URL_ENV = "TAI_SERVER_URL"
 API_KEY_ENV = "TAI_API_KEY"
 TIMEOUT_ENV = "TAI_CLI_TIMEOUT_SECONDS"
-RECONNECT_INTERVAL_ENV = "TAI_CLI_RECONNECT_INTERVAL_SECONDS"
-RECONNECT_ATTEMPTS_ENV = "TAI_CLI_RECONNECT_ATTEMPTS"
-
-DEFAULT_RECONNECT_INTERVAL_SECONDS = 1.0
-DEFAULT_RECONNECT_ATTEMPTS = 10
 
 
 def config_path() -> Path:
@@ -110,7 +101,7 @@ def _positive_seconds(value: float, *, name: str, source: str) -> float:
     return value
 
 
-def _resolve_seconds(override: float | None, *, name: str, flag: str, env: str, default: float) -> float:
+def resolve_seconds(override: float | None, *, name: str, flag: str, env: str, default: float) -> float:
     """A window in seconds: ``override`` → the ``env`` variable → ``default``; one not positive and finite raises."""
     if override is not None:
         return _positive_seconds(override, name=name, source=flag)
@@ -131,40 +122,9 @@ def resolve_timeout(override: float | None) -> float:
     env var → the client's default. Only the read window is tuned; connect stays
     snappy. A non-numeric, non-positive, or non-finite value raises loudly.
     """
-    return _resolve_seconds(
+    return resolve_seconds(
         override, name="timeout", flag="--timeout", env=TIMEOUT_ENV, default=DEFAULT_READ_TIMEOUT_SECONDS
     )
-
-
-def resolve_reconnect_interval(override: float | None) -> float:
-    """The seconds between two reconnects of a session attach, refused as :func:`resolve_timeout` refuses."""
-    return _resolve_seconds(
-        override,
-        name="reconnect interval",
-        flag="--reconnect-interval",
-        env=RECONNECT_INTERVAL_ENV,
-        default=DEFAULT_RECONNECT_INTERVAL_SECONDS,
-    )
-
-
-def _positive_count(value: int, *, source: str) -> int:
-    if value <= 0:
-        raise typer.BadParameter(f"reconnect attempts must be a positive whole number, got {value}", param_hint=source)
-    return value
-
-
-def resolve_reconnect_attempts(override: int | None) -> int:
-    """How many times in a row a session attach reconnects; a non-whole or non-positive number raises loudly."""
-    if override is not None:
-        return _positive_count(override, source="--reconnect-attempts")
-    from_env = os.environ.get(RECONNECT_ATTEMPTS_ENV)
-    if from_env:
-        try:
-            value = int(from_env)
-        except ValueError as exc:
-            raise typer.BadParameter(f"{from_env!r} is not a whole number", param_hint=RECONNECT_ATTEMPTS_ENV) from exc
-        return _positive_count(value, source=RECONNECT_ATTEMPTS_ENV)
-    return DEFAULT_RECONNECT_ATTEMPTS
 
 
 class AppContext:
