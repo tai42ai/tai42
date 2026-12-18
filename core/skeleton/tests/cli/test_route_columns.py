@@ -25,9 +25,10 @@ import importlib.util
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 # Importing the app imports every command module (needed for the router universe
 # ``load_api_routes`` enumerates, and it is the surface these calls live on).
-import pytest
 import tai42_cli.app  # noqa: F401
 from tai42_cli.commands import _common, _route_columns
 
