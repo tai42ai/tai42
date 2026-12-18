@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
-from tai42_e2e.claude_code_queue import queued_count
+from tai42_e2e.claude_code_queue import queued_inputs
 from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
@@ -181,10 +181,10 @@ async def queued_two(stack: TaiStack, api: ApiClient, llm_stub: LlmStub, session
     llm_stub.hold()
     go.touch()
     await model_held(llm_stub)
-    before = queued_count(transcripts(home))
+    before = queued_inputs(transcripts(home))
     number = await sent_turn(api, session_id, "two")
     wait_for(
-        lambda: queued_count(transcripts(home)) > before,
+        lambda: queued_inputs(transcripts(home)) > before,
         deadline=SESSION_DEADLINE,
         message=f"Claude Code of {session_id} never queued the turn of two",
     )
