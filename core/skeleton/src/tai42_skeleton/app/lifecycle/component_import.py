@@ -291,13 +291,9 @@ class ComponentImportMixin(LifecycleState):
         return _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
 
     def _refuse_incompatible_manifest_module(self, row: ManifestRow, installed: "InstalledPackages") -> None:
-        """Refuse ``row`` when its module is judged INCOMPATIBLE against the pass's ``installed`` snapshot.
+        """Refuse ``row`` when its module is incompatible against the pass's ``installed`` snapshot.
 
-        An incompatible module never imports (importing it is exactly what crash-loops or misbehaves):
-        the refusal aborts the pass before any row's modules leave ``sys.modules``, as a typed
-        :class:`CorePluginBootError` naming the module, its kind and the verdict; an unknown verdict
-        proceeds with a logged note, never a silent pass. The import is function-local to keep the app
-        import chain free of the marketplace package.
+        The import is function-local to keep the app import chain free of the marketplace package.
         """
         from tai42_skeleton.marketplace.compat import refuse_incompatible
 
