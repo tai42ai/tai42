@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
+from tai42_e2e.session_cli import SessionCli, table_rows
 from tai42_e2e.session_driving import (
     SESSION_DEADLINE,
     api_route,
@@ -73,6 +75,22 @@ async def test_a_route_opened_session_and_two_first_messages_at_once(
     assert sorted(frame["data"]["text"] for frame in received) == ["one", "two"]
     assert {frame["data"]["door"] for frame in received} == {"api:conversations-messages"}
     assert {frame["data"]["reply_to"]["route"] for frame in received} == {route}
+
+
+@pytest.mark.needs("cli")
+async def test_the_cli_s_list_names_the_address_that_opened_the_session(
+    ownership_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
+) -> None:
+    key = person_key(ownership_stack, uniq)
+    api = key.api(ownership_stack.base_url())
+    route = uniq("route-listed").replace("_", "-")
+    await api_route(api, route, "agent", await template(api, uniq), key.key_id)
+    await route_message(api, route, uniq("end-user"), "hello", wait_seconds=0)
+    opened = await route_opened_row(api, route)
+
+    (row,) = table_rows(SessionCli(ownership_stack.base_url(), key, tmp_path).printed("list"))
+
+    assert (row["id"], row["origin_key"]) == (opened["id"], opened["origin"]["key"])
 
 
 async def test_a_route_opened_session_s_reply_is_read_back_from_the_route(
