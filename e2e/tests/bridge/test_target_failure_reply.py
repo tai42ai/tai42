@@ -2,7 +2,7 @@
 
 A target that fails with ``RunTerminalFailed(outcome, reply=...)`` has its ``reply`` shown to the
 visitor in place of the conversation door's fixed failure line; the internal ``outcome`` never
-reaches the visitor (a live turn keeps it in the record's admin-only ``error`` field):
+reaches the visitor (a live turn keeps it in the record's ``error`` field, the route owner's to read):
 
 * a LIVE turn: a ``target_kind=tool`` web route whose tool raises the failure at start;
 * a RESUMED turn: a tool-target park answered out of band on another worker, whose resume
@@ -56,7 +56,7 @@ def _out_texts(frames: list[tuple[str, dict]]) -> list[str]:
 
 
 async def _record_answering(bridge: BridgeHarness, route_name: str, answer: str) -> dict:
-    """The one admin record on ``route_name`` whose answer is ``answer``."""
+    """The one whole record on ``route_name``, as its owner reads it, whose answer is ``answer``."""
     hits = await bridge.api().get(f"/api/conversations/{route_name}/messages/search?{urlencode({'q': answer})}")
     records = [item for item in hits["items"] if item["answer"] == answer]
     assert len(records) == 1, f"expected one record answering {answer!r}, got {hits['items']!r}"
@@ -93,7 +93,7 @@ async def test_a_live_tool_turn_failing_with_a_reply_shows_the_visitor_the_reply
     assert not any(ERROR_ANSWER_TEXT in text for text in out_texts), out_texts
     assert not any(reason in text for text in out_texts), f"the internal reason leaked: {out_texts!r}"
 
-    # The admin record keeps the internal detail in its error field.
+    # The route owner's whole record keeps the internal detail in its error field.
     record = await _record_answering(bridge, route_name, reply)
     assert record["answer_status"] == "error"
     assert reason in record["error"]

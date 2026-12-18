@@ -14,7 +14,7 @@ while the test posts the vendor status callback for the FIRST chunk's already-in
 (the first chunk is indexed, ``mark_provisional`` has not run). The stub's automatic receipt for
 the first chunk is withheld, so the second chunk goes out only once the platform's receipt wait
 elapses, and the test's own callback is the first chunk's only receipt. While the send is held, the
-record is read back through the admin transcript door to prove the receipt is parked
+record is read back through the route owner's transcript to prove the receipt is parked
 (``delivery_status`` still ``pending_delivery``, ``pending_receipt`` set); once the send
 completes the record is terminal ``delivered`` with the answer intact and every chunk sent
 exactly once.
@@ -26,6 +26,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
@@ -68,8 +69,8 @@ def _long_answer(marker: str) -> str:
 
 
 async def _answer_record(bridge: BridgeHarness, route_name: str, marker: str) -> dict | None:
-    """The admin transcript item for the answer carrying ``marker`` under ``route_name``, or
-    ``None`` while none is written yet. Admin projection, so it carries ``delivery_status`` and
+    """The route owner's transcript item for the answer carrying ``marker`` under ``route_name``,
+    or ``None`` while none is written yet. The whole record, so it carries ``delivery_status`` and
     ``pending_receipt``."""
     listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
     for thread in listing["items"]:
@@ -99,7 +100,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
 
     # The barrier fires after each recorded send; on the second chunk it posts the delivered
     # status for the first chunk's already-indexed sid (the record is still pending_delivery),
-    # then snapshots the record through the admin transcript to prove the park. Failures are
+    # then snapshots the record through the owner's transcript to prove the park. Failures are
     # captured and re-raised in the test so a barrier fault never hides behind a delivery 5xx.
     parked: list[dict] = []
     ack_codes: list[int] = []
@@ -153,8 +154,8 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     # The receipt door acked the early receipt (no 5xx / redelivery storm).
     assert ack_codes == [204], f"expected the held-send receipt to ack 204, saw {ack_codes!r}"
 
-    # The receipt was parked while the record was still pending_delivery: the admin projection
-    # carries pending_receipt staged to the terminal target.
+    # The receipt was parked while the record was still pending_delivery: the owner's whole
+    # record carries pending_receipt staged to the terminal target.
     (snapshot,) = parked
     assert snapshot["delivery_status"] == "pending_delivery", snapshot
     assert snapshot["pending_receipt"] == "delivered", snapshot
@@ -168,7 +169,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     final = await wait_for_async(
         _terminal, deadline=20.0, message=f"record {message_id} never settled delivered after the send completed"
     )
-    assert final["answer"] == f"echo: {answer}", "the answer must survive the receipt race intact"
+    assert final["answer"] == answer, "the answer must survive the receipt race intact"
     assert final.get("pending_receipt") is None, "the parked receipt is cleared once applied"
 
     # The parked receipt corresponds to already-ledgered chunks: every chunk was sent exactly
@@ -181,10 +182,13 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     stable = await wait_channel_send_count(bridge.fake_twilio, marker, sent_count, deadline=5.0)
     assert len(stable) == sent_count, "a chunk was re-sent after the record was delivered"
 
-    # The caller-scoped projection withholds the delivery bookkeeping: pending_receipt is
-    # admin-only. A grant-holder reads the transcript (grant-gated, unlike the admin-only
-    # listing) and gets the caller_view, which never carries the field.
-    scoped = bridge.api(token=await bridge.mint_key(user_id=uniq("rr-scoped"), scopes=["e2e-all"]))
+    # The caller projection withholds the delivery bookkeeping: pending_receipt is the route
+    # owner's alone. A principal the route is shared with reads the transcript as the
+    # caller_view, which never carries the field.
+    sharee = await create_service_owner(bridge.api(), uniq, role="admin")
+    _sharee_key, sharee_token = await mint_key_for(bridge.api(), uniq, sharee, scopes=["e2e-all"])
+    await bridge.api().post(f"/api/conversations/{route_name}/share", json={"with": [sharee]})
+    scoped = bridge.api(token=sharee_token)
     thread_id = snapshot["thread_id"]
     caller_transcript = await scoped.get(transcript_path(route_name, thread_id))
     caller_items = [item for item in caller_transcript["items"] if marker in (item.get("answer") or "")]

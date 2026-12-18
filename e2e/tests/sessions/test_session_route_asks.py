@@ -188,8 +188,8 @@ async def test_a_form_refused_at_its_send_goes_as_the_link_in_the_same_delivery(
         assert link["refused"] is False
         _link_to_the_session_s_page(link, asked)
         assert refused["interaction_id"] == link["interaction_id"] == asked.ask_id
-        # The messages search is an administrator's read.
-        searched = await stack.api().get(
+        # The ask's delivery bookkeeping is the whole record's, which the route's owner reads.
+        searched = await asked.api.get(
             f"/api/conversations/{asked.route}/messages/search?{urlencode({'q': asked.question})}"
         )
         (record,) = [item for item in searched["items"] if item.get("sent_by") == "ask"]

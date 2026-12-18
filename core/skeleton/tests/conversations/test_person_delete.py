@@ -32,7 +32,7 @@ from tai42_skeleton.utils import redis_lease as redis_lease_module
 from .conftest import answer_checkpoints_with, create_record
 from .fake_record_redis import FakeRecordRedis
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
-from .read_doors_harness import SingleRouteManager
+from .read_doors_harness import RoutingRowsManager
 
 _PERSON_ID = "p1"
 _PERSON_THREAD = "bridge:@person:p1"
@@ -71,7 +71,7 @@ def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: SingleRouteManager())
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager())
     return fake
 
 

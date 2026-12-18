@@ -27,11 +27,12 @@ def list_threads(
         typer.Option("--address", help="Keep only threads whose id client-address suffix contains this substring."),
     ] = None,
 ) -> None:
-    """List a route's conversation threads, newest activity first (admin only).
+    """List a route's conversation threads, newest activity first.
 
-    ``--status`` and ``--address`` filter the listing with a bounded server-side scan; a page
-    that spent its scan budget reports ``truncated: true`` (matches may lie beyond it). An
-    unknown ``--status`` is refused (400).
+    Read by the route's owner and those it is shared with. ``--status`` and ``--address``
+    filter the listing with a bounded server-side scan; a page that spent its scan budget
+    reports ``truncated: true`` (matches may lie beyond it). An unknown ``--status`` is
+    refused (400).
 
     Example: ``tai conversations threads chat-line --status failed``
     """
@@ -64,8 +65,9 @@ def get_transcript(
 ) -> None:
     """Read one thread's transcript.
 
-    Any holder of the conversations read grant reads any thread's transcript on the route; an
-    unknown thread or route is a plain 404.
+    Read by the route's owner and those it is shared with, and on an api-door route by the
+    principal the thread's id names. The route's owner gets whole records; every other reader
+    the caller-safe projection. An unknown thread, or a route out of reach, is a plain 404.
 
     ``--order asc`` (the default) reads oldest first; ``--order desc`` reads newest first,
     so the first page always holds the latest messages — the order a live tail wants. Each page

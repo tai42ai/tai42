@@ -79,11 +79,11 @@ class ConversationRouteCreateResult(BaseModel):
 class ConversationRecordView(ConversationRecord):
     """A conversation answer record as a read door serves it.
 
-    An admin read carries every
-    field; the caller-scoped read withholds the route-key's internal detail — ``door``,
-    ``our_identity``, ``provider_message_id``, ``callback_url``, ``error``, ``attempts``, the
-    per-part ``sends`` and all of ``ask`` but ``sensitive`` and of ``ask_reply`` but ``answer``
-    are present only for an admin caller and are absent from the caller_view subset.
+    The route's owner reads every
+    field; every other reader reads the caller_view subset, which withholds the route-key's
+    internal detail — ``door``, ``our_identity``, ``provider_message_id``, ``callback_url``,
+    ``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of
+    ``ask_reply`` but ``answer`` are present only for the route's owner.
     """
 
     door: ConversationDoor | None = None
@@ -123,7 +123,7 @@ class ThreadSummaryEnvelope(BaseModel):
 
 
 class TranscriptEnvelope(BaseModel):
-    """A page of a thread's records (admin full records or the caller_view subset).
+    """A page of a thread's records (whole records for the route's owner, else the caller_view subset).
 
     ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts
     the members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked
@@ -141,7 +141,7 @@ class TranscriptEnvelope(BaseModel):
 
 
 class MessageSearchEnvelope(BaseModel):
-    """A page of a route's message-search matches (admin-only, so always full records).
+    """A page of a route's message-search matches (whole for the route's owner, else the caller_view subset).
 
     ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was
     gone or unparseable, omitted from the results.
@@ -156,7 +156,9 @@ class MessageSearchEnvelope(BaseModel):
 
 
 class FailedConversationsEnvelope(BaseModel):
-    """Every answer record whose delivery ended ``failed`` (admin-only, full records).
+    """The answer records whose delivery ended ``failed`` on the routes the caller reads.
+
+    A record of a route the caller owns is whole, any other the caller_view subset.
 
     ``unreadable`` counts the indexed failed members whose row was gone or unparseable, omitted from
     the list.
@@ -211,6 +213,13 @@ class PersonDeleteResult(BaseModel):
     erased: bool
     states_erased: int
     absorbed_person_ids: list[str]
+
+
+class PersonLocaleSetResult(BaseModel):
+    """A person's stored locale write: the person and the locale it now holds, ``None`` when cleared."""
+
+    person_id: str
+    locale: str | None
 
 
 class ThreadMessageAck(BaseModel):

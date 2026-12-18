@@ -1,6 +1,6 @@
 """The emitted conversation-record schema accepts what each read door serves.
 
-An admin read serves :meth:`ConversationRecord.view`, a caller-scoped read
+The route's owner reads :meth:`ConversationRecord.view`, every other reader
 :meth:`ConversationRecord.caller_view`; both go out under ``ConversationRecordView`` (one
 record) and ``TranscriptEnvelope`` (a page), so every record shape is validated against the
 spec's own component schemas.

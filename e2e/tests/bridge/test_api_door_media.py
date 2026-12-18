@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem
 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
@@ -43,6 +43,11 @@ _NOT_OURS = "is no media of this platform: an agent or a session target takes on
 
 def _unknown_id() -> str:
     return secrets.token_urlsafe(32)
+
+
+def _as_payload_carries(attachments: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """``attachments`` as a turn's payload carries them: each in the media item's whole shape."""
+    return [MediaItem.model_validate(attachment).model_dump(mode="json") for attachment in attachments]
 
 
 async def _recording_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str, ApiClient]:
@@ -86,7 +91,7 @@ async def test_an_upload_named_by_its_served_reference_is_bound_by_the_write_and
 
     assert sent.status_code == 200, sent.text
     (seen,) = await wait_decoded_records(bridge.stack, probe)
-    assert json.loads(seen["value"]) == [served_attachment("image", photo)]
+    assert json.loads(seen["value"]) == _as_payload_carries([served_attachment("image", photo)])
     served = await get_served_media(bridge.stack, f"{MEDIA_ROUTE_PREFIX}{photo}")
     assert served.status_code == 200
     assert served.content == TINY_PNG
@@ -140,7 +145,7 @@ async def test_another_url_reaches_a_tool_target_s_payload_as_it_is(
 
     assert sent.status_code == 200, sent.text
     (seen,) = await wait_decoded_records(bridge.stack, probe)
-    assert json.loads(seen["value"]) == others
+    assert json.loads(seen["value"]) == _as_payload_carries(others)
 
 
 @pytest.mark.needs("setting:agent-kind:e2e-fake-kind")

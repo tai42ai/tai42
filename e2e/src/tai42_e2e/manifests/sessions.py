@@ -184,7 +184,15 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
             channel_installed_connector().model_dump(mode="json", exclude_none=True),
         ],
     }
-    env = {**base.env, "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS)}
+    # The asks' answers post to the interactions callback door, whose per-IP limiter buckets all
+    # loopback traffic together: its windows are pinned high so test volume never trips it (the
+    # limiter stays on).
+    env = {
+        **base.env,
+        "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS),
+        "TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT": "100000",
+        "TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST": "100000",
+    }
     return replace(base, name="session-routes", manifest=manifest, env=env)
 
 

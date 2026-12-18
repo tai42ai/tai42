@@ -145,7 +145,7 @@ class RecordIndexMixin(RecordStoreBase):
                 except (ValueError, KeyError):
                     # One unreadable row must not abort the pass, nor be re-skipped forever:
                     # move it to the terminal failed state so it leaves the sweep and appears
-                    # on the admin failed listing.
+                    # on the failed listing.
                     logger.warning(
                         "conversations: record %r is corrupt; moving it to terminal failed in the delivery sweep",
                         message_id,

@@ -1023,9 +1023,6 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         items_key=None,
         columns=("connection_id", "enabled_sub_services", "consent_required", "flow_id", "authorize_url"),
     ),
-    ("PUT", "/api/conversations/persons/{person_id}/locale"): RouteShape(
-        items_key="addresses", columns=("door", "routes", "our_identity", "address", "linked_at")
-    ),
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"): RouteShape(
         items_key="awaiting_respawn", columns=("name", "keys")
     ),

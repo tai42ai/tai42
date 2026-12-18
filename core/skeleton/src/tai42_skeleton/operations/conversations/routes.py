@@ -53,6 +53,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 from tai42_skeleton.ownership import check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
+from .record_reach import assert_record_reader, record_view
 from .target_reference import assert_session_target_owned, conversation_target_reference
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
@@ -125,9 +126,7 @@ async def get_conversation_route(route_name: str) -> dict[str, Any]:
     name that is not a valid slug is a 400.
     """
     _validate_route_name(route_name)
-    route = await _route_named(route_name)
-    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
-    return _public_route_view(route)
+    return _public_route_view(await _route_in_reach(route_name))
 
 
 @operation(
@@ -162,6 +161,16 @@ async def unshare_conversation_route(route_name: str) -> SharedRecordView:
     return await share_record(
         ROUTE_KIND, route_name, None, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name), write=_rewrite_route
     )
+
+
+async def _route_in_reach(route_name: str) -> ConversationRoute:
+    """The route ``route_name``, read by the caller through the one check.
+
+    A route not in the caller's reach, unknown or not, is the one 404; a disabled one a sharee reads a 409.
+    """
+    route = await _route_named(route_name)
+    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
+    return route
 
 
 async def _route_named(route_name: str) -> ConversationRoute:
@@ -337,24 +346,28 @@ async def create_conversation_route(
 @operation(
     summary="Read one conversation answer record",
     tags=["conversations"],
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *USE_ERRORS],
     response_model=ConversationRecordView,
 )
 async def get_conversation_message(route_name: str, message_id: str) -> dict[str, Any]:
     """One conversation answer record by ``message_id`` under ``route_name``.
 
-    A missing record or one on another route is a 404. An admin reads the whole record; a
-    non-admin reads the caller-safe projection, which withholds the internal detail of the
-    route key's run.
+    The record is read by the route's readers, decided by the one check as the route's own read
+    is (its owner, and its sharees while it is enabled), and on an api-door route by the
+    principal the record's address names, a linked person's records included. The route's
+    owner reads the whole record; every other reader the caller-safe projection, which
+    withholds the internal detail of the route key's run. Anyone else, the route unknown or not,
+    meets the one check's 404 whatever the id, and a sharee reading a disabled route its 409; to
+    a reader, a missing record or one on another route is a 404.
     """
     _validate_route_name(route_name)
-    record = await _require_backend().records.get_record(message_id)
-    if record is None or record.route_name != route_name:
+    route = await _route_named(route_name)
+    stored = await _require_backend().records.get_record(message_id)
+    record = stored if stored is not None and stored.route_name == route_name else None
+    await assert_record_reader(route, record.client_address if record is not None else None)
+    if record is None:
         raise NotFoundError(f"conversation record not found: {message_id!r}")
-    caller = await _pkg.resolve_caller()
-    if caller.is_admin:
-        return record.view()
-    return record.caller_view()
+    return record_view(record, route)
 
 
 @operation(

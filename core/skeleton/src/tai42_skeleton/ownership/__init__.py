@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tai42_skeleton.ownership.check import (
+    acting_owns,
     acts_as_every_owner,
     check_act,
     check_acts,
@@ -17,6 +18,7 @@ from tai42_skeleton.ownership.standing import acting_owner, creating_owner, owne
 __all__ = [
     "OwnershipRegistry",
     "acting_owner",
+    "acting_owns",
     "acts_as_every_owner",
     "check_act",
     "check_acts",

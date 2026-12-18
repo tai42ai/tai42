@@ -276,7 +276,7 @@ async def _fail_partial_send(
     participant's reply — sends them the uniform could-not-deliver notice, but only when THIS
     worker's write terminalised the record (a foreign takeover owns it and delivers it itself).
     A retryable (transport) delivery failure fails the record without a notice: the participant
-    could not be reached, so the admin failed-delivery listing is the signal. The record keeps the
+    could not be reached, so the failed-delivery listing is the signal. The record keeps the
     ``sends`` of the chunks already accepted.
     """
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=sends)

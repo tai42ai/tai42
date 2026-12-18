@@ -1,18 +1,17 @@
 """A corrupt conversation record surfaces as ``unreadable`` and the sweep fails it terminally.
 
 A record row whose stored content blob cannot be parsed is the case this suite drives on the
-live stack. It must never shorten a listing silently: every admin listing that enumerates the
+live stack. It must never shorten a listing silently: every listing that enumerates the
 row reports it in an ``unreadable`` count while omitting only that member, and the periodic
 delivery sweep moves an unreadable ``pending_delivery``/``provisional`` row to the terminal
-``failed`` state so it stops being re-enumerated every pass and lands on the admin failed
-listing.
+``failed`` state so it stops being re-enumerated every pass and lands on the failed listing.
 
 Two real bridge exchanges leave two records in one thread; the row of one is corrupted through
 the conversations store's own hash (a malformed content blob) and indexed ``pending_delivery``,
-the way the skeleton's store unit tests corrupt a row. The admin transcript then reports
+the way the skeleton's store unit tests corrupt a row. The route owner's transcript then reports
 ``unreadable == 1`` with only the corrupt member omitted; after ``e2e_sweep_stalled_deliveries``
 drives one sweep pass inside the worker, the row is terminal ``failed`` (its status flipped, it
-left the pending index for the failed one) and the admin failed listing carries it as an
+left the pending index for the failed one) and the route owner's failed listing carries it as an
 unreadable member.
 
 The store keys are built from the stack's ``CONVERSATIONS_PREFIX`` (``<bus namespace>:conversations``)
@@ -111,7 +110,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
     route_name, identity = await _twilio_route(bridge, uniq)
     count = await _two_exchanges(bridge, uniq, identity)
 
-    # The records land in one thread; read it back admin-side to learn the ids, and confirm the
+    # The records land in one thread; read it back as the route's owner to learn the ids, and confirm the
     # all-clean transcript reports no unreadable member.
     (thread,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
     thread_id = thread["thread_id"]
@@ -133,7 +132,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
     finally:
         client.close()
 
-    # (a) The admin transcript now counts the corrupt member as unreadable, omitting ONLY it.
+    # (a) The owner's transcript now counts the corrupt member as unreadable, omitting ONLY it.
     corrupted = await bridge.api().get(transcript_path(route_name, thread_id))
     assert corrupted["unreadable"] == 1, corrupted
     assert [item["message_id"] for item in corrupted["items"]] == readable_ids, corrupted
@@ -153,7 +152,7 @@ async def test_corrupt_record_counts_unreadable_and_sweep_moves_it_to_failed(
     finally:
         client.close()
 
-    # The admin failed listing carries the terminal-failed row as an unreadable member (its blob
+    # The owner's failed listing carries the terminal-failed row as an unreadable member (its blob
     # stays unparseable), never a silently shorter list.
     failed = await bridge.list_failed()
     assert failed["unreadable"] >= 1, failed
