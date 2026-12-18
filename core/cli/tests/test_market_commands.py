@@ -180,6 +180,14 @@ def test_install_duplicate_mount_item_is_a_usage_error(monkeypatch) -> None:
     assert "more than once" in result.output
 
 
+def test_install_mount_without_a_base_names_its_form(monkeypatch) -> None:
+    handler, captured = _capture()
+    result = run_cli(monkeypatch, handler, ["marketplace", "install", "acme/relay", "--mount", "relay"])
+    assert result.exit_code == 2
+    assert "expected item=base" in result.output
+    assert captured == {}
+
+
 def test_install_dry_run_previews_and_does_not_install(monkeypatch) -> None:
     handler, captured = _capture()
     captured["_payload"] = {

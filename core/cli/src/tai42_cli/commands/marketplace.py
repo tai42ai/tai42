@@ -184,7 +184,7 @@ def _mount_overrides(mount: list[str] | None) -> dict[str, str]:
     """
     overrides: dict[str, str] = {}
     for pair in mount or []:
-        item, base = parse_assignment_arg(pair, param_hint="--mount")
+        item, base = parse_assignment_arg(pair, param_hint="--mount", form="item=base")
         if item in overrides:
             raise typer.BadParameter(f"item {item!r} was given more than once", param_hint="--mount")
         overrides[item] = base
