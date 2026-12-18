@@ -1,4 +1,4 @@
-"""``tai plugins`` — browse and install marketplace plugins.
+"""``tai marketplace`` — browse and install marketplace plugins.
 
 Thin wrappers over the ten ``/api/marketplace/*`` routes: the six reads
 (``search``, ``info``, ``categories``, ``kinds``, ``installed``, ``advisories``)
@@ -39,7 +39,7 @@ from tai42_cli.context import AppContext
 from tai42_cli.render import print_json
 
 app = typer.Typer(
-    name="plugins",
+    name="marketplace",
     help="Browse and install marketplace plugins.",
     no_args_is_help=True,
 )
@@ -74,7 +74,7 @@ def search(
 ) -> None:
     """Search the marketplace registry, optionally filtered by facets.
 
-    Example: ``tai plugins search uuid --kind tool``
+    Example: ``tai marketplace search uuid --kind tool``
     """
     ctx_obj = app_context(ctx)
     # Each ``--tag`` becomes its own repeated ``tags`` query param — the client encodes
@@ -110,7 +110,7 @@ def search(
 def info(ctx: typer.Context, ref: Annotated[str, typer.Argument(help="Plugin ref 'namespace/name'.")]) -> None:
     """Show one listing's detail and its published versions.
 
-    Example: ``tai plugins info tai42/toolbox``
+    Example: ``tai marketplace info tai42/toolbox``
     """
     ctx_obj = app_context(ctx)
     namespace, name = _split_ref(ref)
@@ -124,7 +124,7 @@ def info(ctx: typer.Context, ref: Annotated[str, typer.Argument(help="Plugin ref
 def categories(ctx: typer.Context) -> None:
     """List the marketplace's controlled category vocabulary.
 
-    Example: ``tai plugins categories``
+    Example: ``tai marketplace categories``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -137,7 +137,7 @@ def categories(ctx: typer.Context) -> None:
 def kinds(ctx: typer.Context) -> None:
     """List the marketplace's controlled item-kind vocabulary.
 
-    Example: ``tai plugins kinds``
+    Example: ``tai marketplace kinds``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -150,7 +150,7 @@ def kinds(ctx: typer.Context) -> None:
 def installed(ctx: typer.Context) -> None:
     """List installed marketplace plugins with compat verdicts and update availability.
 
-    Example: ``tai plugins installed``
+    Example: ``tai marketplace installed``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -359,7 +359,7 @@ def install(
     missing; an unresolved var not passed via ``--env`` fails the command before any
     install is posted.
 
-    Example: ``tai plugins install tai42/toolbox``
+    Example: ``tai marketplace install tai42/toolbox``
     """
     ctx_obj = app_context(ctx)
     overrides = _mount_overrides(mount)
@@ -420,7 +420,7 @@ def uninstall(
     Against the running server by default; with ``--offline``, on the deployment host with no
     server (the way out when the server cannot start because of the plugin).
 
-    Example: ``tai plugins uninstall tai42/toolbox``
+    Example: ``tai marketplace uninstall tai42/toolbox``
     """
     ctx_obj = app_context(ctx)
     if offline:
@@ -471,7 +471,7 @@ def update(
     target's delivery and required env. A required var still missing and not passed
     via ``--env`` fails the command before any update is posted.
 
-    Example: ``tai plugins update tai42/toolbox``
+    Example: ``tai marketplace update tai42/toolbox``
     """
     ctx_obj = app_context(ctx)
     env_values = _env_map(env)
@@ -499,16 +499,16 @@ def upgrade(
     """Upgrade every installed plugin to its latest compatible version.
 
     ``--all`` is required: the batch is deliberately explicit, and a single
-    plugin is upgraded with ``tai plugins update REF`` instead. The report
+    plugin is upgraded with ``tai marketplace update REF`` instead. The report
     names each plugin's outcome, the one fleet recycle roll the batch ran over
     the workers its reload reported as needing a restart, and the workers
     still awaiting a respawn after it.
 
-    Example: ``tai plugins upgrade --all``
+    Example: ``tai marketplace upgrade --all``
     """
     if not all_plugins:
         raise typer.BadParameter(
-            "pass --all to upgrade every installed plugin (a single plugin is 'tai plugins update REF')",
+            "pass --all to upgrade every installed plugin (a single plugin is 'tai marketplace update REF')",
             param_hint="--all",
         )
     ctx_obj = app_context(ctx)
@@ -522,7 +522,7 @@ def upgrade(
 def advisories(ctx: typer.Context) -> None:
     """Show the cached advisory snapshot for the installed plugins.
 
-    Example: ``tai plugins advisories``
+    Example: ``tai marketplace advisories``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
@@ -602,7 +602,7 @@ def init(
     serves the connector's sub-services. The written tree parses as a plugin spec and its docs
     validate as-is; edit the placeholders (``acme``, ``example.invalid``, the icon) before publishing.
 
-    Example: ``tai plugins init acme-tools --kind tool --with-connector oauth``
+    Example: ``tai marketplace init acme-tools --kind tool --with-connector oauth``
     """
     if kind not in _KINDS:
         raise typer.BadParameter(f"--kind must be one of: {', '.join(_KINDS)}", param_hint="--kind")
@@ -632,6 +632,6 @@ def schema() -> None:
     The canonical shape the marketplace validates against, including the ``provides``
     index; feed it to an editor or a validator.
 
-    Example: ``tai plugins schema``
+    Example: ``tai marketplace schema``
     """
     print_json(PluginSpec.model_json_schema())

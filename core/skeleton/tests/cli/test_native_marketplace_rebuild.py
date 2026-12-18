@@ -1,4 +1,4 @@
-"""``tai plugins rebuild`` — rebuild the plugin environments from the install store.
+"""``tai marketplace rebuild`` — rebuild the plugin environments from the install store.
 
 The plugins directory is real; the boot read, the fleet lock, the install store and pip are
 fakes, pip being :class:`LayingPip`, which lays a layer build's distributions into its
@@ -21,7 +21,7 @@ from tests._fakes.plugin_environment_dists import LayingPip
 from tests.marketplace._specs import install_row, make_spec
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.cli.native import plugins_rebuild
+from tai42_skeleton.cli.native import marketplace_rebuild
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.marketplace import locks, store
@@ -71,7 +71,7 @@ def _seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, rows: list[Instal
 
 
 def _invoke() -> Result:
-    return CliRunner().invoke(app_module.app, ["plugins", "rebuild"])
+    return CliRunner().invoke(app_module.app, ["marketplace", "rebuild"])
 
 
 def test_a_rebuild_prints_each_environment_and_that_servers_load_it_on_their_next_start(
@@ -85,7 +85,7 @@ def test_a_rebuild_prints_each_environment_and_that_servers_load_it_on_their_nex
     assert events == ["boot:read", "lock:acquire", "store:list", "lock:release"]
     assert "layer" in result.output
     assert "rebuilt" in result.output
-    assert result.output.rstrip().endswith(plugins_rebuild.NEXT_START)
+    assert result.output.rstrip().endswith(marketplace_rebuild.NEXT_START)
 
 
 def test_an_up_to_date_directory_prints_up_to_date_and_no_next_start_line(
@@ -97,7 +97,7 @@ def test_an_up_to_date_directory_prints_up_to_date_and_no_next_start_line(
 
     assert result.exit_code == 0, result.output
     assert "up to date" in result.output
-    assert plugins_rebuild.NEXT_START not in result.output
+    assert marketplace_rebuild.NEXT_START not in result.output
 
 
 def test_an_unset_plugins_directory_exits_non_zero_naming_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:

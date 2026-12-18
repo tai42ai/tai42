@@ -119,8 +119,8 @@ def test_offline_validators_attach_onto_client_groups() -> None:
     assert manifest_validate.exit_code == 0, manifest_validate.output
 
 
-def test_plugins_rebuild_attaches_onto_the_client_plugins_group() -> None:
-    result = CliRunner().invoke(app_module.app, ["plugins", "rebuild", "--help"])
+def test_marketplace_rebuild_attaches_onto_the_client_marketplace_group() -> None:
+    result = CliRunner().invoke(app_module.app, ["marketplace", "rebuild", "--help"])
     assert result.exit_code == 0, result.output
     assert "install store" in result.output
 

@@ -4,10 +4,10 @@
 root click group and mounts every command the server adds beyond the remote
 client: the local Typer commands (``db``, ``doctor``, ``catalog``, ``openapi``),
 the runtime launchers (``serve``, ``backend``, ``metrics``), the offline
-validators (``config lint``, ``manifest validate``), ``plugins rebuild`` and ``doors export``
-attached onto the client's own ``config``/``manifest``/``plugins``/``doors`` groups. A missing
+validators (``config lint``, ``manifest validate``), ``marketplace rebuild`` and ``doors export``
+attached onto the client's own ``config``/``manifest``/``marketplace``/``doors`` groups. A missing
 attach target is a wiring error and raises loudly. It also registers the host-side handlers of
-``tai setup --recover`` and ``tai plugins uninstall --offline``.
+``tai setup --recover`` and ``tai marketplace uninstall --offline``.
 
 This runs every time the ``tai`` CLI is built, for every command, so it loads only the
 command definitions: each command and handler imports the server code it runs when it runs.
@@ -23,7 +23,7 @@ import typer
 from typer.main import get_command
 
 from tai42_skeleton.cli import backend, metrics, offline, serve
-from tai42_skeleton.cli.native import catalog, db, doctor, doors, openapi, plugins_rebuild
+from tai42_skeleton.cli.native import catalog, db, doctor, doors, marketplace_rebuild, openapi
 
 
 def _attach_leaf(root: click.Group, parent_name: str, fn: Callable[..., None], name: str) -> None:
@@ -56,8 +56,8 @@ def _recover_on_host(
 
 
 def _uninstall_on_host(ref: str) -> dict[str, Any]:
-    """The ``tai plugins uninstall --offline`` handler: run the host-side uninstall of ``ref``."""
-    from tai42_skeleton.cli.native.plugins_uninstall import uninstall
+    """The ``tai marketplace uninstall --offline`` handler: run the host-side uninstall of ``ref``."""
+    from tai42_skeleton.cli.native.marketplace_uninstall import uninstall
 
     return uninstall(ref)
 
@@ -65,10 +65,10 @@ def _uninstall_on_host(ref: str) -> dict[str, Any]:
 def register(group: click.Group) -> None:
     """Mount the server's local and runtime commands onto the ``tai`` root group."""
     from tai42_cli.app import inject_json_flag, mount_launcher
-    from tai42_cli.commands.plugins import register_offline_uninstall
+    from tai42_cli.commands.marketplace import register_offline_uninstall
     from tai42_cli.commands.setup import register_recovery
 
-    # ``tai setup --recover`` and ``tai plugins uninstall --offline`` are host-side actions:
+    # ``tai setup --recover`` and ``tai marketplace uninstall --offline`` are host-side actions:
     # the cli's command holds the flag and its user-facing shaping, and the server package
     # fills the handler that runs on the deployment.
     register_recovery(_recover_on_host)
@@ -91,8 +91,8 @@ def register(group: click.Group) -> None:
     mount_launcher(group, backend.main, "backend")
     mount_launcher(group, metrics.main, "metrics")
 
-    # Offline validators and the plugins rebuild attach onto the client's own remote groups.
+    # Offline validators and the marketplace rebuild attach onto the client's own remote groups.
     _attach_leaf(group, "config", offline.config_lint, "lint")
     _attach_leaf(group, "manifest", offline.manifest_validate, "validate")
-    _attach_leaf(group, "plugins", plugins_rebuild.rebuild, "rebuild")
+    _attach_leaf(group, "marketplace", marketplace_rebuild.rebuild, "rebuild")
     _attach_leaf(group, "doors", doors.export, "export")

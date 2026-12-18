@@ -1,4 +1,4 @@
-"""``tai plugins uninstall --offline`` — uninstall one plugin on the deployment host with no server.
+"""``tai marketplace uninstall --offline`` — uninstall one plugin on the deployment host with no server.
 
 The boot read is faked; the installer runs on the installer harness's fakes (the install store,
 pip, the config pipeline and a recording fleet lock), wired with the pipeline
@@ -19,7 +19,7 @@ from tai42_cli import app as app_module
 from tests.marketplace._specs import make_spec
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.cli.native import plugins_uninstall
+from tai42_skeleton.cli.native import marketplace_uninstall
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import PipFailedError
@@ -50,12 +50,12 @@ def _harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
 
     monkeypatch.setattr(instance, "_app", SimpleNamespace(lifecycle=_Lifecycle()))
     monkeypatch.setattr(ConfigService, "host_side", lambda: h.svc)
-    monkeypatch.setattr(plugins_uninstall, "Installer", _installer)
+    monkeypatch.setattr(marketplace_uninstall, "Installer", _installer)
     return h
 
 
 def _invoke(*args: str) -> Result:
-    return CliRunner().invoke(app_module.app, [*args, "plugins", "uninstall", "--offline", _REF])
+    return CliRunner().invoke(app_module.app, [*args, "marketplace", "uninstall", "--offline", _REF])
 
 
 def _effects(h: Harness) -> list[str]:
@@ -76,7 +76,7 @@ def test_an_offline_uninstall_strips_the_plugin_and_says_a_server_loads_it_on_it
     assert payload["ref"] == _REF
     assert payload["uninstalled"] is True
     assert payload["manifest_written"] is True
-    assert payload["notes"][-1] == plugins_uninstall.NEXT_START
+    assert payload["notes"][-1] == marketplace_uninstall.NEXT_START
     assert _REF not in h.store.rows
 
 
@@ -87,7 +87,7 @@ def test_an_offline_uninstall_prints_the_next_start_note_last(monkeypatch: pytes
 
     assert result.exit_code == 0, result.output
     assert _REF in result.output
-    assert plugins_uninstall.NEXT_START in result.output
+    assert marketplace_uninstall.NEXT_START in result.output
 
 
 def test_an_offline_uninstall_of_an_unknown_ref_exits_non_zero_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,9 +187,9 @@ def _serve_skill_world(monkeypatch: pytest.MonkeyPatch, world: SkillWorld) -> No
     async def _booted() -> AsyncIterator[None]:
         yield
 
-    monkeypatch.setattr(plugins_uninstall, "deployment", _booted)
+    monkeypatch.setattr(marketplace_uninstall, "deployment", _booted)
     monkeypatch.setattr(ConfigService, "host_side", lambda: world.h.svc)
-    monkeypatch.setattr(plugins_uninstall, "Installer", lambda **kw: world.h.installer(converge=kw["converge"]))
+    monkeypatch.setattr(marketplace_uninstall, "Installer", lambda **kw: world.h.installer(converge=kw["converge"]))
 
 
 def test_an_offline_uninstall_of_a_held_skill_file_exits_non_zero_with_the_store_s_refusal(
@@ -225,8 +225,8 @@ def test_an_offline_uninstall_where_no_stored_files_are_kept_exits_non_zero_with
 
 
 def test_the_offline_uninstall_handler_is_registered_at_cli_load() -> None:
-    from tai42_cli.commands import plugins as plugins_cmd
+    from tai42_cli.commands import marketplace as marketplace_cmd
 
     from tai42_skeleton.cli import local
 
-    assert plugins_cmd._offline_uninstall is local._uninstall_on_host
+    assert marketplace_cmd._offline_uninstall is local._uninstall_on_host

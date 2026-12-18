@@ -1,4 +1,4 @@
-"""``tai plugins rebuild`` — rebuild the plugin environments from the install store.
+"""``tai marketplace rebuild`` — rebuild the plugin environments from the install store.
 
 It runs in the deployment block (:func:`~tai42_skeleton.cli.native.host_boot.deployment`): the
 boot read a server runs, so a setting kept only in the env store resolves as it does for a server,
@@ -49,7 +49,7 @@ def rebuild() -> None:
     operation holds the lock, the database is unreachable, the config provider is absent,
     the manifest does not exist, or a build fails.
 
-    Example: ``tai plugins rebuild``
+    Example: ``tai marketplace rebuild``
     """
     from tai42_skeleton.cli.native.host_boot import run_host_command
 

@@ -1,4 +1,4 @@
-"""The host-side half of ``tai plugins uninstall --offline`` — uninstall one plugin with no server.
+"""The host-side half of ``tai marketplace uninstall --offline`` — uninstall one plugin with no server.
 
 It runs where the deployment runs, with the deployment's env, so it holds the same trust level as
 reading the boot log. In the deployment block

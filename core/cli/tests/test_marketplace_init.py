@@ -1,4 +1,4 @@
-"""``tai plugins init`` / ``schema`` — local scaffolding, no server.
+"""``tai marketplace init`` / ``schema`` — local scaffolding, no server.
 
 The scaffolded tree must parse as a plugin spec and its docs must satisfy the
 front-matter contract as-is. ``tai42_kit`` (which owns ``load_plugin_spec`` /
@@ -53,7 +53,7 @@ def _assert_docs_front_matter(plugin_dir: Path) -> None:
 
 def _init(tmp_path: Path, name: str, *flags: str) -> Path:
     dest = tmp_path / name
-    result = _run(["plugins", "init", name, *flags, "--dir", str(dest)])
+    result = _run(["marketplace", "init", name, *flags, "--dir", str(dest)])
     assert result.exit_code == 0, result.output
     return dest
 
@@ -144,7 +144,7 @@ def test_the_oauth_scaffold_without_endpoints_is_a_discovered_sign_in(tmp_path: 
 
 def test_init_rejects_an_unknown_connector_way(tmp_path: Path) -> None:
     result = _run(
-        ["plugins", "init", "iota", "--kind", "tool", "--with-connector", "saml", "--dir", str(tmp_path / "i")]
+        ["marketplace", "init", "iota", "--kind", "tool", "--with-connector", "saml", "--dir", str(tmp_path / "i")]
     )
     assert result.exit_code != 0
     assert "with-connector" in result.output
@@ -152,13 +152,13 @@ def test_init_rejects_an_unknown_connector_way(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("kind", ["connector", "agent"])
 def test_init_rejects_a_kind_it_does_not_scaffold(tmp_path: Path, kind: str) -> None:
-    result = _run(["plugins", "init", "iota", "--kind", kind, "--dir", str(tmp_path / "iota")])
+    result = _run(["marketplace", "init", "iota", "--kind", kind, "--dir", str(tmp_path / "iota")])
     assert result.exit_code != 0
     assert "kind" in result.output
 
 
 def test_init_rejects_bad_name(tmp_path: Path) -> None:
-    result = _run(["plugins", "init", "Bad_Name", "--kind", "mcp-server", "--dir", str(tmp_path / "x")])
+    result = _run(["marketplace", "init", "Bad_Name", "--kind", "mcp-server", "--dir", str(tmp_path / "x")])
     assert result.exit_code != 0
     assert "NAME" in result.output
 
@@ -166,7 +166,7 @@ def test_init_rejects_bad_name(tmp_path: Path) -> None:
 def test_init_refuses_existing_dir(tmp_path: Path) -> None:
     dest = tmp_path / "taken"
     dest.mkdir()
-    result = _run(["plugins", "init", "taken", "--kind", "mcp-server", "--dir", str(dest)])
+    result = _run(["marketplace", "init", "taken", "--kind", "mcp-server", "--dir", str(dest)])
     assert result.exit_code != 0
     # The refusal message interpolates the long resolved ``dest`` path, so rich can
     # wrap it mid-phrase inside the error panel; assert against the de-framed,
@@ -175,7 +175,7 @@ def test_init_refuses_existing_dir(tmp_path: Path) -> None:
 
 
 def test_schema_is_valid_json_with_provides() -> None:
-    result = _run(["plugins", "schema"])
+    result = _run(["marketplace", "schema"])
     assert result.exit_code == 0, result.output
     parsed = json.loads(result.output)
     assert "provides" in parsed["properties"]
