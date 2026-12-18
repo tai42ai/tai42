@@ -26,6 +26,8 @@ from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
 from tai42_skeleton.states.templates import compose_effective_schema, validate_template
 
+from .guarded_writes import guarded
+
 pytestmark = pytest.mark.integration
 
 _OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
@@ -104,7 +106,7 @@ async def test_apply_read_writes_and_trace(real_store: tuple[PostgresStatesStore
         {"kind": "state-template", "name": state + "_m", "schema": {"type": "object"}, "trace": {"enabled": True}},
         None,
     )
-    await store.upsert_attachment(state, state + "_m", ["a"], {}, {}, effective_schema=schema)
+    await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=schema)
 
     op_id = f"op-1:{state}"
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
@@ -172,7 +174,7 @@ async def test_traced_keyed_write_from_metaless_origin_stamps_null_meta(
     assert "_trace" in effective["properties"]["a"]["properties"]["items"]["items"]["properties"]
     await store.upsert_declaration(state, "", {}, ["thread"], "thread", None, effective_schema=effective)
     await store.upsert_template(state + "_m", {**template_body, "name": state + "_m"}, None)
-    await store.upsert_attachment(state, state + "_m", ["a"], {}, {}, effective_schema=effective)
+    await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=effective)
 
     # the shape a builtin ``state_*`` tool produces (WriteOrigin meta=None), completed by
     # the hook door: meta/run/turn/inbound all null, only ``at`` and ``door`` stamped
@@ -216,7 +218,7 @@ async def test_composing_shape_refused(real_store: tuple[PostgresStatesStore, st
         },
         None,
     )
-    await store.upsert_attachment(state, state + "_m", ["a"], {}, {}, effective_schema=schema)
+    await guarded(store, store.upsert_attachment, state, state + "_m", ["a"], {}, {}, effective_schema=schema)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
     with pytest.raises(RegimeViolationError):
         await store.apply_ops(
@@ -392,7 +394,9 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
                 validate_subject_in_txn=_admit,
                 conn=conn,
             )
-            await store.upsert_attachment(state, state + "_m", ["x"], {}, {}, effective_schema=schema, conn=conn)
+            await guarded(
+                store, store.upsert_attachment, state, state + "_m", ["x"], {}, {}, effective_schema=schema, conn=conn
+            )
             raise _RollbackError
 
     with pytest.raises(_RollbackError):
@@ -414,7 +418,9 @@ async def test_threaded_conn_makes_the_record_write_and_the_attach_atomic(
             validate_subject_in_txn=_admit,
             conn=conn,
         )
-        await store.upsert_attachment(state, state + "_m", ["x"], {}, {}, effective_schema=schema, conn=conn)
+        await guarded(
+            store, store.upsert_attachment, state, state + "_m", ["x"], {}, {}, effective_schema=schema, conn=conn
+        )
     read, _seq = await store.read_record(state, subject)
     assert read == {"n": 9}
     assert await store.get_attachment(state, state + "_m") is not None
@@ -491,7 +497,7 @@ async def test_a_keyed_op_on_the_threaded_conn_closes_a_composing_record(
         },
         None,
     )
-    await store.upsert_attachment(state, template, [], {}, {}, effective_schema=frag)
+    await guarded(store, store.upsert_attachment, state, template, [], {}, {}, effective_schema=frag)
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="led1")
     await store.apply_ops(
         state,
@@ -538,7 +544,7 @@ async def test_a_template_replace_and_its_declaration_bumps_land_together(
     schema = {"type": "object", "properties": {"a": {"type": "object"}}}
     await store.upsert_declaration(state, "", schema, ["thread"], "thread", None, effective_schema=schema)
     await store.upsert_template(template, {"kind": "state-template", "name": template, "schema": {}}, None)
-    await store.upsert_attachment(state, template, ["a"], {}, {}, effective_schema=schema)
+    await guarded(store, store.upsert_attachment, state, template, ["a"], {}, {}, effective_schema=schema)
     template_before, declaration_before = await store.template_version(template), await store.declaration_version(state)
     assert template_before is not None
     assert declaration_before is not None
@@ -548,7 +554,9 @@ async def test_a_template_replace_and_its_declaration_bumps_land_together(
         await store.upsert_template(
             template, {"kind": "state-template", "name": template, "schema": {"x": 1}}, None, conn=conn
         )
-        await store.update_attachment_parameters(state, template, {"p": 1}, effective_schema=schema, conn=conn)
+        await guarded(
+            store, store.update_attachment_parameters, state, template, {"p": 1}, effective_schema=schema, conn=conn
+        )
         # A concurrent reader on its own connection sees neither change until the commit.
         assert (await store.template_version(template), await store.declaration_version(state)) == before
     template_after, declaration_after = await store.template_version(template), await store.declaration_version(state)

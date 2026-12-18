@@ -76,6 +76,9 @@ from tai42_skeleton.operations.states import (
     list_state_attachments as _list_state_attachments_op,
 )
 from tai42_skeleton.operations.states import (
+    list_state_migrations as _list_state_migrations_op,
+)
+from tai42_skeleton.operations.states import (
     list_state_subjects as _list_state_subjects_op,
 )
 from tai42_skeleton.operations.states import (
@@ -168,12 +171,34 @@ def _query_bool(request: Request, field: str) -> bool:
 # -- HTTP-edge extractors -----------------------------------------------------
 
 
+def _optional_migration(body: dict[str, Any]) -> dict[str, Any] | None:
+    """The body's ``migration`` object, ``None`` when it carries none."""
+    return None if body.get("migration") is None else _require_object(body, "migration")
+
+
+def _refuse_unknown_fields(body: dict[str, Any], *known: str) -> None:
+    """Refuse a body field the door does not take, naming it."""
+    if unknown := sorted(set(body) - set(known)):
+        raise BadRequestError(f"body has unknown field(s) {unknown}; it takes {', '.join(map(repr, known))}")
+
+
 async def _extract_declaration(request: Request) -> dict[str, Any]:
-    return {"declaration": await read_json_object(request)}
+    body = await read_json_object(request)
+    _refuse_unknown_fields(body, "declaration", "migration")
+    return {"declaration": _require_object(body, "declaration"), "migration": _optional_migration(body)}
 
 
 async def _extract_attach(request: Request) -> dict[str, Any]:
     return {"body": await read_json_object(request)}
+
+
+async def _extract_detach(request: Request) -> dict[str, Any]:
+    """The optional ``migration`` of a detach; a request with no body carries none."""
+    if not (await request.body()).strip():
+        return {"migration": None}
+    body = await read_json_object(request)
+    _refuse_unknown_fields(body, "migration")
+    return {"migration": _optional_migration(body)}
 
 
 async def _extract_attach_declarations(request: Request) -> dict[str, Any]:
@@ -274,10 +299,16 @@ async def _extract_writes_query(request: Request) -> dict[str, Any]:
 
 async def _extract_template_install(request: Request) -> dict[str, Any]:
     body = await read_json_object(request)
+    _refuse_unknown_fields(body, "document", "jq", "migration")
     jq = body.get("jq")
     if jq is not None and not isinstance(jq, str):
         raise BadRequestError("body field 'jq' must be a string or null")
-    return {"document": _require_object(body, "document"), "jq": jq, "replace": _query_bool(request, "replace")}
+    return {
+        "document": _require_object(body, "document"),
+        "jq": jq,
+        "migration": _optional_migration(body),
+        "replace": _query_bool(request, "replace"),
+    }
 
 
 async def _extract_pending_saves_query(request: Request) -> dict[str, Any]:
@@ -374,6 +405,13 @@ delete_state = register_operation_route(
 state_stats = register_operation_route(
     tai42_app, operation_metadata_of(_state_stats_op), path="/api/states/{name}/stats", method="GET", action="read"
 )
+list_state_migrations = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_list_state_migrations_op),
+    path="/api/states/{name}/migrations",
+    method="GET",
+    action="read",
+)
 list_state_attachments = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_state_attachments_op),
@@ -409,6 +447,7 @@ detach_state_template = register_operation_route(
     operation_metadata_of(_detach_state_template_op),
     path="/api/states/{name}/attachments/{template}",
     method="DELETE",
+    context_extractor=_extract_detach,
     action="write",
 )
 state_template_referees = register_operation_route(

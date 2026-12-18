@@ -20,8 +20,8 @@ from typing import Any, LiteralString
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
-    NonAdditiveRedeclareError,
     RegimeViolationError,
+    SchemaNarrowsError,
     ValueValidationError,
 )
 from tai42_contract.states.models import (
@@ -594,14 +594,14 @@ async def test_a_redeclare_is_checked_against_every_stored_record(real_service: 
     for key, note in (("t1", "text"), ("t2", 5)):
         ops = [{"op": "set", "path": ["note"], "value": note}]
         await svc.apply(state, _sub(key), ops, op_id=None, origin=WriteOrigin())
-    with pytest.raises(NonAdditiveRedeclareError, match="thread/t2"):
+    with pytest.raises(SchemaNarrowsError, match="thread/t2"):
         await svc.put_declaration(declared(note={"type": "string"}))
     stored = await svc.get_declaration(state)
     assert stored is not None
     assert stored.schema_ == declared().schema_
 
     await svc.put_declaration(declared(note={"type": ["string", "integer"], "description": "free"}))
-    with pytest.raises(NonAdditiveRedeclareError, match=r"\$\.note: the field is removed"):
+    with pytest.raises(SchemaNarrowsError, match=r"\$\.note: the field is removed"):
         await svc.put_declaration(declared())
 
 

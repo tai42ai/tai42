@@ -2969,14 +2969,14 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
         attached.add((state, template))
         calls.append((state, template))
 
-    async def detach(state, template):
+    async def take_back_attachment(state, template):
         attached.discard((state, template))
 
     facet = instance.app._states_facet
     monkeypatch.setattr(facet, "list_attachments", list_attachments)
     monkeypatch.setattr(facet, "check_attach", check_attach)
     monkeypatch.setattr(facet, "attach", attach)
-    monkeypatch.setattr(facet, "detach", detach)
+    monkeypatch.setattr(facet, "take_back_attachment", take_back_attachment)
     monkeypatch.setattr(facet, "attachments_lock", contextlib.nullcontext)
     return calls
 

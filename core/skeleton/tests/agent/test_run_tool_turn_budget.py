@@ -8,18 +8,18 @@ from typing import Any
 
 import pytest
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
-from tai42_kit.utils.run_bound import run_bound
+from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.turn_budget import _turn_budget_armed, turn_budget
+from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .conftest import _budget_flag, _fixture_flag, _ManualClock, _plain_tools_manifest
 
 # -- deterministic budget expiry against a parked tool ------------------------
-# The turn budget arms an ``asyncio.timeout`` the moment a dispatch reaches the shared
-# seam, and its deadline runs on the event loop's own clock. A test that asserts the
+# The turn budget arms the turn's bound the moment a dispatch reaches the shared
+# seam, and the bound's clocks run on the event loop's own clock. A test that asserts the
 # expiry landed while the tool was parked on a point (a question, the inner sleep) needs
 # the cancellation to be delivered THERE, not in the dispatch that precedes the park —
 # but against a real wall clock a loaded host can cross a few-millisecond deadline while
@@ -242,26 +242,26 @@ def test_nested_dispatch_bounded_by_outer_window_no_rearm(set_turn_timeout):
             assert "turn exceeded the 0.1s turn timeout" in str(error)
 
     asyncio.run(run())
-    # The inner tool observed the budget already armed (the guard), so it opened no
+    # The inner tool observed the budget already armed, so it opened no
     # window of its own; the outer window cancelled it before it could complete.
     assert _budget_flag("nested_inner_saw_armed") is True
     assert _budget_flag("nested_inner_completed") is False
 
 
 def test_nested_turn_budget_reuses_outer_window_and_disarms_cleanly(set_turn_timeout):
-    # Directly on the arming primitive: the outer call arms the guard, a nested call
-    # sees it armed and adds no arming of its own, exiting the nested block leaves the
-    # outer arming intact, and only the outer exit disarms.
+    # Directly on the arming primitive: the outer call arms the turn's bound, a nested call
+    # sees it and arms none of its own, exiting the nested block leaves the outer bound
+    # intact, and only the outer exit ends it.
     set_turn_timeout("5")
 
     async def run() -> None:
-        assert _turn_budget_armed.get() is False
+        assert run_bound() is None
         async with turn_budget():
-            assert _turn_budget_armed.get() is True
+            assert run_bound() is not None
             async with turn_budget():
-                assert _turn_budget_armed.get() is True
-            assert _turn_budget_armed.get() is True
-        assert _turn_budget_armed.get() is False
+                assert run_bound() is not None
+            assert run_bound() is not None
+        assert run_bound() is None
 
     asyncio.run(run())
 
@@ -272,17 +272,17 @@ def test_live_caller_turn_arms_the_budget_once_and_a_nested_astream_drive_opens_
     set_turn_timeout("5")
 
     async def _events():
-        assert _turn_budget_armed.get() is True
+        assert run_bound() is not None
         yield "event"
 
     async def run() -> None:
-        assert _turn_budget_armed.get() is False
+        assert run_bound() is None
         async with live_caller_turn():
-            assert _turn_budget_armed.get() is True
+            assert run_bound() is not None
             async with drive_live_caller_astream(_events()) as events:
                 assert [event async for event in events] == ["event"]
-            assert _turn_budget_armed.get() is True
-        assert _turn_budget_armed.get() is False
+            assert run_bound() is not None
+        assert run_bound() is None
 
     asyncio.run(run())
 
@@ -292,7 +292,6 @@ def test_turn_budget_unset_runs_unbounded():
     # it never arms and a block far slower than any nonexistent limit still completes.
     async def run() -> None:
         async with turn_budget():
-            assert _turn_budget_armed.get() is False
             assert run_bound() is None
             await asyncio.sleep(0.05)
 
@@ -375,3 +374,48 @@ async def test_turn_superseded_signal_passes_through_the_turn_budget(set_turn_ti
 
     with pytest.raises(TurnSupersededError):
         await _yield_inside()
+
+
+def test_a_turn_that_handles_its_cut_leaves_the_budget_with_its_own_error(set_turn_timeout):
+    # The turn is cut ahead of its budget and may end as its own failure: that failure is what
+    # the door gets, never replaced by the budget's error.
+    set_turn_timeout("0.1")
+
+    async def run() -> None:
+        async def cut_turn() -> None:
+            async with turn_budget():
+                try:
+                    await asyncio.sleep(5)
+                except asyncio.CancelledError:
+                    bound = run_bound()
+                    assert bound is not None
+                    assert bound.timed_out() is True
+                    raise RuntimeError("the turn's own failure") from None
+
+        with pytest.raises(RuntimeError, match="the turn's own failure"):
+            await cut_turn()
+
+    asyncio.run(run())
+
+
+def test_a_turn_inside_a_run_that_ends_sooner_never_claims_that_run_s_cut(set_turn_timeout):
+    # The run around the turn is cut first, so the turn opens no window, and the timeout error
+    # of that cut is never called the turn budget's.
+    set_turn_timeout("5")
+
+    async def run() -> None:
+        own = TimeoutError("the work's own")
+
+        async def cut_turn() -> None:
+            async with bounded_run(0.2) as bound, turn_budget():
+                assert run_bound() is bound
+                try:
+                    await asyncio.sleep(5)
+                except asyncio.CancelledError:
+                    raise own from None
+
+        with pytest.raises(TimeoutError) as raised:
+            await cut_turn()
+        assert raised.value is own
+
+    asyncio.run(run())

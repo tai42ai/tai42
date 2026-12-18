@@ -1,4 +1,4 @@
-"""The ``state_declarations`` table — reads, guarded upsert, the version probes, and record counts/field stats.
+"""The ``state_declarations`` table — reads, the upsert, the version probes, and record counts/field stats.
 
 Every write to a declaration row draws its ``version`` from the ``state_catalog_versions`` sequence in the
 statement that changes it, so a version never repeats for a name, even across a delete and a re-create, and a
@@ -7,19 +7,13 @@ reader keyed on the version it read never serves a derived artifact across a cha
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import aclosing
+from collections.abc import Sequence
 from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from tai42_contract.states.errors import DeclarationInUseError
-from tai42_contract.states.pending import HeldPendingSave
 from tai42_kit.clients.impl.postgres import read_connection
-
-from tai42_skeleton.states.outbox.models import HeldRecord, OutboxSubject
-from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 
 from .base import _StoreBase
 from .connection import _pool, _settings
@@ -143,8 +137,7 @@ class _DeclarationStore(_StoreBase):
     ) -> None:
         """The bare declaration upsert — no guard.
 
-        Service-level writes go through :meth:`upsert_declaration_guarded`; this raw op backs
-        tests only.
+        Service-level writes go through the guarded schema change; this raw op backs tests only.
 
         ``effective_schema`` defaults to ``schema`` (an unattached state's effective
         schema IS its base), so a caller that never touches templates stays correct.
@@ -175,7 +168,7 @@ class _DeclarationStore(_StoreBase):
                 ),
             )
 
-    async def upsert_declaration_guarded(
+    async def upsert_declaration_row(
         self,
         name: str,
         description: str,
@@ -185,51 +178,23 @@ class _DeclarationStore(_StoreBase):
         retention_days: int | None,
         *,
         effective_schema: dict[str, Any],
-        decide: Any,
-        held_saves: Sequence[HeldPendingSave] = (),
-    ) -> list[HeldPendingSave]:
-        """Guarded upsert, closing the narrowing check-then-act race in ONE txn.
+        conn: AsyncConnection[Any],
+    ) -> None:
+        """Write a declaration's own columns on the caller's guarded schema change.
 
-        Locks the declaration row ``FOR UPDATE`` (blocking every ``apply_ops``'s
-        ``FOR SHARE``, so no record can land mid-guard), reads the existing row, the
-        per-kind record counts and the records the state's held saves write (``held_saves``,
-        counted by the caller's drain) under that lock, then awaits ``decide(existing_row |
-        None, per_kind_counts, held_records, records)`` — ``records`` streams the state's stored
-        records under the same lock, read only when iterated — which raises to refuse (aborting
-        the txn), and finally performs the upsert. A save with unapplied records on the state
-        that is not among ``held_saves`` was written since the drain: the re-declare is refused.
-        Returns the held saves still outstanding under the lock.
+        ``effective_schema`` fills the row a create inserts; an existing row keeps its own, and its
+        ``version``: :meth:`~tai42_skeleton.states.store.schema_change._SchemaChangeStore.change_declaration_guarded`
+        stamps both.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
-            await cur.execute(
-                "SELECT effective_schema, subject_kinds FROM state_declarations WHERE name = %s FOR UPDATE",
-                (name,),
-            )
-            existing = await cur.fetchone()
-            per_kind: dict[str, int] = {}
-            if existing is not None:
-                await cur.execute(
-                    "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s GROUP BY subject_kind",
-                    (name,),
-                )
-                per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}
-            held, held_records = await self._held_under_lock(cur, name, held_saves)
-            async with aclosing(self._records_under_lock(conn, name)) as records:
-                await decide(existing, per_kind, held_records, records)  # raises to refuse — the txn aborts
+        async with self._write_cursor(conn) as cur:
             await cur.execute(
                 "INSERT INTO state_declarations "
                 "(name, description, schema, effective_schema, subject_kinds, default_subject_kind, "
                 "retention_days, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, now()) "
                 "ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, "
-                "schema = EXCLUDED.schema, effective_schema = EXCLUDED.effective_schema, "
+                "schema = EXCLUDED.schema, "
                 "subject_kinds = EXCLUDED.subject_kinds, default_subject_kind = EXCLUDED.default_subject_kind, "
-                "retention_days = EXCLUDED.retention_days, updated_at = now(), "
-                "version = nextval('state_catalog_versions')",
+                "retention_days = EXCLUDED.retention_days",
                 (
                     name,
                     description,
@@ -240,57 +205,9 @@ class _DeclarationStore(_StoreBase):
                     retention_days,
                 ),
             )
-            return held
-
-    @staticmethod
-    async def _records_under_lock(conn: AsyncConnection[Any], name: str) -> AsyncGenerator[dict[str, Any]]:
-        """Every stored record of the state, streamed through a server-side cursor on the guard's transaction."""
-        async with conn.cursor(name="state_records_under_lock", row_factory=dict_row) as cur:
-            await cur.execute(
-                "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
-                "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key",
-                (name,),
-            )
-            async for row in cur:
-                yield row
-
-    @staticmethod
-    async def _held_under_lock(
-        cur: Any, name: str, held_saves: Sequence[HeldPendingSave]
-    ) -> tuple[list[HeldPendingSave], list[HeldRecord]]:
-        """The state's held saves still outstanding, and the records they write — read under the guard's lock."""
-        await cur.execute(
-            f"SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {UNAPPLIED} ORDER BY id",  # noqa: S608 constant status predicates, no input
-            (name,),
-        )
-        rows = list(await cur.fetchall())
-        known = {int(h.save_id): h for h in held_saves}
-        written_since = [int(row["id"]) for row in rows if int(row["id"]) not in known]
-        if written_since:
-            raise DeclarationInUseError(
-                f"state {name!r} has pending save(s) {written_since} written while it was re-declared; "
-                f"retry the re-declare"
-            )
-        held: list[HeldPendingSave] = []
-        records: list[HeldRecord] = []
-        for row in rows:
-            save = known[int(row["id"])]
-            held.append(save)
-            for entry in row["subjects"]:
-                staged = OutboxSubject.model_validate(entry)
-                if staged.state == name and staged.projected is not None:
-                    records.append(
-                        HeldRecord(
-                            save_id=save.save_id,
-                            held_by=save.held_by,
-                            subject=staged.canonical,
-                            document=staged.projected,
-                        )
-                    )
-        return held, records
 
     async def delete_declaration(self, name: str) -> bool:
-        """Delete a state with its records, attachments, aliases and write ledger in ONE txn under the lock.
+        """Delete a state with its records, attachments, aliases, write ledger and migration history in ONE locked txn.
 
         ``False`` when no declaration exists (nothing deleted). The consumer-binding refusal
         is the service's (it consults the registered consumer listers before calling this).
@@ -305,6 +222,7 @@ class _DeclarationStore(_StoreBase):
             if await cur.fetchone() is None:
                 return False
             await cur.execute("DELETE FROM state_writes WHERE state = %s", (name,))
+            await cur.execute("DELETE FROM state_migrations WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_subject_aliases WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_records WHERE state = %s", (name,))
             await cur.execute("DELETE FROM state_attachments WHERE state = %s", (name,))

@@ -16,8 +16,10 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
+from psycopg import AsyncConnection
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
@@ -27,7 +29,9 @@ from tai42_contract.states.errors import (
     TemplateInUseError,
     TemplateValidationError,
 )
-from tai42_contract.states.models import StateTemplateDocument
+from tai42_contract.states.migration import StateMigration
+from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
+from tai42_contract.states.pending import StateTemplateSaved
 from tai42_contract.states.rendered import (
     RenderedAttachment,
     RenderedStateTemplate,
@@ -39,11 +43,15 @@ from tai42_kit.states.template_jq import input_order, template_jq_prelude
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.render import resolve_schema_body
 
+from tai42_skeleton.states.db import states_settings
+from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import TemplateEntry
+from tai42_skeleton.states.service.migration import ProgramBinding, check_migration_program
 from tai42_skeleton.states.service.program_compile import compile_programs
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
 from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
+from tai42_skeleton.states.service.schema_change import SchemaChange
 from tai42_skeleton.states.template_refs import state_template_program_bodies, state_template_template_refs
 from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, validate_template
 from tai42_skeleton.template.references import assert_templates_stored
@@ -71,6 +79,28 @@ class ProgramBodyRefusal:
     template: str
     sites: tuple[str, ...]
     reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class _AttachmentRewrite:
+    """One live attach under a template's new body: the parameters it then stores, the schema its state then has."""
+
+    state: str
+    template: str
+    path: list[str]
+    parameters: dict[str, Any]
+    effective_schema: dict[str, Any]
+
+    @property
+    def change(self) -> SchemaChange:
+        """The change of the state's effective schema the replace makes."""
+        return SchemaChange(
+            state=self.state,
+            effective_schema=self.effective_schema,
+            act=f"replace of template {self.template!r}",
+            template=self.template,
+            path=self.path,
+        )
 
 
 class _TemplateMixin(_StatesServiceBase):
@@ -291,9 +321,21 @@ class _TemplateMixin(_StatesServiceBase):
         *,
         replace: bool,
         before_write: Callable[[], Awaitable[object]] | None = None,
-    ) -> StateTemplateDocument:
-        """Store one template document: :meth:`put_templates` of the set holding ``doc`` alone."""
-        return (await self.put_templates([doc], replace=replace, before_write=before_write))[0]
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> StateTemplateSaved:
+        """Store one template document, as :meth:`put_templates` stores a set.
+
+        ``migration`` rewrites the records of every state the template is attached to: its program reads the
+        attached subtree as the template's other programs do (``$parameters`` and the new document's sibling defs
+        bound) and returns the new one, and each rewrite's ledger row is completed from ``origin``. A program that
+        does not compile raises :class:`~tai42_contract.states.errors.MigrationProgramError`, attached or not.
+        """
+        return (
+            await self._write_templates(
+                [doc], replace=replace, before_write=before_write, migration=migration, origin=origin
+            )
+        )[0]
 
     async def put_templates(
         self,
@@ -309,34 +351,92 @@ class _TemplateMixin(_StatesServiceBase):
         is written. Then, under the attachments lock so what the validators judge cannot change before the write,
         every registered attach validator runs over each live attach of each template, the state's effective schema
         composed with every template of the set at its new body (a raise leaves every stored document untouched);
-        overwriting an existing name without ``replace`` raises :class:`TemplateExistsError`. ``before_write`` runs
-        once under the same lock after every check has passed, before the documents are written in one transaction.
+        overwriting an existing name without ``replace`` raises :class:`TemplateExistsError`. Every attached
+        state's pending saves are applied, then one transaction writes the documents and changes each attached
+        state's schema, which refuses for the records it does not fit and names the state
+        (:meth:`apply_schema_change`). ``before_write`` runs once inside that transaction, after every check has
+        passed: a raise from it leaves every document as it was.
         """
+        return [
+            saved.template for saved in await self._write_templates(docs, replace=replace, before_write=before_write)
+        ]
+
+    async def _write_templates(
+        self,
+        docs: Sequence[StateTemplateDocument],
+        *,
+        replace: bool,
+        before_write: Callable[[], Awaitable[object]] | None,
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> list[StateTemplateSaved]:
+        """The write :meth:`put_template` and :meth:`put_templates` share."""
         self._ensure_available()
         validated = await self._validated_template_set(docs)
         written = {template.name: template for template, _body in validated}
-        template_docs = [StateTemplateDocument.model_validate(stored_body) for _template, stored_body in validated]
+        template_docs = {
+            template.name: StateTemplateDocument.model_validate(stored_body) for template, stored_body in validated
+        }
+        preludes: dict[str, str] = {}
+        if migration is not None:
+            for name, template in written.items():
+                preludes[name] = (await self._render_entry(template, None)).sibling_prelude
+                await check_migration_program(
+                    f"template {name!r}", migration, ProgramBinding(parameters={}, prelude=preludes[name])
+                )
+        versions: dict[str, int] = {}
+        migrated = dict.fromkeys(written, 0)
         async with self.attachments_lock():
-            for template, _body in validated:
-                await self.refuse_existing_template(template.name, replace=replace)
-            rewrites: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
-            for (template, _body), template_doc in zip(validated, template_docs, strict=True):
-                rewrites.extend(await self._attachment_rewrites(template, template_doc, written))
-            rewrites.sort(key=lambda item: (item[0], item[1]))
-            if before_write is not None:
-                await before_write()
+            for name in written:
+                await self.refuse_existing_template(name, replace=replace)
+            rewrites: list[_AttachmentRewrite] = []
+            for name, template in written.items():
+                rewrites.extend(await self._attachment_rewrites(template, template_docs[name], written))
+            rewrites.sort(key=lambda item: (item.state, item.template))
+            states = sorted({item.state for item in rewrites})
+            deadline = time.monotonic() + states_settings().outbox_drain_timeout_seconds
+            held = {
+                state: await drain_state(self, state, deadline, held="count", scan="template replace")
+                for state in states
+            }
             # One transaction: every attached declaration is locked (sorted order) before a template
             # row changes, and each attachment rewrite bumps its declaration's version, so no reader
             # sees a new template with an attached declaration's old version.
             async with self._store.begin() as conn:
-                await self._store.lock_declarations(sorted({state for state, *_rest in rewrites}), conn=conn)
+                await self._store.lock_declarations(states, conn=conn)
                 for template, stored_body in validated:
-                    await self._store.upsert_template(template.name, stored_body, None, conn=conn)
-                for state, name, resolved, effective in rewrites:
-                    await self._store.update_attachment_parameters(
-                        state, name, resolved, effective_schema=effective, conn=conn
+                    versions[template.name] = await self._store.upsert_template(
+                        template.name, stored_body, None, conn=conn
                     )
-            return template_docs
+                for item in rewrites:
+                    saved = await self.apply_schema_change(
+                        item.change,
+                        write_row=partial(self._write_attachment_parameters, item),
+                        held_saves=held[item.state],
+                        migration=migration,
+                        binding=ProgramBinding(
+                            path=tuple(item.path),
+                            parameters=item.parameters,
+                            prelude=preludes.get(item.template, ""),
+                        ),
+                        origin=origin,
+                        conn=conn,
+                    )
+                    migrated[item.template] += saved.migrated or 0
+                if before_write is not None:
+                    await before_write()
+        return [
+            StateTemplateSaved(
+                template=template_docs[name],
+                version=versions[name],
+                migrated=None if migration is None else migrated[name],
+            )
+            for name in written
+        ]
+
+    async def _write_attachment_parameters(self, item: _AttachmentRewrite, conn: AsyncConnection[Any]) -> None:
+        """The attachment row a template replace writes: its effective parameters under the new body."""
+        await self._store.update_attachment_parameters(item.state, item.template, item.parameters, conn=conn)
 
     async def _validated_template_set(
         self, docs: Sequence[StateTemplateDocument]
@@ -364,13 +464,13 @@ class _TemplateMixin(_StatesServiceBase):
 
     async def _attachment_rewrites(
         self, template: StateTemplate, template_doc: StateTemplateDocument, written: dict[str, StateTemplate]
-    ) -> list[tuple[str, str, dict[str, Any], dict[str, Any]]]:
-        """``(state, template, parameters, effective schema)`` per live attach of ``template`` at its new body.
+    ) -> list[_AttachmentRewrite]:
+        """What a write of ``template`` at its new body makes of each of its live attaches.
 
         Each attach's state composes its effective schema with every template of the write, ``written``, at its new
         body. An attach that no longer validates raises :class:`TemplateInUseError` naming it.
         """
-        rewrites: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+        rewrites: list[_AttachmentRewrite] = []
         for row in await self._store.list_attachments_of_template(template.name):
             attachment_declarations = dict(row["declarations"] or {})
             resolved = self._effective_parameters(template, dict(row["parameters"] or {}))
@@ -390,7 +490,15 @@ class _TemplateMixin(_StatesServiceBase):
                     f"template {template.name!r} cannot be replaced: its attach on state {row['state']!r} "
                     f"no longer validates: {exc}"
                 ) from exc
-            rewrites.append((row["state"], template.name, resolved, effective))
+            rewrites.append(
+                _AttachmentRewrite(
+                    state=row["state"],
+                    template=template.name,
+                    path=list(row["path"]),
+                    parameters=resolved,
+                    effective_schema=effective,
+                )
+            )
         return rewrites
 
     async def refuse_existing_template(self, name: str, *, replace: bool) -> None:

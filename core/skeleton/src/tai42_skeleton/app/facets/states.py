@@ -29,13 +29,18 @@ if TYPE_CHECKING:
         RecordValidation,
         RenderedAttachment,
         RenderedStateTemplate,
+        StateAttached,
         StateBatchWrite,
         StateContext,
         StateDeclaration,
         StateDeclarationSaved,
+        StateDetached,
+        StateMigration,
+        StateMigrationEntry,
         StateRecord,
         StateSubject,
         StateTemplateDocument,
+        StateTemplateSaved,
         StateUnit,
         TemplateJqApplyResult,
         TemplateJqCall,
@@ -82,9 +87,19 @@ class StatesFacet(_Facet):
         """
         return await self._app._states_service.served_declaration(name)
 
-    async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
-        """Register or replace ``decl``; the stored declaration and the held saves it was accepted beside."""
-        return await self._app._states_service.put_declaration(decl)
+    async def put_declaration(
+        self, decl: StateDeclaration, *, migration: StateMigration | None = None, origin: WriteOrigin | None = None
+    ) -> StateDeclarationSaved:
+        """Register or replace ``decl``, rewriting the stored documents through ``migration`` when one is given."""
+        return await self._app._states_service.put_declaration(decl, migration=migration, origin=origin)
+
+    async def list_migrations(self, name: str) -> list[StateMigrationEntry]:
+        """The migrations applied to the state named ``name``, newest first.
+
+        Skeleton-only (the ``GET /api/states/{name}/migrations`` read), so it is off the
+        ``AppStates`` protocol, as :meth:`served_declaration` is.
+        """
+        return await self._app._states_service.list_migrations(name)
 
     async def delete_declaration(self, name: str) -> None:
         """Remove the state declaration named ``name``."""
@@ -114,14 +129,23 @@ class StatesFacet(_Facet):
         return await self._app._states_service.get_template(name)
 
     async def put_template(
-        self, doc: StateTemplateDocument, *, replace: bool, jq: str | None = None
-    ) -> StateTemplateDocument:
+        self,
+        doc: StateTemplateDocument,
+        *,
+        replace: bool,
+        jq: str | None = None,
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> StateTemplateSaved:
         """Store ``doc`` with ``jq`` as its jq file and return it; ``replace`` overwrites a template of the same name.
 
         The one write path of a template document: the jq file is a checked jq library write
-        (:func:`~tai42_skeleton.states.template_install.install_template`).
+        (:func:`~tai42_skeleton.states.template_install.install_template`). ``migration`` rewrites the stored
+        documents of every state the template is attached to.
         """
-        return await install_template(self._app._states_service, doc, jq, replace=replace)
+        return await install_template(
+            self._app._states_service, doc, jq, replace=replace, migration=migration, origin=origin
+        )
 
     async def put_templates(
         self,
@@ -202,13 +226,22 @@ class StatesFacet(_Facet):
         return await self._app._states_service.list_attachments(state, template=template)
 
     async def attach(
-        self, state: str, template: str, body: AttachBody, *, skip_reconcilers: bool = False
-    ) -> list[HeldPendingSave]:
+        self,
+        state: str,
+        template: str,
+        body: AttachBody,
+        *,
+        origin: WriteOrigin | None = None,
+        skip_reconcilers: bool = False,
+    ) -> StateAttached:
         """Attach ``template`` to ``state`` with ``body``; ``skip_reconcilers`` bypasses reconcilers.
 
-        Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
+        The answer names the saves held by a failed save or by a reply's outcome the validators and reconcilers
+        read past.
         """
-        return await self._app._states_service.attach(state, template, body, skip_reconcilers=skip_reconcilers)
+        return await self._app._states_service.attach(
+            state, template, body, origin=origin, skip_reconcilers=skip_reconcilers
+        )
 
     async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
         """Admit the attach ``attach`` would perform, without writing; raises its refusal."""
@@ -231,9 +264,23 @@ class StatesFacet(_Facet):
             state, template, declarations, options=options, skip_reconcilers=skip_reconcilers
         )
 
-    async def detach(self, state: str, template: str) -> None:
-        """Remove ``template`` from ``state``."""
-        return await self._app._states_service.detach(state, template)
+    async def detach(
+        self,
+        state: str,
+        template: str,
+        *,
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> StateDetached:
+        """Remove ``template`` from ``state``, rewriting the stored documents through a given ``migration``."""
+        return await self._app._states_service.detach(state, template, migration=migration, origin=origin)
+
+    async def take_back_attachment(self, state: str, template: str) -> None:
+        """Remove an attachment the calling save made and did not complete; refused once a record holds data under it.
+
+        Skeleton-only (a door binding's save region), off the ``AppStates`` protocol.
+        """
+        await self._app._states_service.take_back_attachment(state, template)
 
     # -- backup restore --
     def attachments_lock(self) -> AbstractAsyncContextManager[None]:

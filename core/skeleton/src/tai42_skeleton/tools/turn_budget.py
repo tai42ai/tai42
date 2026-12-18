@@ -6,31 +6,27 @@ tool, and every in-process re-dispatch) and the MCP session tool-call edge (whic
 dispatches to ``Tool.run`` through the FastMCP middleware chain, never the seam). Both
 arm the budget through :func:`turn_budget`.
 
-Re-entrancy: only the OUTERMOST tool call of a turn opens a window. A ContextVar guard
-is set while a window is held; a nested call (a nested tool dispatch mid-turn) sees the
-guard armed and runs unwrapped, so the outer window bounds the whole turn rather than
-each nested call resetting the clock. A detached run (no live caller) and an unset
-budget both run unbounded. An armed window runs the turn as a bounded run of the budget's
-seconds (:mod:`tai42_kit.utils.run_bound`), so work the window cannot hold — a fleet recycle
-roll — is carried outside it, and the work the turn owes runs at the bound's exit, after the
-window closed.
+The window is a bounded run of the budget's seconds (:mod:`tai42_kit.utils.run_bound`), which
+alone cuts the turn: a little ahead of the budget's end, so the turn may handle the cut as its
+own failure. Work the window cannot hold — a fleet recycle roll — is carried outside it, and the
+work the turn owes runs at the bound's exit, after the window closed.
+
+Re-entrancy: only the OUTERMOST tool call of a turn opens a window. A nested call (a nested tool
+dispatch mid-turn) would be cut later than the run it is a part of, so it runs under that run's
+bound: the outer window bounds the whole turn rather than each nested call resetting the clock,
+and so does the bound of any other run that would cut the turn sooner. A detached run (no live caller) and an unset
+budget both run unbounded.
 """
 
-import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
 
 from tai42_kit.utils.detached_util import in_detached_run
-from tai42_kit.utils.run_bound import bounded_run
+from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.settings.turn import turn_settings
 from tai42_skeleton.tools.attribution import stamp_run_attribution
-
-# Armed while the outermost tool call of a turn holds the budget window; a nested
-# ``turn_budget`` seen armed runs unwrapped so it cannot open a fresh window.
-_turn_budget_armed: ContextVar[bool] = ContextVar("tai42_turn_budget_armed", default=False)
 
 _PARKED_QUESTION_ATTR = "tai42_parked_question"
 
@@ -52,43 +48,37 @@ async def turn_budget() -> AsyncIterator[None]:
     """Arm the turn budget around the wrapped tool execution, for the OUTERMOST call.
 
     Reads ``TAI_TURN_TIMEOUT_SECONDS`` at call time. Runs the body unwrapped when the
-    budget is unset, the run is detached (no live caller), or an outer call already
-    armed the window. Otherwise the body runs as a bounded run of ``timeout`` seconds, whose
-    owed work runs once the window closed, on return and on expiry alike, and expiry cancels the
-    awaiting turn and raises a loud, typed ``TurnTimeoutError``; a builtin ``TimeoutError`` the
-    turn's own work raised (which the cancellation did not cause) passes through unchanged. The
+    budget is unset or the run is detached (no live caller), and under the bound already around
+    it when that one cuts sooner, an outer call's window included. Otherwise the body runs as a
+    bounded run of ``timeout`` seconds, whose owed work runs once the window closed, on return
+    and on expiry alike. Expiry cancels the awaiting turn: a turn that handles the cut leaves
+    with its own error or value, and one that does not raises a loud, typed ``TurnTimeoutError``.
+    A builtin ``TimeoutError`` this window did not cause passes through unchanged. The
     cancel reaches only the awaited coroutine: a synchronous tool body offloaded to a worker
     thread cannot be interrupted and may run to completion in the background after the caller
     has been answered.
     """
     timeout = turn_settings().timeout_seconds
-    if timeout is None or in_detached_run() or _turn_budget_armed.get():
+    if timeout is None or in_detached_run():
         yield
         return
-    token = _turn_budget_armed.set(True)
+    around = run_bound()
+    bound = around
     try:
-        cm = asyncio.timeout(timeout)
-        try:
-            async with bounded_run(timeout), cm:
-                yield
-        except TimeoutError as exc:
-            if cm.expired():
-                parked = getattr(exc.__cause__, _PARKED_QUESTION_ATTR, None)
-                if parked is not None:
-                    interaction_id, question, sensitive = parked
-                    if sensitive:
-                        raise TurnTimeoutError(
-                            f"turn exceeded the {timeout:g}s turn timeout while waiting on an "
-                            f"unanswered question (interaction {interaction_id}): [sensitive question]"
-                        ) from None
-                    raise TurnTimeoutError(
-                        f"turn exceeded the {timeout:g}s turn timeout while waiting on an "
-                        f"unanswered question (interaction {interaction_id}): {question}"
-                    ) from None
-                raise TurnTimeoutError(f"turn exceeded the {timeout:g}s turn timeout") from None
+        async with bounded_run(timeout) as bound:
+            yield
+    except TimeoutError as exc:
+        if bound is None or bound is around or not bound.timed_out():
             raise
-    finally:
-        _turn_budget_armed.reset(token)
+        parked = getattr(exc.__cause__, _PARKED_QUESTION_ATTR, None)
+        if parked is None:
+            raise TurnTimeoutError(f"turn exceeded the {timeout:g}s turn timeout") from None
+        interaction_id, question, sensitive = parked
+        shown = "[sensitive question]" if sensitive else question
+        raise TurnTimeoutError(
+            f"turn exceeded the {timeout:g}s turn timeout while waiting on an "
+            f"unanswered question (interaction {interaction_id}): {shown}"
+        ) from None
 
 
 @asynccontextmanager

@@ -7,21 +7,25 @@ from tai42_skeleton.states.outbox.store import _OutboxStore
 from .attachments import _AttachmentStore
 from .connection import _StoreConnection
 from .declarations import _DeclarationStore
+from .migrations import _MigrationStore
 from .queries import _RecordQueryStore
 from .records import _RecordReadStore
 from .restore import _RestoreStore
 from .retention import _RetentionStore
+from .schema_change import _SchemaChangeStore
 from .templates import _TemplateStore
 from .writes import _RecordWriteStore
 
 
 class PostgresStatesStore(
     _StoreConnection,
+    _SchemaChangeStore,
     _DeclarationStore,
     _TemplateStore,
     _AttachmentStore,
     _RecordReadStore,
     _RecordWriteStore,
+    _MigrationStore,
     _RecordQueryStore,
     _RestoreStore,
     _RetentionStore,

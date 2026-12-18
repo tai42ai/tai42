@@ -122,11 +122,13 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # retryable, carrying the medium's retry_after); it is not reload-gated, so it
     # carries that 503 alone.
     ("POST", "/api/notifications"),
-    # The states doors that read or scan records wait for the subject's or the state's pending
+    # The states doors that read, scan or migrate records wait for the subject's or the state's pending
     # saves first: a save that does not finish within the drain timeout is a retriable 503.
     ("POST", "/api/state-retention/prune"),
     ("DELETE", "/api/states/{name}"),
     ("PUT", "/api/states/{name}"),
+    ("PUT", "/api/state-templates/{name}"),
+    ("DELETE", "/api/states/{name}/attachments/{template}"),
     ("PATCH", "/api/states/{name}/attachments/{template}"),
     ("PUT", "/api/states/{name}/attachments/{template}"),
     ("POST", "/api/states/{name}/records/search"),
@@ -428,6 +430,10 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/presets/{name}/rollback"),
     ("POST", "/api/presets/{name}/versions"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
+    ("PUT", "/api/state-templates/{name}"),
+    ("PUT", "/api/states/{name}"),
+    ("DELETE", "/api/states/{name}/attachments/{template}"),
+    ("PUT", "/api/states/{name}/attachments/{template}"),
     ("POST", "/api/render-template"),
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),

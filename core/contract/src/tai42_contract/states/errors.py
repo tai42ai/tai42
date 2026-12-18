@@ -2,10 +2,10 @@
 
 Each stamps its transport-neutral :class:`~tai42_contract.errors.ErrorKind`; the
 door status the operations layer surfaces is noted per class (501 not configured,
-404 not found, 409 exists / in use / conflict / a failed pending save, 422 schema /
-subject / regime / path / value / a refused deferred call, 412 narrowing needs
-confirmation, 503 a pending save that did not finish in time). Every path raises
-loudly — the store has no silent no-op.
+404 not found, 409 exists / in use / conflict / a narrowing re-declare / a failed
+migration / a failed pending save, 422 schema / subject / regime / path / value /
+migration program / a refused deferred call, 503 a pending save that did not finish
+in time). Every path raises loudly — the store has no silent no-op.
 """
 
 from __future__ import annotations
@@ -74,10 +74,35 @@ class SchemaValidationError(StatesError):
     __tai_error_kind__ = ErrorKind.BAD_INPUT
 
 
-class NonAdditiveRedeclareError(StatesError):
-    """A re-declare narrows the schema, or a stored record does not fit it, while records exist (409).
+class SchemaNarrowsError(StatesError):
+    """A change of a state's effective schema removes or narrows what stored records may hold (409).
 
-    The records must be erased or corrected first, never a silent re-declare.
+    Raised by a re-declare, an attach, a detach and a template replace while records exist, when the new
+    schema removes or narrows a field or a stored record does not fit it. The records must be erased or
+    corrected first, or the change must carry a :class:`~tai42_contract.states.StateMigration` that
+    rewrites them. ``extra`` names the ``state`` and the ``reasons``, and the ``template`` and ``path`` of
+    the attachment when one is what changed.
+    """
+
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+
+class MigrationProgramError(StatesError):
+    """A migration was refused before it ran (422).
+
+    Its jq program does not compile, or the state is not declared, so there is nothing to migrate from.
+    """
+
+    __tai_error_kind__ = ErrorKind.BAD_INPUT
+
+
+class MigrationFailedError(StatesError):
+    """A migration failed on a stored document, and the whole schema change was rolled back (409).
+
+    The program raised, ran past its budget, did not emit exactly one JSON object, or emitted one the
+    new effective schema refuses. ``extra`` names the ``state``, the first such record's ``subject``
+    (``target_kind``, ``target_name``, ``kind``, ``key``) and the ``reason``, and the ``template`` and
+    ``path`` of the attachment when one is what changed.
     """
 
     __tai_error_kind__ = ErrorKind.CONFLICT

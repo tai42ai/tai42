@@ -65,10 +65,12 @@ async def _declare_thread_state(api: ApiClient, name: str) -> None:
     await api.put(
         f"/api/states/{name}",
         json={
-            "description": "e2e thread-keyed status",
-            "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e thread-keyed status",
+                "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
 

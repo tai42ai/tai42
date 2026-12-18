@@ -8,6 +8,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from tai42_contract.states.consumer_seams import AttachReconciler, AttachValidator, ConsumerLister
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
+from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import (
     ApplyResult,
     AttachBody,
@@ -28,7 +29,10 @@ from tai42_contract.states.pending import (
     HeldPendingSave,
     PruneResult,
     RecordCheckPage,
+    StateAttached,
     StateDeclarationSaved,
+    StateDetached,
+    StateTemplateSaved,
 )
 from tai42_contract.states.rendered import (
     RenderedAttachment,
@@ -63,19 +67,31 @@ class AppStates(Protocol):
         """The declaration named ``name``, or ``None`` when none is declared."""
         ...
 
-    async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
+    async def put_declaration(
+        self, decl: StateDeclaration, *, migration: StateMigration | None = None, origin: WriteOrigin | None = None
+    ) -> StateDeclarationSaved:
         """Declare or re-declare a state and return the stored declaration with the held saves it was accepted beside.
 
         A compatible re-declare (an added optional field, choice value or subject kind, a
         loosened limit, a reworded description) is applied in place. While records exist, a
         schema that removes or narrows a field or that a stored record does not fit raises
-        :class:`~tai42_contract.states.NonAdditiveRedeclareError`, and removing a subject kind
+        :class:`~tai42_contract.states.SchemaNarrowsError`, and removing a subject kind
         still present in records raises :class:`~tai42_contract.states.DeclarationInUseError`.
         Never a silent overwrite. The state's pending saves are applied first; a save held by a
         failed save or by a reply's outcome counts as records present, so a re-declare that
         would refuse its document or remove a kind it writes raises
         :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one names it in
         ``held``.
+
+        ``migration`` rewrites every stored document into the new shape in the re-declare's own
+        transaction, so a schema that narrows is accepted: each result is validated against the new
+        effective schema, and the first one that fails raises
+        :class:`~tai42_contract.states.MigrationFailedError` with nothing changed. A program that does
+        not compile, or a state that is not declared, raises
+        :class:`~tai42_contract.states.MigrationProgramError`. A removed subject kind is refused as
+        without a migration, and any held save refuses. Each rewritten record gets one write-ledger row
+        completed from ``origin``, which a caller with no provenance of its own leaves out; without a
+        migration no record is written and ``origin`` is not read.
         """
         ...
 
@@ -107,8 +123,14 @@ class AppStates(Protocol):
         ...
 
     async def put_template(
-        self, doc: StateTemplateDocument, *, replace: bool, jq: str | None = None
-    ) -> StateTemplateDocument:
+        self,
+        doc: StateTemplateDocument,
+        *,
+        replace: bool,
+        jq: str | None = None,
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> StateTemplateSaved:
         """Store a template document with its jq file and return it (``replace`` to overwrite an existing name).
 
         ``jq`` is the text of the template's jq library file, whose defs the document's programs
@@ -119,6 +141,14 @@ class AppStates(Protocol):
         validator over each live attachment before the write, so a consumer's data-dependent
         check still fires here; a raise leaves the stored document untouched. Overwriting an
         existing name without ``replace`` raises :class:`~tai42_contract.states.TemplateExistsError`.
+
+        A replace recomposes the effective schema of every state the template is attached to, each
+        judged over its own records as a re-declare is:
+        :class:`~tai42_contract.states.SchemaNarrowsError` names the first state it would narrow.
+        ``migration`` rewrites the subtree at the attach path of every stored document of every
+        attached state, all in the replace's own transaction, so a failure in one state leaves every
+        state and the template untouched. ``migration`` and ``origin`` are otherwise as on
+        :meth:`put_declaration`.
         """
         ...
 
@@ -215,21 +245,29 @@ class AppStates(Protocol):
         """
         ...
 
-    async def attach(self, state: str, template: str, body: AttachBody) -> list[HeldPendingSave]:
+    async def attach(
+        self, state: str, template: str, body: AttachBody, *, origin: WriteOrigin | None = None
+    ) -> StateAttached:
         """Attach ``template`` on ``state`` at ``body.path``, recomposing the effective schema in one transaction.
 
         Stores the resolved parameters and declarations. Runs every registered attach validator before the write; a
         raise refuses the door with the validator's message. Overlapping fragments raise
-        :class:`~tai42_contract.states.AttachConflictError`. Returns the saves held by a failed save
+        :class:`~tai42_contract.states.AttachConflictError`. The answer names the saves held by a failed save
         or by a reply's outcome whose subjects the validators and reconcilers read over their committed records.
+
+        The recomposed schema is judged over the stored records as a re-declare's is
+        (:class:`~tai42_contract.states.SchemaNarrowsError`), and ``body.migration`` rewrites them as
+        there. The reconcilers run first, so the program and the schema see the documents they leave.
+        ``origin`` completes the write-ledger rows of the migration, as on :meth:`put_declaration`.
         """
         ...
 
     async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
         """Admit the attach ``attach`` would perform, without writing.
 
-        The same path, conflict, value, schema and attach-validator refusals, raised the same way;
-        nothing when it would succeed.
+        The same path, conflict, value, schema and attach-validator refusals, raised the same way, and the
+        refusal of a recomposed schema that narrows the stored one over records. Whether each stored record
+        fits, and what a migration makes of it, is judged by the attach itself.
         """
         ...
 
@@ -245,8 +283,20 @@ class AppStates(Protocol):
         """
         ...
 
-    async def detach(self, state: str, template: str) -> None:
-        """Remove an attachment and recompose the state's effective schema."""
+    async def detach(
+        self,
+        state: str,
+        template: str,
+        *,
+        migration: StateMigration | None = None,
+        origin: WriteOrigin | None = None,
+    ) -> StateDetached:
+        """Remove an attachment and recompose the state's effective schema.
+
+        Over stored records the fragment's fields are lost, so the detach raises
+        :class:`~tai42_contract.states.SchemaNarrowsError` unless ``migration`` says what becomes of their
+        data. ``migration`` and ``origin`` are as on :meth:`put_declaration`.
+        """
         ...
 
     # --- Records ---

@@ -1,4 +1,4 @@
-"""Response models for the states operations.
+"""Wire models for the states operations.
 
 Cover ``/api/states*``, ``/api/state-templates*`` and ``/api/state-retention/prune``. The persisted
 wire shapes (``StateDeclaration``, ``StateTemplateDocument``, ``StateRecord``, ``ConsumerRow``,
@@ -14,6 +14,8 @@ from tai42_contract.states import (
     ConsumerRow,
     HeldPendingSave,
     StateDeclaration,
+    StateMigration,
+    StateMigrationEntry,
     StateRecord,
     StateSubject,
     StateTemplateDocument,
@@ -104,9 +106,45 @@ class StateStats(BaseModel):
 
 
 class StateDeclarationPutResponse(StateDeclaration):
-    """The stored declaration a create or re-declare answers, with the held saves it was accepted beside."""
+    """The stored declaration a create or re-declare answers.
 
+    With the catalog ``version`` it was stored at, the held saves it was accepted beside, and how many
+    records its migration rewrote (``migrated``, ``null`` when it carried none).
+    """
+
+    version: int
     held: HeldPendingSaveList = Field(default_factory=lambda: HeldPendingSaveList([]))
+    migrated: int | None = None
+
+
+class StatePutRequest(BaseModel):
+    """A create or re-declare: the ``declaration``, and the ``migration`` of the documents stored under the old one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    declaration: dict[str, JsonValue] = Field(
+        description=(
+            "The state declaration: `schema`, `subject_kinds`, `default_subject_kind` and the optional `description` "
+            "and `retention_days`. The state's name is the path's."
+        )
+    )
+    migration: StateMigration | None = Field(
+        default=None, description="Rewrites every stored document into the new shape; only for a state that exists."
+    )
+
+
+class StateDetachRequest(BaseModel):
+    """A detach's optional body: the ``migration`` of the documents stored under the template's fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    migration: StateMigration | None = Field(
+        default=None, description="Rewrites every stored document into the state's shape without the template."
+    )
+
+
+class StateMigrationList(RootModel[list[StateMigrationEntry]]):
+    """The bare-list body of ``list_state_migrations`` — every migration applied to the state, newest first."""
 
 
 class StateAttachmentRow(StateAttachmentView):
@@ -125,13 +163,16 @@ class StateAttachmentList(RootModel[list[StateAttachmentRow]]):
 class AttachAck(BaseModel):
     """A template-attach confirmation — the ``state`` and ``template`` attached.
 
-    ``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their
-    committed records.
+    ``version`` is the state's new catalog version and ``migrated`` how many records its migration rewrote (``null``
+    when it carried none). ``held`` names the saves held by a failed save or by a reply's outcome whose subjects were
+    read over their committed records.
     """
 
     attached: bool
     state: str
     template: str
+    version: int
+    migrated: int | None = None
     held: HeldPendingSaveList = Field(default_factory=lambda: HeldPendingSaveList([]))
 
 
@@ -148,11 +189,17 @@ class AttachUpdateAck(BaseModel):
 
 
 class DetachAck(BaseModel):
-    """A template-detach confirmation — the ``state`` and ``template`` detached."""
+    """A template-detach confirmation — the ``state`` and ``template`` detached.
+
+    ``version`` is the state's new catalog version and ``migrated`` how many records its migration rewrote (``null``
+    when it carried none).
+    """
 
     detached: bool
     state: str
     template: str
+    version: int
+    migrated: int | None = None
 
 
 class StateSubjectEntry(BaseModel):
@@ -249,6 +296,31 @@ class StateTemplateInstall(BaseModel):
 
     document: StateTemplateDocument
     jq: str | None
+
+
+class StateTemplatePutRequest(BaseModel):
+    """A template upload: the ``document``, its ``jq`` file, and the ``migration`` of the stored documents."""
+
+    document: dict[str, JsonValue] = Field(description="The template document. The template's name is the path's.")
+    jq: str | None = Field(default=None, description="The text of the jq file the document's programs call.")
+    migration: StateMigration | None = Field(
+        default=None,
+        description=(
+            "On a replace, rewrites the part at the attach path of every stored document of every state the template "
+            "is attached to."
+        ),
+    )
+
+
+class StateTemplatePutResponse(StateTemplateDocument):
+    """The stored template document an upload answers.
+
+    With the catalog ``version`` it was stored at, and how many records its migration rewrote over every state it is
+    attached to (``migrated``, ``null`` when it carried none).
+    """
+
+    version: int
+    migrated: int | None = None
 
 
 class StateTemplateCatalogEntry(StateTemplateDocument):

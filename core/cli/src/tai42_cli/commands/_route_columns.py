@@ -565,6 +565,10 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/states/{name}/consumers"): RouteShape(
         items_key=None, columns=("kind", "name", "detail", "link", "unavailable")
     ),
+    ("GET", "/api/states/{name}/migrations"): RouteShape(
+        items_key=None,
+        columns=("from_version", "to_version", "program", "records", "applied_at", "door", "actor", "template", "path"),
+    ),
     ("GET", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/writes"): RouteShape(
         items_key="items", columns=("seq", "at", "origin", "paths")
     ),
@@ -670,7 +674,9 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "effective_schema",
             "regimes",
             "updated_at",
+            "version",
             "held",
+            "migrated",
         ),
     ),
     ("PUT", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"): RouteShape(

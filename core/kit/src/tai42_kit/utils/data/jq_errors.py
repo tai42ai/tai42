@@ -41,7 +41,10 @@ class JqLibraryProofTimeoutError(UnavailableError):
 
 
 class JqEvaluationError(JqProgramError):
-    """The compiled program raised while it ran; the message is jq's runtime message verbatim."""
+    """The compiled program raised while it ran, or gave a value that cannot be read.
+
+    The message is jq's runtime message verbatim, or names why the value cannot be read.
+    """
 
 
 class JqBudgetExceededError(JqProgramError):

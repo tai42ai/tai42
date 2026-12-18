@@ -271,5 +271,6 @@ async def test_put_templates_refuses_a_name_given_twice(svc: StatesService) -> N
 async def test_put_template_is_the_write_of_a_set_of_one(svc: StatesService) -> None:
     written = await svc.put_template(_template_doc("m"), replace=False)
 
-    assert written.name == "m"
+    assert written.template.name == "m"
+    assert written.migrated is None
     assert [template.name for template in await svc.list_templates()] == ["m"]

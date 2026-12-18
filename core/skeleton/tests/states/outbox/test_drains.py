@@ -14,11 +14,12 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import (
     DeclarationInUseError,
-    NonAdditiveRedeclareError,
+    SchemaNarrowsError,
     StatePendingSaveFailedError,
     StatePendingSaveTimeoutError,
     SubjectFoldError,
 )
+from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
@@ -185,12 +186,15 @@ async def test_attach_and_declarations_update_proceed_and_return_the_held_saves(
     failed, held = await _held_pair(bed)
     template = "tpl-" + bed.state.replace("_", "-")
     await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
-    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.drain"):
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.service.schema_change"):
         attached = await bed.svc.attach(bed.state, template, AttachBody(path=["t"]))
         updated = await bed.svc.update_attachment_declarations(bed.state, template, {})
-    assert {(h.save_id, h.held_by) for h in attached} == {(str(failed), str(failed)), (str(held), str(failed))}
-    assert attached == updated
-    assert "attach on state" in caplog.text
+    assert {(h.save_id, h.held_by) for h in attached.held} == {(str(failed), str(failed)), (str(held), str(failed))}
+    assert attached.held == updated
+    assert attached.migrated is None
+    accepted = [record.getMessage() for record in caplog.records]
+    assert len(accepted) == 2
+    assert all(f"of state {bed.state!r} accepted with 2 subject(s) held" in message for message in accepted)
     await execute("DELETE FROM state_attachments WHERE state = %s", (bed.state,))
     await execute("DELETE FROM state_templates WHERE name = %s", (template,))
 
@@ -234,14 +238,14 @@ async def test_a_pending_save_lands_before_the_guard_counts_its_records(bed: Out
                 default_subject_kind="case",
             )
         )
-    with pytest.raises(NonAdditiveRedeclareError):
+    with pytest.raises(SchemaNarrowsError):
         await bed.svc.put_declaration(_decl(bed, {"type": "integer"}))
 
 
 @pytest.mark.parametrize("behind", [False, True])
 async def test_a_held_saves_records_are_counted_by_the_re_declare_guard(bed: OutboxBed, behind: bool) -> None:
     held = await _held_note_save(bed, behind=behind)
-    with pytest.raises(DeclarationInUseError, match="whose document the new declaration refuses") as refused:
+    with pytest.raises(DeclarationInUseError, match="whose document the schema of the re-declare refuses") as refused:
         await bed.svc.put_declaration(_decl(bed, {"type": "integer"}))
     assert f"save {held}, subject thread/t-1" in str(refused.value)
     extra = refused.value.extra
@@ -265,6 +269,23 @@ async def test_a_held_saves_records_are_counted_by_the_re_declare_guard(bed: Out
     assert any(s.key == "t-1" for h in saved.held for s in h.subjects)
 
 
+async def test_a_held_save_refuses_a_migration_even_where_its_document_would_fit(bed: OutboxBed) -> None:
+    held = await _held_note_save(bed, behind=False)
+    await bed.svc.replace(bed.state, bed.subject("t-2"), {"n": 1}, origin=_ORIGIN)
+    before = await bed.svc.get_declaration(bed.state)
+    migration = StateMigration(program=".n |= . + 1")
+    with pytest.raises(DeclarationInUseError, match="retry or discard them before migrating the state") as refused:
+        await bed.svc.put_declaration(_decl(bed, {"type": "string"}), migration=migration)
+    extra = refused.value.extra
+    assert extra is not None
+    assert [h["save_id"] for h in extra["held"]] == [str(held)]
+    assert await bed.svc.get_declaration(bed.state) == before
+    record = await bed.svc.read(bed.state, bed.subject("t-2"))
+    assert record is not None
+    assert record.data == {"n": 1}
+    assert await bed.svc.list_migrations(bed.state) == []
+
+
 async def test_a_widening_re_declare_then_a_retry_applies_the_held_save(bed: OutboxBed) -> None:
     held = await _held_note_save(bed, behind=False)
     await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
@@ -274,6 +295,22 @@ async def test_a_widening_re_declare_then_a_retry_applies_the_held_save(bed: Out
     record = await bed.svc.read(bed.state, bed.subject("t-1"))
     assert record is not None
     assert record.data == {"note": "text"}
+
+
+async def test_an_attachment_a_held_save_writes_under_is_not_taken_back(bed: OutboxBed) -> None:
+    template = "tpl-" + bed.state.replace("_", "-")
+    closed = {"type": "object", "properties": {"n": {"type": "integer"}}, "additionalProperties": False}
+    await bed.svc.put_declaration(_decl(bed, {}).model_copy(update={"schema_": closed}))
+    await bed.svc.replace(bed.state, bed.subject("c-1", target_name="b"), {"n": 1}, origin=_ORIGIN)
+    await bed.svc.put_template(StateTemplateDocument.model_validate({**_TEMPLATE, "name": template}), replace=False)
+    await bed.svc.attach(bed.state, template, AttachBody(path=["t"]))
+    held = await bed.enqueue(bed.write(bed.subject("t-1"), [_set("t", {})]))
+    await bed.fail(held)
+    with pytest.raises(DeclarationInUseError, match=f"schema of the take-back of template .* refuses .save {held},"):
+        await bed.svc.take_back_attachment(bed.state, template)
+    assert len(await bed.svc.list_attachments(bed.state)) == 1
+    await execute("DELETE FROM state_attachments WHERE state = %s", (bed.state,))
+    await execute("DELETE FROM state_templates WHERE name = %s", (template,))
 
 
 async def test_a_widening_re_declare_is_accepted_beside_committed_records(bed: OutboxBed) -> None:
@@ -298,7 +335,7 @@ async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_de
         return out
 
     monkeypatch.setattr(declarations_mod, "drain_state", _drain_then_enqueue)
-    with pytest.raises(DeclarationInUseError, match=r"written while it was re-declared; retry the re-declare"):
+    with pytest.raises(DeclarationInUseError, match=r"written while its schema was being changed; retry"):
         await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
     assert str(rows[0]) in str(await _message_of(bed))
 

@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.states import StateAttached
 from tai42_contract.states.errors import (
     StatesError,
     TemplateValidationError,
@@ -74,6 +75,7 @@ _EXPECTED: set[tuple[str, str]] = {
     ("PUT", "/api/states/{name}"),
     ("DELETE", "/api/states/{name}"),
     ("GET", "/api/states/{name}/stats"),
+    ("GET", "/api/states/{name}/migrations"),
     ("GET", "/api/states/{name}/attachments"),
     ("GET", "/api/states/{name}/attachments/{template}"),
     ("PUT", "/api/states/{name}/attachments/{template}"),
@@ -269,13 +271,13 @@ class _FakeStates:
             {"kind": "state-template", "name": "loose", "schema": {}, "attached_to": 0, "shipped_default": False},
         ]
 
-    async def attach(self, state, template, body):
+    async def attach(self, state, template, body, *, origin):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
     async def update_attachment_declarations(self, state, template, declarations, *, options=None):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
-    async def put_template(self, doc, *, replace, jq=None):
+    async def put_template(self, doc, *, replace, jq=None, migration, origin):
         raise TemplateValidationError(_VALIDATOR_REFUSAL)
 
     async def list_declarations(self):
@@ -477,9 +479,9 @@ class _RecordingAttachStates:
         self.update_options: dict | None = None
         self.held = held or []
 
-    async def attach(self, state, template, body):
+    async def attach(self, state, template, body, *, origin):
         self.attach_options = dict(body.options)
-        return self.held
+        return StateAttached(version=3, held=self.held)
 
     async def update_attachment_declarations(self, state, template, declarations, *, options=None):
         self.update_options = options
@@ -541,13 +543,15 @@ def test_the_declare_door_answers_the_declaration_and_the_held_saves(monkeypatch
     from tai42_contract.states import StateDeclarationSaved
 
     class _Declare:
-        async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
-            return StateDeclarationSaved(declaration=decl, held=[_held()])
+        async def put_declaration(self, decl: StateDeclaration, *, migration, origin) -> StateDeclarationSaved:
+            return StateDeclarationSaved(declaration=decl, version=7, held=[_held()])
 
     monkeypatch.setattr(ops, "states_facet", lambda: _Declare())
     body = {"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}, "subject_kinds": ["thread"]}
     answered = asyncio.run(ops.put_state("alerts", {**body, "default_subject_kind": "thread"}))
     assert answered["name"] == "alerts"
+    assert answered["version"] == 7
+    assert answered["migrated"] is None
     assert answered["held"] == [_HELD_WIRE]
 
 
@@ -592,18 +596,24 @@ def test_extract_template_install_reads_the_document_and_its_jq_file() -> None:
             _request_with_body("PUT", path, {"document": {"schema": {}}, "jq": "def a: 1;"})
         )
     )
-    assert with_jq == {"document": {"schema": {}}, "jq": "def a: 1;", "replace": False}
+    assert with_jq == {"document": {"schema": {}}, "jq": "def a: 1;", "replace": False, "migration": None}
     without = asyncio.run(
         router._extract_template_install(_request_with_body("PUT", path, {"document": {"schema": {}}}))
     )
-    assert without == {"document": {"schema": {}}, "jq": None, "replace": False}
+    assert without == {"document": {"schema": {}}, "jq": None, "replace": False, "migration": None}
 
 
 @pytest.mark.parametrize(
     ("body", "message"),
     [
-        pytest.param({"schema": {}}, "JSON object 'document'", id="a-bare-document"),
+        pytest.param({"jq": "def a: 1;"}, "JSON object 'document'", id="no-document"),
+        pytest.param({"schema": {}}, r"unknown field\(s\) \['schema'\]; it takes 'document'", id="a-bare-document"),
         pytest.param({"document": {"schema": {}}, "jq": 5}, "'jq' must be a string or null", id="jq-not-text"),
+        pytest.param(
+            {"document": {"schema": {}}, "migrations": {"program": "."}},
+            r"unknown field\(s\) \['migrations'\]",
+            id="misspelt-migration",
+        ),
     ],
 )
 def test_extract_template_install_refuses_a_malformed_body(body: dict[str, Any], message: str) -> None:

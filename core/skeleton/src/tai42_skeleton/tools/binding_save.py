@@ -2,19 +2,25 @@
 
 The binding is validated without writing (the same validation the dry run performs), its absent
 declared templates are attached under its holder's scope, the door writes its definition, and the
-attachments are kept only if the write completes — otherwise the region detaches what it attached
-and re-raises. One fleet-wide lock serializes regions, so the stored bindings a save is judged
-against cannot change between its admission and its write.
+attachments are kept only if the write completes — otherwise the region takes back what it attached
+and re-raises. An attachment a record gained a value under meanwhile is not taken back: it stays, and
+the region raises :class:`BindingSaveUndoError`. One fleet-wide lock serializes regions, so the stored
+bindings a save is judged against cannot change between its admission and its write.
 
 A region spans one commit of its writer: every binding admitted into it is judged as if every other
 one will be stored, so a writer that commits per definition opens a region per definition, and a
 writer that commits a whole import at once opens one region for the import.
+
+The caller of a definition door may hold no access to the states a binding names, so what leaves a
+region about a state's stored data names the state and the template alone; the state's own doors
+tell the rest.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Final
 
 from tai42_contract.states import (
@@ -30,10 +36,13 @@ from tai42_contract.states import (
 )
 from tai42_contract.states.errors import (
     AttachConflictError,
+    DeclarationInUseError,
     InvalidPathError,
     RegimeViolationError,
+    SchemaNarrowsError,
     SchemaValidationError,
     StateNotFoundError,
+    StatePendingSaveTimeoutError,
     StatesError,
     SubjectRefusedError,
     TemplateValidationError,
@@ -56,6 +65,7 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.app.server import TaiMCP
 
+logger = logging.getLogger(__name__)
 
 # The store errors that refuse a binding's own content. Matched by exact type: a subclass or any other
 # StatesError (a store fault, an unbound store, an undo that failed) is not a refusal and propagates.
@@ -69,6 +79,8 @@ BINDING_REFUSALS: Final[frozenset[type[StatesError]]] = frozenset(
         TemplateValidationError,
         StateNotFoundError,
         AttachConflictError,
+        SchemaNarrowsError,
+        DeclarationInUseError,
     }
 )
 
@@ -82,12 +94,49 @@ def is_binding_refusal(exc: BaseException) -> bool:
     return type(exc) in BINDING_REFUSALS
 
 
+@contextmanager
+def _attach_refused_by_name(state: str, template: str) -> Iterator[None]:
+    """Refuse an attach the state's stored data stands against, naming only ``state`` and ``template``.
+
+    The refusal keeps its class and carries the full one as its cause, which no door renders; the
+    server log tells it.
+    """
+    named = {"state": state, "template": template}
+    try:
+        yield
+    except SchemaNarrowsError as exc:
+        _log_refused_attach(state, template)
+        raise SchemaNarrowsError(
+            f"state {state!r} has stored records that do not fit template {template!r} — attach the template on the "
+            f"state itself first, with a migration program",
+            extra=named,
+        ) from exc
+    except DeclarationInUseError as exc:
+        _log_refused_attach(state, template)
+        raise DeclarationInUseError(
+            f"state {state!r} has pending saves that stand against attaching template {template!r} — retry once they "
+            f"are applied, or retry or discard them on the state itself",
+            extra=named,
+        ) from exc
+    except StatePendingSaveTimeoutError as exc:
+        _log_refused_attach(state, template)
+        raise StatePendingSaveTimeoutError(
+            f"state {state!r} still has a pending save that attaching template {template!r} waits for — retry later",
+            save_id=exc.save_id,
+        ) from exc
+
+
+def _log_refused_attach(state: str, template: str) -> None:
+    """Log the refusal being handled in full, the record or the save it names included."""
+    logger.warning("attaching template %r on state %r was refused", template, state, exc_info=True)
+
+
 class BindingSaveUndoError(StatesError):
-    """A binding save did not complete and detaching what it attached failed: attachments were left behind."""
+    """A binding save did not complete and an attachment it made could not be taken back: it was left behind."""
 
 
 class BindingSave:
-    """The open save region: admits bindings; keeps their attachments on a normal exit, detaches them when undone."""
+    """The open save region: admits bindings; keeps their attachments on a normal exit, takes them back when undone."""
 
     def __init__(self, app: TaiMCP, pending: list[tuple[BindingHolder, StateBinding]]) -> None:
         """Open over ``app``'s states, recording each admitted holder's binding into the guard's ``pending``."""
@@ -104,7 +153,8 @@ class BindingSave:
     async def admit(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
         """Validate ``binding`` without writing, then attach its absent declared templates under ``holder``'s scope.
 
-        A refusal or an attach failure detaches what this admission attached and propagates. An
+        A refusal or an attach failure takes back what this admission attached and propagates; records
+        or pending saves the attach does not fit refuse it by the state's and the template's names. An
         admitted binding is judged by every later admission and attach in the region as if stored,
         so a region spans exactly what its writer commits together. ``holder`` is ``None`` for a
         binding no stored holder carries (a run-once fire).
@@ -119,7 +169,8 @@ class BindingSave:
                     for template in attach.templates:
                         if await self._app.states.list_attachments(attach.state, template=template):
                             continue
-                        await self._app.states.attach(attach.state, template, AttachBody(path=[template]))
+                        with _attach_refused_by_name(attach.state, template):
+                            await self._app.states.attach(attach.state, template, AttachBody(path=[template]))
                         attached.append((attach.state, template))
             except BaseException as exc:
                 await self._detach([(holder, state, template) for state, template in attached], cause=exc)
@@ -129,11 +180,12 @@ class BindingSave:
             self._pending.append((holder, binding))
 
     async def undo(self, *, cause: BaseException | None = None) -> None:
-        """Detach every attachment the region attached (reverse order) and close the region.
+        """Take back every attachment the region made (reverse order) and close the region.
 
         The body calls it when its writer reports the definition was not written (a row the writer
-        skipped or refused); the region's exit calls it on an exception. A detach that fails raises
-        :class:`BindingSaveUndoError` (from ``cause`` when given) once the others ran.
+        skipped or refused); the region's exit calls it on an exception. An attachment that cannot be
+        taken back — a record holds a value at its path, or the store failed — stays, and raises
+        :class:`BindingSaveUndoError` (from ``cause`` when given) once the others were tried.
         """
         if self._closed:
             raise RuntimeError("the binding save region is closed")
@@ -147,22 +199,28 @@ class BindingSave:
     async def _detach(
         self, attached: Sequence[tuple[BindingHolder | None, str, str]], *, cause: BaseException | None
     ) -> None:
-        """Detach ``attached`` (holder, state, template) in reverse order; a failure raises once every detach ran."""
+        """Take back ``attached`` (holder, state, template) in reverse order; a failure raises once every one was tried.
+
+        An attachment a record already holds a value under is refused, and stays. Why each one stayed is
+        logged, not raised: it can name a record.
+        """
         failures: list[tuple[BindingHolder | None, str, str, Exception]] = []
         for holder, state, template in reversed(attached):
             try:
-                await self._app.states.detach(state, template)
+                await self._app.states.take_back_attachment(state, template)
             except Exception as exc:
+                logger.exception("template %r on state %r could not be taken back", template, state)
                 failures.append((holder, state, template, exc))
         if not failures:
             return
         left = ", ".join(
             f"template {template!r} on state {state!r} attached for "
-            f"{holder.label() if holder is not None else 'a binding no holder stores'} ({exc})"
-            for holder, state, template, exc in failures
+            f"{holder.label() if holder is not None else 'a binding no holder stores'}"
+            for holder, state, template, _ in failures
         )
         raise BindingSaveUndoError(
-            f"the binding save did not complete and its attachments could not all be detached: {left}"
+            f"the binding save did not complete and its attachments could not all be detached: {left}; "
+            f"the server log tells why"
         ) from (cause if cause is not None else failures[0][3])
 
 
@@ -170,17 +228,18 @@ class BindingSave:
 async def binding_save(app: TaiMCP) -> AsyncIterator[BindingSave]:
     """Open a binding save region over ``app``'s states store.
 
-    The region holds the fleet-wide attachments lock — the lock every attach, attachment
-    declarations rewrite and template replace holds — so no other save, attach or replace
-    interleaves with it. The lock is taken once per task: an attach inside the region re-enters
+    The region holds the fleet-wide attachments lock — the lock every re-declare, attach, attachment
+    declarations rewrite, detach and template replace holds — so no other save and no other schema
+    change interleaves with it. The lock is taken once per task: an attach inside the region re-enters
     it, and two regions must not nest across tasks, as the same key taken from a second session
     blocks forever. A save started while another region holds the lock (a restore's import
     included) waits, bounded by the states database DSN's ``statement_timeout``, and then fails
     loudly (an ``OperationalError``, a server error, never a binding refusal).
 
     On a normal exit a region not undone keeps every admission's attachments; on an exception, or
-    when its body undid it, it detaches them all. The compensation reaches the attachment rows only:
-    what a plugin's attach reconciler wrote on the first attach is not reversed by the detach.
+    when its body undid it, it takes them back. One a record holds a value under stays, and
+    :class:`BindingSaveUndoError` names it. The compensation reaches the attachment rows only:
+    what a plugin's attach reconciler wrote on the first attach is not reversed.
     """
     async with app.states.attachments_lock():
         with region_bindings_scope() as pending:
@@ -236,7 +295,8 @@ async def _check_templates(app: TaiMCP, attach: StateAttach) -> None:
     for template in attach.templates:
         if await app.states.list_attachments(attach.state, template=template):
             continue
-        await app.states.check_attach(attach.state, template, AttachBody(path=[template]))
+        with _attach_refused_by_name(attach.state, template):
+            await app.states.check_attach(attach.state, template, AttachBody(path=[template]))
 
 
 async def _resolve_named_references(app: TaiMCP, attach: StateAttach) -> Iterator[_Resolution]:

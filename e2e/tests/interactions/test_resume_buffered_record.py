@@ -58,10 +58,12 @@ async def test_a_resume_buffered_dispatch_over_mcp_records_parked_and_applies_no
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e resume-buffered binding target",
-            "schema": {"type": "object", "properties": {"mark": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e resume-buffered binding target",
+                "schema": {"type": "object", "properties": {"mark": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.post(

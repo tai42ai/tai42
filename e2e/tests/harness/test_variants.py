@@ -161,7 +161,6 @@ def test_rq_backend_feature_env_and_process_model() -> None:
         "gevent": GreenPoolWorker(
             ["worker", "--pool", "gevent", "--queue", "gevent"],
             jobs_at_once=1,
-            past_budget_error="Task exceeded maximum timeout value",
         )
     }
     # The plain worker forks a work-horse child per job, which runs on while the worker reloads.
@@ -200,18 +199,15 @@ def test_celery_feature_env_and_process_model() -> None:
             },
         ),
     }
-    # A worker on each green pool runs two jobs at a time on the queue named after its pool; the
-    # gevent pool fails a job past the budget with Celery's time limit, the eventlet pool cannot end one.
+    # A worker on each green pool runs two jobs at a time on the queue named after its pool.
     assert celery.green_pool_workers() == {
         "gevent": GreenPoolWorker(
             ["worker", "-P", "gevent", "-c", "2", "--queue", "gevent", "-n", "gevent@%h"],
             jobs_at_once=2,
-            past_budget_error="TimeLimitExceeded",
         ),
         "eventlet": GreenPoolWorker(
             ["worker", "-P", "eventlet", "-c", "2", "--queue", "eventlet", "-n", "eventlet@%h"],
             jobs_at_once=2,
-            past_budget_error=None,
         ),
     }
     # The plain worker's prefork pool runs each job in a child, which runs on while the worker reloads.

@@ -1,8 +1,9 @@
 """The fleet-wide attachments lock, held re-entrantly per task.
 
-Every write the attach validators judge (an attach, an attachment declarations rewrite, a template
-replace) and every door binding save holds ONE fleet-wide lock, so the stored attachments and door
-bindings a write is judged against cannot change between its validation and its write. The lock is
+Every write that composes a state's effective schema (a re-declare, an attach, an attachment
+declarations rewrite, a detach, a template replace) and every door binding save holds ONE fleet-wide
+lock, so the base schemas, the stored attachments and the door bindings a write is composed from or
+judged against cannot change between its validation and its write. The lock is
 a database lock on a connection of its own: a second acquire from the task already holding it would
 wait on itself. The task that holds it therefore re-enters as a no-op, and only the outermost hold
 takes the database lock.

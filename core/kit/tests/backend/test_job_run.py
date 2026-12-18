@@ -6,6 +6,8 @@ backend's job budget (``task_timeout``).
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -77,6 +79,31 @@ async def test_every_mark_is_reset_and_the_admission_ended_when_the_job_raises(a
     with pytest.raises(RuntimeError):
         async with dispatched_job(budget=120):
             raise RuntimeError("boom")
+    assert (in_detached_run(), run_bound()) == (False, None)
+    assert admissions.events == ["enter", "exit"]
+
+
+async def test_a_job_past_its_cut_fails_ahead_of_its_budget(admissions: _AdmissionLog) -> None:
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="the run exceeded its 2s time budget"):
+        async with dispatched_job(budget=2):
+            await asyncio.sleep(30)
+    # Cut half of the short budget ahead of its end, so a backend's own limit never comes first.
+    assert 1 <= time.monotonic() - started < 2
+    assert (in_detached_run(), run_bound()) == (False, None)
+    assert admissions.events == ["enter", "exit"]
+
+
+async def test_a_job_that_handles_its_cut_fails_with_its_own_error(admissions: _AdmissionLog) -> None:
+    async def run() -> None:
+        async with dispatched_job(budget=0.4):
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                raise RuntimeError("the job's own failure") from None
+
+    with pytest.raises(RuntimeError, match="the job's own failure"):
+        await run()
     assert (in_detached_run(), run_bound()) == (False, None)
     assert admissions.events == ["enter", "exit"]
 

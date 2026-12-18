@@ -13,7 +13,7 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.states.errors import (
     DeclarationInUseError,
-    NonAdditiveRedeclareError,
+    SchemaNarrowsError,
     StatesNotConfiguredError,
     SubjectRefusedError,
     TemplateValidationError,
@@ -98,7 +98,7 @@ async def test_narrowing_redeclare_refused_with_records(svc: StatesService) -> N
         subject_kinds=["thread"],
         default_subject_kind="thread",
     )
-    with pytest.raises(NonAdditiveRedeclareError):
+    with pytest.raises(SchemaNarrowsError):
         await svc.put_declaration(narrower)
 
 
@@ -121,11 +121,11 @@ async def test_a_narrowing_redeclare_names_every_place_it_narrows(svc: StatesSer
     await svc.put_declaration(_with_properties({"n": {"type": "integer"}, "level": {"enum": ["low", "high"]}}))
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"level": "high"}
-    with pytest.raises(NonAdditiveRedeclareError) as refused:
+    with pytest.raises(SchemaNarrowsError) as refused:
         await svc.put_declaration(_with_properties({"level": {"enum": ["high"]}}))
     assert str(refused.value) == (
-        "state 'alerts' has records and the new schema narrows it ($.n: the field is removed; "
-        '$.level: accepted value(s) ["low"] removed) — erase the records first'
+        "state 'alerts' has records and the re-declare narrows its schema ($.n: the field is removed; "
+        '$.level: accepted value(s) ["low"] removed) — give a migration that rewrites them, or erase the records first'
     )
 
 
@@ -136,7 +136,7 @@ async def test_a_compatible_schema_a_stored_record_does_not_fit_is_refused(svc: 
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1, "m": "text"}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 1, "m": 5}
     added = _with_properties({"n": {"type": "integer"}, "m": {"type": "string"}})
-    with pytest.raises(NonAdditiveRedeclareError, match=r"agent/a thread/t2: .* at \$\.m: 5 is not of type 'string'"):
+    with pytest.raises(SchemaNarrowsError, match=r"agent/a thread/t2: .* at \$\.m: 5 is not of type 'string'"):
         await svc.put_declaration(added)
     assert store.declarations["alerts"]["schema"] == _STATE.schema_
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 1, "m": "text"}

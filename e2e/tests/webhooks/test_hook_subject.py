@@ -43,10 +43,12 @@ async def _declare_state(api: ApiClient, name: str) -> None:
     await api.put(
         f"/api/states/{name}",
         json={
-            "description": "e2e hook-keyed watch status",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": [_SUBJECT_KIND],
-            "default_subject_kind": _SUBJECT_KIND,
+            "declaration": {
+                "description": "e2e hook-keyed watch status",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": [_SUBJECT_KIND],
+                "default_subject_kind": _SUBJECT_KIND,
+            }
         },
     )
 
@@ -92,10 +94,12 @@ async def test_hook_subject_keys_record_and_ledgers_the_hook_door(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e hook-keyed watch status",
-            "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
-            "subject_kinds": [_SUBJECT_KIND],
-            "default_subject_kind": _SUBJECT_KIND,
+            "declaration": {
+                "description": "e2e hook-keyed watch status",
+                "schema": {"type": "object", "properties": {"items": {"type": "array"}}},
+                "subject_kinds": [_SUBJECT_KIND],
+                "default_subject_kind": _SUBJECT_KIND,
+            }
         },
     )
     topic = uniq("watch-topic").replace("_", "-")
