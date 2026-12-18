@@ -102,6 +102,7 @@ def answer_record(
     status: DeliveryStatus,
     error: str | None = None,
     thread_id: str | None = None,
+    client_address: str = "user-7",
     created_at: float | None = None,
     route_name: str = READ_ROUTE.route_name,
 ) -> ConversationRecord:
@@ -113,7 +114,7 @@ def answer_record(
         route_name=route_name,
         door=door,  # type: ignore[arg-type]
         thread_id=thread_id or f"bridge:{route_name}:{message_id}",
-        client_address="user-7",
+        client_address=client_address,
         inbound_text=f"ask {message_id}",
         our_identity="+15550001111" if door.startswith("channel:") else None,
         callback_url="https://cb.example/x" if door == "api:conversations-messages" else None,

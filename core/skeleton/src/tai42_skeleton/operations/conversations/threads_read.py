@@ -13,7 +13,13 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.record_pages import TRANSCRIPT_ORDERS, RouteSearchPosition, TranscriptPage
-from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
+from tai42_skeleton.conversations.thread_ids import (
+    PERSON_THREAD_PREFIX,
+    PersonThreadId,
+    RouteThreadId,
+    ThreadIdError,
+    parse_thread_id,
+)
 from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._paging import page_limit, read_cursor
@@ -36,7 +42,7 @@ from .models import (
     ThreadListQuery,
     TranscriptQuery,
 )
-from .record_reach import assert_thread_reader, record_view
+from .record_reach import assert_record_reader, record_view
 from .routes import _route_in_reach, _route_named, _validate_route_name
 
 
@@ -173,10 +179,10 @@ async def get_conversation_thread(
 
     The thread is read by the route's readers, decided by the one check as the route's own read
     is (its owner, and its sharees while it is enabled), and on an api-door route by the
-    principal the thread's name holds. The route's owner reads whole records; every other
-    reader the caller-safe projection, which withholds the internal detail of the route key's
-    run. Anyone else, the route unknown or not, meets the one check's 404, and a sharee reading
-    a disabled route its 409. A thread that is absent or keyed to another route answers the uniform
+    principal a route-keyed thread's address names. The route's owner reads whole records;
+    every other reader the caller-safe projection, which withholds the internal detail of the
+    route key's run. Anyone else, the route unknown or not, meets the one check's 404, and a
+    sharee reading a disabled route its 409. A thread that is absent or keyed to another route answers the uniform
     thread not-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses
     (a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown
     ``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``
@@ -222,7 +228,11 @@ async def get_conversation_thread(
             q=needle,
         )
     route = await _route_named(route_name)
-    await assert_thread_reader(route, thread_id)
+    # An id outside the grammar, or keyed to another route, names no reader beyond the route's.
+    own_address = (
+        parsed.client_address if isinstance(parsed, RouteThreadId) and parsed.route_name == route_name else None
+    )
+    await assert_record_reader(route, own_address)
     transcript, unreadable = await manager.records.list_thread_records(
         route_name, thread_id, limit=limit, after=after, newest_first=order == "desc", q=needle
     )

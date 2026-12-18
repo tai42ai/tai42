@@ -53,7 +53,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 from tai42_skeleton.ownership import check_act, owners_write, records_in_reach
 
 from .backend import _require_backend
-from .record_reach import assert_thread_reader, record_view
+from .record_reach import assert_record_reader, record_view
 from .target_reference import assert_session_target_owned, conversation_target_reference
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
@@ -354,17 +354,17 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
 
     The record is read by the route's readers, decided by the one check as the route's own read
     is (its owner, and its sharees while it is enabled), and on an api-door route by the
-    principal the record's thread names. The route's owner reads the whole record; every other
-    reader the caller-safe projection, which withholds the internal detail of the route key's
-    run. Anyone else, the route unknown or not, meets the one check's 404 whatever the id, and a
-    sharee reading a disabled route its 409; to a reader, a missing record or one on another
-    route is a 404.
+    principal the record's address names, a linked person's records included. The route's
+    owner reads the whole record; every other reader the caller-safe projection, which
+    withholds the internal detail of the route key's run. Anyone else, the route unknown or not,
+    meets the one check's 404 whatever the id, and a sharee reading a disabled route its 409; to
+    a reader, a missing record or one on another route is a 404.
     """
     _validate_route_name(route_name)
     route = await _route_named(route_name)
     stored = await _require_backend().records.get_record(message_id)
     record = stored if stored is not None and stored.route_name == route_name else None
-    await assert_thread_reader(route, record.thread_id if record is not None else None)
+    await assert_record_reader(route, record.client_address if record is not None else None)
     if record is None:
         raise NotFoundError(f"conversation record not found: {message_id!r}")
     return record_view(record, route)

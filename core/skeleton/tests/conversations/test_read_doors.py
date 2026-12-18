@@ -2,25 +2,29 @@
 thread listing.
 
 Each is the route's readers', decided by the one check as the route's own read is: its owner,
-and its sharees while it is enabled. The record and the transcript have one more reader, the
-principal an api-door thread's name holds. The route's owner reads the whole record, every
-other reader the caller projection. Each deny asserts the SPECIFIC typed error.
+and its sharees while it is enabled. On an api-door route the record and the transcript have
+one more reader: the principal the record's address names at the poll, the principal a
+route-keyed thread's address names at the transcript. The route's owner reads the whole
+record, every other reader the caller projection. Each deny asserts the SPECIFIC typed error.
 """
 
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 
 import pytest
+from tai42_contract.conversations import Person
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
-from .conftest import create_record
+from .conftest import create_record, person_address
 from .read_doors_harness import (
     answer_record,
     reading_as,
@@ -36,7 +40,11 @@ pytestmark = pytest.mark.usefixtures(routed_record_redis.__name__, routed_record
 
 # -- get_conversation_message and get_conversation_thread: their two readers ---
 
-_THREAD = "bridge:chat:alice/user-7"
+_ADDRESS = "alice/user-7"
+_THREAD = f"bridge:chat:{_ADDRESS}"
+#: A person thread: a linked participant's later records key it, whichever route they ride.
+_PERSON_ID = "0b6c2a52-6f3e-4a8e-9d55-2f4f8e7c1a90"
+_PERSON_THREAD = person_thread_id(_PERSON_ID)
 
 #: The internal detail of a turn that ran as the ROUTE's runs_as key, plus the delivery
 #: machine's own bookkeeping: the whole record carries it, the caller projection withholds it.
@@ -58,6 +66,7 @@ async def _seed_failed_turn(routed_record_store, *, door: str = "api:conversatio
             status=DeliveryStatus.FAILED,
             error=_DENIAL,
             thread_id=_THREAD,
+            client_address=_ADDRESS,
         ),
     )
 
@@ -151,6 +160,71 @@ async def test_another_principal_reads_no_api_thread_of_the_route(routed_record_
             await ops.get_conversation_message("chat", "m1")
         with pytest.raises(RecordOutOfReachError, match=_CHAT_OUT_OF_REACH):
             await ops.get_conversation_thread("chat", _THREAD)
+
+
+async def _seed_person_thread_record(routed_record_redis, routed_record_store, *, operator: str | None = None) -> None:
+    """``m2`` on the api route, keyed to the person alice's api address joined, addressed to it.
+
+    An ``operator`` record when ``operator`` names its sender; alice's own client record otherwise.
+    """
+    person = Person(
+        person_id=_PERSON_ID,
+        target_kind="agent",
+        target_name="assistant",
+        created_at=datetime.now(UTC),
+        addresses=[person_address(_ADDRESS, door="api:conversations-messages", routes=("chat",))],
+    )
+    routed_record_redis._strings[ConversationsSettings().keyspace.person_key(_PERSON_ID)] = person.model_dump_json()
+    record = answer_record(
+        "m2",
+        door="api:conversations-messages",
+        caller_principal=operator or "alice",
+        status=DeliveryStatus.DELIVERED,
+        error=_DENIAL,
+        thread_id=_PERSON_THREAD,
+        client_address=_ADDRESS,
+    )
+    if operator is not None:
+        record = ConversationRecord.model_validate(
+            record.model_dump() | {"origin": "operator", "operator_send": True, "inbound_text": ""}
+        )
+    await create_record(routed_record_store, record)
+
+
+async def test_the_principal_the_records_address_names_polls_it_on_a_person_thread(
+    routed_record_redis, routed_record_store, monkeypatch
+):
+    # A person join keys the participant's later records to the person thread; their address
+    # still names the posting principal, who polls them as the caller projection.
+    serve_read_route_as_api(monkeypatch)
+    await _seed_person_thread_record(routed_record_redis, routed_record_store)
+    with reading_as(monkeypatch, "alice"):
+        view = await ops.get_conversation_message("chat", "m2")
+    assert view["message_id"] == "m2"
+    assert view["thread_id"] == _PERSON_THREAD
+    assert view["answer"] == "the answer"
+    assert "error" not in view
+
+
+async def test_an_operator_record_addressed_to_the_principal_is_polled_by_it(
+    routed_record_redis, routed_record_store, monkeypatch
+):
+    # An operator record names its sender in ``caller_principal``; the address names whom it answers.
+    serve_read_route_as_api(monkeypatch)
+    await _seed_person_thread_record(routed_record_redis, routed_record_store, operator="op-1")
+    with reading_as(monkeypatch, "alice"):
+        view = await ops.get_conversation_message("chat", "m2")
+    assert view["caller_principal"] == "op-1"
+    assert "error" not in view
+
+
+async def test_another_principal_polls_no_record_addressed_to_the_principal(
+    routed_record_redis, routed_record_store, monkeypatch
+):
+    serve_read_route_as_api(monkeypatch)
+    await _seed_person_thread_record(routed_record_redis, routed_record_store)
+    with reading_as(monkeypatch, "bob"), pytest.raises(RecordOutOfReachError, match=_CHAT_OUT_OF_REACH):
+        await ops.get_conversation_message("chat", "m2")
 
 
 async def test_a_channel_thread_is_read_by_the_routes_readers_alone(routed_record_store, monkeypatch):

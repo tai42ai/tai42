@@ -179,7 +179,7 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
     record = await _store().get_record(result.message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    # The consumer's seam: the poll door serves the poster, the principal its thread names, the
+    # The consumer's seam: the poll door serves the poster, the principal its address names, the
     # answer back off the terminal record.
     with reading_as(monkeypatch, "alice"):
         view = await ops_module.get_conversation_message("chat", result.message_id)
