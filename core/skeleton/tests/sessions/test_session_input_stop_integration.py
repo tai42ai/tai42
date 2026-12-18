@@ -5,7 +5,7 @@ queue, and does nothing where its turn has ended; one pending when the input's t
 ``turn.started`` write, with no turn. A turn it ended owes its address no error line, and an input it dropped no line.
 A turn Studio or the engine started on the session runs on to its own end.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

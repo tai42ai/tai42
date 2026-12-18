@@ -6,7 +6,7 @@ address, and the shaped input and the binding the fire built, written at the enq
 and applies the binding's updates at its end. A fire handed over again delivers the input it delivered, and an agent
 target whose session ended between its look-up and the write is looked up once more.
 
-OPT-IN (the harness in ``conftest.py``).
+They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations
