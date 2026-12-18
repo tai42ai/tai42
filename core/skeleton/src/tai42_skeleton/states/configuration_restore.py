@@ -223,9 +223,10 @@ async def _check_declarations(
             if isinstance(decl.schema_, dict):
                 validate_schema(decl.schema_)
             await assert_templates_recorded(declaration_template_refs(decl), ValueError)
-            held = None if overwrite else await service._store.get_declaration(decl.name)
+            stored = await service._store.get_declaration(decl.name)
+            held = None if overwrite else stored
             if held is None:
-                await _check_records_rules(service, decl, effective)
+                await _check_records_rules(service, decl, effective, stored)
         except _ROW_ERRORS as exc:
             decision.refused.declarations[str(name)] = str(exc)
             continue
@@ -235,12 +236,13 @@ async def _check_declarations(
             decision.rows.declarations[decl.name] = (decl, effective)
 
 
-async def _check_records_rules(service: StatesService, decl: StateDeclaration, effective: dict[str, Any]) -> None:
+async def _check_records_rules(
+    service: StatesService, decl: StateDeclaration, effective: dict[str, Any], existing: dict[str, Any] | None
+) -> None:
     """The door's records rules over the stored and restored effective schemas; no held save may stand."""
-    store = service._store
-    existing = await store.get_declaration(decl.name)
     if existing is None:
         return
+    store = service._store
     deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
     await drain_state(service, decl.name, deadline, held="raise", scan="restore")
     _total, _per_field, per_kind = await store.field_stats(decl.name)

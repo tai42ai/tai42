@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -16,6 +16,11 @@ from tai42_skeleton.states.outbox.predicates import own_turn, unapplied_for
 
 from .base import _StoreBase
 from .connection import _pool, _settings
+
+_STATE_RECORDS_SQL: Final = (
+    "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
+    "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key"
+)
 
 
 class _RecordReadStore(_StoreBase):
@@ -169,8 +174,13 @@ class _RecordReadStore(_StoreBase):
 
         The backup exporter's read.
         """
-        async with self.begin() as conn:
-            return [row async for row in self.stream_state_records(conn, state)]
+        async with (
+            _pool(_settings()) as pool,
+            read_connection(pool) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(_STATE_RECORDS_SQL, (state,))
+            return list(await cur.fetchall())
 
     @staticmethod
     async def stream_state_records(conn: AsyncConnection[Any], state: str) -> AsyncGenerator[dict[str, Any]]:
@@ -179,11 +189,7 @@ class _RecordReadStore(_StoreBase):
         Rows are ``{target_kind, target_name, subject_kind, subject_key, data}``.
         """
         async with conn.cursor(name="state_records_stream", row_factory=dict_row) as cur:
-            await cur.execute(
-                "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
-                "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key",
-                (state,),
-            )
+            await cur.execute(_STATE_RECORDS_SQL, (state,))
             async for row in cur:
                 yield row
 

@@ -59,6 +59,7 @@ _READS: dict[str, Callable[[PostgresStatesStore], Awaitable[Any]]] = {
     "list_all_attachments": lambda s: s.list_all_attachments(),
     "read_record": lambda s: s.read_record("alerts", _SUBJECT),
     "read_record_view": lambda s: s.read_record_view("alerts", _SUBJECT),
+    "export_records": lambda s: s.export_records("alerts"),
     "list_aliases": lambda s: s.list_aliases("alerts"),
     "list_subjects": lambda s: s.list_subjects("alerts", kind=None, limit=10, cursor=None),
     "search_records": lambda s: s.search_records("alerts", {"n": 1}, limit=10, cursor=None),
@@ -87,17 +88,6 @@ async def test_a_read_joining_a_callers_transaction_opens_none(
     async with store.begin() as conn:
         await store.read_record_view("alerts", _SUBJECT, conn=conn)
 
-    assert opened == []
-
-
-async def test_the_records_export_streams_on_a_transaction_and_opens_no_read_connection(
-    states_pg: FakeStatesPg, store: PostgresStatesStore, opened: list[bool]
-) -> None:
-    states_pg.seed_declaration("alerts")
-    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
-    opened.clear()
-
-    assert [row["data"] for row in await store.export_records("alerts")] == [{"n": 1}]
     assert opened == []
 
 
