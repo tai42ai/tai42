@@ -187,6 +187,10 @@ async def _cut_for_time(bound: RunBound) -> AsyncIterator[None]:
     except asyncio.CancelledError:
         cancelled = True
         raise
+    except TimeoutError as expired:
+        if own_result:
+            raise
+        raise TimeoutError(f"the run exceeded its {bound.seconds:g}s time budget") from expired.__cause__
     finally:
         if bound.timed_out():
             if own_result:
@@ -205,10 +209,11 @@ async def bounded_run(seconds: float) -> AsyncIterator[RunBound]:
     """Run the scope as a bounded run ending ``seconds`` from now; yield its :class:`RunBound`.
 
     A body still running at the bound's cut is cancelled there. What leaves the scope is then
-    the body's own error or value when it handled the cut, else ``TimeoutError``: at the cut
-    when the body let the cancellation through, at the bound's end when its handling was still
-    going. :meth:`RunBound.timed_out` tells that ``TimeoutError`` from one the body's own work
-    raised before the cut. One warning line says how a cut run ended.
+    the body's own error or value when it handled the cut, else a ``TimeoutError`` naming the
+    budget, caused by the body's cancellation: at the cut when the body let the cancellation
+    through, at the bound's end when its handling was still going. :meth:`RunBound.timed_out`
+    tells that ``TimeoutError`` from one the body's own work raised before the cut. One warning
+    line says how a cut run ended.
 
     At the exit — after the body returned or raised, cancellation included — the work the run
     owes is awaited in registration order, outside the bound's clocks, then the bound is reset.

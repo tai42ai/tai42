@@ -133,10 +133,12 @@ works anywhere.
   are the host's, released at its stop. rq's own scheduler, which moves delayed
   (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
   process on every pool; on this one a job that holds the CPU stalls the host loop
-  and that thread alike until it yields. A job past `RQ_TASK_TIMEOUT` has its
+  and that thread alike until it yields. A job's run is cut shortly before
+  `RQ_TASK_TIMEOUT`, on every pool: unless it handles the cut it fails there with a
+  `TimeoutError` naming the budget. A job still running at `RQ_TASK_TIMEOUT` has its
   coroutine cancelled on that loop at the budget, its cleanup run there, and fails
   with rq's `JobTimeoutException`. On `prefork` and `solo` each job runs its
-  coroutine on a fresh loop of its own. A job past `RQ_TASK_TIMEOUT` there has
+  coroutine on a fresh loop of its own. A job still running at `RQ_TASK_TIMEOUT` there has
   its coroutine cancelled and its cleanup run on that loop, then fails with
   `JobTimeoutException`; on `prefork` a thread the job awaits (a sync tool's) is
   not waited for and ends on its own. A coroutine that catches the cancel and
@@ -337,7 +339,7 @@ from them.
 | `RQ_RQ_PREFIX` | `rq:` | Key prefix RQ uses for its Redis structures. |
 | `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
 | `RQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env key the worker CLI stores the manifest JSON under (inherited by forked work-horses). |
-| `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under (enqueued or scheduler-fired, whatever timeout the job was stored with), and how long a `sync_task` dispatch waits for its job's result. |
+| `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under (enqueued or scheduler-fired, whatever timeout the job was stored with), and how long a `sync_task` dispatch waits for its job's result. The run is cut shortly before it, to handle its own failure. |
 | `RQ_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg carrying the target tool name in a queued job. |
 
 The defaults of `RQ_MANIFEST_KEY`, `RQ_TASK_TIMEOUT`, and `RQ_TOOL_NAME_ARG`

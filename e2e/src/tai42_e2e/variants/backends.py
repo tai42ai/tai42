@@ -38,12 +38,10 @@ class LivenessProcess:
 @dataclass(frozen=True)
 class GreenPoolWorker:
     """One worker that runs its jobs on a green pool: its ``tai backend <args>``, serving only the
-    queue named after its pool, how many jobs it runs at once, and the text the failure of a job
-    that runs past the job budget carries, ``None`` for a pool that cannot end a job at the budget."""
+    queue named after its pool, and how many jobs it runs at once."""
 
     args: list[str]
     jobs_at_once: int
-    past_budget_error: str | None
 
 
 class BackendVariant(abc.ABC):
@@ -210,13 +208,11 @@ class RqVariant(BackendVariant):
     def green_pool_workers(self) -> dict[str, GreenPoolWorker]:
         # The gevent pool's worker is patched before anything else is imported, so ``tai backend
         # worker`` restarts itself once, in place, through that patch. It runs one job at a time
-        # on its own queue, its jobs' coroutines on the process's event loop, and fails a job past
-        # its budget with rq's timeout.
+        # on its own queue, its jobs' coroutines on the process's event loop.
         return {
             "gevent": GreenPoolWorker(
                 ["worker", "--pool", "gevent", "--queue", "gevent"],
                 jobs_at_once=1,
-                past_budget_error="Task exceeded maximum timeout value",
             )
         }
 
@@ -318,15 +314,13 @@ class CeleryVariant(BackendVariant):
     def green_pool_workers(self) -> dict[str, GreenPoolWorker]:
         # A green pool's worker is patched before anything else is imported, so ``tai backend
         # worker`` restarts itself once, in place, through that patch. Each runs two jobs at a
-        # time on its own queue under its own node name. The gevent pool fails a job past the
-        # budget with Celery's time limit; the eventlet pool cannot end a job.
+        # time on its own queue under its own node name.
         return {
             pool: GreenPoolWorker(
                 ["worker", "-P", pool, "-c", "2", "--queue", pool, "-n", f"{pool}@%h"],
                 jobs_at_once=2,
-                past_budget_error=past_budget_error,
             )
-            for pool, past_budget_error in (("gevent", "TimeLimitExceeded"), ("eventlet", None))
+            for pool in ("gevent", "eventlet")
         }
 
     def queue_worker_args(self, label: str) -> list[str]:

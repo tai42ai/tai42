@@ -85,7 +85,7 @@ async def test_every_mark_is_reset_and_the_admission_ended_when_the_job_raises(a
 
 async def test_a_job_past_its_cut_fails_ahead_of_its_budget(admissions: _AdmissionLog) -> None:
     started = time.monotonic()
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError, match="the run exceeded its 2s time budget"):
         async with dispatched_job(budget=2):
             await asyncio.sleep(30)
     # Cut half of the short budget ahead of its end, so a backend's own limit never comes first.
