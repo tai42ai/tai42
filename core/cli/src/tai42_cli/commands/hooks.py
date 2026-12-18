@@ -92,7 +92,7 @@ def register_hook(
 
     Exactly one of ``--params`` or ``--params-file`` is required. The body holds the whole hook:
     ``target_kind`` and ``target_name`` name what each fire reaches — a ``tool`` gets a run, a
-    ``session`` (by its id) or an ``agent`` (by its template's name) gets an input — and a session
+    ``session`` (by its id) or an ``agent`` (by its name) gets an input — and a session
     or agent target's optional ``input`` is the input each fire delivers where no program builds one.
 
     With access control on the hook REQUIRES a ``runs_as`` — the api key the hook fires as,
