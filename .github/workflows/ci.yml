@@ -737,7 +737,7 @@ jobs:
       - name: Fleet consistency
         run: uv run pytest tests scripts/tests
       - name: Plugin docs gate
-        # Every first-party plugin's in-package docs/ tree validated against the
+        # Every first-party plugin's docs/ tree validated against the
         # canonical contract (kit's validate_docs) — the fleet's docs enforcement
         # point beside marketplace ingest and the generator. Runs in this job, not
         # the per-member check matrix: it imports tai42_kit (absent from a member
