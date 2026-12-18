@@ -141,7 +141,7 @@ class TranscriptEnvelope(BaseModel):
 
 
 class MessageSearchEnvelope(BaseModel):
-    """A page of a route's message-search matches (admin-only, so always full records).
+    """A page of a route's message-search matches (admin full records or the caller_view subset).
 
     ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was
     gone or unparseable, omitted from the results.

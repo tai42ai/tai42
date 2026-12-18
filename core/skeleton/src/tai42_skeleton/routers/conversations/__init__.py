@@ -13,14 +13,14 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   ``runs_as`` key is a pass-role decision the operation takes before any write.
 - ``DELETE /api/conversations/{route_name}`` (AUTHED) — delete a route by name; an
   unknown name is a loud 404.
-- ``GET /api/conversations/{route_name}/threads`` (AUTHED, admin) — the route's threads,
-  newest activity first, paged by ``?cursor=``/``?page_size=`` and optionally filtered by
-  ``?status=`` (a delivery-status the summary must match) and ``?address=`` (a substring of
-  the thread-id client-address suffix). A filter is a bounded post-scan, so the envelope
-  carries ``truncated``.
-- ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, admin) — every record
-  on the route whose inbound text or answer contains ``q``, across all its threads, paged the
-  same way. A bounded scan, so the envelope carries ``truncated``.
+- ``GET /api/conversations/{route_name}/threads`` (AUTHED, the route's readers) — the
+  route's threads, newest activity first, paged by ``?cursor=``/``?page_size=`` and
+  optionally filtered by ``?status=`` (a delivery-status the summary must match) and
+  ``?address=`` (a substring of the thread-id client-address suffix). A filter is a bounded
+  post-scan, so the envelope carries ``truncated``.
+- ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, the route's readers) —
+  every record on the route whose inbound text or answer contains ``q``, across all its
+  threads, paged the same way. A bounded scan, so the envelope carries ``truncated``.
 - ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED) — one thread's
   transcript, paged the same way, ordered by ``?order=asc|desc`` and optionally filtered by
   ``?q=`` (a bounded scan over the record text, so the envelope carries ``truncated``). The

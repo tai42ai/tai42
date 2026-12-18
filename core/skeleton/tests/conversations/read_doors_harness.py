@@ -1,7 +1,11 @@
-"""The routing row the read doors serve, the manager whose routing table holds it alone, and the
-record store the read-door tests write through."""
+"""The routing row the read doors serve, the manager whose routing table holds it alone, the
+record store the read-door tests write through, and the principal a read acts as."""
 
 from __future__ import annotations
+
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute
@@ -12,7 +16,11 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import Bas
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.ownership import check as check_module
 
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import bound_caller_identity
+from .conftest import ResolvedCaller, resolve_caller_as
 from .fake_record_redis import FakeRecordRedis
 
 #: The one route the fake routing table holds, so a read on any other name is a 404.
@@ -71,6 +79,36 @@ API_READ_ROUTE = ApiConversationRoute(
 def serve_read_route_as_api(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the read route an ``api`` row, for a read over an api-door thread."""
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: SingleRouteManager(API_READ_ROUTE))
+
+
+def serve_read_route_with(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """Make the read route ``READ_ROUTE`` with ``fields`` over it: its sharing, its enabled flag."""
+    route = READ_ROUTE.model_copy(update=fields)
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: SingleRouteManager(route))
+
+
+@contextmanager
+def reading_as(monkeypatch: pytest.MonkeyPatch, principal: str, *, is_admin: bool = False) -> Iterator[None]:
+    """Act as ``principal`` under access control on, its role reading every feature, for the block.
+
+    The caller the operations resolve and the acting principal the one check reads are the same one.
+    """
+
+    async def _every_feature(tags: Collection[str]) -> frozenset[str]:
+        return frozenset(tags)
+
+    set_access_control(monkeypatch, enable=True)
+    monkeypatch.setattr(check_module, "readable_feature_tags", _every_feature)
+    resolve_caller_as(monkeypatch, ResolvedCaller(principal, is_admin=is_admin))
+    with bound_caller_identity(principal, is_admin=is_admin):
+        yield
+
+
+@pytest.fixture
+def the_route_owner_reading(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The read route's owner, no administrator, is the acting principal of the test."""
+    with reading_as(monkeypatch, READ_ROUTE.owner):
+        yield
 
 
 @pytest.fixture

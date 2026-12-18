@@ -26,6 +26,7 @@ from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
 from .fake_record_redis import FakeRecordRedis
 from .read_doors_harness import READ_ROUTE, SingleRouteManager
@@ -54,6 +55,9 @@ def client(monkeypatch) -> TestClient:
         client_ctx_yielding(fake),
     )
     router = conversations_router()
+    # The deployment's own principal owns every route with access control off: the one check admits the
+    # route reads, whose readers ``test_read_doors`` covers.
+    set_access_control(monkeypatch, enable=False)
 
     async def _resolve():
         return ResolvedCaller("root", is_admin=True)

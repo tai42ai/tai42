@@ -7,9 +7,11 @@ route message search and the failed-delivery listing.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.record_pages import TRANSCRIPT_ORDERS, RouteSearchPosition, TranscriptPage
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
@@ -17,6 +19,7 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import Caller, require_admin
 from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.errors import ForbiddenError, NotSupportedError
+from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.conversations import (
     FailedConversationsEnvelope,
     MessageSearchEnvelope,
@@ -33,7 +36,7 @@ from .models import (
     ThreadListQuery,
     TranscriptQuery,
 )
-from .routes import _validate_route_name
+from .routes import _route_in_reach, _validate_route_name
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -79,7 +82,7 @@ def _parse_address_filter(address: str | None) -> str | None:
 @operation(
     summary="List a conversation route's threads",
     tags=["conversations"],
-    errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotSupportedError, *USE_ERRORS],
     request_model=ThreadListQuery,
     response_model=ThreadSummaryEnvelope,
 )
@@ -92,13 +95,14 @@ async def list_conversation_threads(
 ) -> dict[str, Any]:
     """The threads of ``route_name``, newest activity first, one page at a time after ``cursor``.
 
-    A thread listing spans every caller and address on the route, so it is admin-only. Each
-    item carries ``thread_id``, ``client_address``, ``message_count``
-    and ``last_delivery_status`` summarized from the thread's newest readable record, plus
-    ``last_activity_at`` — the route index's own score, which is what this listing SORTS by,
-    so the moment shown and the position it is shown in always agree. That score is stamped
-    when a record is created and again when its turn completes; a later delivery transition
-    on the same record moves the record's ``updated_at`` but not the thread's activity.
+    The listing is the route's readers', decided by the one check as the route's own read is:
+    its owner, and its sharees while it is enabled. Each item carries ``thread_id``,
+    ``client_address``, ``message_count`` and ``last_delivery_status`` summarized from the
+    thread's newest readable record, plus ``last_activity_at`` — the route index's own score,
+    which is what this listing SORTS by, so the moment shown and the position it is shown in
+    always agree. That score is stamped when a record is created and again when its turn
+    completes; a later delivery transition on the same record moves the record's
+    ``updated_at`` but not the thread's activity.
 
     ``status`` (one of the delivery-status vocabulary) keeps only threads whose summary status
     matches; ``address`` keeps only threads whose id client-address suffix contains that
@@ -107,20 +111,18 @@ async def list_conversation_threads(
     and a page that spent its scan budget answers ``truncated: true`` LOUDLY, never a silent
     cut. An unknown ``status`` is a loud 400.
 
-    Authorization is decided BEFORE the route is looked up, so a non-admin is refused the
-    same way whether the name routes or not — a 404-here/403-there pair would answer which
-    route names exist to a caller with no business knowing. An unknown route is a loud 404
-    to an admin; a ``cursor`` no page of a listing returned is a 400. Over HTTP, a ``page_size``
-    that is no integer or below 1 is a 422 naming it; as a tool call, one below 1 is a 400.
-    Returns ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where
+    A route not in the caller's reach is the one 404 whether the name routes or not, a
+    disabled one a sharee reads a 409; a ``cursor`` no page of a listing returned is a 400.
+    Over HTTP, a ``page_size`` that is no integer or below 1 is a 422 naming it; as a tool
+    call, one below 1 is a 400. Returns
+    ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where
     ``total`` counts the route's indexed threads for an unfiltered listing, or the matches the
     bounded scan found for a filtered one, ``next_cursor`` is ``None`` on the last page, and
     ``unreadable`` counts the threads with no readable record.
     """
     _validate_route_name(route_name)
     manager = _require_backend()
-    require_admin(await _pkg.resolve_caller())
-    await _require_route(manager, route_name)
+    await _route_in_reach(route_name)
     limit = page_limit(page_size, max_page_size=MAX_THREAD_PAGE_SIZE)
     after = _parse_thread_cursor(cursor)
     status_filter = _parse_status_filter(status)
@@ -237,6 +239,11 @@ async def get_conversation_thread(
     return _transcript_response(transcript, caller, limit=limit, order=order, unreadable=unreadable, person_id=None)
 
 
+def _record_view(caller: Caller) -> Callable[[ConversationRecord], dict[str, object]]:
+    """How ``caller`` reads a record: an admin the whole record, a non-admin the caller-safe projection."""
+    return ConversationRecord.view if caller.is_admin else ConversationRecord.caller_view
+
+
 def _transcript_response(
     transcript: TranscriptPage, caller: Caller, *, limit: int, order: str, unreadable: int, person_id: str | None
 ) -> dict[str, Any]:
@@ -246,7 +253,7 @@ def _transcript_response(
     the members whose row was gone or unparseable, omitted from the page. ``person_id`` is the
     linked person a person thread aggregates, ``None`` for a route-keyed thread.
     """
-    view = (lambda record: record.view()) if caller.is_admin else (lambda record: record.caller_view())
+    view = _record_view(caller)
     return {
         "items": [view(record) for record in transcript.records],
         "total": transcript.total,
@@ -302,7 +309,7 @@ async def _read_person_thread(
 @operation(
     summary="Search a conversation route's messages",
     tags=["conversations"],
-    errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotSupportedError, *USE_ERRORS],
     request_model=MessageSearchQuery,
     response_model=MessageSearchEnvelope,
 )
@@ -312,17 +319,18 @@ async def search_conversation_messages(
     """Return every record on ``route_name`` whose inbound text or answer contains ``q``, one page at a time.
 
     Across ALL the route's threads.
-    The search spans every caller and address on the route, so it is admin-only, and each item
-    is the WHOLE record (the same shape the transcript serves an admin). ``q`` is REQUIRED and
-    non-blank. There is no per-route record index, so the search is a BOUNDED nested scan of
-    the route's threads and their records; a page that spent its scan budget answers
-    ``truncated: true`` LOUDLY, never a silent cut.
+    The search is the route's readers', decided by the one check as the route's own read is: its
+    owner, and its sharees while it is enabled. An admin reads whole records, a non-admin the
+    caller-safe projection, as the transcript serves them. ``q`` is REQUIRED and non-blank.
+    There is no per-route record index, so the search is a BOUNDED nested scan of the route's
+    threads and their records; a page that spent its scan budget answers ``truncated: true``
+    LOUDLY, never a silent cut.
 
-    Authorization is decided BEFORE the route is looked up, so a non-admin is refused the same
-    way whether the name routes or not. An unknown route is a loud 404 to an admin; a ``cursor``
-    no page returned is a 400. Over HTTP, a query the door's model refuses (a missing or blank
-    ``q``, a ``page_size`` that is no integer or below 1) is a 422 naming its members; as a tool
-    call, a blank ``q`` or a ``page_size`` below 1 is a 400. Returns
+    A route not in the caller's reach is the one 404 whether the name routes or not, a disabled
+    one a sharee reads a 409; a ``cursor`` no page returned is a 400. Over HTTP, a query the
+    door's model refuses (a missing or blank ``q``, a ``page_size`` that is no integer or below
+    1) is a 422 naming its members; as a tool call, a blank ``q`` or a ``page_size`` below 1 is
+    a 400. Returns
     ``{"items", "total", "page_size", "next_cursor", "truncated", "unreadable"}``, where ``total``
     is the matches the bounded scan found, ``next_cursor`` is ``None`` on the last page and
     ``unreadable`` counts the scanned members whose row was gone or unparseable.
@@ -331,13 +339,13 @@ async def search_conversation_messages(
     if not q.strip():
         raise BadRequestError("q must be a non-blank search string")
     manager = _require_backend()
-    require_admin(await _pkg.resolve_caller())
-    await _require_route(manager, route_name)
+    await _route_in_reach(route_name)
+    view = _record_view(await _pkg.resolve_caller())
     limit = page_limit(page_size, max_page_size=MAX_THREAD_PAGE_SIZE)
     after = read_cursor(cursor, RouteSearchPosition.from_token)
     found, unreadable = await manager.records.search_route_messages(route_name, limit=limit, after=after, q=q)
     return {
-        "items": [record.view() for record in found.records],
+        "items": [view(record) for record in found.records],
         "total": found.total,
         "page_size": limit,
         "next_cursor": found.next.to_token() if found.next is not None else None,

@@ -883,19 +883,33 @@ def test_conversation_route_create_omits_the_server_minted_fields(spec: dict, va
         assert field not in schema.get("required", [])
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/conversations/messages/failed",
-        "/api/conversations/{route_name}/threads",
-    ],
-)
-def test_admin_listing_doors_document_the_403_refusal(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
-    # The admin-only listing doors are whole-door admin gates: a non-admin caller is
-    # refused 403 before any record is read, and each documents that status.
+def test_the_failed_listing_door_documents_the_403_refusal(spec: dict, api_routes: list[RouteMetadata]) -> None:
+    # The failed-delivery listing is a whole-door admin gate: a non-admin caller is refused 403
+    # before any record is read, and the door documents that status.
+    path = "/api/conversations/messages/failed"
     (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
     assert 403 in meta.error_statuses
     assert "403" in spec["paths"][path]["get"]["responses"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/conversations/{route_name}/threads",
+        "/api/conversations/{route_name}/messages/search",
+    ],
+)
+def test_route_reader_doors_document_the_one_checks_refusals(
+    spec: dict, api_routes: list[RouteMetadata], path: str
+) -> None:
+    # The route's readers read these doors through the one check, as the route's own read: a
+    # route out of reach is its 404, a disabled one a sharee reads its 409, and no 403 verdict.
+    (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
+    assert {404, 409} <= set(meta.error_statuses)
+    assert 403 not in meta.error_statuses
+    responses = spec["paths"][path]["get"]["responses"]
+    assert {"404", "409"} <= set(responses)
+    assert "403" not in responses
 
 
 @pytest.mark.parametrize(

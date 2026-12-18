@@ -3,8 +3,8 @@ thread listing, and the admin-tier failed-delivery listing.
 
 The record and transcript reads are grant-gated: any authenticated grant-holder reads
 them, an admin getting the whole record and a non-admin the caller-safe projection. The
-thread and failed-delivery LISTINGS are admin-only. Each deny asserts the SPECIFIC typed
-error.
+route's thread listing is its readers', decided by the one check as the route's own read
+is. The failed-delivery listing is admin-only. Each deny asserts the SPECIFIC typed error.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -20,7 +21,14 @@ from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, No
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from .conftest import ResolvedCaller, create_record, resolve_caller_as
-from .read_doors_harness import routed_record_redis, routed_record_store, serve_read_route_as_api
+from .read_doors_harness import (
+    reading_as,
+    routed_record_redis,
+    routed_record_store,
+    serve_read_route_as_api,
+    serve_read_route_with,
+    the_route_owner_reading,
+)
 
 pytestmark = pytest.mark.usefixtures(routed_record_redis.__name__, routed_record_store.__name__)
 
@@ -199,20 +207,62 @@ async def test_both_projections_carry_the_inbound_text(routed_record_store, monk
     assert (await ops.get_conversation_message("chat", "m1"))["inbound_text"] == "ask m1"
 
 
-# -- list_conversation_threads: admin-tier ------------------------------------
+# -- list_conversation_threads: the route's readers ---------------------------
+
+#: The one check's refusal of a route out of the caller's reach, the same text the route's own read gives.
+_CHAT_OUT_OF_REACH = r"^route chat is not yours or does not exist$"
 
 
-async def test_thread_listing_is_admin_only(routed_record_store, monkeypatch):
+async def _seed_listed_thread(routed_record_store) -> None:
     await create_record(
         routed_record_store,
         _record("m1", door="api:conversations-messages", caller_principal="alice", status=DeliveryStatus.DELIVERED),
     )
-    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
-    with pytest.raises(ForbiddenError, match="restricted to administrators"):
+
+
+async def test_the_route_owner_reads_the_thread_listing(routed_record_store, monkeypatch):
+    await _seed_listed_thread(routed_record_store)
+    with reading_as(monkeypatch, "svc"):
+        listed = await ops.list_conversation_threads("chat")
+    assert [item["thread_id"] for item in listed["items"]] == ["bridge:chat:m1"]
+
+
+async def test_an_administrator_who_neither_owns_nor_is_shared_the_route_is_out_of_reach(
+    routed_record_store, monkeypatch
+):
+    await _seed_listed_thread(routed_record_store)
+    with reading_as(monkeypatch, "root", is_admin=True), pytest.raises(RecordOutOfReachError, match=_CHAT_OUT_OF_REACH):
         await ops.list_conversation_threads("chat")
 
 
-async def test_thread_listing_summarizes_and_pages(routed_record_store, monkeypatch):
+async def test_a_sharee_reads_the_thread_listing_of_an_enabled_shared_route(routed_record_store, monkeypatch):
+    await _seed_listed_thread(routed_record_store)
+    serve_read_route_with(monkeypatch, visibility="shared", shared_with=["bob"])
+    with reading_as(monkeypatch, "bob"):
+        listed = await ops.list_conversation_threads("chat")
+    assert [item["thread_id"] for item in listed["items"]] == ["bridge:chat:m1"]
+
+
+async def test_a_disabled_routes_listing_reads_for_its_owner_and_refuses_its_sharee(routed_record_store, monkeypatch):
+    await _seed_listed_thread(routed_record_store)
+    serve_read_route_with(monkeypatch, visibility="shared", shared_with=["bob"], enabled=False)
+    with reading_as(monkeypatch, "svc"):
+        assert (await ops.list_conversation_threads("chat"))["total"] == 1
+    with reading_as(monkeypatch, "bob"), pytest.raises(RecordDisabledError, match=r"^route chat is disabled$"):
+        await ops.list_conversation_threads("chat")
+
+
+@pytest.mark.parametrize(("principal", "is_admin"), [("svc", False), ("root", True), ("alice", False)])
+async def test_an_unknown_route_is_the_same_404_to_everyone(routed_record_store, monkeypatch, principal, is_admin):
+    with (
+        reading_as(monkeypatch, principal, is_admin=is_admin),
+        pytest.raises(RecordOutOfReachError, match=r"^route other-route is not yours or does not exist$"),
+    ):
+        await ops.list_conversation_threads("other-route")
+
+
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_thread_listing_summarizes_and_pages(routed_record_store):
     now = time.time()
     for index in range(3):
         await create_record(
@@ -226,7 +276,6 @@ async def test_thread_listing_summarizes_and_pages(routed_record_store, monkeypa
                 created_at=now + index,
             ),
         )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     first = await ops.list_conversation_threads("chat", page_size=2)
     assert first["total"] == 3
@@ -241,20 +290,16 @@ async def test_thread_listing_summarizes_and_pages(routed_record_store, monkeypa
     assert last["next_cursor"] is None
 
 
-async def test_thread_listing_refuses_an_unknown_route_a_bad_page_size_and_a_malformed_cursor(
-    routed_record_store, monkeypatch
-):
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    with pytest.raises(NotFoundError, match="conversation route not found"):
-        await ops.list_conversation_threads("other-route")
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_thread_listing_refuses_a_bad_page_size_and_a_malformed_cursor(routed_record_store):
     with pytest.raises(BadRequestError, match="must be >= 1"):
         await ops.list_conversation_threads("chat", page_size=0)
     with pytest.raises(BadRequestError, match="'cursor' is malformed"):
         await ops.list_conversation_threads("chat", cursor="not-a-cursor")
 
 
-async def test_a_page_size_above_the_cap_is_capped_not_refused(routed_record_store, monkeypatch):
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_a_page_size_above_the_cap_is_capped_not_refused(routed_record_store):
     listed = await ops.list_conversation_threads("chat", page_size=10_000)
     assert listed["page_size"] == ops.MAX_THREAD_PAGE_SIZE
 
@@ -385,16 +430,6 @@ async def test_an_unknown_route_is_a_loud_404_for_a_non_admin_too(routed_record_
     resolve_caller_as(monkeypatch, ResolvedCaller("bob", is_admin=False))
     with pytest.raises(NotFoundError, match="conversation route not found"):
         await ops.get_conversation_thread("other-route", _THREAD)
-
-
-async def test_the_thread_listing_authorizes_before_it_looks_the_route_up(routed_record_store, monkeypatch):
-    # 404 for an unknown route and 403 for a known one is a name oracle decided BEFORE
-    # authorization: a non-admin is refused identically either way.
-    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
-    with pytest.raises(ForbiddenError, match="restricted to administrators"):
-        await ops.list_conversation_threads("other-route")
-    with pytest.raises(ForbiddenError, match="restricted to administrators"):
-        await ops.list_conversation_threads("chat")
 
 
 async def test_the_transcript_pages(routed_record_store, monkeypatch):

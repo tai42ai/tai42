@@ -1,6 +1,6 @@
 """The filter/search OPERATIONS on top of the store scans: the thread listing's
 ``status``/``address`` filters and its ``truncated`` envelope field, the transcript ``q``
-filter, and the admin-only route message-search leg.
+filter, and the route message-search leg, the route's readers' as the listing is.
 
 Reuses the read-door test rig (the dict manager, the fake record redis, the caller stub)."""
 
@@ -9,14 +9,21 @@ from __future__ import annotations
 import time
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 
 from .conftest import ResolvedCaller, create_record, resolve_caller_as
-from .read_doors_harness import routed_record_redis, routed_record_store, serve_read_route_as_api
+from .read_doors_harness import (
+    reading_as,
+    routed_record_redis,
+    routed_record_store,
+    serve_read_route_as_api,
+    the_route_owner_reading,
+)
 
 pytestmark = pytest.mark.usefixtures(routed_record_redis.__name__, routed_record_store.__name__)
 
@@ -49,7 +56,8 @@ def _record(
 # -- thread listing filters --------------------------------------------------
 
 
-async def test_thread_listing_filters_by_status(routed_record_store, monkeypatch):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_thread_listing_filters_by_status(routed_record_store):
     now = time.time()
     await create_record(
         routed_record_store,
@@ -59,7 +67,6 @@ async def test_thread_listing_filters_by_status(routed_record_store, monkeypatch
         routed_record_store,
         _record("f0", thread_id="bridge:chat:+2000", status=DeliveryStatus.FAILED, created_at=now + 1),
     )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     listed = await ops.list_conversation_threads("chat", status="failed")
 
@@ -67,13 +74,14 @@ async def test_thread_listing_filters_by_status(routed_record_store, monkeypatch
     assert listed["truncated"] is False
 
 
-async def test_thread_listing_rejects_an_unknown_status(routed_record_store, monkeypatch):
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_thread_listing_rejects_an_unknown_status(routed_record_store):
     with pytest.raises(BadRequestError, match="status must be one of"):
         await ops.list_conversation_threads("chat", status="nope")
 
 
-async def test_thread_listing_filters_by_address(routed_record_store, monkeypatch):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_thread_listing_filters_by_address(routed_record_store):
     now = time.time()
     await create_record(
         routed_record_store,
@@ -83,13 +91,13 @@ async def test_thread_listing_filters_by_address(routed_record_store, monkeypatc
         routed_record_store,
         _record("a1", thread_id="bridge:chat:+15559990000", status=DeliveryStatus.DELIVERED, created_at=now + 1),
     )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     listed = await ops.list_conversation_threads("chat", address="2222")
 
     assert [item["thread_id"] for item in listed["items"]] == ["bridge:chat:+15550002222"]
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_the_thread_envelope_carries_the_truncated_field(routed_record_store, monkeypatch):
     monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 1)
     now = time.time()
@@ -103,20 +111,18 @@ async def test_the_thread_envelope_carries_the_truncated_field(routed_record_sto
                 created_at=now + index,
             ),
         )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-
     listed = await ops.list_conversation_threads("chat", status="failed")
 
     assert listed["truncated"] is True
 
 
-async def test_an_unfiltered_thread_listing_is_never_truncated(routed_record_store, monkeypatch):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_an_unfiltered_thread_listing_is_never_truncated(routed_record_store):
     now = time.time()
     await create_record(
         routed_record_store,
         _record("d0", thread_id="bridge:chat:+1000", status=DeliveryStatus.DELIVERED, created_at=now),
     )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
     listed = await ops.list_conversation_threads("chat")
 
@@ -174,13 +180,7 @@ async def test_an_unfiltered_transcript_still_404s_an_unknown_thread(routed_reco
 # -- route message search ----------------------------------------------------
 
 
-async def test_message_search_is_admin_only(routed_record_store, monkeypatch):
-    resolve_caller_as(monkeypatch, ResolvedCaller("alice", is_admin=False))
-    with pytest.raises(ForbiddenError, match="restricted to administrators"):
-        await ops.search_conversation_messages("chat", q="widget")
-
-
-async def test_message_search_returns_whole_records_across_threads(routed_record_store, monkeypatch):
+async def _seed_two_threads(routed_record_store) -> None:
     now = time.time()
     await create_record(
         routed_record_store,
@@ -203,9 +203,14 @@ async def test_message_search_returns_whole_records_across_threads(routed_record
             error="boom",
         ),
     )
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
 
-    found = await ops.search_conversation_messages("chat", q="widget")
+
+async def test_an_administrator_owning_the_route_searches_whole_records_across_threads(
+    routed_record_store, monkeypatch
+):
+    await _seed_two_threads(routed_record_store)
+    with reading_as(monkeypatch, "svc", is_admin=True):
+        found = await ops.search_conversation_messages("chat", q="widget")
 
     assert {item["message_id"] for item in found["items"]} == {"a0", "b0"}
     assert found["total"] == 2
@@ -216,13 +221,34 @@ async def test_message_search_returns_whole_records_across_threads(routed_record
     assert boom["error"] == "boom"
 
 
-async def test_message_search_rejects_a_blank_q(routed_record_store, monkeypatch):
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
+async def test_the_route_owner_searches_the_caller_projection(routed_record_store, monkeypatch):
+    await _seed_two_threads(routed_record_store)
+    with reading_as(monkeypatch, "svc"):
+        found = await ops.search_conversation_messages("chat", q="widget")
+
+    assert {item["message_id"] for item in found["items"]} == {"a0", "b0"}
+    # A non-admin reads the projection the transcript serves it: the route key's run detail withheld.
+    assert all("error" not in item for item in found["items"])
+
+
+async def test_an_administrator_who_neither_owns_nor_is_shared_the_route_searches_nothing(
+    routed_record_store, monkeypatch
+):
+    await _seed_two_threads(routed_record_store)
+    with (
+        reading_as(monkeypatch, "root", is_admin=True),
+        pytest.raises(RecordOutOfReachError, match=r"^route chat is not yours or does not exist$"),
+    ):
+        await ops.search_conversation_messages("chat", q="widget")
+
+
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_message_search_rejects_a_blank_q(routed_record_store):
     with pytest.raises(BadRequestError, match="q must be a non-blank"):
         await ops.search_conversation_messages("chat", q="   ")
 
 
-async def test_message_search_unknown_route_is_a_404(routed_record_store, monkeypatch):
-    resolve_caller_as(monkeypatch, ResolvedCaller("root", is_admin=True))
-    with pytest.raises(NotFoundError, match="conversation route not found"):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_message_search_unknown_route_is_out_of_reach(routed_record_store):
+    with pytest.raises(RecordOutOfReachError, match=r"^route other-route is not yours or does not exist$"):
         await ops.search_conversation_messages("other-route", q="widget")

@@ -125,9 +125,7 @@ async def get_conversation_route(route_name: str) -> dict[str, Any]:
     name that is not a valid slug is a 400.
     """
     _validate_route_name(route_name)
-    route = await _route_named(route_name)
-    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
-    return _public_route_view(route)
+    return _public_route_view(await _route_in_reach(route_name))
 
 
 @operation(
@@ -162,6 +160,16 @@ async def unshare_conversation_route(route_name: str) -> SharedRecordView:
     return await share_record(
         ROUTE_KIND, route_name, None, feature=ROUTE_FEATURE, read=lambda: _route_named(route_name), write=_rewrite_route
     )
+
+
+async def _route_in_reach(route_name: str) -> ConversationRoute:
+    """The route ``route_name``, read by the caller through the one check.
+
+    A route not in the caller's reach, unknown or not, is the one 404; a disabled one a sharee reads a 409.
+    """
+    route = await _route_named(route_name)
+    await check_act(route, OwnershipAct.READ, name=route_name, feature=ROUTE_FEATURE)
+    return route
 
 
 async def _route_named(route_name: str) -> ConversationRoute:
