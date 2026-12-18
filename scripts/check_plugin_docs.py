@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Docs gate: validate every first-party plugin's ``docs/`` tree against the canonical contract.
+"""Docs gate: validate every packaged plugin's in-package ``docs/`` tree against the canonical contract.
 
 Fails loud, naming every plugin whose tree violates it.
 
 Discovery is data-driven, never a hardcoded plugin list that silently rots: the
 workspace members come from the root ``pyproject.toml``
 ``[tool.uv.workspace].members`` globs (the same source ``tests/test_fleet.py``
-enumerates) plus the descriptor-only components (a ``tai-plugin.yml`` and no
-``pyproject.toml``), filtered to ``plugins/*``. A packaged plugin's shipped
-``docs/`` tree is located under ``src/`` — covering both the flat
-``src/<pkg>/docs`` and the shared-namespace ``src/tai42_connector/<name>/docs``
-layouts; a plugin with no ``src/`` ships the ``docs/`` beside its descriptor. A plugin that
+enumerates), filtered to ``plugins/*``; within each plugin the shipped ``docs/``
+tree is located under ``src/`` — covering both the flat ``src/<pkg>/docs`` and
+the shared-namespace ``src/tai42_connector/<name>/docs`` layouts. A plugin that
 ships no ``docs/`` tree yet is skipped cleanly: docs land across the fleet
 incrementally and the gate goes green once every present tree is valid.
 
@@ -20,8 +18,8 @@ docs-site generator); never a mirrored copy. Every monorepo plugin is the
 ``tai42`` namespace, so ``first_party=True``.
 
 CLI:
-  check_plugin_docs.py            # enumerate the fleet, gate every plugin
-  check_plugin_docs.py DIR ...    # gate exactly these plugin roots
+  check_plugin_docs.py            # enumerate the workspace, gate every packaged plugin
+  check_plugin_docs.py DIR ...    # gate exactly these packaged plugin roots
 Exit 0 = every present docs tree is valid (or none ship yet); exit 1 = at least
 one violation, each reported with the plugin, the docs path, and the reason.
 """
@@ -34,8 +32,6 @@ import tomllib
 from pathlib import Path
 
 from tai42_kit.plugins import PLUGIN_DOCS_DIRNAME, PluginDocsError, validate_docs
-
-from _range_sync.contract_pins import descriptor_only_contract_files
 
 
 def _repo_root() -> Path:
@@ -65,24 +61,18 @@ def _plugin_dirs(root: Path) -> list[Path]:
                 continue
             if hit.relative_to(root).parts[0] == "plugins":
                 dirs.append(hit)
-    descriptor_only = (descriptor.parent for descriptor in descriptor_only_contract_files(root))
-    dirs.extend(hit for hit in descriptor_only if hit.relative_to(root).parts[0] == "plugins")
-    return sorted(dirs)
+    return dirs
 
 
 def _docs_dirs(plugin_dir: Path) -> list[Path]:
-    """Return the plugin's shipped ``docs/`` roots.
-
-    A packaged plugin's sits inside its import package under ``src/``; a plugin with no ``src/``
-    ships the one at its root.
+    """Return the plugin's in-package ``docs/`` roots (a ``docs`` dir inside its import package under ``src/``).
 
     Normally zero or one; a ``docs`` nested inside another ``docs`` is excluded so only the
     package-level tree is validated as a set.
     """
     src = plugin_dir / "src"
     if not src.is_dir():
-        docs = plugin_dir / PLUGIN_DOCS_DIRNAME
-        return [docs] if docs.is_dir() else []
+        return []
     hits = [d for d in src.rglob(PLUGIN_DOCS_DIRNAME) if d.is_dir()]
     return sorted(d for d in hits if PLUGIN_DOCS_DIRNAME not in d.relative_to(src).parts[:-1])
 
@@ -122,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         "plugin_dir",
         nargs="*",
         type=Path,
-        help="plugin root(s) to gate; default: every plugins/* plugin",
+        help="packaged plugin root(s) to gate; default: every plugins/* workspace member",
     )
     args = parser.parse_args(argv)
     root = _repo_root()
