@@ -4,9 +4,6 @@ from typing import Any, cast
 
 import mcp
 import pytest
-
-pytest.importorskip("langchain_core")
-
 from fastmcp.client import Client
 from langchain_core.tools import StructuredTool
 from tai42_contract.tools import TOOL_NAME_MAX_LEN

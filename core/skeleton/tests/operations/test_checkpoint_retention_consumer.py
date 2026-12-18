@@ -86,7 +86,6 @@ class _Later(datetime):
 def _store(request: pytest.FixtureRequest, tmp_path: Any) -> tuple[str, str | None]:
     provider = request.param
     if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
         return provider, str(tmp_path / "probe.db")
     if provider == "redis":
         return provider, require_real_redis("the consumer's real Redis 8 checkpoint saver")

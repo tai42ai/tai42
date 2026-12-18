@@ -15,11 +15,8 @@ import json
 import uuid
 from typing import Any
 
-import pytest
-
-pytest.importorskip("psycopg_pool")
-
 import psycopg
+import pytest
 from psycopg import pq, sql
 
 from tai42_kit.backend import PrivateLoop
@@ -138,7 +135,6 @@ async def test_a_pinned_connection_uses_the_platform_loader(real_pg_settings: Po
 
 
 async def test_the_checkpoint_pool_keeps_the_library_loader(real_pg_settings: PostgresConnectionSettings) -> None:
-    pytest.importorskip("langgraph.checkpoint.postgres.aio")
     from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource
 
     resource, closer = await create_checkpoint_resource("postgres", real_pg_settings.pg_dsn)

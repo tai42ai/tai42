@@ -8,9 +8,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
+import fakeredis
 import pytest
-
-pytest.importorskip("langgraph")
 
 from tai42_kit.llm.checkpoint import ThreadRetention
 from tai42_kit.llm.checkpoint import ledger as ledger_mod
@@ -32,7 +32,6 @@ async def _memory_ledger(_tmp: Path) -> AsyncIterator[Any]:
 
 
 async def _sqlite_ledger(tmp: Path) -> AsyncIterator[Any]:
-    aiosqlite = pytest.importorskip("aiosqlite")
     conn = await aiosqlite.connect(str(tmp / "ledger.db"))
     try:
         ledger = SqliteFinishedThreadLedger(conn)
@@ -44,7 +43,6 @@ async def _sqlite_ledger(tmp: Path) -> AsyncIterator[Any]:
 
 
 async def _redis_ledger(_tmp: Path) -> AsyncIterator[Any]:
-    fakeredis = pytest.importorskip("fakeredis")
     client = fakeredis.FakeAsyncRedis()
     try:
         yield RedisFinishedThreadLedger(client)
@@ -195,7 +193,6 @@ async def test_an_empty_sequence_starts_nothing(ledger):
 
 
 async def test_redis_mark_rearms_the_set_expiry_to_the_waiting_retention(monkeypatch):
-    fakeredis = pytest.importorskip("fakeredis")
     client = fakeredis.FakeAsyncRedis()
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES", "60")
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES", "30")
@@ -220,7 +217,6 @@ def _past_due() -> datetime:
 
 
 async def _sqlite_conn(tmp_path: Path) -> str:
-    pytest.importorskip("aiosqlite")
     return str(tmp_path / f"{uuid.uuid4().hex}.db")
 
 

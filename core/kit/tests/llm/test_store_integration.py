@@ -15,9 +15,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("langgraph")
-pytest.importorskip("langgraph.store.postgres")
-
 from tai42_kit.db import database_settings
 from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 

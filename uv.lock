@@ -6389,7 +6389,7 @@ dev = [
     { name = "striprtf" },
     { name = "tabulate" },
     { name = "tai42-identity-redis" },
-    { name = "tai42-kit", extra = ["langgraph-checkpoint-postgres", "monitoring"] },
+    { name = "tai42-kit", extra = ["langgraph-checkpoint-postgres", "langgraph-checkpoint-sqlite", "monitoring"] },
     { name = "tai42-storage-local" },
     { name = "tai42-toolbox" },
 ]
@@ -6469,6 +6469,7 @@ requires-dist = [
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-identity-redis", marker = "extra == 'dev'", editable = "plugins/identity-redis" },
     { name = "tai42-kit", extras = ["langgraph-checkpoint-postgres"], marker = "extra == 'dev'", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["langgraph-checkpoint-sqlite"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["llm", "jq", "uvicorn", "redis", "postgres"], editable = "core/kit" },
     { name = "tai42-kit", extras = ["monitoring"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-skeleton", extras = ["toolbox", "files"], marker = "extra == 'dev'" },

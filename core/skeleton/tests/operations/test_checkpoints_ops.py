@@ -193,7 +193,6 @@ async def test_a_filter_raise_fails_the_operation(store_env) -> None:
 # waiting horizon — the real sqlite store, and a swept store's ledger listing
 # --------------------------------------------------------------------------- #
 async def test_sqlite_waiting_past_the_horizon_is_deleted_unless_claimed(store_env, tmp_path) -> None:
-    pytest.importorskip("aiosqlite")
     db = str(tmp_path / "checkpoints.db")
     registry = store_env("sqlite", db)
     saver = await registry.get_checkpointer("sqlite", db)

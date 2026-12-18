@@ -15,9 +15,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("langgraph.checkpoint.postgres.aio")
-pytest.importorskip("langgraph.store.postgres")
-
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
 from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 

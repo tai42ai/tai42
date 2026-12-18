@@ -21,9 +21,6 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.connection import (
     AbstractConnection,

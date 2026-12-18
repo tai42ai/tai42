@@ -15,9 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts

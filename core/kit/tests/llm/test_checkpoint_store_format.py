@@ -8,9 +8,6 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import checkpoint as cp
@@ -118,7 +115,6 @@ async def test_the_in_process_store_always_passes():
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 async def sqlite_store(tmp_path) -> AsyncIterator[tuple[Any, CheckpointResource]]:
-    pytest.importorskip("aiosqlite")
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
     resource, close = await checkpoint_provider("sqlite").open(str(tmp_path / "store.db"))
@@ -374,7 +370,6 @@ async def test_the_gate_runs_at_the_first_saver_build_only(monkeypatch):
 
 
 async def test_a_refused_store_is_closed_and_the_build_fails(monkeypatch, tmp_path):
-    pytest.importorskip("aiosqlite")
     import aiosqlite
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 

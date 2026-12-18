@@ -14,9 +14,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
-
-pytest.importorskip("langgraph.checkpoint.postgres.aio")
-
 from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import postgres_store

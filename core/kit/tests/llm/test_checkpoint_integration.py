@@ -15,10 +15,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-pytest.importorskip("langgraph.checkpoint.postgres.aio")
-
 from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
 
 from tai42_kit.db import database_settings

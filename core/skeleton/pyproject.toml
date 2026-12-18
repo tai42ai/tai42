@@ -163,6 +163,9 @@ dev = [
     # The LangGraph Postgres checkpoint saver, for the checkpoint-retention integration
     # tests that run the sweep against a real Postgres store.
     "tai42-kit[langgraph-checkpoint-postgres]",
+    # The LangGraph sqlite checkpoint saver, for the checkpoint sweep and retention tests that
+    # run on a durable store in the unit pass.
+    "tai42-kit[langgraph-checkpoint-sqlite]",
     "pytest>=8",
     "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",

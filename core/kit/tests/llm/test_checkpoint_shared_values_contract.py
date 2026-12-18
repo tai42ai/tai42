@@ -14,9 +14,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("langgraph")
-
-
 from tai42_kit.llm.checkpoint import (
     CheckpointReferenceError,
     checkpoint_providers,
@@ -243,7 +240,6 @@ async def test_a_sqlite_conversation_stores_less_with_its_values_shared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The size proof on the copying development store: a large unchanged channel kept once, not per checkpoint."""
-    pytest.importorskip("aiosqlite")
     sizes: dict[str, int] = {}
     for switch in ("true", "false"):
         opened = Store("sqlite", str(tmp_path / f"size-{switch}.db"), monkeypatch)
