@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import StoragePathConflictError
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.data.jq_library import JqLibraryProvider, bind_library_provider, current_library
 
 from tai42_skeleton.app import instance
@@ -41,7 +42,7 @@ class ShapedStorage(_InMemoryStorage):
 
     async def upload(self, path: str, content: str) -> None:
         if self.upload_gate is not None:
-            await self.upload_gate.wait()
+            await park_until(self.upload_gate)
         under = [key for key in self.items if key.startswith(f"{path}/")]
         if under:
             raise StoragePathConflictError(path, under)

@@ -15,6 +15,7 @@ pytest.importorskip("jq")
 
 from tai42_contract.template import TemplateEviction
 from tai42_kit.compute import compute_pool
+from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data import jq_library as kit_jq_library
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import (
@@ -181,24 +182,45 @@ async def test_an_eviction_during_a_load_keeps_that_load_from_being_held(stored:
     assert await stored.holder.current() is not first
 
 
+class _LockSeeingItsWaiters:
+    """A lock that keeps the threads blocked taking it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.waiting: set[int] = set()
+
+    def __enter__(self) -> None:
+        self.waiting.add(threading.get_ident())
+        self._lock.acquire()
+        self.waiting.discard(threading.get_ident())
+
+    def __exit__(self, *_: object) -> None:
+        self._lock.release()
+
+
 async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_from_being_held(
     stored: _Stored,
 ) -> None:
     holder = stored.holder
+    lock = _LockSeeingItsWaiters()
     evictor = threading.Thread(target=holder.evicted, args=(TemplateEviction(path="jq-library/files/math.jq"),))
 
     class _EvictedAsTheLoadStopsWatching(list[list[TemplateEviction]]):
-        """The load's watch list: the eviction arrives on another thread the moment the first load stops watching."""
+        """The load's watch list: the eviction arrives on another thread the moment the first load stops watching.
+
+        It has arrived once it landed or waits on the holder's lock.
+        """
 
         def remove(self, value: list[TemplateEviction]) -> None:
             super().remove(value)
             if evictor.ident is None:
                 evictor.start()
-                evictor.join(timeout=0.5)
+                poll_until_blocking(lambda: evictor.ident in lock.waiting or not evictor.is_alive())
 
+    holder._lock = lock  # type: ignore[assignment]
     holder._watching = _EvictedAsTheLoadStopsWatching()
     first = await holder.current()
-    evictor.join()
+    poll_until_blocking(lambda: not evictor.is_alive())
     assert await holder.current() is not first
 
 

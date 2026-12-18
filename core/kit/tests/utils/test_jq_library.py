@@ -351,9 +351,9 @@ def test_a_ten_megabyte_program_composes_in_a_bounded_time() -> None:
     unit = '{"field_name": .input.value | tostring, "other": (.items | map(.x + 1))} | '
     program = unit * (10_000_000 // len(unit)) + "double"
     library = build_library(_LIBRARY_FILES)
-    started = time.perf_counter()
+    started = time.process_time()
     composition = library.compose(program, "")
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
     assert composition.files == frozenset({"lib/base.jq", "lib/math.jq"})
 
 

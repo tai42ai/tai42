@@ -249,7 +249,7 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
     await asyncio.sleep(0.3)
     os.kill(worker, signal.SIGKILL)
 
-    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
 
     assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
     assert pool.broken
@@ -275,10 +275,10 @@ async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_
         await asyncio.sleep(0.3)
         os.kill(worker, signal.SIGKILL)
 
-        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
 
         assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
-        await asyncio.wait_for(asyncio.to_thread(pool.stop), 10)
+        await asyncio.wait_for(asyncio.to_thread(pool.stop), WAIT_TIMEOUT_S)
     finally:
         os.close(gate_write)
         os.close(gate_read)
@@ -307,7 +307,7 @@ async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_en
 
     pool.stop()
 
-    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
     assert cancelled_by_its_caller
     assert sum(isinstance(outcome, asyncio.CancelledError) for outcome in outcomes) == 1, outcomes
     assert sum(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes) == 1, outcomes
@@ -330,10 +330,7 @@ async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
 
 async def test_a_broken_pool_does_not_start_again(pool: ComputePool) -> None:
     os.kill(await pool.run(os.getpid), signal.SIGKILL)
-    deadline = time.monotonic() + 10
-    while not pool.broken:
-        assert time.monotonic() < deadline, "the library never reported the pool broken"
-        await asyncio.sleep(0.05)
+    await poll_until(lambda: pool.broken)
 
     with pytest.raises(ComputePoolUnavailableError, match="broke; a broken pool does not start again"):
         pool.start()
