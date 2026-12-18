@@ -1,6 +1,7 @@
 """The stored jq library: the ``.jq`` files under the stored directory ``jq-library``.
 
-They are loaded once and reloaded when an eviction reaches them; every write of them is one checked write.
+Their texts are loaded once and reloaded when an eviction reaches them, and each use renders them as its principal;
+every write of them is one checked write.
 """
 
 from tai42_skeleton.jq_library.holder import StoredJqLibrary, library_candidate

@@ -1,27 +1,31 @@
-"""The one owner of the stored jq library: its load once, and its drop when the store evicts its files.
+"""The one owner of the stored jq library: its files' texts, read once, and the library each use renders from them.
 
 The library is every ``.jq`` file under the stored directory
 :data:`~tai42_skeleton.jq_library.places.LIBRARY_DIR_ID` (:mod:`~tai42_skeleton.jq_library.places` names where each
-writer's files live). A library file is jq text, read from the provider as the platform's own object and never
-rendered, so a file reads no stored text; the files are built into one
-:class:`~tai42_kit.utils.data.jq_library.JqLibrary`, one for every caller, and proved through
-:func:`~tai42_skeleton.jq_library.proof.ensure_proven`. The load is single-flight; its result, the library or the
-error that refuses it, is held until an eviction reaches the directory, or until the process builds a new resource
-manager. Loads and evictions may run on different threads (each event loop has its own), so the loads' watch lists
-and a load's decision to be held share one lock with the eviction that drops it.
+writer's files live). The files are platform objects whose texts are read once, single-flight, and held until an
+eviction reaches the directory or the process builds a new resource manager. At every use each text renders through
+the resource manager as the acting principal, so a file reads a stored text as the user whose program composes with
+it; a file that does not render for that principal refuses that use, loudly, and is held by nothing. The rendered
+texts build one :class:`~tai42_kit.utils.data.jq_library.JqLibrary`, proved once per text on the fleet through
+:func:`~tai42_skeleton.jq_library.proof.ensure_proven` and memoized by the rendered texts' digest, so uses whose
+renders are equal share it. Loads and evictions may run on different threads (each event loop has its own), so the
+loads' watch lists, a load's decision to be held and the memo share one lock with the eviction that drops the texts.
 """
 
 from __future__ import annotations
 
+import hashlib
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from tai42_contract.template import TemplateEviction
+from tai42_contract.template import TemplatedText, TemplateEviction, TemplateRenderError
 from tai42_kit.states.template_jq import TEMPLATE_PROGRAM_PREFIX
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
+from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.app.bus import WorkerBus
@@ -39,13 +43,13 @@ _RESERVED_PREFIXES: Final = (TEMPLATE_PROGRAM_PREFIX,)
 
 @dataclass(frozen=True, eq=False)
 class _Loaded:
-    """One load's result through ``manager``: the library, or the error refusing it."""
+    """One load's result through ``manager``: the stored texts by file id, or the error refusing their read."""
 
     manager: ResourceManager
-    outcome: JqLibrary | JqLibraryError
+    outcome: Mapping[str, str] | JqLibraryError
 
-    def result(self) -> JqLibrary:
-        """The library, or a fresh raise of the error refusing it."""
+    def result(self) -> Mapping[str, str]:
+        """The texts, or a fresh raise of the error refusing them."""
         if isinstance(self.outcome, JqLibraryError):
             raise JqLibraryError(str(self.outcome)) from self.outcome
         return self.outcome
@@ -60,18 +64,24 @@ class StoredJqLibrary:
         self._bus = bus
         self._loaded: _Loaded | None = None
         self._flights: SingleFlight[int, _Loaded] = SingleFlight()
+        # The built library, or the error refusing its build, by the digest of the rendered texts it was built from.
+        self._built: OrderedDict[str, JqLibrary | JqLibraryError] = OrderedDict()
+        self._builds: SingleFlight[str, JqLibrary | JqLibraryError] = SingleFlight()
         # The evictions each load in flight has seen since it started.
         self._watching: list[list[TemplateEviction]] = []
         self._lock = threading.Lock()
 
     async def current(self) -> JqLibrary:
-        """The library under :data:`LIBRARY_DIR_ID`, loaded on the first call after an eviction.
+        """The library the files under :data:`LIBRARY_DIR_ID` make as the acting principal renders them.
 
-        With no storage provider registered there is no stored library: the empty one, read from nowhere. Raises
-        the :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` that refused the library, until an eviction
-        reaches it; any other failure of a load propagates and the next call loads again. A proof that ran out of
-        budget (:class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError`) is not held: the next call loads
-        again.
+        With no storage provider registered there is no stored library: the empty one, read from nowhere. The texts
+        are loaded on the first call after an eviction; the error refusing their read is raised until an eviction
+        reaches the directory. A file that does not render for the acting principal raises
+        :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming it, held by nothing. The library built from
+        the rendered texts, or the ``JqLibraryError`` refusing it, is memoized by their digest, up to
+        ``compiled_cache_size`` entries. A proof that ran out of budget
+        (:class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError`) is memoized by nothing, and any other
+        failure propagates.
         """
         manager = self._manager()
         if not manager.has_provider:
@@ -79,7 +89,17 @@ class StoredJqLibrary:
         loaded = self._loaded
         if loaded is None or loaded.manager is not manager:
             loaded = await self._flights.run(id(manager), lambda: self._load(manager))
-        return loaded.result()
+        rendered = await _rendered(manager, loaded.result())
+        key = _digest(rendered)
+        with self._lock:
+            built = self._built.get(key)
+            if built is not None:
+                self._built.move_to_end(key)
+        if built is None:
+            built = await self._builds.run(key, lambda: self._build(key, rendered))
+        if isinstance(built, JqLibraryError):
+            raise JqLibraryError(str(built)) from built
+        return built
 
     def note_reads(self, files: Iterable[str]) -> None:
         """Record each library file id of ``files`` into the enclosing template reads blocks."""
@@ -87,7 +107,7 @@ class StoredJqLibrary:
             record_template_read(file)
 
     def evicted(self, eviction: TemplateEviction) -> None:
-        """Drop the held library when ``eviction`` reaches its directory.
+        """Drop the held texts when ``eviction`` reaches their directory.
 
         A load in flight is not joined by a later caller, and lands without being held when the eviction reaches
         the directory.
@@ -107,9 +127,7 @@ class StoredJqLibrary:
         with self._lock:
             self._watching.append(seen)
         try:
-            library = await _built(manager, {})
-            await ensure_proven(library, self._bus())
-            loaded = _Loaded(manager, library)
+            loaded = _Loaded(manager, await _texts(manager, {}))
         except JqLibraryError as exc:
             loaded = _Loaded(manager, exc)
         except BaseException:
@@ -122,16 +140,33 @@ class StoredJqLibrary:
                 self._loaded = loaded
         return loaded
 
+    async def _build(self, key: str, rendered: Mapping[str, str]) -> JqLibrary | JqLibraryError:
+        built: JqLibrary | JqLibraryError
+        try:
+            built = build_library(rendered, reserved_prefixes=_RESERVED_PREFIXES)
+            await ensure_proven(built, self._bus())
+        except JqLibraryError as exc:
+            built = exc
+        with self._lock:
+            self._built[key] = built
+            while len(self._built) > jq_settings().compiled_cache_size:
+                self._built.popitem(last=False)
+        return built
+
 
 async def library_candidate(manager: ResourceManager, changes: Mapping[str, str | None], bus: WorkerBus) -> JqLibrary:
-    """The library the stored files under :data:`LIBRARY_DIR_ID` would make with ``changes`` applied, proved on ``bus``.
+    """The library the files under :data:`LIBRARY_DIR_ID` would make with ``changes`` applied, proved on ``bus``.
 
-    ``changes`` maps a file id under the directory to its new text, or to ``None`` to leave the file out. Nothing is
-    stored or held; the fleet remembers the proof, so the reload after the write compiles nothing. Raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the file (and def) that refuses the library, and
+    ``changes`` maps a file id under the directory to its new text, or to ``None`` to leave the file out. Every text
+    renders as the acting principal, as each use renders it. Nothing is stored or held; the fleet remembers the
+    proof, so the reload after the write compiles nothing. Raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the file (and def) that refuses the library or the
+    file that does not render for the acting principal, and
     :class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError` when its proof ran out of budget.
     """
-    candidate = await _built(manager, changes)
+    candidate = build_library(
+        await _rendered(manager, await _texts(manager, changes)), reserved_prefixes=_RESERVED_PREFIXES
+    )
     await ensure_proven(candidate, bus)
     return candidate
 
@@ -147,16 +182,40 @@ def _reaches(eviction: TemplateEviction) -> bool:
     return path.startswith(LIBRARY_DIR_ID + "/")
 
 
-async def _built(manager: ResourceManager, changes: Mapping[str, str | None]) -> JqLibrary:
-    """The library, not yet proved, of the ``.jq`` files under the directory with ``changes`` applied.
+async def _texts(manager: ResourceManager, changes: Mapping[str, str | None]) -> dict[str, str]:
+    """The texts, by file id, of the ``.jq`` files under the directory with ``changes`` applied.
 
-    A changed file is its new text, every other its stored text, each as it is: a library file is never rendered.
+    A changed file is its new text, every other its stored text.
     """
     stored = await stored_ids(manager, LIBRARY_DIR_ID)
     ids = sorted((stored | changes.keys()) - {file for file, text in changes.items() if text is None})
     check_library_file_ids(ids)
-    files = {file_id: await _file_text(manager, file_id, changes) for file_id in ids}
-    return build_library(files, reserved_prefixes=_RESERVED_PREFIXES)
+    return {file_id: await _file_text(manager, file_id, changes) for file_id in ids}
+
+
+async def _rendered(manager: ResourceManager, texts: Mapping[str, str]) -> dict[str, str]:
+    """Each of ``texts`` rendered through ``manager`` as the acting principal, by file id.
+
+    Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the first file that does not render.
+    """
+    rendered: dict[str, str] = {}
+    for file_id, text in texts.items():
+        try:
+            rendered[file_id] = await manager.render_templated_text(TemplatedText(content=text))
+        except TemplateRenderError as exc:
+            raise JqLibraryError(f"jq library file {file_id!r} does not render: {exc}") from exc
+    return rendered
+
+
+def _digest(rendered: Mapping[str, str]) -> str:
+    """The digest of ``rendered``'s file ids and texts, in file id order."""
+    digest = hashlib.sha256()
+    for file_id, text in sorted(rendered.items()):
+        for part in (file_id, text):
+            encoded = part.encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
 
 
 async def _file_text(manager: ResourceManager, file_id: str, changes: Mapping[str, str | None]) -> str:

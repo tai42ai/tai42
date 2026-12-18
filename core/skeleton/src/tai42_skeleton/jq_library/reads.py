@@ -1,7 +1,7 @@
 """The platform's own reads of the stored jq library's files, straight from the storage provider.
 
-The library's files are platform objects: no record names them and no use check reads them, and the library reads
-them once for every caller.
+The library's files are platform objects: no record names them and no use check reads them. Their texts are read
+once for every caller; each use renders them as its principal.
 """
 
 from __future__ import annotations

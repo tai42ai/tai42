@@ -96,8 +96,10 @@ async def checked_library_write(
     """Hold the library lock and yield the checked write of the changes ``changes`` makes of the stored ids.
 
     ``changes`` is called with every id stored under :data:`LIBRARY_DIR_ID` once the lock is held; every file it
-    names, one named with its stored text included, is what the referees are asked about. Raises
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when the library the changes make refuses, or naming
+    names, one named with its stored text included, is what the referees are asked about. The candidate is the
+    library as the acting principal renders the files. Raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when the library the changes make refuses, when a file
+    does not render for the acting principal (naming it), or naming
     every stored jq program a referee reports broken against it; a file to remove that a stored object holds raises
     the template layer's :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` (or
     :class:`~tai42_skeleton.template.errors.HolderUnreadableError`). The candidate stays pinned as the current library

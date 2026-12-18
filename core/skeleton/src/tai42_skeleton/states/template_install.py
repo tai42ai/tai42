@@ -1,13 +1,13 @@
 """State templates installed with their jq files: a document and its file go in and out together.
 
-The states facet's template writes (``app.states.put_template`` / ``delete_template``, which every door reaches:
-the HTTP door, a plugin) go through here, the one write path of a template document; a backup restore writes a
+The states facet's template writes (``app.states.put_template`` / ``delete_template``, which every door reaches: the
+HTTP door, a plugin) go through here, the one write path of a template document; a backup restore writes a
 template's document in the ``states`` section and its jq file in the ``jq_library`` section, each proven in its own
 section. A write's jq files are one checked jq library write
 (:func:`~tai42_skeleton.jq_library.checked_library_write`): its library lock is held outer, the states attachments
-lock inner, the library the files make is pinned while the documents' programs compile, and the files are written
-once every check of every document has passed, right before the documents. The state store's jq library referee,
-registered here, refuses a library write that breaks another stored template's programs.
+lock inner, the library the files make as the writer renders them is pinned while the documents' programs compile,
+and the files are written once every check of every document has passed, right before the documents. The state
+store's jq library referee, registered here, refuses a library write that breaks another stored template's programs.
 """
 
 from __future__ import annotations

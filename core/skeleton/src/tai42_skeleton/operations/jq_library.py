@@ -1,10 +1,10 @@
 """Operations that write the stored jq library's uploaded files.
 
 The write is one checked jq library write (:func:`~tai42_skeleton.jq_library.checked_library_write`): under the
-fleet's library lock, the library the set makes is verified, every stored jq program a referee answers for compiles
-against it, and every file it removes is checked deletable, before anything is written; a refusal is a ``422``
-naming the file and def, or the stored programs it breaks, with nothing written. The set then lands under one fleet
-eviction of the library.
+fleet's library lock, the library the set makes as the writer renders its files is verified, every stored jq program
+a referee answers for compiles against it, and every file it removes is checked deletable, before anything is
+written; a refusal is a ``422`` naming the file and def, or the stored programs it breaks, with nothing written. The
+set then lands under one fleet eviction of the library.
 """
 
 from __future__ import annotations

@@ -27,7 +27,10 @@ from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.template import NoStorageProviderError
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.gated_stored_files import stage_stored_file
 from .._fakes.jq_library_place import LibraryPlace, install_library_place
+from .conftest import GatedLibrary
 
 _SCHEMA = {"type": "object", "properties": {"ledger": {"type": "array", "items": {"type": "object"}}}}
 _PLAIN = {"schema": _SCHEMA}
@@ -280,3 +283,15 @@ async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_em
     no_store: LibraryPlace,
 ) -> None:
     assert await writes_mod.library_after(lambda _stored: {"jq-library/files/base.jq": None}) is NO_LIBRARY
+
+
+@pytest.mark.usefixtures("door_context")
+async def test_a_library_file_whose_include_its_writer_cannot_read_is_the_422_naming_it(
+    gated_library: GatedLibrary,
+) -> None:
+    stage_stored_file(gated_library.records, "a/secret", "hidden", owner="a")
+    with bound_caller_identity("b"), pytest.raises(ValidationRejectedError) as excinfo:
+        await put_jq_library_files({"x.jq": 'def x: "{% include "a/secret" %}";'})
+    assert excinfo.value.status == 422
+    assert str(excinfo.value).startswith("jq library file 'jq-library/files/x.jq' does not render: ")
+    assert "jq-library/files/x.jq" not in gated_library.provider.objects

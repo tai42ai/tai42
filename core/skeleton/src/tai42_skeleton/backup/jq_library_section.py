@@ -3,12 +3,13 @@
 An archived library verifies only as the whole set of its files: an uploaded file may call a def a template's jq
 file defines, a template's program a def of an uploaded file or of another template's file. So the section carries
 every file under the library place, each under its key relative to the place, and a restore writes them as ONE
-checked library write: one library of every file, every stored template whose file the write does not name compiled
-against it, then one commit and one fleet eviction. The template documents are the ``states`` section's, which
-restores after this one and proves each archived document against the library this one leaves. A refused unit
-reports every archived file skipped with the cause, with nothing written. Nothing the archive lacks is deleted. A
-template whose file lands while the ``states`` section refuses its document keeps its stored document beside the
-new file until the next write of that template, the refusal in the ``states`` report.
+checked library write: one library of every file as the restoring administrator renders it, every stored template
+whose file the write does not name compiled against it, then one commit and one fleet eviction. The template
+documents are the ``states`` section's, which restores after this one and proves each archived document against the
+library this one leaves. A refused unit reports every archived file skipped with the cause, with nothing written.
+Nothing the archive lacks is deleted. A template whose file lands while the ``states`` section refuses its document
+keeps its stored document beside the new file until the next write of that template, the refusal in the ``states``
+report.
 
 ``overwrite`` writes every archived file; ``skip`` only the files the target does not hold.
 

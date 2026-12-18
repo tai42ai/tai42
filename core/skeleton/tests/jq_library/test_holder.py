@@ -1,6 +1,7 @@
-"""The stored jq library: its files read as jq text, loaded once, single-flight.
+"""The stored jq library: its files' texts loaded once, single-flight, and rendered at every use as its principal.
 
-The library is dropped by the evictions that reach it.
+The held texts are dropped by the evictions that reach them; the built library is shared by the uses whose renders
+are equal.
 """
 
 from __future__ import annotations
@@ -28,22 +29,30 @@ from tai42_kit.utils.data.jq_library import (
 )
 from tai42_kit.utils.data.jq_util import run_jq_first
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.jq_library import StoredJqLibrary, library_candidate
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.reads import template_reads
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.gated_stored_files import stage_stored_file
 from .._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
 from .._fakes.stored_use import EveryStoredIdUsable
 from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _no_write_refusals
+from .conftest import GatedLibrary
 
 _FILES = {
     "jq-library/files/base.jq": "def base: 5;",
     "jq-library/files/math.jq": "def double: base * 2;",
-    "jq-library/state-templates/words.jq": 'def shout: "loud " + (base | tostring);',
+    "jq-library/state-templates/words.jq": 'def shout: "{% include "parts/mark.txt" %}" + (base | tostring);',
+    "parts/mark.txt": "loud ",
     "other/unrelated.txt": "x",
 }
+
+
+_LIBRARY_FILES = ("jq-library/files/base.jq", "jq-library/files/math.jq", "jq-library/state-templates/words.jq")
 
 
 class _Stored:
@@ -114,11 +123,8 @@ async def test_the_library_is_loaded_once(stored: _Stored) -> None:
         "jq-library/files/math.jq",
         "jq-library/state-templates/words.jq",
     )
-    assert [
-        stored.loads_of(path)
-        for path in ("jq-library/files/base.jq", "jq-library/files/math.jq", "jq-library/state-templates/words.jq")
-    ] == [1, 1, 1]
     assert await run_jq_first("shout", None) == "loud 5"
+    assert [stored.loads_of(path) for path in _LIBRARY_FILES] == [1, 1, 1]
 
 
 async def test_concurrent_callers_share_one_load(stored: _Stored) -> None:
@@ -137,6 +143,13 @@ async def test_a_changed_file_under_the_directory_is_seen_by_the_next_call(store
     assert await run_jq_first("double", None) == 14
 
 
+async def test_a_changed_include_target_outside_the_directory_is_seen_by_the_next_call(stored: _Stored) -> None:
+    assert await run_jq_first("shout", None) == "loud 5"
+    await stored.manager.upload_template("parts/mark.txt", "quiet ")
+    assert await run_jq_first("shout", None) == "quiet 5"
+    assert stored.loads_of("jq-library/state-templates/words.jq") == 1
+
+
 async def test_a_new_file_under_the_directory_is_seen_by_the_next_call(stored: _Stored) -> None:
     await stored.holder.current()
     await stored.manager.upload_template("jq-library/files/more.jq", "def triple: base * 3;")
@@ -153,10 +166,11 @@ async def test_a_new_file_under_the_directory_is_seen_by_the_next_call(stored: _
         pytest.param(TemplateEviction(path="jq-library/files/deeper", prefix=True), id="a-directory-inside"),
     ],
 )
-async def test_an_eviction_reaching_the_library_drops_it(stored: _Stored, eviction: TemplateEviction) -> None:
-    first = await stored.holder.current()
+async def test_an_eviction_reaching_the_library_drops_its_texts(stored: _Stored, eviction: TemplateEviction) -> None:
+    await stored.holder.current()
     stored.holder.evicted(eviction)
-    assert await stored.holder.current() is not first
+    await stored.holder.current()
+    assert [stored.loads_of(path) for path in _LIBRARY_FILES] == [2, 2, 2]
 
 
 @pytest.mark.parametrize(
@@ -165,6 +179,7 @@ async def test_an_eviction_reaching_the_library_drops_it(stored: _Stored, evicti
         pytest.param(TemplateEviction(path="other/unrelated.txt"), id="another-template"),
         pytest.param(TemplateEviction(path="other", prefix=True), id="another-directory"),
         pytest.param(TemplateEviction(path="jq-library-other/a.jq"), id="a-sibling-sharing-the-name-start"),
+        pytest.param(TemplateEviction(path="parts", prefix=True), id="the-include-targets-directory"),
     ],
 )
 async def test_an_eviction_elsewhere_keeps_the_library(stored: _Stored, eviction: TemplateEviction) -> None:
@@ -179,8 +194,9 @@ async def test_an_eviction_during_a_load_keeps_that_load_from_being_held(stored:
     await stored.store.until_in_flight(1)
     stored.holder.evicted(TemplateEviction(path="jq-library/files/math.jq"))
     release.set()
-    first = await loading
-    assert await stored.holder.current() is not first
+    await loading
+    await stored.holder.current()
+    assert stored.loads_of("jq-library/files/base.jq") == 2
 
 
 async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_from_being_held(
@@ -204,9 +220,10 @@ async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_f
 
     holder._lock = lock  # type: ignore[assignment]
     holder._watching = _EvictedAsTheLoadStopsWatching()
-    first = await holder.current()
+    await holder.current()
     poll_until_blocking(lambda: not evictor.is_alive())
-    assert await holder.current() is not first
+    await holder.current()
+    assert stored.loads_of("jq-library/files/base.jq") == 2
 
 
 async def test_a_failed_load_is_held_and_raised_until_an_eviction_reaches_it(stored: _Stored) -> None:
@@ -222,14 +239,16 @@ async def test_a_failed_load_is_held_and_raised_until_an_eviction_reaches_it(sto
     assert await run_jq_first("double", None) == 10
 
 
-async def test_a_file_holding_a_template_include_is_jq_that_does_not_compile_and_reads_nothing(
+async def test_a_file_that_does_not_render_refuses_each_use_and_the_next_use_after_its_include_is_stored_renders(
     stored: _Stored,
 ) -> None:
-    stored.store.items["parts/mark.txt"] = "loud "
-    stored.store.items["jq-library/files/mark.jq"] = 'def mark: "{% include "parts/mark.txt" %}";'
-    with pytest.raises(JqLibraryError, match=r"jq-library/files/mark\.jq"):
-        await stored.holder.current()
-    assert stored.loads_of("parts/mark.txt") == 0
+    stored.store.items["jq-library/files/mark.jq"] = 'def mark: "{% include "parts/later.txt" %}";'
+    for _ in range(2):
+        with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/mark\.jq' does not render: "):
+            await stored.holder.current()
+    await stored.manager.upload_template("parts/later.txt", "now")
+    assert await run_jq_first("mark", None) == "now"
+    assert stored.loads_of("jq-library/files/mark.jq") == 1
 
 
 async def test_a_file_that_is_not_utf8_text_refuses_the_library_naming_it(stored: _Stored) -> None:
@@ -240,13 +259,6 @@ async def test_a_file_that_is_not_utf8_text_refuses_the_library_naming_it(stored
     with pytest.raises(JqLibraryError) as excinfo:
         await stored.holder.current()
     assert str(excinfo.value) == "jq library file 'jq-library/files/binary.jq' is not UTF-8 text"
-
-
-async def test_a_file_whose_jq_comment_opens_like_a_template_comment_builds(stored: _Stored) -> None:
-    stored.store.items["jq-library/files/commented.jq"] = (
-        "# {# a jq comment, opened as a template comment is\ndef commented: 3;"
-    )
-    assert await run_jq_first("commented", None) == 3
 
 
 async def test_a_file_that_is_not_a_jq_file_is_refused_by_name(stored: _Stored) -> None:
@@ -261,13 +273,13 @@ async def test_a_file_that_is_not_a_jq_file_is_refused_by_name(stored: _Stored) 
 async def test_a_composition_records_the_sources_of_the_reached_files_only(stored: _Stored) -> None:
     with template_reads() as reads:
         await compose_prelude("shout", "")
-    assert reads == {"jq-library/files/base.jq", "jq-library/state-templates/words.jq"}
+    assert reads == {"jq-library/files/base.jq", "jq-library/state-templates/words.jq", "parts/mark.txt"}
 
 
-async def test_a_load_inside_a_callers_reads_block_records_nothing_of_the_library(stored: _Stored) -> None:
+async def test_a_composition_reaching_no_file_records_only_what_the_renders_read(stored: _Stored) -> None:
     with template_reads() as reads:
         await compose_prelude(".a", "")
-    assert reads == set()
+    assert reads == {"parts/mark.txt"}
     assert stored.loads_of("jq-library/files/base.jq") == 1
 
 
@@ -311,12 +323,12 @@ async def test_a_candidate_applies_new_and_dropped_files_over_the_stored_ones(st
     assert "jq-library/files/triple.jq" not in stored.store.items
 
 
-async def test_a_candidate_takes_a_new_text_as_it_is(stored: _Stored) -> None:
+async def test_a_candidate_renders_a_new_text_including_a_stored_text(stored: _Stored) -> None:
     candidate = await library_candidate(
-        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{{ x }}";'}, stored.bus
+        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{% include "parts/mark.txt" %}";'}, stored.bus
     )
     with pinned(candidate):
-        assert await run_jq_first("mark", None) == "{{ x }}"
+        assert await run_jq_first("mark", None) == "loud "
 
 
 async def test_a_candidate_that_breaks_the_library_is_refused_naming_the_file(stored: _Stored) -> None:
@@ -381,8 +393,63 @@ async def test_a_library_unlike_the_remembered_proof_is_proved_and_remembered(
     assert await stored.bus.shared_value("jq-library:proof") == library_proof_id(library)
 
 
+async def test_uses_whose_renders_are_equal_share_one_library_and_a_differing_render_builds_another(
+    stored: _Stored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _count_compiles(monkeypatch)
+    first = await stored.holder.current()
+    assert await stored.holder.current() is first
+    assert pool.compiles == 1
+    await stored.manager.upload_template("parts/mark.txt", "quiet ")
+    second = await stored.holder.current()
+    assert second is not first
+    assert pool.compiles == 2
+    await stored.manager.upload_template("parts/mark.txt", "loud ")
+    assert await stored.holder.current() is first
+    assert pool.compiles == 2
+
+
 async def test_a_refused_library_is_not_remembered(stored: _Stored) -> None:
     stored.store.items["jq-library/files/broken.jq"] = "def broken: missing_function;"
     with pytest.raises(JqLibraryError, match=r"jq-library/files/broken\.jq"):
         await stored.holder.current()
     assert await stored.bus.shared_value("jq-library:proof") is None
+
+
+# --------------------------------------------------------------------------- #
+# each use renders the files as its acting principal                          #
+# --------------------------------------------------------------------------- #
+_INCLUDING = "jq-library/files/x.jq"
+_PRIVATE = "a/secret"
+_INCLUDING_TEXT = 'def x: "{% include "a/secret" %}";'
+
+
+async def test_a_file_including_a_private_text_composes_for_its_maker_alone_until_it_is_shared(
+    gated_library: GatedLibrary,
+) -> None:
+    gated_library.store_library_file(_INCLUDING, _INCLUDING_TEXT)
+    stage_stored_file(gated_library.records, _PRIVATE, "hidden", owner="a")
+    with bound_caller_identity("a"):
+        assert await run_jq_first("x", None) == "hidden"
+    with bound_caller_identity("b"):
+        with pytest.raises(
+            JqLibraryError, match=r"^jq library file 'jq-library/files/x\.jq' does not render: .*a/secret"
+        ):
+            await run_jq_first("x", None)
+        with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/x\.jq' does not render: "):
+            await run_jq_first(".", None)
+    gated_library.records.own(_PRIVATE, "a", visibility="shared", shared_with="*")
+    with bound_caller_identity("b"):
+        assert await run_jq_first("x", None) == "hidden"
+    assert gated_library.loads_of(_INCLUDING) == 1
+
+
+async def test_a_candidate_file_whose_include_its_writer_cannot_read_is_refused_naming_it(
+    gated_library: GatedLibrary,
+) -> None:
+    stage_stored_file(gated_library.records, _PRIVATE, "hidden", owner="a")
+    with (
+        bound_caller_identity("b"),
+        pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/x\.jq' does not render: "),
+    ):
+        await library_candidate(instance.app._resource_manager, {_INCLUDING: _INCLUDING_TEXT}, instance.app.bus)
