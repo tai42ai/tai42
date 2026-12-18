@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from tai42_e2e.content_samples import SQL, locked_pdf, locked_pdf_message, not_loadable_prefix
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.stack import TaiStack
 
 from ._cli_support import cli_json, run_cli  # pyright: ignore[reportMissingImports]
@@ -136,6 +137,8 @@ def test_schedules_mutation(cli_stack: TaiStack, tmp_path: Path, uniq: Callable[
         "0 3 1 1 *",
         "--schedule-name",
         schedule_name,
+        "--runs-as",
+        ROOT_KEY_ID,
     )
     assert added.returncode == 0, added.stderr
     try:
@@ -191,10 +194,6 @@ def test_scopes_mutation(cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[st
         run_cli(cli_stack, tmp_path, "scopes", "remove-url", url)
 
 
-# The seeded root key's id, the identity a hook registered by the root fires as.
-_ROOT_KEY_ID = "e2e-root"
-
-
 def _cli_upload(stack: TaiStack, cwd: Path, resource_id: str, *, text: str | None = None, data: bytes = b"") -> None:
     content = ["--text", text] if text is not None else ["--base64", base64.b64encode(data).decode()]
     uploaded = run_cli(stack, cwd, "storage", "upload", resource_id, *content)
@@ -211,7 +210,9 @@ def _cli_refusal(result: subprocess.CompletedProcess[str], status: int) -> str:
 
 
 @pytest.mark.needs("kind:storage")
-def test_the_listings_list_an_uploaded_object(cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[str], str]) -> None:
+def test_the_storage_and_template_listings_list_an_uploaded_object(
+    cli_stack: TaiStack, tmp_path: Path, uniq: Callable[[str], str]
+) -> None:
     text_id = f"cli/{uniq('listed')}.txt"
     _cli_upload(cli_stack, tmp_path, text_id, text="listed")
     try:
@@ -290,7 +291,7 @@ def test_hooks_register_with_a_missing_condition_id_prints_the_refusal(
         "topic": uniq("events").replace("_", "-"),
         "target_kind": "tool",
         "target_name": "generate_uuid",
-        "runs_as": _ROOT_KEY_ID,
+        "runs_as": ROOT_KEY_ID,
         "condition": {"id": missing},
     }
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params), json_flag=False)
@@ -310,7 +311,7 @@ def test_storage_delete_of_a_held_template_prints_the_refusal(
         "topic": uniq("events").replace("_", "-"),
         "target_kind": "tool",
         "target_name": "generate_uuid",
-        "runs_as": _ROOT_KEY_ID,
+        "runs_as": ROOT_KEY_ID,
         "condition": {"id": held},
     }
     registered = run_cli(cli_stack, tmp_path, "hooks", "register", "--params", json.dumps(params))

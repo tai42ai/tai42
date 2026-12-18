@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import redis
 from psycopg.types.json import Json
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
@@ -166,8 +167,19 @@ def seed_another_key(infra: Infra, resources: StackResources, key: SeededKey, *,
 
 
 def remint_key(infra: Infra, resources: StackResources, key: SeededKey) -> SeededKey:
-    """Mint ``key`` again under its id: a new token and a new per-mint fingerprint, the old ones dead."""
+    """Mint ``key`` again under its id: a new token and a new per-mint fingerprint, the old ones dead.
+
+    The live stack's workers cache each policy under the policy-version counter, so the rewrite
+    bumps it as a mint does, and the next read is of the new fingerprint.
+    """
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+
     token = seed_owner_and_key(infra, resources, owner_id=key.owner_id, key_id=key.key_id, scopes=["*"])
+    client = redis.Redis.from_url(resources.redis_url)
+    try:
+        client.incr(AccessControlSettings.model_fields["policy_version_key"].default)
+    finally:
+        client.close()
     return SeededKey(owner_id=key.owner_id, key_id=key.key_id, token=token)
 
 

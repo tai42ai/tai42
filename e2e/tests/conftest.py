@@ -15,6 +15,7 @@ import functools
 import os
 import secrets
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 import pytest
 from psycopg import sql
@@ -25,6 +26,7 @@ from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWha
 from tai42_e2e.connections import connect_shared
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import (
+    OWNERSHIP_MEMBERS,
     POSTGRES_MCP_PROBE_ROW_NAME,
     POSTGRES_MCP_PROBE_SCHEMA,
     POSTGRES_MCP_PROBE_TABLE,
@@ -97,11 +99,13 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.principals import ensure_human
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
 from tai42_e2e.refusing_proxy import RefusingProxy
 from tai42_e2e.seeding import (
     seed_admin_bypass_authz,
+    seed_bootstrap_key,
     seed_bridge_authz,
     seed_projection_authz,
     seed_stripe_authz,
@@ -365,21 +369,39 @@ def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth
     )
 
 
+def _boot_ownership(
+    infra: Infra,
+    root: Path,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    resource_kwargs: dict[str, str] | None = None,
+) -> Iterator[TaiStack]:
+    """Boot an ownership stack seeded with a root key, holding every principal its neutral provider lists:
+    ``OWNERSHIP_MEMBERS``'s principals, editors, created through the principals door before any case runs."""
+    with boot_seeded_stack(
+        infra, root, builder, functools.partial(seed_bootstrap_key, infra), resource_kwargs=resource_kwargs
+    ) as (stack, _):
+        asyncio.run(_hold_ownership_members(stack))
+        yield stack
+
+
+async def _hold_ownership_members(stack: TaiStack) -> None:
+    root = stack.api()
+    for principals in OWNERSHIP_MEMBERS.values():
+        for principal in principals:
+            await ensure_human(root, principal)
+
+
 @pytest.fixture(scope="module")
 def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
     """The session-routes stack with the ownership door and the fixture's owned kinds:
     the home of the administrator's acts and of an ended principal's. Its connections are signed in through the stub
-    sign-in service. Seeded with a root key (``seed_auth=True``)."""
+    sign-in service."""
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
         **connector_keys(),
     }
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("ownership"),
-        build_ownership_stack,
-        resource_kwargs=resource_kwargs,
-        seed_auth=True,
+    yield from _boot_ownership(
+        infra, tmp_path_factory.mktemp("ownership"), build_ownership_stack, resource_kwargs=resource_kwargs
     )
 
 

@@ -27,7 +27,7 @@ from tai42_kit.clients.settings import PostgresConnectionOptions, PostgresConnec
 
 logger = logging.getLogger(__name__)
 
-# A pool saturated past its wait is a transient failure to reach the database.
+# The pool could not hand out a working connection within its wait, whatever the cause.
 register_error_kind(PoolTimeout, ErrorKind.UNAVAILABLE, transport=True)
 
 # ``Json`` is re-exported so callers wrap jsonb params through the pooled
@@ -395,12 +395,6 @@ class PostgresClient(PooledClient[_CancelSurfacingPool]):
         import psycopg
 
         return (psycopg.OperationalError,)
-
-    def _is_disconnection_error(self, exc: BaseException) -> bool:
-        # ``PoolTimeout`` is an ``OperationalError`` raised when the pool stays saturated
-        # past its wait: the pool is busy, not dead, and evicting it would tear down every
-        # lease held on it.
-        return super()._is_disconnection_error(exc) and not isinstance(exc, PoolTimeout)
 
 
 @asynccontextmanager

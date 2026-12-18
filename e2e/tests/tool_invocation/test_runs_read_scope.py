@@ -21,10 +21,14 @@ import pytest
 from tai42_e2e.runs_index import listed, row_of
 from tai42_e2e.stack import TaiStack
 
-from ._runs_scope_support import USAGE, Person, create_shared_preset, provision_person, run_ids, run_tool
+from ._runs_scope_support import USAGE, Person, create_shared_preset, provision_person, run_ids, submit_tool
 
 pytestmark = pytest.mark.needs(
-    "kind:identity", "kind:accounts", "setting:tai42_e2e_fixtures.seams", "setting:seeded-access-control"
+    "kind:identity",
+    "kind:accounts",
+    "kind:tool_runs",
+    "setting:tai42_e2e_fixtures.seams",
+    "setting:seeded-access-control",
 )
 
 #: The fields every reader of a row reads; the rest of a row is its principal's alone.
@@ -37,8 +41,8 @@ async def _shared_preset_runs(stack: TaiStack, uniq: Callable[[str], str]) -> tu
     sharee = await provision_person(stack, uniq, keys=1)
     preset = uniq("shared-probe").replace("_", "-")
     await create_shared_preset(owner.account, preset, [sharee.principal])
-    await row_of(owner.account, await run_tool(owner.account, preset, {}))
-    await row_of(sharee.account, await run_tool(sharee.account, preset, {}))
+    await row_of(owner.account, await submit_tool(owner.account, preset, {}))
+    await row_of(sharee.account, await submit_tool(sharee.account, preset, {}))
     return owner, sharee, preset
 
 
@@ -51,11 +55,11 @@ async def test_a_restricted_key_lists_its_own_rows_alone(
 ) -> None:
     owner, sharee, preset = await _shared_preset_runs(runs_scope_stack, uniq)
     (key,) = sharee.keys
-    own = await run_tool(key.api)
+    own = await submit_tool(key.api)
     await row_of(key.api, own)
     sibling_key = (await provision_person(runs_scope_stack, uniq, keys=1)).keys[0]
-    await row_of(sibling_key.api, await run_tool(sibling_key.api))
-    account_bound = await run_tool(sharee.account)
+    await row_of(sibling_key.api, await submit_tool(sibling_key.api))
+    account_bound = await submit_tool(sharee.account)
     await row_of(sharee.account, account_bound)
 
     rows = await listed(key.api)
@@ -70,12 +74,12 @@ async def test_a_person_reads_their_rows_whole_and_a_shared_presets_rows_as_thei
 ) -> None:
     owner, sharee, preset = await _shared_preset_runs(runs_scope_stack, uniq)
     (key,) = sharee.keys
-    through_key = await run_tool(key.api)
+    through_key = await submit_tool(key.api)
     await row_of(key.api, through_key)
-    own = await run_tool(sharee.account)
+    own = await submit_tool(sharee.account)
     await row_of(sharee.account, own)
     stranger = await provision_person(runs_scope_stack, uniq)
-    private = await run_tool(stranger.account)
+    private = await submit_tool(stranger.account)
     await row_of(stranger.account, private)
 
     rows = await listed(sharee.account)
@@ -138,7 +142,7 @@ async def test_the_export_carries_the_lists_scope_and_reduction(
 async def test_an_export_past_its_bound_is_refused(runs_scope_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     person = await provision_person(runs_scope_stack, uniq)
     for _ in range(6):
-        await row_of(person.account, await run_tool(person.account))
+        await row_of(person.account, await submit_tool(person.account))
 
     refused = await person.account.request_raw("GET", "/api/runs/export")
     assert refused.status_code == 413, refused.text

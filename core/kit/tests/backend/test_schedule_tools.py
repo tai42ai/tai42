@@ -74,6 +74,8 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
             "owner": "alice",
             "visibility": "private",
             "shared_with": None,
+            "runs_as": None,
+            "runs_as_fingerprint": None,
             "transferred_by": None,
             "transferred_at": None,
             "next_run_at_ts": 100.0,
@@ -81,6 +83,13 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
             "error": {"message": "probe failed", "at_iso": "2026-01-01T00:00:00+00:00"},
         }
     ]
+
+
+async def test_a_listed_row_names_the_key_its_schedule_runs_as(tools: SurfaceTools, store: FakeStore) -> None:
+    store.seed("s1")
+    store.schedules["s1"].kwargs.update({SCHEDULE_RUNS_AS_ARG: "key-1", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"})
+    (row,) = await tools["backend_list_schedules"]()
+    assert (row["runs_as"], row["runs_as_fingerprint"]) == ("key-1", "fp-1")
 
 
 async def test_get_replies_the_detail_with_the_kwargs_less_the_tool_name(tools: SurfaceTools, store: FakeStore) -> None:

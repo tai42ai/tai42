@@ -74,7 +74,6 @@ async def test_a_principal_s_policy_naming_a_file_not_shared_with_everyone_is_re
     assert edited["updated"] is True, edited
     assert (await as_key(stack, governed).request_raw("GET", "/api/tools")).status_code == 200
     assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker.owner_id
-    await FILES.unshare(maker_api, resource_id)
 
 
 def _role_condition(roles: list[dict[str, Any]], name: str) -> Any:
@@ -154,7 +153,6 @@ async def test_a_restore_s_rows_naming_a_file_not_shared_with_everyone_are_rejec
     assert principal_id in {row["user_id"] for row in await root.get("/api/auth/principals")}
     row = (await FILES.listed(maker_api))[resource_id]
     assert (row["owner"], row["shared_with"]) == (maker.owner_id, "*"), row
-    await FILES.unshare(maker_api, resource_id)
 
 
 async def _active_version(root: ApiClient, role: str) -> int:
@@ -176,12 +174,18 @@ async def test_a_role_s_rollback_to_a_version_naming_a_file_not_shared_with_ever
     await FILES.share(maker_api, resource_id, "*")
     role = slug(uniq, "everyone-shared-rollback")
     await root.post("/api/auth/roles", json={"name": role, "base_tier": "viewer", "grants": {}})
+    unnamed = await _active_version(root, role)
+    unnamed_condition = _role_condition(await root.get("/api/auth/roles"), role)
+    await root.post(f"/api/auth/roles/{role}/grants", json={"upsert": {"tools": "read"}})
     principal_id = slug(uniq, "rollback-principal")
     restored = await _import(root, _restore_document(await _export(root), resource_id, role, maker, principal_id))
     assert restored["ok"] is True, restored
     naming = await _active_version(root, role)
-    await root.post(f"/api/auth/roles/{role}/grants", json={"upsert": {"tools": "read"}})
     rollback = f"/api/auth/roles/{role}/rollback"
+    # Nothing live may name the file once it goes private: the role rolls back to a version that
+    # does not name it, and the restored principal's policy stops naming it.
+    await root.post(rollback, json={"version": unnamed})
+    await _name_in_policy(root, principal_id, None)
 
     refusal = {"error": _not_shared("role", role, resource_id)}
     named = seed_principal(stack, uniq)
@@ -190,15 +194,14 @@ async def test_a_role_s_rollback_to_a_version_naming_a_file_not_shared_with_ever
     assert await root.post(rollback, json={"version": naming}, expect=400) == refusal
     await FILES.share(maker_api, resource_id, [named.owner_id])
     assert await root.post(rollback, json={"version": naming}, expect=400) == refusal
-    assert _role_condition(await root.get("/api/auth/roles"), role) == {"id": resource_id}
-    assert await _active_version(root, role) != naming
+    assert _role_condition(await root.get("/api/auth/roles"), role) == unnamed_condition
+    assert await _active_version(root, role) == unnamed
 
     await FILES.share(maker_api, resource_id, "*")
     rolled_back = await root.post(rollback, json={"version": naming})
     assert rolled_back["condition"] == {"id": resource_id}, rolled_back
     assert await _active_version(root, role) == naming
     assert (await FILES.listed(maker_api))[resource_id]["owner"] == maker.owner_id
-    await FILES.unshare(maker_api, resource_id)
 
 
 def _holds(head: str, holder_lines: list[str], tail: str) -> str:
@@ -254,6 +257,7 @@ def _storage_row(
     export: dict[str, Any], resource_id: str, shared_with: Any, content: str | None = None
 ) -> dict[str, Any]:
     row = copy.deepcopy(export["sections"]["storage"][resource_id])
+    row["ownership"]["visibility"] = "private" if shared_with is None else "shared"
     row["ownership"]["shared_with"] = shared_with
     if content is not None:
         row["content_text"] = content

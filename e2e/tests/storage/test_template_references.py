@@ -31,7 +31,7 @@ pytestmark = pytest.mark.needs(
     "setting:seeded-key-id=bridge-root",
 )
 
-# The seeded root key's id: the root may bind it as any hook's, route's or schedule's identity.
+# The seeded root key's id: the root holds it, so binds it as its hooks' and routes' identity.
 _ROOT_KEY_ID = "bridge-root"
 _SUMMARY_PROMPT_ENV = "SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
@@ -161,7 +161,6 @@ async def test_every_other_definition_door_reads_its_stored_ids(
         "target_kind": "tool",
         "target_name": "e2e_echo",
         "tool_kwargs": {"payload": "once"},
-        "runs_as": _ROOT_KEY_ID,
         "start_expr": {"id": jq_id},
     }
     key_user = uniq("ref-key")
@@ -237,6 +236,8 @@ async def test_a_template_the_summary_prompt_setting_names_is_held(
     api = _root_api(bridge_stack)
     prompt_id = f"{uniq('prompts')}/summary"
     await _upload(api, prompt_id, "Summarize the conversation.")
+    # A deployment-wide setting may name only a stored file shared with everyone.
+    await api.post(f"/api/storage/resources/{quote(prompt_id)}/share", json={"with": "*"})
     setting = json.dumps({"id": prompt_id})
     await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: setting}})
     try:

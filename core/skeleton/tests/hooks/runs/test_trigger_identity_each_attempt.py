@@ -8,27 +8,19 @@ from tai42_skeleton.authz import execution
 from tai42_skeleton.hooks.runs.models import DispatchKey
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
-from ..._fakes.caller_identity import gate_on_with_built_keys
+from ..._fakes.caller_identity import gate_on_with_built_keys, hold_keys_without_store
 from .conftest import all_runs, get_run, held_run, hook
 
 _LINK = DispatchKey("k-link", "fp-link", owner="k-link")
+_NOT_HELD = f"IdentityBindError: the hook door's identity cannot be bound: {execution.RUNS_AS_NOT_HELD}"
 
 
 @pytest.fixture
 def revoked(monkeypatch) -> set[str]:
-    """The runs_as keys whose identity build is refused, as a revoked key's is; every other key builds."""
+    """The runs_as keys revoked: each reads back the empty policy, as a revoked key's does; every other key is held."""
     keys: set[str] = set()
     gate_on_with_built_keys(monkeypatch)
-    real = execution.build_execution_identity
-
-    async def _build(runs_as, *, bound_fingerprint):
-        if runs_as in keys:
-            raise execution.IdentityAuthorityError(
-                f"access denied: key {runs_as!r} has no policy", principal=runs_as, defect="x", noun="key"
-            )
-        return await real(runs_as, bound_fingerprint=bound_fingerprint)
-
-    monkeypatch.setattr(execution, "build_execution_identity", _build)
+    hold_keys_without_store(monkeypatch, lambda key: None if key in keys else key)
     return keys
 
 
@@ -49,6 +41,7 @@ async def test_a_revoked_link_key_fails_the_attempt_unauthorized(
     run = await get_run(manager, run_id)
     assert run is not None
     assert (run.status, run.last_error_kind, run.acted, run.attempts) == ("failed", "unauthorized", "", 1)
+    assert run.last_error == _NOT_HELD
     assert world.tools.calls == []
     assert [n for n in notices if run_id in n]
 
@@ -69,6 +62,7 @@ async def test_a_link_key_revoked_between_attempts_fails_the_next(backend, world
     run = await get_run(manager, run_id)
     assert run is not None
     assert (run.status, run.last_error_kind, run.attempts) == ("failed", "unauthorized", 2)
+    assert run.last_error == _NOT_HELD
     assert world.tools.calls == []
 
 

@@ -4,17 +4,19 @@
 key is restricted to its OWN key); ``owner=None`` an account, or an ownerless key, acting as
 itself. ``user_id=None`` binds nothing: no caller. :func:`executing_as` binds a given identity alone,
 the secret-read capability left as it is. :func:`gate_on_with_built_keys` turns the gate on for a
-door's bind without a policy store.
+door's bind without a policy store; :func:`hold_keys_without_store` answers the bind's own policy reads.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -85,12 +87,35 @@ def executing_as(identity: CallerIdentity) -> Iterator[None]:
         reset_execution_identity(token)
 
 
-def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control ON for the execution-identity bind, each key built acting as itself with no store read."""
+def hold_keys_without_store(
+    monkeypatch: pytest.MonkeyPatch, holder: Callable[[str], str | None] = lambda key: key
+) -> None:
+    """The execution-identity bind's policy reads answered with no store: each key held by ``holder(key)``.
+
+    A key ``holder`` answers ``None`` for reads the empty policy a revoked or unknown key reads back.
+    """
     from tai42_skeleton.authz import execution as execution_module
 
-    async def _build(key: str, *, bound_fingerprint: str) -> CallerIdentity:
+    async def _version() -> int:
+        return 0
+
+    async def _policy_at(key: str, version: int) -> AccessPolicy:
+        held_by = holder(key)
+        if held_by is None:
+            return AccessPolicy(scopes=[])
+        return AccessPolicy(scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: held_by})
+
+    enforcer = SimpleNamespace(current_policy_version=_version, get_policy_at=_policy_at)
+    monkeypatch.setattr(execution_module, "policy_enforcer", lambda _settings: enforcer)
+
+
+def gate_on_with_built_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control ON for the execution-identity bind, each key built and held as itself with no store read."""
+    from tai42_skeleton.authz import execution as execution_module
+
+    async def _build(key: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
         return CallerIdentity(user_id=key, principal=key, key_fingerprint=bound_fingerprint)
 
     set_execution_gate(monkeypatch, enable=True)
+    hold_keys_without_store(monkeypatch)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)

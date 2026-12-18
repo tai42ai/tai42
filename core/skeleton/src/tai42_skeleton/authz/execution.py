@@ -46,7 +46,7 @@ from tai42_contract.access_control.context import reset_request_user_id, set_req
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.errors import ErrorKind
 
-from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer
+from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer, policy_is_empty
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import (
     Standing,
@@ -67,8 +67,11 @@ if TYPE_CHECKING:
     pass
 
 
-async def build_execution_identity(key: str, *, bound_fingerprint: str) -> CallerIdentity:
+async def build_execution_identity(key: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
     """The identity a fire bound to ``key`` runs as, built from that key's current stored grants.
+
+    ``version`` is the policy version a caller's own reads of the same decision were made at;
+    the current one is read when none is given.
 
     ``bound_fingerprint`` is the record's captured per-mint key identity; the live key must
     still carry it, and it is carried onto the built identity so a mid-turn re-read asserts
@@ -91,7 +94,7 @@ async def build_execution_identity(key: str, *, bound_fingerprint: str) -> Calle
         return DEPLOYMENT_IDENTITY
 
     standing = await assert_identity_carries_authority(
-        policy_enforcer(settings), key, bound_fingerprint=bound_fingerprint
+        policy_enforcer(settings), key, bound_fingerprint=bound_fingerprint, version=version
     )
     claims = {} if standing.owner is None else {OWNER_USER_ID_CLAIM: standing.owner}
     # The admin verdict for the KEY the fire runs AS, read live from its own (owner-capped)
@@ -209,7 +212,9 @@ def assert_policy_matches_fingerprint(policy: AccessPolicy, key: str, *, bound_f
         )
 
 
-async def assert_identity_carries_authority(enforcer: PolicyEnforcer, key: str, *, bound_fingerprint: str) -> Standing:
+async def assert_identity_carries_authority(
+    enforcer: PolicyEnforcer, key: str, *, bound_fingerprint: str, version: int | None = None
+) -> Standing:
     """Assert the bound identity ``key``, a minted key or an account, can carry authority at all; answer its standing.
 
     Also asserts it is still the SAME identity the binding named: ``bound_fingerprint`` is a minted
@@ -219,10 +224,12 @@ async def assert_identity_carries_authority(enforcer: PolicyEnforcer, key: str, 
     write doors run it so no record names an identity every fire would refuse, and a
     capability-tool dispatch runs it to re-assert liveness the per-call decision never re-reads.
 
-    Identity and owner grants are read against ONE already-read store version, so both answer
-    from the same cache generation; the owner is the one the identity's STORED policy names.
+    Identity and owner grants are read against ONE store version, ``version`` where the caller
+    read it, so both answer from the same cache generation; the owner is the one the identity's
+    STORED policy names.
     """
-    version = await enforcer.current_policy_version()
+    if version is None:
+        version = await enforcer.current_policy_version()
     try:
         return await resolve_standing(
             enforcer, key, version=version, verified_claims=None, bound_fingerprint=bound_fingerprint
@@ -299,12 +306,15 @@ async def bind_execution_identity(
     With access control off the deployment's own identity is bound, whatever ``runs_as``
     names. With it on, the identity built from the key's current grants is bound, anchored to
     ``bound_fingerprint``, the record's captured per-mint key identity (``""`` for an account).
-    ``owner`` is the record's owner as it is at the fire, for a record door: the key must be
-    one of its keys. A door whose identity is no record's passes ``None``.
+    ``owner`` is the record's owner as it is at the fire, for a record door: the write's rule
+    (:func:`held_key_policy`) is read again first, so a key ``owner`` does not hold, another
+    principal's or one with no policy, is refused as such whatever its standing. A door whose
+    identity is no record's passes ``None``.
 
     Raises :class:`IdentityBindError` for ``door``, body never entered, when ``runs_as`` names
-    no key, names no fingerprint, the bound identity, a key or an account, cannot carry authority
-    (fingerprint mismatch among them), or its principal is not ``owner``.
+    no key, names no fingerprint, names a key ``owner`` does not hold, or names one the bound
+    identity of which, a key or an account, cannot carry authority (fingerprint mismatch among them).
+    The holder and the standing are read at one policy version.
     """
     if not access_control_settings().enable:
         identity = DEPLOYMENT_IDENTITY
@@ -313,12 +323,14 @@ async def bind_execution_identity(
     elif bound_fingerprint is None:
         raise IdentityBindError(door=door, cause="its key names no fingerprint")
     else:
+        enforcer = policy_enforcer(access_control_settings())
+        version = await enforcer.current_policy_version()
+        if owner is not None and await held_key_policy(enforcer, runs_as, owner=owner, version=version) is None:
+            raise IdentityBindError(door=door, cause=RUNS_AS_NOT_HELD)
         try:
-            identity = await build_execution_identity(runs_as, bound_fingerprint=bound_fingerprint)
+            identity = await build_execution_identity(runs_as, bound_fingerprint=bound_fingerprint, version=version)
         except IdentityAuthorityError as refusal:
             raise _bind_refusal(door, runs_as, refusal) from refusal
-        if owner is not None and identity.principal != owner:
-            raise IdentityBindError(door=door, cause=RUNS_AS_NOT_HELD)
     with execution_identity_scope(identity):
         yield identity
 
@@ -412,6 +424,22 @@ async def _live_fingerprint(key: str) -> str:
 
 #: The write rule's refusal of a key the record's owner does not hold.
 RUNS_AS_NOT_HELD = "runs_as names a key the owner does not hold"
+
+
+def key_holder(policy: AccessPolicy, key: str) -> str | None:
+    """The principal holding ``key`` by its ``policy``: the owner it names, else ``key``; ``None`` with no policy."""
+    if policy_is_empty(policy):
+        return None
+    return policy.policy_data.get(OWNER_USER_ID_CLAIM) or key
+
+
+async def held_key_policy(enforcer: PolicyEnforcer, key: str, *, owner: str, version: int) -> AccessPolicy | None:
+    """``key``'s policy at ``version`` when ``owner`` holds it, else ``None``: the write rule a write and a fire read.
+
+    The caller reads the key's standing at the same ``version``.
+    """
+    policy = await enforcer.get_policy_at(key, version)
+    return policy if key_holder(policy, key) == owner else None
 
 
 class RunsAsWriteError(BadRequestError):

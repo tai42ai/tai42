@@ -161,7 +161,7 @@ async def test_broken_jinja_opens_on_both_doors_with_the_schema_error_on_the_tem
 @pytest.mark.needs("kind:storage")
 async def test_a_missing_object_stat_is_404(core_stack: TaiStack) -> None:
     missing = await core_stack.api().get("/api/storage/resources/missing.txt/stat", expect=404)
-    assert missing == {"error": "resource 'missing.txt' not found"}
+    assert missing == {"error": "file missing.txt is not yours or does not exist"}
 
 
 @pytest.mark.needs("kind:storage")

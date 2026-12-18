@@ -29,7 +29,8 @@ from ._ownership_support import (
     as_key,
     create_owned,
     create_plugin_record,
-    run_tool,
+    mcp_answer,
+    mcp_refusal,
     seed_principal,
     sign_in_person,
     slug,
@@ -44,22 +45,19 @@ async def test_a_disabled_preset_and_board_are_refused_at_their_use_and_used_aga
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
     maker = seed_principal(stack, uniq)
-    api = as_key(stack, maker)
     preset, board = slug(uniq, "disabled-preset"), slug(uniq, "disabled-board")
     await create_owned(stack, PRESETS, maker, preset)
-    await create_plugin_record(api, "board", board)
+    await create_plugin_record(stack, maker.token, "board", board)
     await act_on_team_thing(admin.key, PRESETS.kind_key, preset, "disable")
     await act_on_team_thing(admin.key, BOARD_KIND_KEY, board, "disable")
 
-    refused = await run_tool(api, preset, {}, expect=409)
-    assert refused["error"] == f"preset {preset} is disabled", refused
-    refused = await run_tool(api, "e2e_board_use", {"name": board}, expect=409)
-    assert refused["error"] == f"board {board} is disabled", refused
+    assert f"preset {preset} is disabled" in await mcp_refusal(stack, maker.token, preset, {})
+    assert f"board {board} is disabled" in await mcp_refusal(stack, maker.token, "e2e_board_use", {"name": board})
 
     await act_on_team_thing(admin.key, PRESETS.kind_key, preset, "enable")
     await act_on_team_thing(admin.key, BOARD_KIND_KEY, board, "enable")
-    assert (await run_tool(api, preset, {}))["kind"] == "result"
-    assert (await run_tool(api, "e2e_board_use", {"name": board}))["result"]["used"] is True
+    await mcp_answer(stack, maker.token, preset, {})
+    assert (await mcp_answer(stack, maker.token, "e2e_board_use", {"name": board}))["used"] is True
 
 
 async def test_a_disabled_hook_and_trigger_link_refuse_their_fire(
@@ -102,14 +100,15 @@ async def test_a_disabled_stored_file_is_its_owner_s_alone_until_enabled(
     await act_on_team_thing(admin.key, FILES.kind_key, name, "disable")
     await FILES.share(maker_api, name, [sharee.owner_id])
 
-    await maker_api.get(FILES.resource(name))
-    refused = await sharee_api.get(FILES.resource(name), expect=409)
-    assert refused["error"] == f"file {name} is disabled", refused
+    content = f"{FILES.resource(name)}/content"
+    assert (await maker_api.request_raw("GET", content)).status_code == 200
+    refused = await sharee_api.request_raw("GET", content)
+    assert (refused.status_code, refused.json()) == (409, {"error": f"file {name} is disabled"}), refused.text
     assert name not in await FILES.listed(sharee_api)
 
     await act_on_team_thing(admin.key, FILES.kind_key, name, "enable")
     assert name in await FILES.listed(sharee_api)
-    await sharee_api.get(FILES.resource(name))
+    assert (await sharee_api.request_raw("GET", content)).status_code == 200
 
 
 async def test_a_disabled_record_its_owner_shares_stays_in_the_view_until_enabled(

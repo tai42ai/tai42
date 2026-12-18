@@ -254,7 +254,7 @@ async def send_conversation_thread_message(
     manager = _require_backend()
     named_route = await _require_route(manager, route_name)
     caller = await _pkg.resolve_caller()
-    operator_principal = caller.caller_id
+    operator_principal = caller.principal
     if not (operator_principal and operator_principal.strip()):
         raise NotSupportedError(
             "an operator send needs an authenticated caller principal to attribute the message to, and this "

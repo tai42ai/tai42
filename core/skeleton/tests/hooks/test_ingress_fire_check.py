@@ -23,17 +23,19 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.settings import HooksSettings
 
 from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.caller_identity import hold_keys_without_store
 
 
 def _gate_on_recording_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Access control ON, each key built acting as itself; answers the keys bound, in order."""
     bound: list[str] = []
 
-    async def _build(key: str, *, bound_fingerprint: str) -> CallerIdentity:
+    async def _build(key: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
         bound.append(key)
         return CallerIdentity(user_id=key, principal=key, key_fingerprint=bound_fingerprint)
 
     set_execution_gate(monkeypatch, enable=True)
+    hold_keys_without_store(monkeypatch)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
     return bound
 

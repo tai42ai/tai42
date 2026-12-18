@@ -18,6 +18,7 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.states.context import current_state_context
 
 from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.hook_runs import MarkRecorder
 
 
@@ -38,10 +39,11 @@ def _record_at_dispatch[T](app, read: Callable[[], T]) -> list[T]:
 def _gate(monkeypatch: pytest.MonkeyPatch, *, enable: bool) -> None:
     """Access control ``enable``; with it on each key is built acting as ``owner-alice``, no store read."""
 
-    async def _build(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
+    async def _build(runs_as: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
         return CallerIdentity(user_id=runs_as, principal="owner-alice", key_fingerprint=bound_fingerprint)
 
     set_execution_gate(monkeypatch, enable=enable)
+    hold_keys_without_store(monkeypatch, lambda _key: "owner-alice")
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
 
 

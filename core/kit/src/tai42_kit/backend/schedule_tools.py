@@ -57,6 +57,8 @@ from tai42_kit.utils.runtime.schedule_util import normalize_schedule
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
     assert_platform_schedule_write,
     pop_schedule_target_kind,
@@ -133,6 +135,8 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             owner=ownership.owner,
             visibility=ownership.visibility,
             shared_with=ownership.shared_with,
+            runs_as=stored.kwargs.get(SCHEDULE_RUNS_AS_ARG),
+            runs_as_fingerprint=stored.kwargs.get(SCHEDULE_RUNS_AS_FINGERPRINT_ARG),
             transferred_by=ownership.transferred_by,
             transferred_at=ownership.transferred_at,
             next_run_at_ts=stored.next_run_at_ts,

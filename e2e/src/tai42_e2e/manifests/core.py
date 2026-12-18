@@ -305,7 +305,7 @@ def build_caller_stack(res: StackResources, variants: Variants) -> StackConfig:
     subject. The expiry reaper interval and the redelivery delay are pinned to 1s so a
     kill-on-expiry or a redelivery leg resolves in seconds rather than on the 30s defaults.
     ``run_backend=False`` keeps the module honestly ``backendless``. Auth off, so the
-    caller-ask drivers bind their own synthetic execution identity."""
+    caller-ask drivers ask as the ``deployment`` principal their door binds."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,

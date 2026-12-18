@@ -5,8 +5,7 @@ schedule, the hook, the trigger link, the conversation route, the preset and the
 driven through its own routes by editor accounts, each acting through a key of its own:
 
 - a create is owned by the key's principal, never the key: the account's other key reaches it;
-- a create whose body names an owner is refused; the stored file's upload, which reads its own
-  fields alone, stores the file as the uploader's;
+- a create whose body names an owner is refused;
 - a record is private until shared: no other principal's list returns it, and an act on it that
   is the owner's is refused ``404 <kind> <name> is not yours or does not exist``;
 - a share with a named principal and a share with ``*`` each put it in the other's list, and the
@@ -22,7 +21,6 @@ import pytest
 from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import (
-    FILES,
     OWNED_KINDS,
     OwnedKindDoors,
     as_key,
@@ -44,8 +42,6 @@ pytestmark = pytest.mark.needs(
 
 _KINDS = pytest.mark.parametrize("kind", list(OWNED_KINDS.values()), ids=list(OWNED_KINDS))
 
-_WHOLE_BODY_KINDS = {kind_id: kind for kind_id, kind in OWNED_KINDS.items() if kind.reads_whole_body}
-
 
 @_KINDS
 async def test_a_create_is_owned_by_the_principal_its_key_acts_as(
@@ -64,7 +60,7 @@ async def test_a_create_is_owned_by_the_principal_its_key_acts_as(
     assert (row["visibility"], row["shared_with"]) == ("private", None), row
 
 
-@pytest.mark.parametrize("kind", list(_WHOLE_BODY_KINDS.values()), ids=list(_WHOLE_BODY_KINDS))
+@_KINDS
 async def test_a_create_naming_an_owner_is_refused(
     access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str], kind: OwnedKindDoors
 ) -> None:
@@ -76,19 +72,6 @@ async def test_a_create_naming_an_owner_is_refused(
 
     assert name not in await kind.listed(as_key(stack, maker))
     assert name not in await kind.listed(as_key(stack, other))
-
-
-async def test_an_upload_naming_an_owner_stores_the_uploaders_file(
-    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    stack = access_controlled_doors_stack
-    maker, other = seed_principal(stack, uniq), seed_principal(stack, uniq)
-    name = slug(uniq, "claimed-file")
-
-    await create_owned(stack, FILES, maker, name, extra={"owner": other.owner_id})
-
-    assert name in await FILES.listed(as_key(stack, maker))
-    assert name not in await FILES.listed(as_key(stack, other))
 
 
 @_KINDS

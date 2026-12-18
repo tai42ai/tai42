@@ -2,8 +2,8 @@
 
 ``POST /api/conversations/{route_name}/messages`` decides WHO may send from the
 PRESENTING CALLER's policy, before the handler runs and independent of the route's
-``runs_as``. The turn engine is stubbed; an admitted call must carry the CALLER's
-own principal into the turn.
+``runs_as``. The turn engine is stubbed; an admitted call must carry the principal the
+caller's key acts as into the turn — the principal the door tools key a thread on too.
 """
 
 from __future__ import annotations
@@ -143,7 +143,7 @@ def test_a_caller_without_the_doors_scope_is_denied(client, turns):
     assert turns.calls == []
 
 
-def test_an_authorized_caller_is_admitted_and_invokes_the_turn_as_itself(client, turns):
+def test_an_authorized_key_is_admitted_and_invokes_the_turn_as_its_principal(client, turns):
     response = _send(client, _SENDER_KEY)
     assert response.status_code == 202
     assert response.json()["data"]["message_id"] == "m-1"
@@ -187,7 +187,7 @@ def _event_door():
 
 class _EventRecorder:
     """Stands in for the event engine: every call reaching it is recorded, so a denied
-    caller must produce none and an admitted one must carry the caller principal."""
+    caller must produce none and an admitted one must carry the key's principal."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, str | None]] = []
@@ -258,7 +258,7 @@ def test_a_caller_without_the_event_doors_scope_is_denied(event_client, event_tu
     assert event_turns.calls == []
 
 
-def test_an_authorized_caller_reaches_the_event_engine_as_itself(event_client, event_turns):
+def test_an_authorized_key_reaches_the_event_engine_as_its_principal(event_client, event_turns):
     response = _send_event(event_client, _SENDER_KEY)
     assert response.status_code == 202
     # The event engine carries the principal the caller's key acts as — its minting owner,

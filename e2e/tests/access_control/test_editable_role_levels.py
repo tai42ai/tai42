@@ -23,7 +23,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.seeding import ROOT_OWNER_ID
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -171,7 +171,6 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
     # non-admin was just denied.)
     assert (await admin.request_raw("GET", "/api/auth/roles")).status_code == 200
     assert (await admin.request_raw("GET", "/api/config/mode")).status_code == 200
-    # A hook runs as a key its owner holds; the admin's hook binds a key minted for the admin.
-    _exec_raw, exec_key = await mint_owned_key(admin, uniq, owner_user_id=ROOT_OWNER_ID)
-    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=exec_key))
+    # A hook's runs_as names a key of its owner: the admin binds the root key it holds.
+    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=ROOT_KEY_ID))
     assert admin_hook.status_code == 200, admin_hook.text

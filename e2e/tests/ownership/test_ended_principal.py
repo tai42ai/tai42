@@ -126,8 +126,8 @@ async def _holding_everything(stack: TaiStack, uniq: Callable[[str], str], holde
     await create_owned(stack, PRESETS, holder, preset)
     await create_owned(stack, HOOKS, holder, hook)
     board, notebook = slug(uniq, "held-board"), slug(uniq, "held-notebook")
-    await create_plugin_record(api, "board", board)
-    await create_plugin_record(api, "notebook", notebook)
+    await create_plugin_record(stack, holder.token, "board", board)
+    await create_plugin_record(stack, holder.token, "notebook", notebook)
     return Holdings(session, connection, preset, hook, board, notebook)
 
 
@@ -165,7 +165,7 @@ async def test_an_end_expires_revokes_passes_and_tells_the_acting_administrator(
     assert (await stored_expiry(stack, held.session))["cause"] == "account_ended"
     assert (await PRESETS.listed(admin.key))[held.preset]["owner"] == admin.principal
     assert (await HOOKS.listed(admin.key))[held.hook]["owner"] == admin.principal
-    assert (await plugin_records_listed(admin.key, "board"))[held.board]["owner"] == admin.principal
+    assert (await plugin_records_listed(stack, admin.token, "board"))[held.board]["owner"] == admin.principal
     message = await _end_notification(admin.account, ended_name, act)
     assert "Expired: 1 sessions." in message, message
     assert f"Revoked: 1 connections ({held.connection})." in message, message
@@ -226,7 +226,7 @@ async def test_a_passed_shared_connection_stays_shared_beside_the_receiver_s_own
     own = await form_connection(receiver.key, "e2e-receiver-own-token")
     ended_name = await display_name_of(stack.api(), ended.principal)
     try:
-        await disable_principal(receiver.key, ended.principal)
+        await update_member(receiver.account, await handle_for_user(receiver.account, ended.principal), disabled=True)
 
         passed = await receiver.key.get(f"/api/connections/{shared}")
         assert (passed["owner"], passed["visibility"], passed["state"]) == (receiver.principal, "shared", "connected")
@@ -347,7 +347,7 @@ async def test_a_removal_after_a_disable_names_what_went_with_the_account_and_no
     holder = seed_principal(stack, uniq)
     preset, notebook = slug(uniq, "passed-at-disable"), slug(uniq, "removed-notebook")
     await create_owned(stack, PRESETS, holder, preset)
-    await create_plugin_record(as_key(stack, holder), "notebook", notebook)
+    await create_plugin_record(stack, holder.token, "notebook", notebook)
     ended_name = await display_name_of(stack.api(), holder.owner_id)
     await disable_principal(admin.key, holder.owner_id)
     await _end_notification(admin.account, ended_name, "disabled")
@@ -356,7 +356,7 @@ async def test_a_removal_after_a_disable_names_what_went_with_the_account_and_no
 
     message = await _end_notification(admin.account, ended_name, "removed")
     assert message == f"{ended_name}'s account was removed. Removed with the account: 1 notebooks ({notebook})."
-    assert notebook not in await plugin_records_listed(admin.key, "notebook")
+    assert notebook not in await plugin_records_listed(stack, admin.token, "notebook")
 
 
 async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_record_and_told_once(

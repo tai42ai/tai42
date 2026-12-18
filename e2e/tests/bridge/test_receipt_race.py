@@ -168,7 +168,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
     final = await wait_for_async(
         _terminal, deadline=20.0, message=f"record {message_id} never settled delivered after the send completed"
     )
-    assert final["answer"] == answer, "the answer must survive the receipt race intact"
+    assert final["answer"] == f"echo: {answer}", "the answer must survive the receipt race intact"
     assert final.get("pending_receipt") is None, "the parked receipt is cleared once applied"
 
     # The parked receipt corresponds to already-ledgered chunks: every chunk was sent exactly

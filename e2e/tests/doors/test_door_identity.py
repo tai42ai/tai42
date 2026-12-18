@@ -7,6 +7,8 @@ every door, so the principal is the account and never the key:
 - the request doors (``api:tools``, ``mcp``) bind the caller: the key that authenticated; a key
   that authenticates but from whose live policy no identity rebuilds is refused ``503`` with the
   bind's one text, and nothing runs;
+- the synchronous run-tool route is the administrator's alone: the editor's key is refused ``403``
+  there and nothing runs, while the administrator's un-narrowed root key is bound as that key;
 - the record doors (``schedule``, ``hook``, ``trigger-link``) bind the record's ``runs_as`` key;
 - the conversations family's two doors: ``api:conversations`` binds the caller, so the route it
   creates is the caller's, and ``api:conversations-messages`` binds the route's ``runs_as`` key,
@@ -31,7 +33,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
-from tai42_e2e.seeding import SeededKey, remint_key, seed_editor_principal
+from tai42_e2e.seeding import ROOT_KEY_ID, ROOT_OWNER_ID, SeededKey, remint_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.tool_runs import submit
@@ -72,19 +74,39 @@ def _assert_acted_as(observed: dict[str, Any], door: str, key: SeededKey) -> Non
     assert (observed["principal"], observed["identity"]) == (key.owner_id, key.key_id), observed
 
 
-async def test_the_run_tool_door_binds_the_calling_key(
+async def test_the_run_tool_door_refuses_a_restricted_key_and_nothing_runs(
     access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     stack = access_controlled_doors_stack
     acting = _seed_acting_key(stack, uniq)
+    record_key = uniq("api-tools-fenced")
+
+    refused = await _as(stack, acting).request_raw(
+        "POST", "/api/run-tool", json={"tool_name": _PROBE, "arguments": {"record_key": record_key}}
+    )
+
+    assert refused.status_code == 403, refused.text
+    await wait_absent_async(
+        lambda: _probe_records(stack, f"door_context:{record_key}"),
+        window=3.0,
+        message=f"the probe ran for a restricted key at the run-tool door ({record_key!r})",
+    )
+
+
+async def test_the_run_tool_door_binds_an_administrators_key(
+    access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = access_controlled_doors_stack
     record_key = uniq("api-tools")
 
-    answer = await _as(stack, acting).post(
+    answer = await stack.api().post(
         "/api/run-tool", json={"tool_name": _PROBE, "arguments": {"record_key": record_key}}
     )
 
     assert answer["kind"] == "result", answer
-    _assert_acted_as(await _observed(stack, record_key), "api:tools", acting)
+    observed = await _observed(stack, record_key)
+    assert observed["door"] == "api:tools", observed
+    assert (observed["principal"], observed["identity"]) == (ROOT_OWNER_ID, ROOT_KEY_ID), observed
 
 
 def _store_unanchored_fingerprint(stack: TaiStack, key: SeededKey) -> None:
@@ -235,7 +257,7 @@ async def test_the_conversations_doors_bind_the_caller_and_the_routes_key(
         our_identity=None,
         runs_as=acting.key_id,
     )
-    route = await stack.api().get(f"/api/conversations/{route_name}")
+    route = await _as(stack, acting).get(f"/api/conversations/{route_name}")
     assert route["owner"] == acting.owner_id, route
 
     # The stack's root key sends the message; the turn runs as the route's key.

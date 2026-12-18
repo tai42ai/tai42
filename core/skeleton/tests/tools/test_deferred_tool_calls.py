@@ -39,6 +39,7 @@ from tai42_skeleton.tools.attribution import get_run_attribution, run_attributio
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.recording_monitoring import RecordingMonitoring
 
 _TRACE = "a" * 32
@@ -256,10 +257,11 @@ async def test_a_revoked_key_refuses_the_call_loudly(tools: _Tools, monkeypatch:
 async def test_a_key_the_builder_refuses_fails_the_call_with_the_continuation_doors_text(
     tools: _Tools, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _disabled(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
+    async def _disabled(runs_as: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
         raise IdentityAuthorityError("access denied", principal=runs_as, defect="is disabled", noun="key")
 
     set_execution_gate(monkeypatch, enable=True)
+    hold_keys_without_store(monkeypatch)
     monkeypatch.setattr(execution_module, "build_execution_identity", _disabled)
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(IdentityBindError) as refused:

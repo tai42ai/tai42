@@ -122,7 +122,7 @@ def provider() -> _FakeProvider:
 
 async def test_create_then_exchange_round_trip(redis: FakeRedis, provider: _FakeProvider) -> None:
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
     )
     token = result["token"]
     assert token.startswith("clm-")
@@ -141,14 +141,14 @@ async def test_claim_path_follows_the_declared_hosted_ui(
     monkeypatch.setenv("HOSTED_UI_LOGIN_PATH", "/signin")
     monkeypatch.setenv("HOSTED_UI_CLAIM_FRAGMENT_KEY", "token")
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
     )
     assert result["claim_path"] == f"/signin#token={result['token']}"
 
 
 async def test_second_exchange_is_404(redis: FakeRedis, provider: _FakeProvider) -> None:
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
     )
     await exchange_claim_token(result["token"])
     with pytest.raises(ClaimLinkError) as exc:
@@ -165,7 +165,7 @@ async def test_unknown_token_is_404(redis: FakeRedis, provider: _FakeProvider) -
 
 async def test_ttl_expiry_is_404(redis: FakeRedis, provider: _FakeProvider) -> None:
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=120
+        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=120
     )
     redis.advance(121)
     with pytest.raises(ClaimLinkError) as exc:
@@ -178,7 +178,7 @@ async def test_ttl_expiry_is_404(redis: FakeRedis, provider: _FakeProvider) -> N
 
 async def test_admin_may_claim_link_any_key(redis: FakeRedis, provider: _FakeProvider) -> None:
     result = await create_claim_link(
-        api_key="sk-bob", caller_id="admin", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-bob", caller_id="admin", caller_is_admin=True, caller_principal="admin", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "bob"
 
@@ -191,7 +191,7 @@ async def test_admin_key_owned_by_a_principal_may_claim_link_any_key(redis: Fake
         api_key="sk-bob",
         caller_id="studio-root",
         caller_is_admin=True,
-        caller_owner_claim="studio-owner",
+        caller_principal="studio-owner",
         ttl_seconds=None,
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "bob"
@@ -200,7 +200,7 @@ async def test_admin_key_owned_by_a_principal_may_claim_link_any_key(redis: Fake
 async def test_non_admin_may_claim_link_own_key(redis: FakeRedis, provider: _FakeProvider) -> None:
     # Case (c): the resolved identity IS the caller.
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "alice"
 
@@ -209,7 +209,7 @@ async def test_non_admin_principal_may_claim_link_a_key_it_owns(redis: FakeRedis
     # Case (b): a top-level (ownerless) non-admin principal ``alice`` may link a key owned
     # by its own principal — itself.
     result = await create_claim_link(
-        api_key="sk-dev", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-dev", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "dev1"
 
@@ -218,7 +218,7 @@ async def test_non_admin_owned_caller_may_claim_link_its_own_key(redis: FakeRedi
     # Case (c) for an OWNED caller: caller key ``k1`` (owned by principal ``pete``) links
     # itself.
     result = await create_claim_link(
-        api_key="sk-k1", caller_id="k1", caller_is_admin=False, caller_owner_claim="pete", ttl_seconds=None
+        api_key="sk-k1", caller_id="k1", caller_is_admin=False, caller_principal="pete", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "k1"
 
@@ -230,7 +230,7 @@ async def test_non_admin_owned_caller_may_claim_link_a_sibling_of_its_principal(
     # the SAME principal ``pete``. Ownership one level deep allows a principal to move any
     # of its own keys between devices.
     result = await create_claim_link(
-        api_key="sk-k2", caller_id="k1", caller_is_admin=False, caller_owner_claim="pete", ttl_seconds=None
+        api_key="sk-k2", caller_id="k1", caller_is_admin=False, caller_principal="pete", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "k2"
 
@@ -238,7 +238,7 @@ async def test_non_admin_owned_caller_may_claim_link_a_sibling_of_its_principal(
 async def test_non_admin_may_not_claim_link_someone_elses_key(redis: FakeRedis, provider: _FakeProvider) -> None:
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-bob", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-bob", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
         )
     assert exc.value.status == 403
 
@@ -250,7 +250,7 @@ async def test_non_admin_owned_caller_may_not_claim_link_another_principals_key(
     # ``bob`` — neither its own key nor owned by its principal, so a 403.
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-bob", caller_id="k1", caller_is_admin=False, caller_owner_claim="pete", ttl_seconds=None
+            api_key="sk-bob", caller_id="k1", caller_is_admin=False, caller_principal="pete", ttl_seconds=None
         )
     assert exc.value.status == 403
 
@@ -262,7 +262,7 @@ async def test_ownerless_api_key_record_never_resolves(redis: FakeRedis, provide
     # api-key target therefore always carries an owner.
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-orphan", caller_id="admin", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-orphan", caller_id="admin", caller_is_admin=True, caller_principal="admin", ttl_seconds=None
         )
     assert exc.value.status == 400
     assert exc.value.message == "not a valid API key"
@@ -282,12 +282,12 @@ async def test_non_admin_may_not_claim_link_a_non_mint_identity(redis: FakeRedis
 
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-ext", caller_id="alice", caller_is_admin=False, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-ext", caller_id="alice", caller_is_admin=False, caller_principal="alice", ttl_seconds=None
         )
     assert exc.value.status == 403
 
     result = await create_claim_link(
-        api_key="sk-ext", caller_id="admin", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-ext", caller_id="admin", caller_is_admin=True, caller_principal="admin", ttl_seconds=None
     )
     assert (await exchange_claim_token(result["token"]))["user_id"] == "ext-user"
 
@@ -298,7 +298,7 @@ async def test_non_admin_may_not_claim_link_a_non_mint_identity(redis: FakeRedis
 async def test_invalid_key_is_400(redis: FakeRedis, provider: _FakeProvider) -> None:
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-garbage", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-garbage", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
         )
     assert exc.value.status == 400
     assert exc.value.message == "not a valid API key"
@@ -311,7 +311,7 @@ async def test_ttl_above_ceiling_is_400(redis: FakeRedis, provider: _FakeProvide
             api_key="sk-alice",
             caller_id="alice",
             caller_is_admin=True,
-            caller_owner_claim=None,
+            caller_principal="alice",
             ttl_seconds=ceiling + 1,
         )
     assert exc.value.status == 400
@@ -323,7 +323,7 @@ async def test_ttl_above_ceiling_is_400(redis: FakeRedis, provider: _FakeProvide
 async def test_non_positive_ttl_is_400(redis: FakeRedis, provider: _FakeProvider) -> None:
     with pytest.raises(ClaimLinkError) as exc:
         await create_claim_link(
-            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=0
+            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=0
         )
     assert exc.value.status == 400
 
@@ -335,7 +335,7 @@ async def test_key_revoked_between_creation_and_exchange_is_404_and_burns(
     redis: FakeRedis, provider: _FakeProvider
 ) -> None:
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
     )
     provider.forget("sk-alice")  # the underlying key is revoked during the TTL window
     with pytest.raises(ClaimLinkError) as exc:
@@ -350,7 +350,7 @@ async def test_key_revoked_between_creation_and_exchange_is_404_and_burns(
 
 async def test_concurrent_exchange_has_exactly_one_winner(redis: FakeRedis, provider: _FakeProvider) -> None:
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
     )
     outcomes = await asyncio.gather(
         exchange_claim_token(result["token"]),
@@ -379,7 +379,7 @@ async def test_mint_retries_once_on_nx_collision(
     redis._strings[f"{prefix}{hash_api_key('clm-collide')}"] = "occupied"
 
     result = await create_claim_link(
-        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+        api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
     )
     assert result["token"] == "clm-fresh"
     assert (await exchange_claim_token("clm-fresh"))["user_id"] == "alice"
@@ -396,7 +396,7 @@ async def test_mint_raises_loudly_when_both_tokens_collide(
 
     with pytest.raises(RuntimeError, match="collided twice"):
         await create_claim_link(
-            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
         )
 
 
@@ -406,7 +406,7 @@ async def test_mint_raises_loudly_when_both_tokens_collide(
 async def test_no_token_or_key_in_logs(redis: FakeRedis, provider: _FakeProvider, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.access_control.claim_links"):
         result = await create_claim_link(
-            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key="sk-alice", caller_id="alice", caller_is_admin=True, caller_principal="alice", ttl_seconds=None
         )
         await exchange_claim_token(result["token"])
     # Positive control: the expected SAFE log line IS captured, so the negative

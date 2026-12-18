@@ -50,6 +50,7 @@ from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 
 from .._fakes.access_control_gate import set_access_control, set_execution_gate
+from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._interactions_store import configure_interactions_store
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
@@ -90,13 +91,14 @@ def keys(monkeypatch) -> SimpleNamespace:
     """
     state = SimpleNamespace(refusal=None, built=[])
 
-    async def _build(runs_as: str, *, bound_fingerprint: str) -> CallerIdentity:
+    async def _build(runs_as: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
         state.built.append((runs_as, bound_fingerprint))
         if state.refusal is not None:
             raise state.refusal
         return CallerIdentity(user_id=runs_as, principal=_OWNER, key_fingerprint=bound_fingerprint)
 
     set_execution_gate(monkeypatch, enable=True)
+    hold_keys_without_store(monkeypatch, lambda _key: _OWNER)
     monkeypatch.setattr(execution_module, "build_execution_identity", _build)
     return state
 

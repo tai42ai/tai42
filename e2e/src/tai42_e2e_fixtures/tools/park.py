@@ -149,8 +149,9 @@ async def e2e_async_multipark_driver(
 ) -> dict:
     """Drive N concurrent async ``ask`` parks in ONE step (one driver call).
 
-    For each slot it binds ``e2e_async_multipark_resume`` as the resume continuation, under the
-    execution identity the caller's door bound, and calls
+    For each slot it binds ``e2e_async_multipark_resume`` as the resume continuation, drives under
+    the execution identity the caller's door bound (the stored identity each resume rebinds as),
+    and calls
     ``ask(mode="async", expiry_at=now+expiry_seconds[slot], on_expiry=_on_expiry_policy(on_expiry))`` — each
     PARKS and returns at once, so all N are suspended concurrently within this single call.
     A slot left to expiry fires its continuation with the expiry marker under

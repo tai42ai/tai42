@@ -63,6 +63,7 @@ from tai42_contract.backend import (
     SCHEDULE_DELETE_TOOL,
     SCHEDULE_EXPORT_TOOL,
     SCHEDULE_EXTENSION,
+    SCHEDULE_KIND,
     SCHEDULE_LIST_TOOL,
     SCHEDULE_MARKER_TOOLS,
     SCHEDULE_NAME_KEY,
@@ -76,7 +77,7 @@ from tai42_contract.backend import (
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
-from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError
+from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
@@ -109,6 +110,7 @@ from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.ownership_acts import (
+    SharedRecordView,
     ShareRequest,
     ShareWith,
 )
@@ -134,6 +136,7 @@ _NO_BACKEND_MESSAGE = "no installed backend exposes scheduling tools"
 # The refusals an owner's write of a schedule raises: the backend's tools answer a schedule out
 # of the caller's reach as one not stored.
 _OWNER_WRITE_ERRORS = (OwnerEndedError, OwnerUnboundError)
+_OWNER_ACT_ERRORS = (*_OWNER_WRITE_ERRORS, RecordOutOfReachError)
 
 _SCHEDULE_ROWS: TypeAdapter[list[ScheduleListRow]] = TypeAdapter(list[ScheduleListRow])
 _SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
@@ -541,7 +544,7 @@ async def create_schedule(
     summary="Delete a schedule",
     tags=["schedules"],
     reload_gated=True,
-    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_ACT_ERRORS],
     response_model=OpaqueJson,
 )
 async def delete_schedule(schedule_name: str) -> Any:
@@ -562,41 +565,53 @@ async def delete_schedule(schedule_name: str) -> Any:
     summary="Share a schedule",
     tags=["schedules"],
     reload_gated=True,
-    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_ACT_ERRORS],
     request_model=ShareRequest,
-    response_model=OpaqueJson,
+    response_model=SharedRecordView,
 )
-async def share_schedule(schedule_name: str, share_with: ShareWith) -> Any:
+async def share_schedule(schedule_name: str, share_with: ShareWith) -> SharedRecordView:
     """Share the schedule ``schedule_name`` with the principals named, or with ``*``, its owner's act."""
-    return await _run_schedule_tool(
+    reply = await _run_schedule_tool(
         SCHEDULE_SHARE_TOOL, {"name": schedule_name, "share_with": share_with}, door="share-schedule", act="share"
     )
+    return _shared_view(schedule_name, reply)
 
 
 @operation(
     summary="Unshare a schedule",
     tags=["schedules"],
     reload_gated=True,
-    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_WRITE_ERRORS],
-    response_model=OpaqueJson,
+    errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_ACT_ERRORS],
+    response_model=SharedRecordView,
 )
-async def unshare_schedule(schedule_name: str) -> Any:
+async def unshare_schedule(schedule_name: str) -> SharedRecordView:
     """Return the schedule ``schedule_name`` to private, its owner's act."""
-    return await _run_schedule_tool(
+    reply = await _run_schedule_tool(
         SCHEDULE_UNSHARE_TOOL, {"name": schedule_name}, door="unshare-schedule", act="unshare"
+    )
+    return _shared_view(schedule_name, reply)
+
+
+def _shared_view(schedule_name: str, reply: Any) -> SharedRecordView:
+    """The schedule's sharing as every share act answers it, from the backend tool's ``shared``/``private`` reply."""
+    return SharedRecordView(
+        name=schedule_name,
+        visibility="shared" if reply["status"] == "shared" else "private",
+        shared_with=reply["shared_with"],
     )
 
 
 async def _run_schedule_tool(tool: str, arguments: dict[str, Any], *, door: str, act: str) -> Any:
-    """Dispatch the backend's schedule ``tool`` with ``arguments``, mapping its failures as every schedule door does.
+    """Dispatch the owner act's schedule ``tool`` with ``arguments``, mapping its failures as every schedule door does.
 
     ``door`` names the door in the server log, ``act`` the act in a failure's text. 501 when no
-    scheduling backend is present.
+    scheduling backend is present; the tool's ``not_found`` reply, the schedule out of the
+    caller's reach, is :class:`RecordOutOfReachError`.
     """
     if not await _scheduling_backend_present():
         raise NotSupportedError(_NO_BACKEND_MESSAGE)
     try:
-        return await tai42_app.tools.run_tool(tool, arguments)
+        result = await tai42_app.tools.run_tool(tool, arguments)
     except UnknownToolError as exc:
         if exc.tool_name == tool:
             logger.warning(
@@ -610,3 +625,6 @@ async def _run_schedule_tool(tool: str, arguments: dict[str, Any], *, door: str,
     except Exception as exc:
         logger.exception("%s %r raised during execution", door, tool)
         raise OperationFailedError(f"schedule {act} failed ({type(exc).__name__})") from exc
+    if isinstance(result, dict) and result.get("status") == "not_found":
+        raise RecordOutOfReachError(SCHEDULE_KIND, arguments["name"])
+    return result

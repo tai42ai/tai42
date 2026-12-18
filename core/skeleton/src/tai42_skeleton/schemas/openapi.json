@@ -18370,7 +18370,7 @@
       },
       "ScheduleListRow": {
         "additionalProperties": false,
-        "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,\n``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
+        "description": "One row of the schedule listing: no arguments, no kwargs.\n\n``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,\n``runs_as``, ``runs_as_fingerprint``, ``transferred_by`` and ``transferred_at`` are the\nschedule's ownership fields; the ``runs_as`` pair is absent on a schedule that runs as no key.\n``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next\nrun (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC\nISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with\nthe timestamp is refused.",
         "properties": {
           "cadence": {
             "discriminator": {
@@ -18441,6 +18441,30 @@
           "paused": {
             "title": "Paused",
             "type": "boolean"
+          },
+          "runs_as": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As"
+          },
+          "runs_as_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs As Fingerprint"
           },
           "shared_with": {
             "anyOf": [
@@ -45956,6 +45980,16 @@
             },
             "description": "Forbidden."
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
           "409": {
             "content": {
               "application/json": {
@@ -46055,7 +46089,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/OpaqueJson"
+                      "$ref": "#/components/schemas/SharedRecordView"
                     }
                   },
                   "required": [
@@ -46096,6 +46130,16 @@
               }
             },
             "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
           },
           "409": {
             "content": {
@@ -46195,7 +46239,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/OpaqueJson"
+                      "$ref": "#/components/schemas/SharedRecordView"
                     }
                   },
                   "required": [
@@ -46226,6 +46270,16 @@
               }
             },
             "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
           },
           "409": {
             "content": {

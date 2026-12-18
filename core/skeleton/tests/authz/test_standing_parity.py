@@ -231,7 +231,7 @@ async def _claim_link(principal: str, monkeypatch: pytest.MonkeyPatch) -> bool:
     monkeypatch.setattr(claim_links_module, "_verifier", lambda _settings: _Verifier())
     try:
         await create_claim_link(
-            api_key=principal, caller_id="admin", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key=principal, caller_id="admin", caller_is_admin=True, caller_principal="admin", ttl_seconds=None
         )
     except ClaimLinkError as exc:
         if exc.status != 400:

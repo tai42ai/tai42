@@ -787,7 +787,10 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
         def __init__(self, _settings: AccessControlSettings) -> None:
             pass
 
-        async def get_policy(self, user_id: str) -> AccessPolicy:
+        async def current_policy_version(self) -> int:
+            return 0
+
+        async def get_policy_at(self, user_id: str, version: int) -> AccessPolicy:
             return account if user_id == "alice" else AccessPolicy(scopes=[])
 
     async def _get_principal(user_id: str) -> dict | None:

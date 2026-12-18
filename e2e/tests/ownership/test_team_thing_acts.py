@@ -102,7 +102,7 @@ async def test_a_transfer_to_a_named_person_s_principal_keeps_runs_as(
 
 def _silent_probe_route(route: str) -> dict[str, Any]:
     """The fields that make a route's turn run its probe under the route's name and answer nothing."""
-    return {"start_expr": f'{{record_key: "{route}"}}', "reply_expr": "null"}
+    return {"start_expr": {"content": f'{{record_key: "{route}"}}'}, "reply_expr": {"content": "null"}}
 
 
 def _ran(record: dict[str, Any]) -> bool:
@@ -146,7 +146,7 @@ async def test_a_member_s_second_principal_receives_a_transfer(
     admin = await sign_in_person(stack, uniq, role="admin")
     maker = seed_principal(stack, uniq)
     root = stack.api()
-    _first, second = await two_principals_of_a_member(stack)
+    _first, second = two_principals_of_a_member()
     name = slug(uniq, "to-second")
     await create_owned(stack, PRESETS, maker, name)
 
@@ -257,7 +257,7 @@ async def test_each_act_on_a_shared_enabled_record_or_a_personal_kind_s_record_a
     shared, notebook = slug(uniq, "shared"), slug(uniq, "notebook")
     await create_owned(stack, PRESETS, maker, shared)
     await PRESETS.share(as_key(stack, maker), shared, "*")
-    await create_plugin_record(as_key(stack, maker), "notebook", notebook)
+    await create_plugin_record(stack, maker.token, "notebook", notebook)
 
     refused = await act_on_team_thing(admin.key, PRESETS.kind_key, shared, act, expect=404)
     assert refused["error"] == _out_of_reach("preset", shared), refused

@@ -17,7 +17,12 @@ if TYPE_CHECKING:
 
 @contextmanager
 def driving_as(*, continuation: str) -> Iterator[None]:
-    """Bind ``continuation`` as the run's resume continuation tool for the block, resetting it on exit."""
+    """Bind ``continuation`` as the run's resume continuation tool for the duration of the block.
+
+    The ``ask`` runs under the identity the run's door bound (a key's, or the ``deployment``
+    principal with access control off). The token is reset in ``finally``, so the binding is scoped
+    to the ``ask`` and never leaks to the caller.
+    """
     from tai42_contract.interactions import reset_resume_continuation_tool, set_resume_continuation_tool
 
     tool_token = set_resume_continuation_tool(continuation)

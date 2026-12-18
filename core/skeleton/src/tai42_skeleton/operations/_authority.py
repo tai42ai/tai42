@@ -21,7 +21,7 @@ from tai42_contract.access_control import (
 from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.access_control import management
-from tai42_skeleton.access_control.policy import policy_enforcer, policy_is_empty
+from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import StandingDenied, resolve_standing
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -30,6 +30,7 @@ from tai42_skeleton.authz.execution import (
     IdentityAuthorityError,
     RunsAsWriteError,
     assert_identity_carries_authority,
+    held_key_policy,
     runs_as_to_bind,
 )
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
@@ -63,6 +64,11 @@ class Caller:
     is_admin: bool
     owner_claim: str | None
 
+    @property
+    def principal(self) -> str | None:
+        """The principal the caller acts as: a minted key's owner, else the caller itself."""
+        return self.owner_claim or self.caller_id
+
 
 async def resolve_caller() -> Caller:
     """Resolve the ACTING identity of this dispatch and classify it for the ownership rules.
@@ -70,7 +76,8 @@ async def resolve_caller() -> Caller:
     The acting identity is the bound EXECUTION identity, which every door binds before its run
     starts; the request-scope caller is never read, so the gate can never key on one principal
     while the dispatch runs as another. ``caller_id`` is the bound identity's own id — the key
-    that acted, or an account's own id.
+    that acted, or an account's own id; :attr:`Caller.principal` is the principal it acts as,
+    which every ownership rule compares a record's owner with.
 
     It is read through the SAME standing resolution every door uses, at the current policy
     version: ``owner_claim`` is the owner its OWN stored policy names, never the request-scope
@@ -130,13 +137,13 @@ async def require_owned_by_caller(caller: Caller, user_id: str) -> None:
     """Assert a non-admin caller owns ``user_id``'s key, or raise.
 
     A non-admin caller may act only on a key whose stored management/listing owner
-    (``policy_data[OWNER_USER_ID_CLAIM]``) is the caller. Raises ``NotFoundError`` for an
+    (``policy_data[OWNER_USER_ID_CLAIM]``) is the principal the caller acts as. Raises ``NotFoundError`` for an
     unknown key and ``ForbiddenError`` for someone else's key.
     """
     body = await management.get_policy_body(user_id)
     if body is None:
         raise NotFoundError(f"user not found: {user_id!r}")
-    if owner_of(body.get("policy_data")) != caller.caller_id:
+    if owner_of(body.get("policy_data")) != caller.principal:
         raise ForbiddenError("you may only act on API keys you own")
 
 
@@ -151,19 +158,15 @@ def require_admin(caller: Caller) -> None:
         raise ForbiddenError("this operation is restricted to administrators")
 
 
-def _unevaluable_key_refusal(
-    caller: Caller, key: str, policy: AccessPolicy, exc: ExecutionConditionError
-) -> RunsAsWriteError:
+def _unevaluable_key_refusal(caller: Caller, key: str, exc: ExecutionConditionError) -> RunsAsWriteError:
     """Build the 400 the bind door owes a caller whose runs_as key carries an unevaluable policy condition.
 
-    Carries the scan's DIAGNOSTIC only when it is the caller's to read.
-    The diagnostic quotes a RAW jq condition, which is store-secret, and the refusal may be
-    about the key OR its owner. On a door reachable with ``hooks`` write alone, a non-admin
-    would otherwise read its owner's id and condition excerpt out of a 400; that caller
-    gets the principal and the rule, with the diagnostic logged server-side.
+    The scan's diagnostic quotes a RAW jq condition. The key's own condition goes to every
+    caller past the not-held check: the key is then a key of the principal the caller acts
+    as, which reads that condition on its keys. The owner's own condition goes only to an
+    admin; a non-admin is told the principal and the rule, the diagnostic logged server-side.
     """
-    caller_may_read = caller.is_admin or (exc.principal == key and owner_of(policy.policy_data) == caller.caller_id)
-    if caller_may_read:
+    if caller.is_admin or exc.principal == key:
         return RunsAsWriteError(str(exc))
     logger.warning(
         "access_control: %r may not set runs_as key %r — the stored policy condition of %r is not "
@@ -179,28 +182,14 @@ def _unevaluable_key_refusal(
     )
 
 
-def _unfireable_key_refusal(caller: Caller, key: str, exc: IdentityAuthorityError) -> RunsAsWriteError:
+def _unfireable_key_refusal(key: str, exc: IdentityAuthorityError) -> RunsAsWriteError:
     """Build the 400 the bind door owes a caller whose runs_as key cannot carry a fire at all.
 
-    Names the failing PRINCIPAL only when that principal is the caller's to name.
-    The refusal may be about the key or its OWNER. A caller that cleared pass-role by
-    binding its OWN identity is not that owner and would otherwise read the owner's id out
-    of a 400 on a door reachable with ``hooks`` write alone; it is told the defect and
-    which side carries it, with the id logged server-side.
+    The failing principal is the key or the owner it acts as, both the binding caller's own
+    unless the caller is an admin, so the refusal names it.
     """
-    if caller.is_admin or exc.principal in (key, caller.caller_id):
-        subject = f"runs_as key {key!r}" if exc.principal == key else f"owner {exc.principal!r} of runs_as key {key!r}"
-        return RunsAsWriteError(f"{subject} {exc.defect}, so no background execution can run under {key!r}")
-    logger.warning(
-        "access_control: %r may not set runs_as key %r — its owner %r %s",
-        caller.caller_id,
-        key,
-        exc.principal,
-        exc.defect,
-    )
-    return RunsAsWriteError(
-        f"the owner of runs_as key {key!r} {exc.defect}, so no background execution can run under it"
-    )
+    subject = f"runs_as key {key!r}" if exc.principal == key else f"owner {exc.principal!r} of runs_as key {key!r}"
+    return RunsAsWriteError(f"{subject} {exc.defect}, so no background execution can run under {key!r}")
 
 
 async def assert_runs_as_bindable(caller: Caller, kind: str, runs_as: str | None, *, owner: str) -> str | None:
@@ -217,11 +206,11 @@ async def assert_runs_as_bindable(caller: Caller, kind: str, runs_as: str | None
     if key is None:
         return None
 
-    # One enforcer serves both halves, so the key's policy row the owner test reads is the one
-    # the token-free scan asserts against rather than a second read of it.
+    # The holder and the standing are read at one policy version.
     enforcer = policy_enforcer(access_control_settings())
-    policy = await enforcer.get_policy(key)
-    if policy_is_empty(policy) or (owner_of(policy.policy_data) or key) != owner:
+    version = await enforcer.current_policy_version()
+    policy = await held_key_policy(enforcer, key, owner=owner, version=version)
+    if policy is None:
         raise RunsAsWriteError(RUNS_AS_NOT_HELD)
 
     # Every mint stamps a fingerprint. A row without one is either an account, which a stored record
@@ -241,13 +230,15 @@ async def assert_runs_as_bindable(caller: Caller, kind: str, runs_as: str | None
         raise OperationFailedError("access_control: internal key-fingerprint resolution failure")
 
     try:
-        standing = await assert_identity_carries_authority(enforcer, key, bound_fingerprint=fingerprint)
+        standing = await assert_identity_carries_authority(
+            enforcer, key, bound_fingerprint=fingerprint, version=version
+        )
     except IdentityAuthorityError as exc:
-        raise _unfireable_key_refusal(caller, key, exc) from exc
+        raise _unfireable_key_refusal(key, exc) from exc
 
     try:
         await assert_runs_as_evaluable(standing)
     except ExecutionConditionError as exc:
-        raise _unevaluable_key_refusal(caller, key, policy, exc) from exc
+        raise _unevaluable_key_refusal(caller, key, exc) from exc
 
     return fingerprint

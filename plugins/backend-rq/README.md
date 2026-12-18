@@ -310,7 +310,9 @@ take a `worker_name` that narrows the call to one worker.
 Schedule tools: `backend_schedule_exists`, `backend_get_schedule` (the
 contract's `ScheduleDetail`: the listing row plus `args` and `kwargs`),
 `backend_list_schedules` (the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`;
+`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, and the schedule's
+ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
+`runs_as` / `runs_as_fingerprint` / `transferred_by` / `transferred_at`;
 `paused` is always false because RQ has no paused-schedule state),
 `backend_delete_schedule`, `backend_resume_schedule` (writes nothing: no
 stored schedule is paused; replies `resumed` or `not_found`),

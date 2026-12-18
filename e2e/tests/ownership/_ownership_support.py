@@ -16,13 +16,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from fastmcp.client.client import CallToolResult
+
 from tai42_e2e import wait_for_async
+from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
-from tai42_e2e.keys import mint_key_for, mint_owned, provision_human
+from tai42_e2e.keys import mint_key_for, mint_owned
 from tai42_e2e.manifests import OWNERSHIP_MEMBERS
-from tai42_e2e.principals import create_principal, ensure_human
+from tai42_e2e.principals import create_principal
 from tai42_e2e.seeding import SeededKey, seed_another_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND, SIGNIN_CONNECTOR
@@ -36,6 +39,9 @@ FIRING_CADENCE = {"kind": "interval", "every": FIRING_INTERVAL_SECONDS}
 
 # The backend whose store holds no paused schedule.
 _PAUSELESS_BACKEND = "rq"
+
+# The password every person the set signs in sets at its invite and signs in with again.
+_PERSON_PASSWORD = "ownership-person-password-1"
 
 
 def seed_principal(stack: TaiStack, uniq: Callable[[str], str]) -> SeededKey:
@@ -67,12 +73,14 @@ def out_of_reach(noun: str, name: str) -> str:
 
 @dataclass(frozen=True)
 class SignedInPerson:
-    """A signed-in principal: its account session and one key of its own."""
+    """A signed-in principal: its account session, the email it signs in with, and one key of its own."""
 
     principal: str
+    email: str
     account: ApiClient
     key_id: str
     key: ApiClient
+    token: str
 
 
 async def sign_in_person(stack: TaiStack, uniq: Callable[[str], str], *, role: str) -> SignedInPerson:
@@ -80,10 +88,21 @@ async def sign_in_person(stack: TaiStack, uniq: Callable[[str], str], *, role: s
 
     An administrator's ``*`` key is an administrator's key; a member's is a restricted key."""
     root = stack.api(port=stack.port_a)
-    principal, session = await provision_human(stack, root, uniq, role=role)
+    email = f"{uniq('human')}@e2e.test"
+    public = ApiClient(stack.origin(stack.port_a))
+    principal, session = await invite_accept_login(root, public, email=email, role=role, password=_PERSON_PASSWORD)
     account = root.with_token(session)
     key_id, raw = await mint_owned(account, uniq, scopes=["*"] if role == "admin" else None)
-    return SignedInPerson(principal=principal, account=account, key_id=key_id, key=root.with_token(raw))
+    return SignedInPerson(
+        principal=principal, email=email, account=account, key_id=key_id, key=root.with_token(raw), token=raw
+    )
+
+
+async def signed_in_again(stack: TaiStack, person: SignedInPerson) -> ApiClient:
+    """A new account session of ``person``, whose sessions a disable deleted."""
+    public = ApiClient(stack.origin(stack.port_a))
+    login = await public.post("/api/login/password", json={"email": person.email, "password": _PERSON_PASSWORD})
+    return stack.api(port=stack.port_a).with_token(login["token"])
 
 
 async def form_connection(api: ApiClient, token: str) -> str:
@@ -123,10 +142,8 @@ class OwnedKindDoors:
 
     ``kind_key`` is the key the kind is registered under, the one the administrator's door names it by;
     ``create`` writes the record ``name`` (naming ``runs_as`` where given, and the extra body
-    fields given), answering the reply of the status ``expect`` names; ``reads_whole_body`` is
-    whether the create validates every field of its body (the stored file's upload reads its own
-    fields alone); ``listed`` answers the rows of the caller's reach by name, each the
-    row its list serves;
+    fields given), answering the reply of the status ``expect`` names; ``listed`` answers the rows
+    of the caller's reach by name, each the row its list serves;
     ``resource`` is the path of the record's own family, under which its ``/share`` and
     ``/unshare`` acts sit.
     """
@@ -134,7 +151,6 @@ class OwnedKindDoors:
     kind_key: str
     noun: str
     fires_later: bool
-    reads_whole_body: bool
     create: Callable[[ApiClient, str, str | None, dict[str, Any], int], Awaitable[Any]]
     listed: Callable[[ApiClient], Awaitable[dict[str, dict[str, Any]]]]
     resource: Callable[[str], str]
@@ -209,15 +225,14 @@ async def _listed_files(api: ApiClient) -> dict[str, dict[str, Any]]:
 
 
 SCHEDULES = OwnedKindDoors(
-    "schedules", "schedule", True, True, _create_schedule, _listed_schedules, lambda n: f"/api/schedules/{n}"
+    "schedules", "schedule", True, _create_schedule, _listed_schedules, lambda n: f"/api/schedules/{n}"
 )
 HOOKS = OwnedKindDoors(
-    "hooks", "hook", True, True, _create_hook, lambda api: listed_rows(api, "/api/hooks"), lambda n: f"/api/hooks/{n}"
+    "hooks", "hook", True, _create_hook, lambda api: listed_rows(api, "/api/hooks"), lambda n: f"/api/hooks/{n}"
 )
 TRIGGER_LINKS = OwnedKindDoors(
     "trigger-links",
     "trigger link",
-    True,
     True,
     _create_trigger_link,
     lambda api: listed_rows(api, "/api/hooks/trigger-links"),
@@ -227,17 +242,12 @@ ROUTES = OwnedKindDoors(
     "routes",
     "route",
     True,
-    True,
     _create_route,
     lambda api: listed_rows(api, "/api/conversations", key="route_name"),
     lambda n: f"/api/conversations/{n}",
 )
-PRESETS = OwnedKindDoors(
-    "presets", "preset", False, True, _create_preset, _listed_presets, lambda n: f"/api/presets/{n}"
-)
-FILES = OwnedKindDoors(
-    "files", "file", False, False, _create_file, _listed_files, lambda n: f"/api/storage/resources/{n}"
-)
+PRESETS = OwnedKindDoors("presets", "preset", False, _create_preset, _listed_presets, lambda n: f"/api/presets/{n}")
+FILES = OwnedKindDoors("files", "file", False, _create_file, _listed_files, lambda n: f"/api/storage/resources/{n}")
 
 #: Every core owned kind the set drives, by the id its parametrized cases carry.
 OWNED_KINDS = {
@@ -283,9 +293,26 @@ async def fires_beyond(stack: TaiStack, name: str, seen: int) -> int | None:
     return count if count > seen else None
 
 
-async def run_tool(api: ApiClient, tool: str, arguments: dict[str, Any], *, expect: int = 200) -> Any:
-    """Run ``tool`` through the run-tool door and answer its reply."""
-    return await api.post("/api/run-tool", json={"tool_name": tool, "arguments": arguments}, expect=expect)
+async def call_over_mcp(stack: TaiStack, token: str | None, tool: str, arguments: dict[str, Any]) -> CallToolResult:
+    """Call ``tool`` over the stack's MCP endpoint as the key ``token`` authenticates (none: no credential).
+
+    A tool is called over MCP, not the run-tool route, which is fenced to administrators."""
+    async with stack.mcp(auth=token) as mcp:
+        return await mcp.call_tool(tool, arguments, raise_on_error=False)
+
+
+async def mcp_answer(stack: TaiStack, token: str | None, tool: str, arguments: dict[str, Any]) -> Any:
+    """The answer of ``tool`` called over MCP as ``token``, which must not be a refusal."""
+    result = await call_over_mcp(stack, token, tool, arguments)
+    assert not result.is_error, result
+    return result.data if result.data is not None else result.structured_content
+
+
+async def mcp_refusal(stack: TaiStack, token: str | None, tool: str, arguments: dict[str, Any]) -> str:
+    """The text of the refusal ``tool`` called over MCP as ``token`` answers."""
+    result = await call_over_mcp(stack, token, tool, arguments)
+    assert result.is_error, result
+    return "".join(getattr(part, "text", "") for part in result.content)
 
 
 #: The fixture plugin's team-thing kind and its personal kind, by the key each is registered under.
@@ -299,18 +326,14 @@ TEMPLATE_KIND_KEY = "agents"
 TEAM_THING_KEYS = [*(kind.kind_key for kind in OWNED_KINDS.values()), TEMPLATE_KIND_KEY, BOARD_KIND_KEY]
 
 
-async def create_plugin_record(api: ApiClient, noun: str, name: str) -> dict[str, Any]:
-    """Create the fixture plugin's ``noun`` (``board`` or ``notebook``) ``name`` through its create tool."""
-    answer = await run_tool(api, f"e2e_{noun}_create", {"name": name, "title": f"{noun} {name}"})
-    assert answer["kind"] == "result", answer
-    return answer["result"]
+async def create_plugin_record(stack: TaiStack, token: str | None, noun: str, name: str) -> dict[str, Any]:
+    """Create the fixture plugin's ``noun`` (a ``board`` or a ``notebook``) ``name`` as ``token``."""
+    return await mcp_answer(stack, token, f"e2e_{noun}_create", {"name": name, "title": f"{noun} {name}"})
 
 
-async def plugin_records_listed(api: ApiClient, noun: str) -> dict[str, dict[str, Any]]:
-    """The fixture plugin's ``noun`` records in the caller's reach, by name."""
-    answer = await run_tool(api, f"e2e_{noun}_list", {})
-    assert answer["kind"] == "result", answer
-    return {row["name"]: row for row in answer["result"]}
+async def plugin_records_listed(stack: TaiStack, token: str | None, noun: str) -> dict[str, dict[str, Any]]:
+    """The fixture plugin's ``noun`` records in ``token``'s reach, by name."""
+    return {row["name"]: row for row in await mcp_answer(stack, token, f"e2e_{noun}_list", {})}
 
 
 async def create_team_thing(stack: TaiStack, kind_key: str, maker: SeededKey, name: str) -> None:
@@ -319,7 +342,7 @@ async def create_team_thing(stack: TaiStack, kind_key: str, maker: SeededKey, na
     if kind_key == TEMPLATE_KIND_KEY:
         await api.post("/api/agents", json={"name": name, "kind": FAKE_KIND, "instructions": "Answer in one line."})
     elif kind_key == BOARD_KIND_KEY:
-        await create_plugin_record(api, "board", name)
+        await create_plugin_record(stack, maker.token, "board", name)
     else:
         (kind,) = [kind for kind in OWNED_KINDS.values() if kind.kind_key == kind_key]
         await create_owned(stack, kind, maker, name)
@@ -344,12 +367,7 @@ def transfer_told(by: str, whose: str, noun: str, name: str, receiver: str, tran
     return f"{by} transferred {whose} {noun} {name} to {receiver} at {at}."
 
 
-async def two_principals_of_a_member(stack: TaiStack) -> tuple[str, str]:
-    """The ownership stack's member of two principals: both principals, each created through the principals door
-    unless it stands, an editor."""
-    root = stack.api()
-    principals = OWNERSHIP_MEMBERS["e2e-own-two"]
-    for principal in principals:
-        await ensure_human(root, principal)
-    first, second = principals
+def two_principals_of_a_member() -> tuple[str, str]:
+    """The ownership stack's member of two principals, editors the stack holds from its boot: both principals."""
+    first, second = OWNERSHIP_MEMBERS["e2e-own-two"]
     return first, second

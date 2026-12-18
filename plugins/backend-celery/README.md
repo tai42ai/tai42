@@ -292,7 +292,9 @@ narrows the call to one worker. `backend_list_failed_tasks` raises
 
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
 `ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
-`next_run_at_iso` / `error`, never the stored arguments), `backend_get_schedule`
+`next_run_at_iso` / `error`, the schedule's ownership fields `enabled` / `owner` /
+`visibility` / `shared_with` / `runs_as` / `runs_as_fingerprint` / `transferred_by` /
+`transferred_at`, never the stored arguments), `backend_get_schedule`
 (the contract's `ScheduleDetail`: the row plus `args` and `kwargs`),
 `backend_schedule_exists`, `backend_pause_schedule`,
 `backend_resume_schedule`, `backend_run_schedule_now`,

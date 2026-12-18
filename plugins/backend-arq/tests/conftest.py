@@ -45,7 +45,13 @@ SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private",
 SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
 
 #: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
-SCHEDULE_OWNERSHIP_ROW = {**SCHEDULE_OWNERSHIP.model_dump(mode="json"), "transferred_by": None, "transferred_at": None}
+SCHEDULE_OWNERSHIP_ROW = {
+    **SCHEDULE_OWNERSHIP.model_dump(mode="json"),
+    "runs_as": None,
+    "runs_as_fingerprint": None,
+    "transferred_by": None,
+    "transferred_at": None,
+}
 
 
 class StubAdmin:

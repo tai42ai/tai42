@@ -233,7 +233,7 @@ async def test_a_minted_key_binds_with_its_fingerprint(monkeypatch: pytest.Monke
     _principal_rows(monkeypatch, {})
     standing = object()
 
-    async def _carries(_enforcer, runs_as: str, *, bound_fingerprint: str) -> object:
+    async def _carries(_enforcer, runs_as: str, *, bound_fingerprint: str, version: int) -> object:
         assert (runs_as, bound_fingerprint) == ("alice-bot", "fp-1")
         return standing
 
@@ -249,6 +249,49 @@ async def test_a_minted_key_binds_with_its_fingerprint(monkeypatch: pytest.Monke
     )
 
 
+async def test_the_write_reads_the_key_s_holder_and_its_standing_at_one_policy_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted = AccessPolicy(scopes=["read"], policy_data={OWNER_USER_ID_CLAIM: "alice", KEY_FINGERPRINT_CLAIM: "fp-1"})
+    set_access_control(monkeypatch, enable=True)
+    _principal_rows(monkeypatch, {})
+    versions = iter(range(7, 100))
+    holder_reads: list[int] = []
+
+    class _EditedBetweenReads:
+        """Each version read answers a newer version, as a store edited between two reads does."""
+
+        def __init__(self, _settings) -> None:
+            pass
+
+        async def current_policy_version(self) -> int:
+            return next(versions)
+
+        async def get_policy_at(self, user_id: str, version: int) -> AccessPolicy:
+            holder_reads.append(version)
+            return minted
+
+        async def get_policy(self, user_id: str) -> AccessPolicy:
+            holder_reads.append(-1)
+            return minted
+
+    standing_reads: list[int] = []
+
+    async def _carries(_enforcer, runs_as: str, *, bound_fingerprint: str, version: int) -> object:
+        standing_reads.append(version)
+        return object()
+
+    async def _evaluable(_resolved: object) -> None:
+        return None
+
+    monkeypatch.setattr(authority, "policy_enforcer", _EditedBetweenReads)
+    monkeypatch.setattr(authority, "assert_identity_carries_authority", _carries)
+    monkeypatch.setattr(authority, "assert_runs_as_evaluable", _evaluable)
+
+    await authority.assert_runs_as_bindable(_caller("alice", admin=False), "hook", "alice-bot", owner="alice")
+    assert (holder_reads, standing_reads) == ([7], [7])
+
+
 async def test_a_key_that_cannot_carry_a_fire_is_refused_on_the_runs_as_member(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -256,7 +299,7 @@ async def test_a_key_that_cannot_carry_a_fire_is_refused_on_the_runs_as_member(
     _gate_on(monkeypatch, policies={"alice-bot": minted})
     _principal_rows(monkeypatch, {})
 
-    async def _disabled(_enforcer, runs_as: str, *, bound_fingerprint: str) -> object:
+    async def _disabled(_enforcer, runs_as: str, *, bound_fingerprint: str, version: int) -> object:
         raise IdentityAuthorityError(
             f"key {runs_as!r} is disabled", principal=runs_as, defect="is disabled", noun="key"
         )

@@ -48,6 +48,7 @@ from tai42_contract.backend import (
     ScheduleCreate,
 )
 from tai42_contract.errors import UnavailableError
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
@@ -501,6 +502,47 @@ async def test_delete_unsettled_operation_surface_is_503(install, caplog) -> Non
     assert_nothing_logged(caplog, schedules_ops.logger.name)
 
 
+@pytest.mark.parametrize(
+    "act",
+    [
+        lambda: schedules_ops.delete_schedule("nightly"),
+        lambda: schedules_ops.share_schedule("nightly", ["p-2"]),
+        lambda: schedules_ops.unshare_schedule("nightly"),
+    ],
+    ids=["delete", "share", "unshare"],
+)
+async def test_an_owner_act_on_a_schedule_out_of_reach_is_404(install, act) -> None:
+    # The backend tool replies ``not_found`` where the schedule is not the caller's to act on;
+    # the door answers that as every owner act out of reach is answered.
+    tools = _MARKERS | {"backend_share_schedule", "backend_unshare_schedule"}
+    install(_FakeTools(tools, run_result={"status": "not_found", "name": "nightly"}))
+    with pytest.raises(RecordOutOfReachError) as caught:
+        await act()
+    assert caught.value.status == 404
+    assert caught.value.message == "schedule nightly is not yours or does not exist"
+
+
+@pytest.mark.parametrize(
+    ("act", "reply", "view"),
+    [
+        (
+            lambda: schedules_ops.share_schedule("nightly", ["p-2"]),
+            {"status": "shared", "name": "nightly", "shared_with": ["p-2"]},
+            {"name": "nightly", "visibility": "shared", "shared_with": ["p-2"]},
+        ),
+        (
+            lambda: schedules_ops.unshare_schedule("nightly"),
+            {"status": "private", "name": "nightly", "shared_with": None},
+            {"name": "nightly", "visibility": "private", "shared_with": None},
+        ),
+    ],
+    ids=["share", "unshare"],
+)
+async def test_a_schedule_share_act_answers_the_records_sharing(install, act, reply, view) -> None:
+    install(_FakeTools(_MARKERS | {"backend_share_schedule", "backend_unshare_schedule"}, run_result=reply))
+    assert (await act()).model_dump() == view
+
+
 # -- schedule subject validation --------------------------------------
 
 _VALID_SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
@@ -753,7 +795,10 @@ async def test_create_binding_an_account_is_a_400_and_fires_nothing(install, mon
         def __init__(self, _settings: AccessControlSettings) -> None:
             pass
 
-        async def get_policy(self, user_id: str) -> AccessPolicy:
+        async def current_policy_version(self) -> int:
+            return 0
+
+        async def get_policy_at(self, user_id: str, version: int) -> AccessPolicy:
             return account if user_id == "alice" else AccessPolicy(scopes=[])
 
     async def _get_principal(user_id: str) -> dict | None:
@@ -847,6 +892,8 @@ async def test_list_answers_the_backend_rows_typed(install) -> None:
     assert listed == {
         **row,
         "cadence": {**row["cadence"], "every": 5.0, "relative": False},
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "transferred_by": None,
         "transferred_at": None,
         "next_run_at_ts": None,

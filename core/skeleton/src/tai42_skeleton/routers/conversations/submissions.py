@@ -90,10 +90,14 @@ def _door_caller_principal() -> str | None:
     """The acting principal of an api/event-door turn — the id the turn keys its thread and bucket on.
 
     The principal the request's bound execution identity acts as: a minted key's owner, an account
-    itself, the ``deployment`` principal with access control off. ``None`` when no identity is bound
-    or the bound one is the platform-internal principal, which the turn seam refuses.
+    itself, the ``deployment`` principal with access control off — the same principal the door
+    tools submit under. ``None`` when no identity is bound, the bound one is the platform-internal
+    principal or its id is blank, which the turn seam refuses.
     """
-    return _pkg.acting_principal()
+    principal = _pkg.acting_principal()
+    if principal is not None and principal.strip():
+        return principal
+    return None
 
 
 def _turn_submission_error(exc: Exception, status_map: dict[type[Exception], int]) -> JSONResponse | None:

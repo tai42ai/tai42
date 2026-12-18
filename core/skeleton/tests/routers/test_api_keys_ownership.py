@@ -180,6 +180,121 @@ async def test_non_admin_revoke_others_key_forbidden(wired):
     assert resp.status_code == 403
 
 
+async def test_a_non_admin_key_edits_its_own_row_as_its_principal(wired):
+    pg, _spy = wired
+    _seed_caller(pg, "alice", scopes=["read"])
+    await api_key_lifecycle.add_user_api_key("alice-key", "d", ["*"], owner_user_id="alice")
+    resp = await _call(
+        router.edit_api_key,
+        "alice-key",
+        _req({"description": "d2"}, path_params={"user_id": "alice-key"}, method="PUT"),
+    )
+    assert resp.status_code == 200
+
+
+async def test_a_non_admin_key_revokes_another_key_of_its_principal(wired):
+    pg, _spy = wired
+    _seed_caller(pg, "alice", scopes=["read"])
+    await api_key_lifecycle.add_user_api_key("alice-key", "d", ["*"], owner_user_id="alice")
+    await api_key_lifecycle.add_user_api_key("alice-other", "d", ["*"], owner_user_id="alice")
+    resp = await _call(
+        router.revoke_api_key, "alice-key", _req(path_params={"user_id": "alice-other"}, method="DELETE")
+    )
+    assert resp.status_code == 200
+
+
+async def test_a_non_admin_key_edits_no_key_of_another_principal(wired):
+    pg, _spy = wired
+    _seed_caller(pg, "alice", scopes=["read"])
+    await api_key_lifecycle.add_user_api_key("alice-key", "d", ["*"], owner_user_id="alice")
+    pg.add_policy("k1", scopes=["read"], policy_data={OWNER_USER_ID_CLAIM: "bob"})
+    resp = await _call(
+        router.edit_api_key, "alice-key", _req({"description": "d2"}, path_params={"user_id": "k1"}, method="PUT")
+    )
+    assert resp.status_code == 403
+
+
+async def _is_admin(caller_id: str) -> bool:
+    with bound_caller_identity(caller_id):
+        return (await ops_api_keys.resolve_caller()).is_admin
+
+
+async def test_a_conditioned_key_of_an_admin_cannot_clear_its_own_condition(wired):
+    pg, _spy = wired
+    _seed_caller(pg, "boss", scopes=["*"])
+    _seed_caller(pg, "boss-key", scopes=["*"], condition='.request.path != "/nowhere"', owner="boss")
+    assert await _is_admin("boss-key") is False
+    resp = await _call(
+        router.edit_api_key, "boss-key", _req({"condition": None}, path_params={"user_id": "boss-key"}, method="PUT")
+    )
+    assert resp.status_code == 403
+    assert await _is_admin("boss-key") is False
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        pytest.param({"condition": None}, id="condition"),
+        pytest.param({"scopes": ["*"]}, id="scopes"),
+        pytest.param({"policy_data": {"disabled": False}}, id="policy_data"),
+    ],
+)
+async def test_a_key_changes_no_grant_of_a_sibling_key(wired, updates):
+    pg, _spy = wired
+    _seed_caller(pg, "alice", scopes=["*"], condition='.request.path != "/a"')
+    _seed_caller(pg, "alice-narrow", scopes=["*"], condition='.request.path == "/only"', owner="alice")
+    _seed_caller(pg, "alice-other", scopes=["*"], condition='.request.path == "/only"', owner="alice")
+    resp = await _call(
+        router.edit_api_key, "alice-narrow", _req(updates, path_params={"user_id": "alice-other"}, method="PUT")
+    )
+    assert resp.status_code == 403
+    assert pg.policy("alice-other")["condition"] == {"content": '.request.path == "/only"'}
+
+
+def _seed_scope_routes(pg: FakeAccessControlPg) -> None:
+    for scope_id in ("scope-a", "scope-b", "scope-c"):
+        pg.add_route(f"/{scope_id}", scope_id)
+
+
+@pytest.mark.parametrize(
+    "body", [pytest.param({"add": ["scope-b"]}, id="add"), pytest.param({"remove": ["scope-c"]}, id="remove")]
+)
+async def test_a_key_changes_no_scope_of_a_key_of_its_principal(wired, body):
+    pg, _spy = wired
+    _seed_scope_routes(pg)
+    _seed_caller(pg, "alice", scopes=["scope-a", "scope-b"])
+    _seed_caller(pg, "alice-key", scopes=["scope-a", "scope-b"], owner="alice")
+    _seed_caller(pg, "alice-other", scopes=["scope-a", "scope-c"], owner="alice")
+    resp = await _call(router.modify_api_key_scopes, "alice-key", _req(body, path_params={"user_id": "alice-other"}))
+    assert resp.status_code == 403
+    assert pg.policy("alice-other")["scopes"] == ["scope-a", "scope-c"]
+
+
+async def test_a_non_admin_account_changes_the_scopes_of_its_own_key(wired):
+    pg, _spy = wired
+    _seed_scope_routes(pg)
+    _seed_caller(pg, "alice", scopes=["scope-a", "scope-b"])
+    _seed_caller(pg, "alice-key", scopes=["scope-a", "scope-c"], owner="alice")
+    resp = await _call(
+        router.modify_api_key_scopes,
+        "alice",
+        _req({"add": ["scope-b"], "remove": ["scope-c"]}, path_params={"user_id": "alice-key"}),
+    )
+    assert resp.status_code == 200
+    assert pg.policy("alice-key")["scopes"] == ["scope-a", "scope-b"]
+
+
+async def test_a_non_admin_account_changes_no_scope_of_another_principals_key(wired):
+    pg, _spy = wired
+    _seed_scope_routes(pg)
+    _seed_caller(pg, "alice", scopes=["scope-a", "scope-b"])
+    _seed_caller(pg, "bob-key", scopes=["scope-a", "scope-c"], owner="bob")
+    resp = await _call(
+        router.modify_api_key_scopes, "alice", _req({"remove": ["scope-c"]}, path_params={"user_id": "bob-key"})
+    )
+    assert resp.status_code == 403
+
+
 async def test_owner_claim_immutable_on_edit(wired):
     pg, _spy = wired
     _seed_caller(pg, "admin1", scopes=["*"])
@@ -223,6 +338,18 @@ async def test_non_admin_listing_shows_only_own(wired):
     resp = await _call(router.list_tokens_payload, "alice", _req(method="GET"))
     users = {entry["user_id"] for entry in response_data(resp)}
     assert users == {"mine"}
+
+
+async def test_a_non_admin_key_lists_the_keys_of_its_principal(wired):
+    pg, _spy = wired
+    _seed_caller(pg, "alice", scopes=["read"])
+    pg.add_principal("bob")
+    await api_key_lifecycle.add_user_api_key("alice-key", "d", ["*"], owner_user_id="alice")
+    await api_key_lifecycle.add_user_api_key("alice-other", "d", ["*"], owner_user_id="alice")
+    await api_key_lifecycle.add_user_api_key("theirs", "d", ["*"], owner_user_id="bob")
+    resp = await _call(router.list_tokens_payload, "alice-key", _req(method="GET"))
+    users = {entry["user_id"] for entry in response_data(resp)}
+    assert users == {"alice-key", "alice-other"}
 
 
 async def test_admin_listing_shows_all(wired):

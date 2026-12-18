@@ -20,6 +20,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
+from tai42_e2e.notifications_feed import identity_feed
 from tai42_e2e.session_driving import close, final_text, opened, state, template
 from tai42_e2e.stack import TaiStack
 
@@ -90,15 +91,14 @@ async def test_a_member_s_turn_lands_on_their_person_s_other_principal_and_is_re
 ) -> None:
     stack = ownership_stack
     root = stack.api()
-    first, second = await two_principals_of_a_member(stack)
+    first, second = two_principals_of_a_member()
     first_key = root.with_token((await mint_key_for(root, uniq, first, scopes=["*"]))[1])
-    second_key = root.with_token((await mint_key_for(root, uniq, second, scopes=["*"]))[1])
     outsider = await sign_in_person(stack, uniq, role="editor")
     landing, refused = uniq("to-second"), uniq("to-outsider")
 
     answered = await _turn_notifies(first_key, uniq, {"message": landing, "audience": second})
     assert answered["ok"] is True, answered
-    (record,) = await notifications_with_message(second_key, landing)
+    (record,) = [note for note in identity_feed(stack, second) if note["message"] == landing]
     assert record["audience"] == second, record
 
     answered = await _turn_notifies(first_key, uniq, {"message": refused, "audience": outsider.principal})

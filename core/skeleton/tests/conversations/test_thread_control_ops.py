@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.access_control import UNIVERSAL_SCOPE
+from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.channels import ChannelTemplate, OptionSection, ReplyOption
 from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
@@ -25,6 +27,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
 from .conftest import FakeManager, create_record, serve_stores
@@ -60,10 +63,16 @@ def wired(monkeypatch):
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
     async def _caller():
-        return SimpleNamespace(caller_id="op-1", is_admin=True)
+        return _operator("op-1")
 
     monkeypatch.setattr(ops, "resolve_caller", _caller)
     return SimpleNamespace(redis=fake, manager=manager)
+
+
+def _operator(caller_id: str | None, owner_claim: str | None = None) -> Caller:
+    return Caller(
+        caller_id=caller_id, policy=AccessPolicy(scopes=[UNIVERSAL_SCOPE]), is_admin=True, owner_claim=owner_claim
+    )
 
 
 def _mode_store() -> ConversationModeStore:
@@ -339,6 +348,18 @@ async def test_send_thread_off_route_is_a_400(wired, monkeypatch):
         await ops.send_conversation_thread_message("chat", "bridge:other:+15550002222", "on it")
 
 
+async def test_send_by_a_minted_key_is_attributed_to_its_principal(wired, monkeypatch):
+    calls = _capture_operator_send(monkeypatch)
+
+    async def _key():
+        return _operator("op-key", owner_claim="op-1")
+
+    monkeypatch.setattr(ops, "resolve_caller", _key)
+    await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "on it")
+
+    assert [call["operator_principal"] for call in calls] == ["op-1"]
+
+
 async def test_send_unknown_route_is_a_404(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
     with pytest.raises(NotFoundError):
@@ -349,7 +370,7 @@ async def test_send_unauthenticated_caller_is_a_501(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
 
     async def _anon():
-        return SimpleNamespace(caller_id=None, is_admin=True)
+        return _operator(None)
 
     monkeypatch.setattr(ops, "resolve_caller", _anon)
     with pytest.raises(NotSupportedError, match="authenticated caller principal"):

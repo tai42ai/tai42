@@ -1,9 +1,8 @@
-"""A trigger-link fire is a kept hook run that carries the link's execution identity.
+"""A trigger-link fire binds the link's execution identity before anything is kept.
 
 A fire runs the hook as the link's runs_as key and leaves no run behind. Once that key is
-revoked, the next fire is still answered 200 (the event is kept), and its run is held as failed
-with ``unauthorized`` before the hook acted, reported in a deployment-wide notice its hook's owner
-also reads, until an operator discards it.
+revoked, the next fire's bind fails: it is answered ``503`` ``{"status": "rejected"}`` with the
+bind's text, nothing is kept and the hook never runs.
 """
 
 from __future__ import annotations
@@ -12,8 +11,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.hook_runs_index import failed_run, gone, listed
-from tai42_e2e.notifications_feed import noted
+from tai42_e2e.hook_runs_index import gone, listed
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
 
@@ -22,7 +20,7 @@ from ._trigger_support import mint_link, no_auth, register_record_hook, wait_rec
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control", "probe-tools", "store:redis")
 
 
-async def test_a_fire_after_its_runs_as_key_is_revoked_is_held_failed_as_unauthorized(
+async def test_a_fire_after_its_runs_as_key_is_revoked_is_rejected_and_keeps_nothing(
     trigger_stack: TaiStack, uniq: Callable[[str], str], exec_key: str
 ) -> None:
     stack = trigger_stack
@@ -43,13 +41,13 @@ async def test_a_fire_after_its_runs_as_key_is_revoked_is_held_failed_as_unautho
 
     await admin.delete(f"/api/auth/api-keys/{exec_key}")
     second = await public.request_raw("POST", f"/trigger/{link['token']}", json={"x": "two"})
-    assert (second.status_code, second.json()) == (200, {"status": "accepted"})
+    assert (second.status_code, second.json()) == (
+        503,
+        {
+            "status": "rejected",
+            "error": "the trigger-link door's identity cannot be bound: runs_as names a key the owner does not hold",
+        },
+    ), second.text
 
-    run = await failed_run(admin, topic, deadline=10.0)
-    assert (run["last_error_kind"], run["acted"], run["attempts"]) == ("unauthorized", "", 1)
-    assert record_values(stack, rkey) == ["one"]
-
-    await noted(admin, run["id"])
-
-    assert await admin.delete(f"/api/hook-runs/{run['id']}") == {"discarded": run["id"]}
     assert await listed(admin, topic) == []
+    assert record_values(stack, rkey) == ["one"]

@@ -19,10 +19,11 @@ import pytest
 
 from tai42_e2e import wait_for
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.seeding import SeededKey
+from tai42_e2e.seeding import ROOT_OWNER_ID, SeededKey
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import submit
 
-from ._ownership_support import HOOKS, as_key, run_tool, seed_principal, slug
+from ._ownership_support import FILES, HOOKS, as_key, seed_principal, slug
 
 pytestmark = pytest.mark.needs("kind:identity", "kind:storage", "setting:seeded-access-control")
 
@@ -43,7 +44,10 @@ async def test_a_condition_naming_a_file_the_key_s_principal_owns_passes(
     holder = as_key(stack, key)
     resource_id = f"{slug(uniq, 'cond')}/own.jq"
     await _upload(holder, resource_id)
-    await _condition(holder, key, resource_id)
+    # An owned key changes no key's grants, and the administrator who writes the condition names
+    # only a file it may use: the owner shares it with the writer, the file stays the owner's.
+    await FILES.share(holder, resource_id, [ROOT_OWNER_ID])
+    await _condition(stack.api(), key, resource_id)
     assert (await holder.request_raw("GET", "/api/tools")).status_code == 200
 
 
@@ -58,7 +62,7 @@ async def test_a_condition_naming_a_file_shared_with_everyone_passes(
     key = seed_principal(stack, uniq)
     try:
         holder = as_key(stack, key)
-        await _condition(holder, key, resource_id)
+        await _condition(root, key, resource_id)
         assert (await holder.request_raw("GET", "/api/tools")).status_code == 200
     finally:
         await root.delete(f"/api/auth/api-keys/{key.key_id}")
@@ -100,7 +104,7 @@ async def test_a_hook_whose_condition_names_its_owner_s_private_file_fires_on_a_
         await api.delete(HOOKS.resource(topic))
 
 
-@pytest.mark.needs("kind:backend", "probe-tools", "setting:extension:sync_task")
+@pytest.mark.needs("kind:backend", "probe-tools", "setting:extension:sync_task", "store:redis")
 async def test_a_callback_whose_condition_names_the_submitter_s_private_file_runs_its_follow_up(
     access_controlled_doors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -115,5 +119,6 @@ async def test_a_callback_whose_condition_names_the_submitter_s_private_file_run
         "condition": {"id": gate},
         "expr": {"content": f'{{key: "{record_key}", value: "fired"}}'},
     }
-    await run_tool(api, "e2e_worker_info_sync_task", {"callback_kwargs": callback})
+    # The synchronous run-tool route is fenced to administrators; the editor's key submits.
+    await submit(api, "e2e_worker_info_sync_task", {"callback_kwargs": callback})
     wait_for(lambda: stack.records(record_key) or None, deadline=30.0, message="the callback never ran its follow-up")

@@ -357,7 +357,7 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
         )
 
     # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal,
-    # the account the key acts as.
+    # the key's owner, so both key the one thread.
     assert _http("chat").status_code == 202
     async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi")

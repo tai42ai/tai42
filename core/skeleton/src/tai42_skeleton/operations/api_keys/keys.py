@@ -47,7 +47,7 @@ async def list_tokens_payload() -> list[dict[str, Any]]:
     caller = await _pkg.resolve_caller()
     payload = await management.get_all_existing_tokens_payload()
     if not caller.is_admin:
-        payload = [p for p in payload if owner_of(p.get("policy_data")) == caller.caller_id]
+        payload = [p for p in payload if owner_of(p.get("policy_data")) == caller.principal]
     # Attach each key's PRINCIPAL (its owner) so the listing shows who a key belongs to.
     principals = {p["user_id"]: p for p in await management.list_principals()}
     for row in payload:
@@ -103,7 +103,7 @@ async def create_api_key(
     elif owner_user_id is None:
         # Admin: default to the admin's OWN principal (the owner behind an admin key, else
         # the admin session's own id); an admin may also name a service principal.
-        owner_user_id = caller.owner_claim or caller.caller_id
+        owner_user_id = caller.principal
 
     if owner_user_id is None:
         # Unreachable with the gate on: ``resolve_caller`` binds a caller id (it raises
@@ -213,13 +213,14 @@ async def modify_api_key_scopes(
     if not add and not remove:
         raise BadRequestError("nothing to change: provide scopes to add or remove")
     caller = await _pkg.resolve_caller()
+    ownership.refuse_owned_key_grant_change(caller)
     stored_body = await management.get_policy_body(user_id)
     if stored_body is None:
         raise NotFoundError(f"user not found: {user_id!r}")
     if not caller.is_admin:
-        # A non-admin may edit only a key it owns, and may only ADD scopes ⊆ its own
+        # A non-admin account may edit only a key it owns, and may only ADD scopes ⊆ its own
         # (removing scopes never widens authority, so it carries no subset gate).
-        if owner_of(stored_body.get("policy_data")) != caller.caller_id:
+        if owner_of(stored_body.get("policy_data")) != caller.principal:
             raise ForbiddenError("you may only edit API keys you own")
         ownership._check_scope_subset(caller, add)
     stored_scopes = list(stored_body.get("scopes") or [])
@@ -306,7 +307,7 @@ async def create_claim_link(api_key: str, ttl_seconds: int | None) -> dict[str, 
             api_key=api_key,
             caller_id=caller.caller_id,
             caller_is_admin=caller.is_admin,
-            caller_owner_claim=caller.owner_claim,
+            caller_principal=caller.principal,
             ttl_seconds=ttl_seconds,
         )
     except ClaimLinkError as exc:

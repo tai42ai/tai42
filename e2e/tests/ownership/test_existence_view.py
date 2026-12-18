@@ -72,7 +72,7 @@ async def test_shared_enabled_own_enabled_and_personal_records_are_absent_and_th
     shared, notebook = slug(uniq, "shared"), slug(uniq, "notebook")
     await create_owned(stack, PRESETS, maker, shared)
     await PRESETS.share(as_key(stack, maker), shared, "*")
-    await create_plugin_record(as_key(stack, maker), "notebook", notebook)
+    await create_plugin_record(stack, maker.token, "notebook", notebook)
     own_enabled, own_disabled = slug(uniq, "own-enabled"), slug(uniq, "own-disabled")
     await PRESETS.create(admin.key, own_enabled, None, {}, 200)
     await PRESETS.create(admin.key, own_disabled, None, {}, 200)
@@ -141,7 +141,7 @@ async def test_one_call_lists_both_principals_of_a_person_with_owner_twice(
     stack = ownership_stack
     admin = await sign_in_person(stack, uniq, role="admin")
     root = stack.api()
-    first, second = await two_principals_of_a_member(stack)
+    first, second = two_principals_of_a_member()
     names: dict[str, str] = {}
     for principal in (first, second):
         key = root.with_token((await mint_key_for(root, uniq, principal))[1])

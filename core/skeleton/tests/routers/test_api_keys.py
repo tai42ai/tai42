@@ -296,6 +296,25 @@ async def test_create_claim_link_non_owner_is_403(store: _Fakes, monkeypatch: py
     assert resp.status_code == 403
 
 
+async def test_create_claim_link_for_a_sibling_key_acts_as_the_callers_principal(
+    store: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_contract.access_control.models import AccessPolicy
+
+    from tai42_skeleton.operations._authority import Caller
+
+    raw = await _mint_key(store)
+    owner = store.pg.policy_body("u1")["policy_data"][OWNER_USER_ID_CLAIM]
+
+    async def _sibling_key() -> Caller:
+        # A non-admin key of the resolved key's owner, neither the resolved key nor its owner.
+        return Caller(caller_id="sibling-key", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=owner)
+
+    monkeypatch.setattr(operations_api_keys, "resolve_caller", _sibling_key)
+    resp = await api_keys.create_claim_link(_req(body={"api_key": raw}))
+    assert resp.status_code == 200
+
+
 async def test_create_claim_link_missing_api_key_is_400(store: _Fakes) -> None:
     resp = await api_keys.create_claim_link(_req(body={}))
     assert resp.status_code == 400

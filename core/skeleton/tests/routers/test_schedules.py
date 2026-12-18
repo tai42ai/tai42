@@ -125,6 +125,8 @@ _ROW = {
     "next_run_at_ts": None,
     "next_run_at_iso": None,
     "error": None,
+    "runs_as": None,
+    "runs_as_fingerprint": None,
 }
 
 

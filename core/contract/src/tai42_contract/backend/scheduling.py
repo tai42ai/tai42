@@ -182,7 +182,8 @@ class ScheduleListRow(BaseModel):
     """One row of the schedule listing: no arguments, no kwargs.
 
     ``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,
-    ``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.
+    ``runs_as``, ``runs_as_fingerprint``, ``transferred_by`` and ``transferred_at`` are the
+    schedule's ownership fields; the ``runs_as`` pair is absent on a schedule that runs as no key.
     ``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next
     run (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC
     ISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with
@@ -200,6 +201,8 @@ class ScheduleListRow(BaseModel):
     owner: PrincipalId
     visibility: Literal["private", "shared"]
     shared_with: list[PrincipalId] | Literal["*"] | None
+    runs_as: str | None = None
+    runs_as_fingerprint: str | None = None
     transferred_by: PrincipalId | None = None
     transferred_at: datetime | None = None
     next_run_at_ts: float | None = None

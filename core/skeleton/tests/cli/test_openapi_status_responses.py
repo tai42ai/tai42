@@ -733,10 +733,11 @@ _EXPECTED_TOOL_DISPATCH_DOOR_STATUSES: dict[tuple[str, str], set[int]] = {
     # schedule's state binding names an occupied attach path), OperationFailedError,
     # NotSupportedError, UnavailableError (503) — and the reload gate's own 503 beside it.
     ("POST", "/api/schedules"): {400, 401, 403, 404, 409, 500, 501, 503},
-    # 401 authed, PermissionDeniedError and OwnerUnboundError (403), OwnerEndedError (409 — the
-    # owner has ended), OperationFailedError, NotSupportedError, UnavailableError (503) — and the
-    # reload gate's own 503 beside it.
-    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 409, 500, 501, 503},
+    # 401 authed, PermissionDeniedError and OwnerUnboundError (403), RecordOutOfReachError (404 —
+    # the schedule is not the caller's or does not exist), OwnerEndedError (409 — the owner has
+    # ended), OperationFailedError, NotSupportedError, UnavailableError (503) — and the reload
+    # gate's own 503 beside it.
+    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 404, 409, 500, 501, 503},
 }
 
 

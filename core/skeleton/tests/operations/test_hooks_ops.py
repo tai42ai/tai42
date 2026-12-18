@@ -648,11 +648,10 @@ async def test_register_hook_binding_a_disabled_key_is_refused(
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
-async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
+async def test_register_hook_names_the_owner_a_key_acts_as_when_that_owner_lost_its_policy(
     monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager
 ) -> None:
-    # Pass-role admits the self-bind, but the refusal is about alice's OWNER: the defect
-    # is disclosed so alice can act on it, the owner's id is not. Alice was resolved while
+    # A key acts as its owner, so the refusal names that owner. Alice was resolved while
     # carol still stood; carol's policy is gone by the time the bind door reads it.
     _gate_on(
         monkeypatch,
@@ -665,9 +664,12 @@ async def test_register_hook_withholds_a_THIRD_principals_id_from_a_non_admin(
         return admitted
 
     monkeypatch.setattr(hooks_ops, "resolve_caller", _admitted_caller)
-    with pytest.raises(BadRequestError, match="the owner of runs_as key 'alice' has no policy") as raised:
+    with pytest.raises(BadRequestError) as raised:
         await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
-    assert "carol" not in str(raised.value)
+    assert str(raised.value) == (
+        "owner 'carol' of runs_as key 'alice' has no policy, so no background execution can run under 'alice'"
+    )
+    assert raised.value.extra == {"field": "runs_as"}
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
@@ -764,8 +766,9 @@ async def test_register_hook_refuses_a_key_whose_condition_does_not_render(
 
 # -- what a refusal is allowed to say about a condition -----------------------
 #
-# A stored jq condition is readable only by an admin or the key's owner, and the scan's
-# diagnostic quotes it: pass-role must be decided FIRST, then disclosure by role.
+# A key's stored jq condition is readable by an admin and by the principal owning the key;
+# that principal's own condition by an admin alone. The scan's diagnostic quotes it:
+# pass-role must be decided FIRST, then disclosure by whose condition it is.
 
 # Unevaluable, and short enough that the scan's bounded excerpt quotes it whole.
 _SECRET_CONDITION = '.identity.dept == "classified"'
@@ -810,7 +813,7 @@ async def test_create_trigger_link_pass_role_is_decided_before_the_condition_sca
     assert capture_create == {}
 
 
-async def test_register_hook_withholds_a_THIRD_principals_condition_from_a_non_admin(
+async def test_register_hook_withholds_the_owners_condition_from_a_non_admin_key(
     monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
 ) -> None:
     # Pass-role admits the self-bind, but the scan reads alice's OWNER's condition: the
@@ -841,6 +844,44 @@ async def test_register_hook_carries_the_diagnostic_for_a_key_the_caller_owns(
         caller_id="alice",
         policies={
             "alice": AccessPolicy(scopes=["hooks"]),
+            "k-fire": _owned_by("alice", condition=_SECRET_CONDITION),
+        },
+    )
+    with pytest.raises(BadRequestError, match="'k-fire' is unusable at a fire") as raised:
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="k-fire")
+    assert all(word in str(raised.value) for word in _SECRET_WORDS)
+    assert (await hooks_ops.list_hooks())["items"] == []
+
+
+async def test_register_hook_withholds_its_own_condition_from_a_non_admin_account(
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
+) -> None:
+    # The owner's own condition is store-secret to all but an admin, the owner included.
+    _gate_on(
+        monkeypatch,
+        caller_id="boss",
+        policies={
+            "boss": AccessPolicy(scopes=["hooks"], condition=TemplatedText(content=_SECRET_CONDITION)),
+            "alice": _owned_by("boss"),
+        },
+    )
+    with pytest.raises(RunsAsWriteError, match="policy condition of 'boss' is not evaluable") as raised:
+        await hooks_ops.register_hook(name="h", topic="t", target_kind="tool", target_name="noop", runs_as="alice")
+    assert not any(word in str(raised.value) for word in _SECRET_WORDS)
+    assert (await hooks_ops.list_hooks())["items"] == []
+
+
+async def test_register_hook_carries_the_diagnostic_for_a_sibling_key_to_a_key_caller(
+    monkeypatch: pytest.MonkeyPatch, hooks_manager: InMemoryHooksManager, renderer
+) -> None:
+    # A key acts as its owner, which reads its sibling key's condition: the full scan
+    # diagnostic is answered.
+    _gate_on(
+        monkeypatch,
+        caller_id="alice-key",
+        policies={
+            "alice": AccessPolicy(scopes=["hooks"]),
+            "alice-key": _owned_by("alice"),
             "k-fire": _owned_by("alice", condition=_SECRET_CONDITION),
         },
     )
