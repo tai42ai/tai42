@@ -337,11 +337,14 @@ _NOTHING_INSTALLED = InstalledPackages(top_levels={}, editable_sources={}, distr
 
 
 def _run_import_pass(app: TaiMCP, entries: list[tuple[str, str]]) -> None:
-    """Drive the import pass over ``(module, kind)`` manifest entries: every entry dropped, then each imported."""
-    for module, kind in entries:
-        app._drop_manifest_module(module, kind, _NOTHING_INSTALLED)
-    for module, kind in entries:
-        app._import_manifest_module(module, kind)
+    """Drive the import pass over ``(module, kind)`` rows: every compat refusal, then every drop, then each import."""
+    rows = [app._manifest_row(module, kind) for module, kind in entries]
+    for row in rows:
+        app._refuse_incompatible_manifest_module(row, _NOTHING_INSTALLED)
+    for row in rows:
+        app._drop_manifest_module(row)
+    for row in rows:
+        app._import_manifest_module(row)
 
 
 @pytest.fixture
@@ -456,5 +459,5 @@ def test_an_import_pass_reads_the_distribution_map_once(
         (_USERS_LEAF, "router"),
         (_SIBLING_LEAF, "channel"),
     ]:
-        app._drop_manifest_module(module, kind, installed)
+        app._refuse_incompatible_manifest_module(app._manifest_row(module, kind), installed)
     assert len(reads) == 1

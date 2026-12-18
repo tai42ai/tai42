@@ -3,13 +3,14 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.state import LifecycleState
-from tai42_skeleton.app.mount_map import bind_module, route_item_modules
+from tai42_skeleton.app.mount_map import MountBinding, bind_module, route_item_modules
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools import mcp_health
@@ -20,6 +21,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CORE_SLOT_KINDS = ("backend", "sandbox", "storage", "monitoring")
+
+
+@dataclass(frozen=True)
+class ManifestRow:
+    """One manifest-named module of an import pass, with what its drop and its import both read.
+
+    ``route_siblings`` are the route-registering sibling modules dropped and imported again under
+    ``binding``; ``left_out`` are the route-carrying item modules of its package, which only their
+    own rows import.
+    """
+
+    module: str
+    kind: str
+    binding: MountBinding | None
+    route_siblings: frozenset[str]
+    left_out: frozenset[str]
 
 
 @contextmanager
@@ -98,13 +115,16 @@ class ComponentImportMixin(LifecycleState):
         for entry in manifest.connectors:
             tai42_app.connectors.register_connector(entry)
 
-        # Every entry's cached modules leave ``sys.modules`` before any entry imports, so each
-        # module body runs once per pass, whichever entry or import reaches it first: an entry's
-        # import runs only the modules this pass has not imported yet.
-        roles = self._manifest_role_modules()
-        for kind, modules in roles.items():
-            for module in modules:
-                self._drop_manifest_module(module, kind, installed)
+        # Every row's compat verdict is read before any row's modules leave ``sys.modules``. Then
+        # every row's cached modules leave ``sys.modules`` before any row imports, so each module
+        # body runs once per pass, whichever row or import reaches it first: a row's import runs
+        # only the modules this pass has not imported yet.
+        roles = self._manifest_role_rows()
+        rows = [row for kind_rows in roles.values() for row in kind_rows]
+        for row in rows:
+            self._refuse_incompatible_manifest_module(row, installed)
+        for row in rows:
+            self._drop_manifest_module(row)
 
         self._import_role(roles, "lifecycle")
 
@@ -152,8 +172,8 @@ class ComponentImportMixin(LifecycleState):
 
         self._validate_tool_registry()
 
-    def _manifest_role_modules(self) -> dict[str, list[str]]:
-        """Every module the manifest names for this pass, by kind, each kind's modules in import order.
+    def _manifest_role_rows(self) -> dict[str, list[ManifestRow]]:
+        """Every row the manifest names for this pass, by kind, each kind's rows in import order.
 
         The kinds are the additive roles (lifecycle/webhook_verifier/channel/router/middleware/
         extensions/tools/agents) and the scalar slots (backend/sandbox/storage/monitoring); an unset
@@ -161,7 +181,7 @@ class ComponentImportMixin(LifecycleState):
         """
         manifest = self._require_manifest()
         slots = {kind: getattr(manifest, f"{kind}_module") for kind in _CORE_SLOT_KINDS}
-        return {
+        modules = {
             "lifecycle": list(manifest.lifecycle_modules or []),
             "webhook_verifier": list(manifest.webhook_verifier_modules or []),
             "channel": list(manifest.channel_modules or []),
@@ -172,17 +192,33 @@ class ComponentImportMixin(LifecycleState):
             "tools": [cfg.module for cfg in manifest.tools],
             "agents": [cfg.module for cfg in manifest.agents],
         }
+        return {
+            kind: [self._manifest_row(module, kind) for module in kind_modules]
+            for kind, kind_modules in modules.items()
+        }
 
-    def _import_role(self, roles: dict[str, list[str]], kind: str) -> None:
-        """Import the ``kind`` modules of ``roles``, aborting boot on the first module that cannot load.
+    def _manifest_row(self, module: str, kind: str) -> ManifestRow:
+        """The ``kind`` row of ``module`` under the pass's mount map; an unreadable packaged spec aborts boot."""
+        binding = self._mount_map.get(module)
+        with _module_failure_aborts_boot(module, kind):
+            return ManifestRow(
+                module=module,
+                kind=kind,
+                binding=binding,
+                route_siblings=self._route_sibling_modules(module, binding),
+                left_out=route_item_modules(module),
+            )
+
+    def _import_role(self, roles: dict[str, list[ManifestRow]], kind: str) -> None:
+        """Import the ``kind`` rows of ``roles``, aborting boot on the first module that cannot load.
 
         Each import runs the module's registration side-effect; the registries were reset at the top of
         start(), so every (re)load re-registers cleanly.
         """
-        for module in roles.get(kind, []):
-            self._import_manifest_module(module, kind)
+        for row in roles.get(kind, []):
+            self._import_manifest_module(row)
 
-    def _import_core_slots(self, roles: dict[str, list[str]]) -> None:
+    def _import_core_slots(self, roles: dict[str, list[ManifestRow]]) -> None:
         """Import the four scalar-slot modules (backend/sandbox/storage/monitoring).
 
         Each aborts boot on import failure through the shared abort seam — the server cannot
@@ -191,7 +227,7 @@ class ComponentImportMixin(LifecycleState):
         for kind in _CORE_SLOT_KINDS:
             self._import_role(roles, kind)
 
-    def _import_extension_modules(self, roles: dict[str, list[str]]) -> None:
+    def _import_extension_modules(self, roles: dict[str, list[ManifestRow]]) -> None:
         """Import the extensions modules, then validate the extension registry.
 
         A module that cannot load aborts boot through the shared abort seam; with every
@@ -237,8 +273,8 @@ class ComponentImportMixin(LifecycleState):
         """
         self._tool_registry.validation(ignore=frozenset(self._missing_tools_ignore()))
 
-    def _route_sibling_modules(self, module: str) -> frozenset[str]:
-        """The route-registering sibling modules of the mount-bound ``module``, imported again under its binding.
+    def _route_sibling_modules(self, module: str, binding: MountBinding | None) -> frozenset[str]:
+        """The route-registering sibling modules of ``module`` bound by ``binding``, imported again under it.
 
         A bound plugin may register its routes in a SIBLING of the manifest leaf (the leaf imports the
         sibling for the ``@custom_route`` side-effect), so the leaf's import alone leaves that sibling
@@ -250,32 +286,34 @@ class ComponentImportMixin(LifecycleState):
         """
         from tai42_skeleton.app.http import plugin_owner
 
-        binding = self._mount_map.get(module)
         if binding is None:
             return frozenset()
         return _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
 
-    def _drop_manifest_module(self, module: str, kind: str, installed: "InstalledPackages") -> None:
-        """Refuse an incompatible manifest-named module, else drop its cached modules from ``sys.modules``.
+    def _refuse_incompatible_manifest_module(self, row: ManifestRow, installed: "InstalledPackages") -> None:
+        """Refuse ``row`` when its module is judged INCOMPATIBLE against the pass's ``installed`` snapshot.
 
-        A module judged INCOMPATIBLE never imports (importing it is exactly what crash-loops or
-        misbehaves): the refusal aborts the pass before any module imports, as a typed
+        An incompatible module never imports (importing it is exactly what crash-loops or misbehaves):
+        the refusal aborts the pass before any row's modules leave ``sys.modules``, as a typed
         :class:`CorePluginBootError` naming the module, its kind and the verdict; an unknown verdict
-        proceeds with a logged note, never a silent pass. A route-carrying item's module of the
-        package is dropped and imported by its own ``routers_modules``/``channel_modules`` entry
-        alone. The import is function-local to keep the app import chain free of the marketplace
-        package.
+        proceeds with a logged note, never a silent pass. The import is function-local to keep the app
+        import chain free of the marketplace package.
         """
         from tai42_skeleton.marketplace.compat import refuse_incompatible
 
-        refuse_incompatible(module, kind, installed)
-        with _module_failure_aborts_boot(module, kind):
-            _lifecycle.drop_package_modules(
-                module, self._route_sibling_modules(module), modules_left_out=route_item_modules(module)
-            )
+        refuse_incompatible(row.module, row.kind, installed)
 
-    def _import_manifest_module(self, module: str, kind: str) -> None:
-        """Import one manifest-named module once its pass dropped it — the shared boot-abort seam.
+    def _drop_manifest_module(self, row: ManifestRow) -> None:
+        """Drop the cached modules of ``row`` from ``sys.modules``.
+
+        A route-carrying item's module of the package is dropped and imported by its own
+        ``routers_modules``/``channel_modules`` row alone.
+        """
+        with _module_failure_aborts_boot(row.module, row.kind):
+            _lifecycle.drop_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)
+
+    def _import_manifest_module(self, row: ManifestRow) -> None:
+        """Import one manifest row once its pass dropped it — the shared boot-abort seam.
 
         Every manifest-declared module — an additive role (lifecycle/webhook_verifier/
         channel/router/middleware/agents/extensions/tools) or a scalar slot
@@ -286,14 +324,10 @@ class ComponentImportMixin(LifecycleState):
         load, so a module that cannot load is corrupt configuration, not a degradation to
         serve around. A module this pass already imported is not run again.
         """
-        binding = self._mount_map.get(module)
-        with _module_failure_aborts_boot(module, kind):
-            extra = self._route_sibling_modules(module)
-            left_out = route_item_modules(module)
-            # A mount-bound module resolves its declared routes through the binding carried on
-            # the contextvar for the span of its import; the bind also verifies every declared
-            # row registered once the import completes. A route-carrying item's module of the
-            # package is imported by its own ``routers_modules``/``channel_modules`` entry under
-            # its binding, and by nothing else.
-            with bind_module(binding):
-                _lifecycle.import_package_modules(module, extra, modules_left_out=left_out)
+        # A mount-bound module resolves its declared routes through the binding carried on the
+        # contextvar for the span of its import; the bind also verifies every declared row
+        # registered once the import completes. A route-carrying item's module of the package is
+        # imported by its own ``routers_modules``/``channel_modules`` row under its binding, and
+        # by nothing else.
+        with _module_failure_aborts_boot(row.module, row.kind), bind_module(row.binding):
+            _lifecycle.import_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)
