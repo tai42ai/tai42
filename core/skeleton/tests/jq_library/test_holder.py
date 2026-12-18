@@ -16,7 +16,7 @@ pytest.importorskip("jq")
 
 from tai42_contract.template import TemplatedText, TemplateEviction
 from tai42_kit.compute import compute_pool
-from tai42_kit.time_testing import poll_until_blocking
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 from tai42_kit.utils.data import jq_library as kit_jq_library
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqLibraryProofTimeoutError
 from tai42_kit.utils.data.jq_library import (
@@ -272,11 +272,15 @@ async def test_the_renders_of_the_files_run_at_once() -> None:
     barrier = asyncio.Barrier(len(texts))
 
     async def render(text: TemplatedText) -> str:
-        await barrier.wait()
+        try:
+            await asyncio.wait_for(barrier.wait(), WAIT_TIMEOUT_S)
+        except TimeoutError:
+            # Breaking the barrier fails the renders after this one at once, not each at the bound.
+            await barrier.abort()
+            raise
         return text.content or ""
 
-    async with asyncio.timeout(5):
-        assert await holder_module._rendered(texts, render) == texts
+    assert await holder_module._rendered(texts, render) == texts
 
 
 async def test_a_file_that_is_not_utf8_text_refuses_the_library_naming_it(stored: _Stored) -> None:
