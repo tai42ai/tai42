@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -59,6 +62,27 @@ def test_write_replaces_the_stored_id() -> None:
     cursor.write("9")
 
     assert cursor.read() == "9"
+    assert list(cursor.path.parent.iterdir()) == [cursor.path]
+
+
+def test_a_process_ended_inside_a_write_leaves_the_stored_id() -> None:
+    cursor = SessionCursor("http://tai.example", "s1")
+    cursor.write("7")
+    # A file size limit of zero ends the process at the first byte it writes to a file.
+    ended_inside_a_write = """
+import resource, signal
+from tai42_cli.commands._session_cursor import SessionCursor
+cursor = SessionCursor("http://tai.example", "s1")
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+cursor.write("8")
+"""
+
+    ended = subprocess.run([sys.executable, "-c", ended_inside_a_write], capture_output=True, text=True)
+
+    assert ended.returncode == -signal.SIGXFSZ, ended.stderr
+    assert cursor.read() == "7"
 
 
 def test_cursors_of_other_sessions_and_servers_are_separate() -> None:

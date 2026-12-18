@@ -6,6 +6,7 @@ One file per server and session, holding the id of the last frame an attach prin
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import httpx
@@ -30,9 +31,12 @@ class SessionCursor:
             return None
 
     def write(self, frame_id: str) -> None:
-        """Store ``frame_id`` in place of any stored one."""
+        """Store ``frame_id`` in place of any stored one; a process ended meanwhile leaves the one or the other."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(frame_id, encoding="utf-8")
+        # Named by the process, so two attaches of one session never rename each other's half-written file.
+        staged = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        staged.write_text(frame_id, encoding="utf-8")
+        staged.replace(self.path)
 
     def discard(self) -> None:
         """Remove the stored frame id, where one is stored."""
