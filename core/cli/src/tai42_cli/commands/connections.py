@@ -13,11 +13,17 @@ import typer
 from tai42_cli.commands._common import (
     app_context,
     covers,
+    echo_stderr,
     emit_records,
     emit_result,
+    merge_assignments,
     parse_assignment_arg,
+    read_file_or_stdin,
+    reject_double_stdin,
     seg,
 )
+from tai42_cli.context import AppContext
+from tai42_cli.render import strip_control
 
 app = typer.Typer(
     name="connections",
@@ -25,18 +31,41 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-_WAY_HELP = "The way to connect, by its id (omitted: the connector's one way)."
+_WAY_HELP = "The way to connect, where the service offers several: a way id from tai connections connectors."
+_RECONNECT_WAY_HELP = "Another way of the service to re-make the connection under; omitted, the way it was made."
 _FIELD_HELP = "A field of the way as KEY=VALUE (repeatable)."
+_FIELD_FILE_HELP = (
+    "A field of the way as KEY=PATH, its value read from the file, or from stdin when the path is '-', instead of "
+    "putting a secret on the command line (repeatable)."
+)
 _RETURN_URL_HELP = "Where to return after the sign-in completes (omitted: the deployment's connections page)."
-_FOR_ASK_HELP = "A session's connect ask the flow answers, by its id (the id its link carries)."
+_FOR_ASK_HELP = "Complete a sign-in a session asked for: the question's id, as tai session attach prints it."
 
 
-def _fields(tokens: list[str] | None) -> dict[str, str]:
-    return dict(parse_assignment_arg(token, param_hint="--field") for token in tokens or [])
+def _fields(field: list[str] | None, field_file: list[str] | None) -> dict[str, str]:
+    """The way's fields from the ``--field`` values and the ``--field-file`` sources.
+
+    Every source is checked before any is read.
+    """
+    fields: dict[str, str] = {}
+    merge_assignments(
+        fields, (parse_assignment_arg(token, param_hint="--field") for token in field or []), source="--field"
+    )
+    sources = [parse_assignment_arg(token, param_hint="--field-file") for token in field_file or []]
+    merge_assignments(fields, sources, source="--field-file")
+    reject_double_stdin(*(source for _, source in sources), param_hint="--field-file")
+    fields.update((key, read_file_or_stdin(source, param_hint="--field-file").strip()) for key, source in sources)
+    return fields
 
 
-def _way_body(way: str | None, field: list[str] | None, return_url: str | None, for_ask: str | None) -> dict[str, Any]:
-    body: dict[str, Any] = {"fields": _fields(field)}
+def _way_body(
+    way: str | None,
+    field: list[str] | None,
+    field_file: list[str] | None,
+    return_url: str | None,
+    for_ask: str | None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"fields": _fields(field, field_file)}
     if way is not None:
         body["way"] = way
     if return_url is not None:
@@ -46,10 +75,27 @@ def _way_body(way: str | None, field: list[str] | None, return_url: str | None, 
     return body
 
 
+def _emit_flow(ctx_obj: AppContext, data: Any) -> None:
+    """Print a connect flow's answer: a sign-in's authorize URL alone, or the connection's record.
+
+    A connection made with the ask it was to complete left unanswered exits 1.
+    """
+    authorize_url = data.get("authorize_url")
+    emit_result(ctx_obj, data if authorize_url is None or ctx_obj.json_output else authorize_url)
+    if data.get("ask_held") is not None:
+        unanswered = f"Connected. Your session's question is still open: {data['ask_held']}."
+    elif data.get("ask_closed") is not None:
+        unanswered = f"Connected. The question this answered is no longer open: {data['ask_closed']}."
+    else:
+        return
+    echo_stderr(strip_control(unanswered))
+    raise typer.Exit(code=1)
+
+
 @app.command("connectors")
 @covers(("GET", "/api/connections/connectors"))
 def connectors(ctx: typer.Context) -> None:
-    """List the installed services that carry a connector, with their ways and cardinality.
+    """List the services that carry a connector.
 
     Example: ``tai connections connectors``
     """
@@ -57,13 +103,13 @@ def connectors(ctx: typer.Context) -> None:
     with ctx_obj.client() as client:
         data = client.get("/api/connections/connectors")
     # The route answers two lists (connectors + categories); this renders the connectors list.
-    emit_records(ctx_obj, data, ["id", "item", "display_name", "category", "cardinality"], items_key="connectors")
+    emit_records(ctx_obj, data, ["id", "cardinality", "ways"], items_key="connectors")
 
 
 @app.command("list")
 @covers(("GET", "/api/connections"))
 def list_connections(ctx: typer.Context) -> None:
-    """List your connections and the deployment's shared ones (no secrets).
+    """List your connections and the shared ones.
 
     Example: ``tai connections list``
     """
@@ -72,7 +118,22 @@ def list_connections(ctx: typer.Context) -> None:
         data = client.get("/api/connections")
     if not ctx_obj.json_output and isinstance(data, dict):
         data = {**data, "items": [_with_needs(item) for item in data.get("items") or []]}
-    emit_records(ctx_obj, data, route=("GET", "/api/connections"))
+    emit_records(
+        ctx_obj,
+        data,
+        [
+            "connection_id",
+            "connector_id",
+            "way",
+            "account_identity",
+            "state",
+            "scopes_wanted",
+            "visibility",
+            "owner",
+            "vendor_revocation",
+        ],
+        items_key="items",
+    )
 
 
 def _with_needs(item: Any) -> Any:
@@ -86,7 +147,7 @@ def _with_needs(item: Any) -> Any:
 @app.command("get")
 @covers(("GET", "/api/connections/{connection_id}"))
 def get_connection(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
-    """Get one connection.
+    """Show a connection.
 
     Example: ``tai connections get <id>``
     """
@@ -103,28 +164,30 @@ def connect(
     connector: Annotated[str, typer.Argument(help="Connector id.")],
     way: Annotated[str | None, typer.Option("--way", help=_WAY_HELP)] = None,
     field: Annotated[list[str] | None, typer.Option("--field", help=_FIELD_HELP)] = None,
+    field_file: Annotated[list[str] | None, typer.Option("--field-file", help=_FIELD_FILE_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
     for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
 ) -> None:
-    """Connect an account; prints the authorize URL of a sign-in, or the connection a form made.
+    """Connect a service: sign in to it, or give its form fields.
 
-    With ``--for-ask`` the connection answers a session's connect ask: a form's connection prints
-    ``ask_held`` or ``ask_closed`` where the ask was not answered; a sign-in answers it when it
-    completes in the browser.
+    A sign-in prints the URL to open in a browser, alone; a form prints the connection it made.
+    With ``--for-ask`` a sign-in answers the session's question when it completes in the browser,
+    a form at once. Where the form's connection is made and the question stays unanswered, the
+    reason goes to stderr and the command exits 1.
 
-    Example: ``tai connections connect acme --way token --field api_key=... --for-ask <ask id>``
+    Example: ``tai connections connect acme --way token --field-file api_key=key.txt --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
-    body = {"connector_id": connector, **_way_body(way, field, return_url, for_ask)}
+    body = {"connector_id": connector, **_way_body(way, field, field_file, return_url, for_ask)}
     with ctx_obj.client() as client:
         data = client.post("/api/connections/start", json=body)
-    emit_result(ctx_obj, data)
+    _emit_flow(ctx_obj, data)
 
 
 @app.command("disconnect")
 @covers(("DELETE", "/api/connections/{connection_id}"))
 def disconnect(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
-    """Disconnect (delete) a connection.
+    """Disconnect a connection.
 
     Example: ``tai connections disconnect <id>``
     """
@@ -139,24 +202,23 @@ def disconnect(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(
 def reconnect(
     ctx: typer.Context,
     connection_id: Annotated[str, typer.Argument(help="Connection id.")],
-    way: Annotated[
-        str | None, typer.Option("--way", help="Another way to re-make the connection under (omitted: its own).")
-    ] = None,
+    way: Annotated[str | None, typer.Option("--way", help=_RECONNECT_WAY_HELP)] = None,
     field: Annotated[list[str] | None, typer.Option("--field", help=_FIELD_HELP)] = None,
+    field_file: Annotated[list[str] | None, typer.Option("--field-file", help=_FIELD_FILE_HELP)] = None,
     return_url: Annotated[str | None, typer.Option("--return-url", help=_RETURN_URL_HELP)] = None,
     for_ask: Annotated[str | None, typer.Option("--for-ask", help=_FOR_ASK_HELP)] = None,
 ) -> None:
-    """Reconnect a connection: re-run its way, or re-make it under another.
+    """Reconnect a connection whose sign-in expired or was revoked, or re-make it another way.
 
-    With ``--for-ask`` the connection answers a session's connect ask, as ``connect`` says.
+    It prints and exits as ``tai connections connect`` does, ``--for-ask`` included.
 
     Example: ``tai connections reconnect <id> --for-ask <ask id>``
     """
     ctx_obj = app_context(ctx)
-    body = _way_body(way, field, return_url, for_ask)
+    body = _way_body(way, field, field_file, return_url, for_ask)
     with ctx_obj.client() as client:
         data = client.post(f"/api/connections/{seg(connection_id)}/reconnect", json=body)
-    emit_result(ctx_obj, data)
+    _emit_flow(ctx_obj, data)
 
 
 @app.command("sub-services")
@@ -164,20 +226,21 @@ def reconnect(
 def sub_services(
     ctx: typer.Context,
     connection_id: Annotated[str, typer.Argument(help="Connection id.")],
-    sub_service: Annotated[
-        list[str], typer.Option("--sub-service", help="The desired enabled sub-service (repeatable).")
+    enable: Annotated[
+        list[str],
+        typer.Option("--enable", help="A sub-service to enable; one not named is disabled (repeatable)."),
     ],
     return_url: Annotated[
         str | None,
         typer.Option("--return-url", help="Where to return if consent is required."),
     ] = None,
 ) -> None:
-    """Change a connection's enabled sub-services.
+    """Choose which of a service's sub-services a connection enables.
 
-    Example: ``tai connections sub-services <id> --sub-service mail --sub-service files``
+    Example: ``tai connections sub-services <id> --enable mail --enable files``
     """
     ctx_obj = app_context(ctx)
-    body: dict[str, Any] = {"enabled_sub_services": list(sub_service)}
+    body: dict[str, Any] = {"enabled_sub_services": enable}
     if return_url is not None:
         body["return_url"] = return_url
     with ctx_obj.client() as client:
@@ -188,11 +251,11 @@ def sub_services(
 @app.command("share")
 @covers(("POST", "/api/connections/{connection_id}/share"))
 def share(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
-    """Share your connection with the whole deployment (administrators).
+    """Make a connection the deployment's shared one.
 
-    For a connector of one connection, where the deployment shares another, yours replaces it: that
-    one's grant is revoked and it goes back to its owner, revoked. Sharing the shared one again
-    changes nothing.
+    An administrator's act, on a connection of their own. For a connector of one connection,
+    where the deployment shares another, yours replaces it: that one's grant is revoked and it
+    goes back to its owner, revoked. Sharing the shared one again changes nothing.
 
     Example: ``tai connections share <id>``
     """
@@ -205,7 +268,9 @@ def share(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help=
 @app.command("unshare")
 @covers(("POST", "/api/connections/{connection_id}/unshare"))
 def unshare(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(help="Connection id.")]) -> None:
-    """Make the deployment's shared connection yours alone again.
+    """Stop sharing a connection.
+
+    The deployment's shared connection is its owner's alone again.
 
     Example: ``tai connections unshare <id>``
     """
@@ -218,7 +283,7 @@ def unshare(ctx: typer.Context, connection_id: Annotated[str, typer.Argument(hel
 @app.command("reencrypt-tokens")
 @covers(("POST", "/api/connections/tokens/reencrypt"))
 def reencrypt_tokens(ctx: typer.Context) -> None:
-    """Re-encrypt every stored token and client credential under the current CONNECTORS_KEK.
+    """Re-encrypt every stored token under the current key.
 
     Run after rotating CONNECTORS_KEK (old key moved to CONNECTORS_KEK_PREVIOUS) to converge every
     connection blob and every stored OAuth client blob onto the new key so the previous key can be

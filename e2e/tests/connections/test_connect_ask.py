@@ -123,7 +123,8 @@ async def test_a_step_s_hold_is_printed_by_the_cli_the_connection_made_and_the_a
         "--for-ask",
         ask_id,
     )
-    assert printed.returncode == 0, printed.stderr
+    assert printed.returncode == 1, printed.stderr
+    assert printed.stderr == f"Connected. Your session's question is still open: {HOLD_TEXT}.\n"
     answer = json.loads(printed.stdout)
     assert answer["ask_held"] == HOLD_TEXT
     assert "ask_closed" not in answer

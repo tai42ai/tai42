@@ -377,14 +377,14 @@ def read_secret_arg(
     return None
 
 
-def reject_double_stdin(first: str | None, second: str | None, *, param_hint: str) -> None:
-    """Reject two option values that both read stdin (``-``) — stdin drains on the first read.
+def reject_double_stdin(*sources: str | None, param_hint: str) -> None:
+    """Reject more than one option value that reads stdin (``-``) — stdin drains on the first read.
 
-    Two options each set to ``-`` would each try to consume stdin, but the first read drains
+    Two values each set to ``-`` would each try to consume stdin, but the first read drains
     it, so the second would see nothing; naming both is a usage error rather than a silent
     empty value.
     """
-    if first == "-" and second == "-":
+    if sources.count("-") > 1:
         raise typer.BadParameter("only one option may read from stdin ('-')", param_hint=param_hint)
 
 
