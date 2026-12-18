@@ -97,7 +97,7 @@ async def test_an_edit_releases_what_the_previous_input_held_and_the_unregister_
 async def test_a_register_refused_after_the_claim_drops_the_claims_it_made(
     hooks_manager: InMemoryHooksManager, media: SimpleNamespace
 ) -> None:
-    with pytest.raises(BadRequestError, match=r"start_expr is not valid jq"):
+    with pytest.raises(BadRequestError, match="start_expr is refused"):
         await _register(
             "agent",
             "helper",

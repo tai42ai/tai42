@@ -137,7 +137,7 @@ async def test_a_hook_restore_refused_after_the_claim_drops_the_claims_it_made(s
     )
 
     assert len(report.errors) == 1
-    assert "not valid jq" in report.errors[0]
+    assert "start_expr is refused" in report.errors[0]
     assert media.claimed == media.dropped == [("hook", "beacon", ["m1"])]
     assert media.settled == []
     assert await store.manager.list_hooks() == {}
