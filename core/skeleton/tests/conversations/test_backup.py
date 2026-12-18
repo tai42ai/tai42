@@ -711,3 +711,27 @@ async def test_an_inline_include_of_another_maker_s_private_file_is_refused_at_t
         report = await backup.import_conversation_routes({"routes": [held, gone]})
     assert report.errors == ["route 'gone': stored id 'x/absent' at reply_expr is not a stored template"]
     assert set(wired.rows) == {"held"}
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_an_admin_s_restore_of_a_route_whose_inline_body_computes_its_include_name_renders_nothing(
+    gated, wired, sharing
+):
+    stage_stored_file(gated, "x/part", ".result.reply // null", owner="x", **sharing)
+    row = (
+        _api_route("held", "x").model_dump(mode="json")
+        | _TOOL_TARGET
+        | {"reply_expr": {"content": '{% include "x/pa" ~ "rt" %}'}}
+    )
+    provider = instance.app.storage.provider
+    assert isinstance(provider, RecordingStorage)
+    reads_before = len(provider.calls)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await backup.import_conversation_routes({"routes": [row]})
+
+    assert report.errors == []
+    assert wired.rows["held"].reply_expr == TemplatedText(content='{% include "x/pa" ~ "rt" %}')
+    assert [call for call in provider.calls[reads_before:] if call[0] != "stat"] == []
