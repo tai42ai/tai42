@@ -21,7 +21,7 @@ from tai42_contract.sandbox import SandboxError
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.loop_bound.registry import CleanupFn
 from tai42_kit.loop_closing import loop_is_closing
-from tai42_kit.sandbox import MARKER_SANDBOX
+from tai42_kit.sandbox import PRESENCE_MARKER
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
@@ -49,7 +49,7 @@ def helper_config(image: str, script: str) -> dict[str, Any]:
         "User": "0:0",
         "Entrypoint": ["sh", "-c"],
         "Cmd": [script],
-        "Labels": {MARKER_SANDBOX: "1"},
+        "Labels": dict(PRESENCE_MARKER),
         "HostConfig": {"NetworkMode": "host", "CapAdd": ["NET_ADMIN"]},
     }
 

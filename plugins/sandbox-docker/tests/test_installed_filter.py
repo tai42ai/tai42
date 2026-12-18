@@ -12,7 +12,7 @@ from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImp
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
-from tai42_kit.sandbox import MARKER_NETWORK, MARKER_ROW, MARKER_SANDBOX, put_reach_in_force
+from tai42_kit.sandbox import MARKER_SANDBOX, ComputeMarkers, put_reach_in_force
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.settings import SandboxSettings
 
@@ -56,7 +56,9 @@ async def _install(
 
 
 def _running_session(fake_docker: FakeDocker, row_id: str, *, running: bool = True) -> FakeContainer:
-    labels = {MARKER_SANDBOX: "1", MARKER_NETWORK: "egress", MARKER_ROW: row_id}
+    labels = ComputeMarkers(
+        workspace_key=f"ws-{row_id}", row_id=row_id, durability="ephemeral", network="egress"
+    ).as_text()
     container = FakeContainer(container_id=fake_docker.next_id(), name=None, config={"Labels": labels})
     container.running = running
     fake_docker.store_containers.append(container)

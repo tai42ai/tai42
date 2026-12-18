@@ -40,7 +40,6 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import (
     MARKER_ENVIRONMENT,
     MARKER_NETWORK,
-    MARKER_ROW,
     MARKER_WORKSPACE,
     ClaimRenewal,
     ComputeMarkers,
@@ -514,15 +513,19 @@ class DockerSandbox(ManagedSandbox):
         return []
 
     async def _running_session_rows(self) -> list[str]:
-        """The row id of each running session container."""
+        """The row id of each running session container.
+
+        Raises :class:`~tai42_contract.sandbox.SandboxError` naming a container whose markers do not read.
+        """
         docker = await self._engine.client()
         async with self._engine.typed_errors():
             containers = await docker.containers.list(filters=label_filter(MARKER_NETWORK))
-        return [
-            container["Labels"][MARKER_ROW]
-            for container in containers
-            if container["State"] == "running" and MARKER_ROW in (container["Labels"] or {})
-        ]
+        running = (container for container in containers if container["State"] == "running")
+        row_ids = (
+            ComputeMarkers.from_text(container["Labels"] or {}, carrier=f"the session container {container.id}").row_id
+            for container in running
+        )
+        return [row_id for row_id in row_ids if row_id is not None]
 
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         """Delete the session's container with its anonymous volume, then its way hosts' accepts; its volumes stay.

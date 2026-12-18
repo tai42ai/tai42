@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.sandbox import SandboxNetwork
-from tai42_kit.sandbox import MARKER_SANDBOX
+from tai42_kit.sandbox import PRESENCE_MARKER
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ def build_network_config(tier: SandboxNetwork) -> dict[str, Any]:
         "Name": network.name,
         "Driver": "bridge",
         "Options": {_BRIDGE_NAME_OPTION: network.bridge},
-        "Labels": {MARKER_SANDBOX: "1"},
+        "Labels": dict(PRESENCE_MARKER),
     }
 
 

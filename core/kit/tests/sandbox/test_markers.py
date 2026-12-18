@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox import ComputeMarkers, DiskMarkers, EnvironmentMarkers, way_hosts_of
+from tai42_kit.sandbox import PRESENCE_MARKER, ComputeMarkers, DiskMarkers, EnvironmentMarkers, way_hosts_of
 
 from .seam_provider import seam_spec
 
@@ -82,6 +82,12 @@ _EPHEMERAL = {
 def test_a_text_that_does_not_hold_a_computes_markers_is_refused_naming_its_carrier(text: dict[str, str]) -> None:
     with pytest.raises(SandboxError, match=r"^the object o-1 does not carry the kit's markers of a compute: "):
         ComputeMarkers.from_text(text, carrier="the object o-1")
+
+
+def test_the_presence_marker_is_its_name_with_its_value_and_reads_only() -> None:
+    assert dict(PRESENCE_MARKER) == {"tai42.sandbox": "1"}
+    with pytest.raises(TypeError):
+        PRESENCE_MARKER["tai42.sandbox"] = "0"  # pyright: ignore[reportIndexIssue]
 
 
 def test_a_durable_disk_carries_its_presence_its_key_and_its_durability() -> None:

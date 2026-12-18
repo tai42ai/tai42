@@ -1,19 +1,23 @@
 """The kit's markers: the facts every object a provider makes carries, one name per fact on every provider.
 
 A provider carries them in its own form, whole: labels, annotations or the fields of a record. A
-compute's say which session it serves, an environment object's which prepared environment it is.
+compute's say which session it serves, a durable disk's which key it holds the files of, an environment
+object's which prepared environment it is.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Literal, Self
+from types import MappingProxyType
+from typing import Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxNetwork, SandboxSessionSpec
 
-# The presence marker, its value always ``"1"``, and the namespace of every other one.
+# The presence marker's name, and the namespace of every other one.
 MARKER_SANDBOX = "tai42.sandbox"
+# The presence marker by name with its value, as every object a provider makes carries it.
+PRESENCE_MARKER: Final[Mapping[str, str]] = MappingProxyType({MARKER_SANDBOX: "1"})
 MARKER_WORKSPACE = "tai42.sandbox.workspace"
 MARKER_ROW = "tai42.sandbox.row"
 MARKER_DURABILITY = "tai42.sandbox.durability"
@@ -64,7 +68,7 @@ class ComputeMarkers(BaseModel):
     def as_text(self) -> dict[str, str]:
         """The markers by name, each value as text; one with no value is absent."""
         text = {
-            MARKER_SANDBOX: "1",
+            **PRESENCE_MARKER,
             MARKER_WORKSPACE: self.workspace_key,
             MARKER_DURABILITY: self.durability,
             MARKER_NETWORK: self.network,
@@ -112,7 +116,7 @@ class DiskMarkers(BaseModel):
 
     def as_text(self) -> dict[str, str]:
         """The markers by name, each value as text."""
-        return {MARKER_SANDBOX: "1", MARKER_WORKSPACE: self.workspace_key, MARKER_DURABILITY: "persistent"}
+        return {**PRESENCE_MARKER, MARKER_WORKSPACE: self.workspace_key, MARKER_DURABILITY: "persistent"}
 
 
 class EnvironmentMarkers(BaseModel):
@@ -135,4 +139,4 @@ class EnvironmentMarkers(BaseModel):
 
     def as_text(self) -> dict[str, str]:
         """The markers by name, each value as text."""
-        return {MARKER_SANDBOX: "1", MARKER_ENVIRONMENT: self.cache_key}
+        return {**PRESENCE_MARKER, MARKER_ENVIRONMENT: self.cache_key}

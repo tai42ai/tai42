@@ -479,6 +479,20 @@ async def test_the_listing_names_each_session_container_with_its_key_durability_
     ]
 
 
+async def test_the_listing_refuses_a_session_container_whose_markers_do_not_read(fake_docker: FakeDocker) -> None:
+    sandbox = docker_sandbox(fake_docker)
+    unread = FakeContainer(
+        container_id="unread-1",
+        name="tai-sbx-unread",
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsUnread", MARKER_DURABILITY: "ephemeral"}},
+    )
+    fake_docker.store_containers.append(unread)
+
+    with pytest.raises(SandboxError, match="the session container unread-1 does not carry the kit's markers"):
+        await sandbox._list_objects()
+    assert unread.deleted is False
+
+
 async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it(
     fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
 ) -> None:
