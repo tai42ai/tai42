@@ -226,15 +226,14 @@ async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_f
     assert stored.loads_of("jq-library/files/base.jq") == 2
 
 
-async def test_a_failed_load_is_held_and_raised_until_an_eviction_reaches_it(stored: _Stored) -> None:
-    stored.store.items["jq-library/files/math.jq"] = "def double: base * 2;\n.not_a_def"
-    with pytest.raises(
-        JqLibraryError, match=r"jq library file 'jq-library/files/math\.jq' is not a run of top-level defs"
-    ):
+async def test_a_refused_read_is_held_and_raised_until_an_eviction_reaches_it(stored: _Stored) -> None:
+    stored.store.failures["jq-library/files/math.jq"] = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/math\.jq' is not UTF-8 text$"):
         await stored.holder.current()
-    with pytest.raises(JqLibraryError, match=r"jq-library/files/math\.jq"):
+    with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/math\.jq' is not UTF-8 text$"):
         await run_jq_first(".", None)
     assert stored.loads_of("jq-library/files/math.jq") == 1
+    del stored.store.failures["jq-library/files/math.jq"]
     await stored.manager.upload_template("jq-library/files/math.jq", "def double: base * 2;")
     assert await run_jq_first("double", None) == 10
 
@@ -249,6 +248,13 @@ async def test_a_file_that_does_not_render_refuses_each_use_and_the_next_use_aft
     await stored.manager.upload_template("parts/later.txt", "now")
     assert await run_jq_first("mark", None) == "now"
     assert stored.loads_of("jq-library/files/mark.jq") == 1
+
+
+async def test_of_files_that_do_not_render_the_refusal_names_the_first_by_file_id(stored: _Stored) -> None:
+    stored.store.items["jq-library/files/z.jq"] = 'def z: "{% include "parts/missing-z.txt" %}";'
+    stored.store.items["jq-library/files/a.jq"] = 'def a: "{% include "parts/missing-a.txt" %}";'
+    with pytest.raises(JqLibraryError, match=r"^jq library file 'jq-library/files/a\.jq' does not render: "):
+        await stored.holder.current()
 
 
 async def test_a_file_that_is_not_utf8_text_refuses_the_library_naming_it(stored: _Stored) -> None:

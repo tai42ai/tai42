@@ -5,7 +5,8 @@ The library is every ``.jq`` file under the stored directory
 writer's files live). The files are platform objects whose texts are read once, single-flight, and held until an
 eviction reaches the directory or the process builds a new resource manager. At every use each text renders through
 the resource manager as the acting principal, so a file reads a stored text as the user whose program composes with
-it; a file that does not render for that principal refuses that use, loudly, and is held by nothing. The rendered
+it; the renders run at once, and a file that does not render for that principal refuses that use, loudly, and is
+held by nothing. The rendered
 texts build one :class:`~tai42_kit.utils.data.jq_library.JqLibrary`, proved once per text on the fleet through
 :func:`~tai42_skeleton.jq_library.proof.ensure_proven` and memoized by the rendered texts' digest, so uses whose
 renders are equal share it. Loads and evictions may run on different threads (each event loop has its own), so the
@@ -14,6 +15,7 @@ loads' watch lists, a load's decision to be held and the memo share one lock wit
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import threading
 from collections import OrderedDict
@@ -196,14 +198,20 @@ async def _texts(manager: ResourceManager, changes: Mapping[str, str | None]) ->
 async def _rendered(manager: ResourceManager, texts: Mapping[str, str]) -> dict[str, str]:
     """Each of ``texts`` rendered through ``manager`` as the acting principal, by file id.
 
-    Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the first file that does not render.
+    The renders run at once. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the first file,
+    in file id order, that does not render; any other failure of a render propagates, the first in that order.
     """
+    outcomes = await asyncio.gather(
+        *(manager.render_templated_text(TemplatedText(content=text)) for text in texts.values()),
+        return_exceptions=True,
+    )
     rendered: dict[str, str] = {}
-    for file_id, text in texts.items():
-        try:
-            rendered[file_id] = await manager.render_templated_text(TemplatedText(content=text))
-        except TemplateRenderError as exc:
-            raise JqLibraryError(f"jq library file {file_id!r} does not render: {exc}") from exc
+    for file_id, outcome in zip(texts, outcomes, strict=True):
+        if isinstance(outcome, TemplateRenderError):
+            raise JqLibraryError(f"jq library file {file_id!r} does not render: {outcome}") from outcome
+        if isinstance(outcome, BaseException):
+            raise outcome
+        rendered[file_id] = outcome
     return rendered
 
 

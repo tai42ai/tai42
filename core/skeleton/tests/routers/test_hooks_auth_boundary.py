@@ -221,7 +221,7 @@ class _LockedManager(_Manager):
 
 
 @pytest.fixture
-def locked_webhook_client(monkeypatch):
+def locked_webhook_client(monkeypatch, process_app_bound):
     """The webhook ingress behind the real auth stack with a verifier-BOUND topic. Admission
     is by declaration (no route row); the bound topic's real ``shared_secret`` verifier is the
     door's only lock, reachable through ``tai42_app.webhook_verifiers``."""
