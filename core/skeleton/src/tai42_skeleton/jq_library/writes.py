@@ -170,7 +170,7 @@ async def library_texts_after(changes: JqLibraryChanges) -> dict[str, str]:
 async def library_after(texts: Mapping[str, str], *, standing_in: Mapping[str, str] | None = None) -> JqLibrary:
     """The verified library the library files' authored ``texts`` (:func:`library_texts_after`) make; nothing stored.
 
-    The library :func:`checked_library_write` pins for the same changes, built without its lock and without asking
+    The library :func:`checked_library_write` pins for the same texts, built without its lock and without asking
     its referees, and nothing read from the store but what the files render; given ``standing_in``, each of its texts
     is read in place of the stored text at its id as the files render. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses; with no storage provider it

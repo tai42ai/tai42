@@ -314,3 +314,24 @@ async def test_a_directory_delete_walks_the_library_s_includes_once(
 
     assert [holder.summary for holder in refused.value.holders] == [_HOLDS_MARK]
     assert walked == [frozenset({_LIBRARY_FILE})]
+
+
+async def test_a_store_fault_reading_a_text_on_the_library_s_include_walk_raises_from_a_delete_and_deletes_nothing(
+    records: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage_stored_file(records, "b/mark", '{% include "b/deep" %}', owner="b")
+    stage_stored_file(records, "b/deep", "deep", owner="b")
+    _library_reading('{% include "b/mark" %}')
+    provider = _provider()
+    loaded = provider.load
+
+    async def load(path: str) -> str:
+        if path == "b/mark":
+            raise OSError("b/mark unreachable")
+        return await loaded(path)
+
+    monkeypatch.setattr(provider, "load", load)
+    with bound_caller_identity("b"), pytest.raises(OSError, match=r"^b/mark unreachable$"):
+        await tai42_app.storage.resource_manager.delete_object("b/deep", standing=nullcontext())
+
+    assert _text("b/deep") == "deep"

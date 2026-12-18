@@ -97,19 +97,29 @@ async def _reaches(references_of: ReferencesOf) -> object:
     return await reaches(frozenset({"a", "b"}), "t", references_of)
 
 
-@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+async def _reached_from(references_of: ReferencesOf) -> object:
+    return await reached_from(frozenset({"a", "b"}), references_of)
+
+
+@pytest.mark.parametrize(
+    "walk", [_roots_reaching, _reaches, _reached_from], ids=["roots_reaching", "reaches", "reached_from"]
+)
 async def test_an_unset_provider_setting_propagates_as_itself_for_several_reads(walk) -> None:
     with pytest.raises(NotConfiguredError, match=r"^sample storage is not configured: set SAMPLE_STORAGE_ROOT\.$"):
         await walk(_unset)
 
 
-@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+@pytest.mark.parametrize(
+    "walk", [_roots_reaching, _reaches, _reached_from], ids=["roots_reaching", "reaches", "reached_from"]
+)
 async def test_a_lone_read_failure_among_several_propagates_as_itself(walk) -> None:
     with pytest.raises(OSError, match=r"^b unreachable$"):
         await walk(_one_unreachable)
 
 
-@pytest.mark.parametrize("walk", [_roots_reaching, _reaches], ids=["roots_reaching", "reaches"])
+@pytest.mark.parametrize(
+    "walk", [_roots_reaching, _reaches, _reached_from], ids=["roots_reaching", "reaches", "reached_from"]
+)
 async def test_read_failures_that_land_together_propagate_as_their_group(walk) -> None:
     with pytest.raises(ExceptionGroup) as caught:
         await walk(_each_unreachable)
