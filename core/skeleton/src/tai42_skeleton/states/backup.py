@@ -226,8 +226,8 @@ async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
 def register_states_backup_section(registry: Any) -> None:
     """Register the ``states`` section on ``registry`` — called once per app construction.
 
-    Registered among the host's core sections, after ``jq_library``, whose templates its attachments name (never on
-    reload).
+    Registered among the host's core sections (never on reload), after ``jq_library``, so the documents' programs
+    compile against the library its restore leaves.
     """
     registry.register_section(_SECTION, export_states, import_states, secret=False)
 
