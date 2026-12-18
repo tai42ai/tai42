@@ -286,8 +286,11 @@ def _field_type(name: str, field_info: FieldInfo) -> str:
     Raises with the field name on an unexpected schema — a scalar with no
     resolvable type is a bug to surface, not to paper over with a default.
     """
+    annotation = field_info.annotation
+    if annotation is None:
+        raise ValueError(f"cannot resolve JSON-schema type for field {name!r}: it has no annotation")
     try:
-        schema = TypeAdapter(field_info.annotation).json_schema()
+        schema = TypeAdapter(annotation).json_schema()
         return _resolve_type(schema, schema.get("$defs", {}))
     except Exception as exc:
         # Re-raise loudly with the field name — an unresolvable scalar type is a

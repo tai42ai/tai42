@@ -22,8 +22,10 @@ def test_without_unset_drops_only_the_marker_into_a_new_dict() -> None:
 def test_a_parameter_defaulting_to_the_marker_is_optional_with_no_default_in_its_schema() -> None:
     def f(a: int, b: Any = UNSET) -> None: ...
 
+    # pydantic adapts a callable to its parameters' schema, though TypeAdapter's annotation names only type forms.
+    signature: Any = f
     with pytest.warns(PydanticJsonSchemaWarning, match="is not JSON serializable; excluding default"):
-        schema = TypeAdapter(f).json_schema()
+        schema = TypeAdapter(signature).json_schema()
     assert schema["required"] == ["a"]
     assert "b" in schema["properties"]
     assert "default" not in schema["properties"]["b"]
