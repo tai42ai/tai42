@@ -156,6 +156,10 @@ class _FakeCursor:
     async def fetchall(self) -> list[Any]:
         return list(self._all)
 
+    async def __aiter__(self):
+        for row in self._all:
+            yield row
+
 
 class _FakeConn:
     def __init__(self, pg: FakeStatesPg) -> None:
@@ -174,7 +178,7 @@ class _FakeConn:
     async def set_autocommit(self, value: bool) -> None:
         self.autocommit = value
 
-    def cursor(self, *, row_factory: Any = None) -> _FakeCursor:
+    def cursor(self, name: str = "", *, row_factory: Any = None) -> _FakeCursor:
         return _FakeCursor(self, row_factory=row_factory)
 
     def transaction(self) -> _FakeTxn:
@@ -420,7 +424,7 @@ def _insert_decl(cur, pg, norm, params):
     _upsert_declaration(pg, params)
 
 
-@_on(r"SELECT schema, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s FOR UPDATE$")
+@_on(r"SELECT effective_schema, subject_kinds FROM state_declarations WHERE name = %s FOR UPDATE$")
 def _lock_decl_for_guard(cur, pg, norm, params):
     (name,) = params
     cur._one = pg.declarations.get(name)

@@ -20,6 +20,7 @@ from typing import Any, LiteralString
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
+    NonAdditiveRedeclareError,
     RegimeViolationError,
     ValueValidationError,
 )
@@ -580,6 +581,28 @@ async def test_apply_batch_mixes_custom_ops_and_template_jq_items(
     templated = await svc.read(state, _sub("t2"))
     assert templated is not None
     assert templated.data["a"]["items"][0]["id"] == 1
+
+
+async def test_a_redeclare_is_checked_against_every_stored_record(real_service: tuple[StatesService, str, str]) -> None:
+    """The records are read inside the re-declare's own transaction: one that does not fit aborts it."""
+    svc, state, _template = real_service
+
+    def declared(**properties: Any) -> StateDeclaration:
+        schema = {"type": "object", "properties": {"meta": {"type": "string"}, **properties}}
+        return StateDeclaration(name=state, schema=schema, subject_kinds=["thread"], default_subject_kind="thread")
+
+    for key, note in (("t1", "text"), ("t2", 5)):
+        ops = [{"op": "set", "path": ["note"], "value": note}]
+        await svc.apply(state, _sub(key), ops, op_id=None, origin=WriteOrigin())
+    with pytest.raises(NonAdditiveRedeclareError, match="thread/t2"):
+        await svc.put_declaration(declared(note={"type": "string"}))
+    stored = await svc.get_declaration(state)
+    assert stored is not None
+    assert stored.schema_ == declared().schema_
+
+    await svc.put_declaration(declared(note={"type": ["string", "integer"], "description": "free"}))
+    with pytest.raises(NonAdditiveRedeclareError, match=r"\$\.note: the field is removed"):
+        await svc.put_declaration(declared())
 
 
 @pytest.mark.parametrize("staged_kind", ["replace", "ops"])

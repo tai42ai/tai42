@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import inspect
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -162,9 +161,7 @@ class FakeStatesStore:
         for state, _tk, _tn, sk, _key in self.records:
             if state == name:
                 per_kind[sk] = per_kind.get(sk, 0) + 1
-        outcome = decide(existing, per_kind, [])
-        if inspect.isawaitable(outcome):
-            await outcome
+        await decide(existing, per_kind, [], self._stored_records(name))
         version = self._next_version()
         self.declarations[name] = {
             "name": name,
@@ -178,6 +175,17 @@ class FakeStatesStore:
             "version": version,
         }
         return list(held_saves)
+
+    async def _stored_records(self, name):
+        for (state, target_kind, target_name, kind, key), data in self.records.items():
+            if state == name:
+                yield {
+                    "target_kind": target_kind,
+                    "target_name": target_name,
+                    "subject_kind": kind,
+                    "subject_key": key,
+                    "data": copy.deepcopy(data),
+                }
 
     async def delete_declaration(self, name):
         return self.declarations.pop(name, None) is not None

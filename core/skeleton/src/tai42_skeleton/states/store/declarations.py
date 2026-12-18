@@ -7,8 +7,8 @@ reader keyed on the version it read never serves a derived artifact across a cha
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -193,12 +193,12 @@ class _DeclarationStore(_StoreBase):
         Locks the declaration row ``FOR UPDATE`` (blocking every ``apply_ops``'s
         ``FOR SHARE``, so no record can land mid-guard), reads the existing row, the
         per-kind record counts and the records the state's held saves write (``held_saves``,
-        counted by the caller's drain) under that lock, then calls ``decide(existing_row |
-        None, per_kind_counts, held_records)`` — awaited so the decision may resolve a by-id base
-        schema under the lock — which raises to refuse (aborting the txn) — and finally performs
-        the upsert. A save with unapplied records on the state that is not among ``held_saves``
-        was written since the drain: the re-declare is refused. Returns the held saves still
-        outstanding under the lock.
+        counted by the caller's drain) under that lock, then awaits ``decide(existing_row |
+        None, per_kind_counts, held_records, records)`` — ``records`` streams the state's stored
+        records under the same lock, read only when iterated — which raises to refuse (aborting
+        the txn), and finally performs the upsert. A save with unapplied records on the state
+        that is not among ``held_saves`` was written since the drain: the re-declare is refused.
+        Returns the held saves still outstanding under the lock.
         """
         async with (
             _pool(_settings()) as pool,
@@ -207,7 +207,7 @@ class _DeclarationStore(_StoreBase):
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT schema, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s FOR UPDATE",
+                "SELECT effective_schema, subject_kinds FROM state_declarations WHERE name = %s FOR UPDATE",
                 (name,),
             )
             existing = await cur.fetchone()
@@ -219,11 +219,8 @@ class _DeclarationStore(_StoreBase):
                 )
                 per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}
             held, held_records = await self._held_under_lock(cur, name, held_saves)
-            outcome = decide(existing, per_kind, held_records)  # raises to refuse — the txn aborts
-            # ``decide`` may be sync or async (the declaration door's decision resolves a by-id
-            # base schema under this lock); await it only when it returns an awaitable.
-            if inspect.isawaitable(outcome):
-                await outcome
+            async with aclosing(self._records_under_lock(conn, name)) as records:
+                await decide(existing, per_kind, held_records, records)  # raises to refuse — the txn aborts
             await cur.execute(
                 "INSERT INTO state_declarations "
                 "(name, description, schema, effective_schema, subject_kinds, default_subject_kind, "
@@ -244,6 +241,18 @@ class _DeclarationStore(_StoreBase):
                 ),
             )
             return held
+
+    @staticmethod
+    async def _records_under_lock(conn: AsyncConnection[Any], name: str) -> AsyncGenerator[dict[str, Any]]:
+        """Every stored record of the state, streamed through a server-side cursor on the guard's transaction."""
+        async with conn.cursor(name="state_records_under_lock", row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
+                "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key",
+                (name,),
+            )
+            async for row in cur:
+                yield row
 
     @staticmethod
     async def _held_under_lock(
