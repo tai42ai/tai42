@@ -18,7 +18,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import ClassVar
 
-from fastmcp.exceptions import ToolError
 from tai42_contract.errors import ErrorKind, OperationError
 
 from tai42_skeleton.config.errors import OrphanEnvWriteError
@@ -176,15 +175,6 @@ def operator_message(exc: BaseException, *, text: str | None = None) -> str:
 
 
 @contextmanager
-def refusals_as_tool_errors() -> Iterator[None]:
-    """Raise an operation's refusal inside the block as the tool error of its words, its status left behind."""
-    try:
-        yield
-    except OperationError as exc:
-        raise ToolError(exc.message) from exc
-
-
-@contextmanager
 def translate_orphan_env_write() -> Iterator[None]:
     """Map a combined env+manifest orphan-env-write failure to a typed 500 operation error.
 
@@ -216,7 +206,6 @@ __all__ = [
     "UpstreamError",
     "ValidationRejectedError",
     "operator_message",
-    "refusals_as_tool_errors",
     "standing_changed_refusal",
     "translate_orphan_env_write",
 ]

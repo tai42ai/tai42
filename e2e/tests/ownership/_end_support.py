@@ -1,10 +1,11 @@
 """An ended principal's act as the set observes it: its record in the stack's Postgres, the act held at its vendor
-revoke, and the tells its readers' feeds hold.
+revoke or at its pass, and the tells its readers' feeds hold.
 
 The fake sign-in service holds every vendor revoke while asked to; an end whose principal holds a signed-in
 connection then waits inside its revoke step, under its share of the principal guard's lock, so an act sent then
-queues behind that step and lands before the pass. Named ``_end_support`` so its basename never collides with another
-suite's helper module under prepend import mode.
+queues behind that step and lands before the pass. A record the set locks as an owned record's writer locks it
+holds an end's pass of it at that lock, every earlier step written and nothing outside the stack's Postgres held.
+Named ``_end_support`` so its basename never collides with another suite's helper module under prepend import mode.
 """
 
 from __future__ import annotations
@@ -15,13 +16,15 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from tai42_skeleton.ownership.record_lock import lock_owned_records
+
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.connections import connect_oauth, set_vendor_app, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.stack_postgres import connect_stack_postgres
+from tai42_e2e.stack_postgres import connect_stack_postgres, connect_stack_postgres_async
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
 #: The completer takes an owed step or tell within one interval; the wait allows two and the reads around them.
@@ -34,7 +37,8 @@ _QUEUED_WINDOW_SECONDS = 2.0
 @dataclass(frozen=True)
 class EndRecord:
     """One ``principal_ends`` record: its act, its receiving administrator, whether its steps are done, whether a
-    worker holds it, and whether its administrators and its principal are told."""
+    worker holds it, whether its administrators and its principal are told, and each connection its revoke step
+    tallied with the vendor's answer."""
 
     kind: str
     administrator: str
@@ -42,6 +46,7 @@ class EndRecord:
     held: bool
     administrator_told: bool
     owner_told: bool
+    revoked: tuple[tuple[str, str | None], ...]
 
 
 def end_records(stack: TaiStack, principal: str) -> list[EndRecord]:
@@ -49,10 +54,13 @@ def end_records(stack: TaiStack, principal: str) -> list[EndRecord]:
     with connect_stack_postgres(stack.resources) as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT kind, administrator, done_at IS NOT NULL, holder IS NOT NULL, administrator_told_at IS NOT NULL,"
-            " owner_told_at IS NOT NULL FROM principal_ends WHERE principal = %s ORDER BY written_at",
+            " owner_told_at IS NOT NULL, revoked FROM principal_ends WHERE principal = %s ORDER BY written_at",
             (principal,),
         )
-        return [EndRecord(*values) for values in cur.fetchall()]
+        return [
+            EndRecord(*values, revoked=tuple((item["name"], item["vendor_revocation"]) for item in revoked))
+            for *values, revoked in cur.fetchall()
+        ]
 
 
 def end_rows(stack: TaiStack, principal: str) -> list[tuple[str, bool]]:
@@ -125,6 +133,27 @@ async def end_held_at_its_revoke(idp: OAuthIdp, act: Coroutine[Any, Any, Any]) -
         idp.release_revocations()
 
 
+@asynccontextmanager
+async def end_held_at_its_pass(
+    stack: TaiStack, kind: str, name: str, act: Coroutine[Any, Any, Any]
+) -> AsyncIterator[asyncio.Future[Any]]:
+    """The end ``act`` started with ``kind``'s record ``name`` locked as its writers lock it, yielded once its pass
+    waits on that lock; the lock is let go as the block exits, and the caller awaits the yielded act after it."""
+    async with await connect_stack_postgres_async(stack.resources) as conn, conn.transaction():
+        await lock_owned_records(conn, kind, [name])
+        ending = asyncio.ensure_future(act)
+
+        async def pass_waiting() -> bool:
+            cursor = await conn.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))", (conn.info.backend_pid,)
+            )
+            (waiting,) = await cursor.fetchone() or (0,)
+            return waiting > 0
+
+        await wait_for_async(pass_waiting, deadline=30.0, message="the end never reached the pass of its record")
+        yield ending
+
+
 async def queued(act: Awaitable[Any], what: str) -> asyncio.Future[Any]:
     """``act`` sent, and seen not to land while the end it queues behind is held."""
     sent = asyncio.ensure_future(act)
@@ -139,6 +168,7 @@ async def queued(act: Awaitable[Any], what: str) -> asyncio.Future[Any]:
 __all__ = [
     "COMPLETER_DEADLINE",
     "EndRecord",
+    "end_held_at_its_pass",
     "end_held_at_its_revoke",
     "end_records",
     "end_rows",

@@ -1,9 +1,9 @@
-"""The principals door's acts a scenario drives on a principal no accounts provider claims: its disable, its enable
-and its removal, each ending or restoring it as an administrator's act."""
+"""The principals door's acts a scenario drives: a principal's creation, and its disable, its enable and its removal,
+each ending or restoring it as an administrator's act."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
@@ -24,13 +24,34 @@ async def create_principal(
     return str(created["user_id"]), display_name
 
 
+async def ensure_humans(root: ApiClient, roles: Mapping[str, str]) -> None:
+    """Create each ``human`` principal of ``roles`` (its id to the role it holds) through the door unless it stands."""
+    standing = {row["user_id"] for row in await root.get(PRINCIPALS_PATH)}
+    for user_id, role in roles.items():
+        if user_id not in standing:
+            await root.post(
+                PRINCIPALS_PATH, json={"kind": "human", "user_id": user_id, "display_name": user_id, "role": role}
+            )
+
+
 async def ensure_human(root: ApiClient, user_id: str) -> None:
     """Create the editor-role ``human`` principal ``user_id`` through the door unless it stands."""
-    standing = {row["user_id"] for row in await root.get(PRINCIPALS_PATH)}
-    if user_id not in standing:
-        await root.post(
-            PRINCIPALS_PATH, json={"kind": "human", "user_id": user_id, "display_name": user_id, "role": "editor"}
-        )
+    await ensure_humans(root, {user_id: "editor"})
+
+
+async def ensure_members_principals(
+    root: ApiClient, members: Mapping[str, Sequence[str]], *, admins: Collection[str] = ()
+) -> None:
+    """Create every principal of ``members`` (a member id to its principal ids) through the door unless it stands:
+    those in ``admins`` administrators, every other an editor."""
+    await ensure_humans(
+        root,
+        {
+            principal: "admin" if principal in admins else "editor"
+            for principals in members.values()
+            for principal in principals
+        },
+    )
 
 
 async def principal_row(api: ApiClient, principal: str) -> dict[str, Any]:
@@ -66,6 +87,8 @@ __all__ = [
     "display_name_of",
     "enable_principal",
     "ensure_human",
+    "ensure_humans",
+    "ensure_members_principals",
     "principal_row",
     "remove_principal",
 ]

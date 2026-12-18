@@ -71,6 +71,68 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
     asyncio.run(run())
 
 
+def test_a_platform_refusal_raised_in_the_tool_body_is_a_client_tool_error_of_its_own_words():
+    from tai42_contract.errors import OperationError
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def refused(q: str) -> str:
+                """A tool whose body asks a platform check and is refused."""
+                raise _RefusedError("widget w-1 is disabled")
+
+            handle = await client_tool_handle("refused")
+
+            with pytest.raises(ClientToolError) as caught:
+                await handle.invoke({"q": "x"})
+            assert str(caught.value) == "widget w-1 is disabled"
+            assert isinstance(caught.value.__cause__, _RefusedError)
+
+    asyncio.run(run())
+
+
+def test_a_tool_error_raised_from_a_platform_refusal_is_a_client_tool_error_of_its_own_words(caplog):
+    # The platform's own bodies raise a refusal as the tool error of its words (``refusals_as_tool_errors``),
+    # and a body may raise a tool error of its own text from a refusal: each answers its own words, as at the
+    # MCP edge, and is no failure logged.
+    from fastmcp.exceptions import ToolError
+    from tai42_contract.errors import OperationError
+
+    from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def core_style(q: str) -> str:
+                """A tool whose body raises its refusal through the platform's helper."""
+                with refusals_as_tool_errors():
+                    raise _RefusedError("agent a-1 is disabled")
+
+            @app.tools.tool(force=True)
+            async def own_text(q: str) -> str:
+                """A tool whose body raises a tool error of its own text from a refusal."""
+                raise ToolError("board b-1 is busy") from _RefusedError("board b-1 is disabled")
+
+            with caplog.at_level(logging.WARNING, logger="tai42_skeleton.tools.binding.client_tools"):
+                for name, words in (("core_style", "agent a-1 is disabled"), ("own_text", "board b-1 is busy")):
+                    handle = await client_tool_handle(name)
+                    with pytest.raises(ClientToolError) as caught:
+                        await handle.invoke({"q": "x"})
+                    assert str(caught.value) == words
+                    assert isinstance(caught.value.__cause__, ToolError)
+            assert [r for r in caplog.records if r.name == "tai42_skeleton.tools.binding.client_tools"] == []
+
+    asyncio.run(run())
+
+
 async def _authorized(*_args: Any) -> None:
     """The bound identity's authorization, admitting: the stand-in identity is not what the test proves."""
 

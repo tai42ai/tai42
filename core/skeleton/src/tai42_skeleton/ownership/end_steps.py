@@ -11,9 +11,9 @@ stops. The pass's write sets ``done_at``; then the record's
 readers are told — its administrator, or the remaining administrators where the principal ended
 itself — where the reader stands enabled, and a ``disabled`` principal enabled again is told of
 its end, under one share of the guard's lock from the record's read through its told writes.
-Whoever holds the record completes it from where it stopped. Once the record is written, whatever
-fails in completing the end is raised to the caller as the named error and is the ownership
-completer's — the record not done or not told, its hold lapsing with the lease.
+Whoever holds the record renews its hold while it completes it from where it stopped. Once the
+record is written, whatever fails in completing the end is raised to the caller as the named error
+and is the ownership completer's — the record not done or not told, its hold lapsing with the lease.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from tai42_contract.access_control.models import PrincipalKind
@@ -47,8 +48,10 @@ from tai42_skeleton.ownership.end_rows import (
     open_ends_on,
     read_end_on,
     release_end_on,
+    renew_end_hold,
     write_step_on,
 )
+from tai42_skeleton.ownership.holds import run_renewing
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 from tai42_skeleton.ownership.record_lock import lock_owned_records
 from tai42_skeleton.ownership.tells import tell_administrator, tell_ended_principal
@@ -310,19 +313,25 @@ async def _tell(end_id: str, holder: str) -> None:
         await release_end_on(conn, row.id, holder)
 
 
+async def _complete(row: EndRow, holder: str) -> None:
+    if row.done_at is None and await _run_steps(row.id, holder, row.kind) is None:
+        return
+    await _tell(row.id, holder)
+
+
 async def complete_end(row: EndRow, holder: str) -> None:
     """Complete the end ``row`` held by ``holder``: its steps where it is not done, then its notifications.
 
-    Whatever fails in it is raised to the caller and is the ownership completer's, the record not
-    done or not told, its hold lapsing with the lease: a notification that cannot be written as
+    The hold is renewed while it runs. Whatever fails in it is raised to the caller and is the
+    ownership completer's, the record not done or not told, its hold lapsing with the lease: a
+    notification that cannot be written as
     :class:`~tai42_skeleton.ownership.owed_completion.PrincipalEndNotToldError` naming its reader, the
-    record done; any other failure — a step, or the notification phase's own reads, told writes or
-    release — as :class:`~tai42_skeleton.ownership.owed_completion.PrincipalEndNotCompleteError`.
+    record done; any other failure — a step, the hold's renewal, or the notification phase's own
+    reads, told writes or release — as
+    :class:`~tai42_skeleton.ownership.owed_completion.PrincipalEndNotCompleteError`.
     """
     try:
-        if row.done_at is None and await _run_steps(row.id, holder, row.kind) is None:
-            return
-        await _tell(row.id, holder)
+        await run_renewing(partial(renew_end_hold, row.id, holder), _complete(row, holder))
     except CompletionOwedError:
         raise
     except Exception as exc:

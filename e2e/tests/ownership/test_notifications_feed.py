@@ -21,6 +21,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.manifests import PERSON_FEED_MEMBERS, build_person_feed_stack
 from tai42_e2e.member_admin import handle_for_user, update_member
+from tai42_e2e.principals import ensure_members_principals
 from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import notifications_with_message, sign_in_person
@@ -49,19 +50,7 @@ async def _person_feed_root(stack: TaiStack) -> ApiClient:
     """The root client of the person-feed stack, its members' principals created unless they stand:
     ``_PERSON_FEED_ADMIN`` an administrator, every other an editor."""
     root = stack.api(port=stack.port_a)
-    standing = {row["user_id"] for row in await root.get("/api/auth/principals")}
-    for principals in PERSON_FEED_MEMBERS.values():
-        for principal in principals:
-            if principal not in standing:
-                await root.post(
-                    "/api/auth/principals",
-                    json={
-                        "kind": "human",
-                        "user_id": principal,
-                        "display_name": principal,
-                        "role": "admin" if principal == _PERSON_FEED_ADMIN else "editor",
-                    },
-                )
+    await ensure_members_principals(root, PERSON_FEED_MEMBERS, admins={_PERSON_FEED_ADMIN})
     return root
 
 

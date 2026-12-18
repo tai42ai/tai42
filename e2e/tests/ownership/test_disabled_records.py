@@ -3,10 +3,11 @@
 Over ``ownership_stack`` (access control on, the fixture plugin's owned kinds loaded), an administrator disables
 another maker's record:
 
-- the preset's and the plugin board's use is refused ``409 <kind> <name> is disabled`` and runs again once enabled;
+- the preset's and the plugin board's use, called through MCP as the maker's key, is refused with the tool error
+  ``<kind> <name> is disabled`` (the board's raised inside its tool) and runs again once enabled;
 - the hook's and the trigger link's fire is refused in its door's form with the same text;
-- a disabled stored file is served to its owner and refused ``409`` to a sharee, absent from the sharee's list, and
-  listed and served again once enabled;
+- a disabled stored file's content is served to its owner and refused ``409`` to a sharee, absent from the
+  sharee's list, and listed and served again once enabled;
 - a disabled record its owner shares stays in the view and is enabled from it, then leaves the view.
 """
 

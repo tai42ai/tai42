@@ -412,3 +412,102 @@ def test_mcp_edge_other_tool_error_re_raises_unchanged():
             assert result.structured_content is None or "outcome" not in (result.structured_content or {})
 
     asyncio.run(run())
+
+
+def test_mcp_edge_answers_a_platform_refusal_raised_in_the_tool_body_in_its_own_words():
+    # A tool body that asks a platform check and is refused answers the caller the refusal's words,
+    # as a refusal of the seam does; any other body failure keeps fastmcp's framing.
+    from tai42_contract.errors import OperationError
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def refused():
+                """Raise a platform refusal from the tool body."""
+                raise _RefusedError("widget w-1 is disabled")
+
+            @app.tools.tool(force=True)
+            async def boom():
+                """Fail with a plain error."""
+                raise RuntimeError("kaboom-plain")
+
+            async with Client(app._fast_mcp) as client:
+                with pytest.raises(ToolError) as caught:
+                    await client.call_tool("refused", {})
+                assert str(caught.value) == "widget w-1 is disabled"
+                with pytest.raises(ToolError) as caught:
+                    await client.call_tool("boom", {})
+                assert str(caught.value) == "Error calling tool 'boom': kaboom-plain"
+
+    asyncio.run(run())
+
+
+def test_mcp_edge_answers_a_tool_error_the_body_raised_in_its_own_words_whatever_its_cause():
+    # A body's own tool error is the tool error of its words, even raised from a platform refusal;
+    # a preset over a body that raises the refusal itself answers the refusal's words.
+    from tai42_contract.errors import OperationError
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def busy():
+                """Raise a tool error of the body's own text from a platform refusal."""
+                raise ToolError("board b-1 is busy") from _RefusedError("board b-1 is disabled")
+
+            @app.tools.tool(force=True)
+            async def refused(account: str):
+                """Raise a platform refusal from the tool body."""
+                raise _RefusedError(f"widget {account} is disabled")
+
+            await app.preset_manager.register("acme_refused", "refused", {"account": "w-1"}, [], "Acme refused")
+            try:
+                async with Client(app._fast_mcp) as client:
+                    with pytest.raises(ToolError) as caught:
+                        await client.call_tool("busy", {})
+                    assert str(caught.value) == "board b-1 is busy"
+                    with pytest.raises(ToolError) as caught:
+                        await client.call_tool("acme_refused", {})
+                    assert str(caught.value) == "widget w-1 is disabled"
+            finally:
+                await app.preset_manager.remove("acme_refused")
+
+    asyncio.run(run())
+
+
+def test_an_in_process_dispatch_of_a_preset_raises_its_base_body_s_refusal_typed_as_a_plain_tool_s():
+    # Only the MCP door answers a refusal in words; in process a preset's refusal stays the typed error, so a door
+    # that answers it by its status (the schedule door's 409) answers a preset's as a plain tool's.
+    from tai42_contract.errors import OperationError
+
+    from tai42_skeleton.operations.schedule_creation import dispatch_schedule_creation
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def refused(account: str):
+                """Raise a platform refusal from the tool body."""
+                raise _RefusedError(f"widget {account} is disabled")
+
+            await app.preset_manager.register("acme_refused", "refused", {"account": "w-1"}, [], "Acme refused")
+            try:
+                for name, arguments in (("refused", {"account": "w-1"}), ("acme_refused", {})):
+                    with pytest.raises(_RefusedError, match=r"^widget w-1 is disabled$"):
+                        await app.tools.run_tool(name, arguments)
+                    with pytest.raises(_RefusedError, match=r"^widget w-1 is disabled$"):
+                        await dispatch_schedule_creation(name, lambda n=name, a=arguments: app.tools.run_tool(n, a))
+            finally:
+                await app.preset_manager.remove("acme_refused")
+
+    asyncio.run(run())

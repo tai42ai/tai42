@@ -19,11 +19,12 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.ownership import team_things, tells
+from tai42_skeleton.ownership import completer, team_things, tells, transfer_rows
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
+from tai42_skeleton.ownership.transfer_rows import TransferRow
 
 from .._identity_provider import install_sole_identity_provider
 from ..access_control.conftest import SpyApiKeyProvider
@@ -151,6 +152,39 @@ async def test_a_tell_that_fails_answers_503_and_the_completer_tells_from_the_ro
 
     assert len(world.told_to(world.maker)) == 1
     assert await column("SELECT told_at IS NOT NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+
+
+async def test_a_transfer_whose_tell_fails_past_its_lease_is_taken_once_a_pass(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+
+    async def down_past_the_lease(message: str, **fields: Any) -> dict[str, Any]:
+        await execute_store_sql(
+            "UPDATE owner_transfers SET lease_until = now() - interval '1 second' WHERE former_owner = %s",
+            (world.maker,),
+        )
+        raise ConnectionError("feed store down")
+
+    monkeypatch.setattr(tells, "record_notification", down_past_the_lease)
+    with pytest.raises(FormerOwnerNotToldError):
+        await transfer_team_thing(world.admin, "gadgets", "g-private", None)
+    taken: list[str] = []
+    take = transfer_rows.take_untold_transfer
+
+    async def counted(holder: str, passed: list[str]) -> TransferRow | None:
+        row = await take(holder, passed)
+        if row is not None:
+            assert row.id not in taken, "the pass took one transfer twice"
+            taken.append(row.id)
+        return row
+
+    monkeypatch.setattr(completer, "take_untold_transfer", counted)
+    await complete_once()
+
+    assert len(taken) == 1
+    assert await column("SELECT told_at IS NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
 
 
 async def test_a_service_principal_s_transfer_is_addressed_to_its_kind(receivers: ActsWorld) -> None:

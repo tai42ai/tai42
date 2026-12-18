@@ -177,6 +177,8 @@ from tai42_e2e.manifests.ownership import (
     OWNERSHIP_COMPLETE_INTERVAL_SECONDS,
     OWNERSHIP_MEMBERS,
     OWNERSHIP_VIEW_PAGE_SIZE,
+    build_ownership_idle_stack,
+    build_ownership_no_accounts_stack,
     build_ownership_stack,
 )
 from tai42_e2e.manifests.projection import build_projection_authz_stack, build_projection_stack
@@ -374,6 +376,8 @@ __all__ = [
     "build_monitoring_stack",
     "build_off_stack",
     "build_owned_keys_stack",
+    "build_ownership_idle_stack",
+    "build_ownership_no_accounts_stack",
     "build_ownership_stack",
     "build_person_feed_stack",
     "build_plugin_doors_users_stack",

@@ -53,6 +53,7 @@ from tai42_skeleton.sessions.actor.runtime import HolderRuntime
 from tai42_skeleton.sessions.actor.started_turns import answer_queued_behind, answer_started
 from tai42_skeleton.sessions.actor.turn_stop import stop_due_at_engine_end, stop_turn_at_engine_end
 from tai42_skeleton.sessions.ended import deadline_passed_unwritten
+from tai42_skeleton.sessions.lease_renewal import renew_every_third
 from tai42_skeleton.sessions.queue import Command, pending_command, pending_commands, release_hold
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.streams import (
@@ -256,11 +257,13 @@ class Holder:
 
     async def _renew(self) -> None:
         """Renew the lease every third of it, in a fenced write that writes nothing more."""
-        third = sessions_settings().lease_seconds / 3
-        while True:
-            await asyncio.sleep(third)
-            async with self.held.fenced():
-                pass
+        await renew_every_third(self._renew_once)
+
+    async def _renew_once(self) -> bool:
+        """One renewal; a lease another holds raises at its fence."""
+        async with self.held.fenced():
+            pass
+        return True
 
     async def run_lease_ending_write(self, ends_lease: Callable[[SessionWrite], Awaitable[bool]]) -> bool:
         """The hold's lease-ending write (``HeldSession.write_ending_the_lease``), its end noted as this holder's."""

@@ -177,22 +177,25 @@ _OWNER_TOLD_SQL: Final = (
 
 _RELEASE_SQL: Final = "UPDATE principal_ends SET holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
+_RENEW_SQL: Final = f"UPDATE principal_ends SET lease_until = {LEASE_AHEAD} WHERE id = %(id)s AND holder = %(holder)s"  # noqa: S608 -- constant fragment
+
 # A record owed: not done; done and its administrator's tell not written while its reader stands enabled
 # (the remaining administrators, who stand, for a self-ended principal's); a ``disabled`` record done whose
 # principal stands enabled again and is not yet told. The candidates are read off the three partial indexes
-# into an array first, so the take never scans the records done and told.
+# into an array first, so the take never scans the records done and told. One record is taken, the oldest
+# not in ``passed``, so a hold is taken only when its record is worked.
 _TAKE_OWED_SQL: Final = (
     f"UPDATE principal_ends SET holder = %(holder)s, lease_until = {LEASE_AHEAD} "  # noqa: S608 -- constant fragment
-    "WHERE id = ANY(ARRAY(SELECT e.id FROM principal_ends e "
+    "WHERE id = (SELECT e.id FROM principal_ends e "
     "WHERE e.id = ANY(ARRAY(SELECT id FROM principal_ends WHERE done_at IS NULL "
     "UNION SELECT id FROM principal_ends WHERE administrator_told_at IS NULL "
     "UNION SELECT id FROM principal_ends WHERE kind = 'disabled' AND owner_told_at IS NULL)) "
-    f"AND {LAPSED} AND (e.done_at IS NULL "
+    f"AND NOT (e.id = ANY(%(passed)s::uuid[])) AND {LAPSED} AND (e.done_at IS NULL "
     "OR (e.administrator_told_at IS NULL AND (e.performed_by = e.principal OR EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.administrator AND NOT p.disabled))) "
     "OR (e.kind = 'disabled' AND e.owner_told_at IS NULL AND EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.principal AND NOT p.disabled))) "
-    f"ORDER BY e.written_at FOR UPDATE OF e SKIP LOCKED)) RETURNING {_COLUMNS}"
+    f"ORDER BY e.written_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING {_COLUMNS}"
 )
 
 
@@ -381,12 +384,19 @@ async def release_end_on(conn: Any, end_id: str, holder: str) -> bool:
     return await _fenced_on(conn, _RELEASE_SQL, {"id": end_id, "holder": holder})
 
 
-async def take_owed_ends(holder: str) -> list[EndRow]:
-    """Take the hold of every lapsed record owed a step or a tell, oldest first."""
+async def renew_end_hold(end_id: str, holder: str) -> bool:
+    """Renew ``holder``'s lease on the record in its own transaction; ``False`` where the hold is not ``holder``'s."""
     async with skeleton_transaction() as conn:
-        cursor = await conn.execute(_TAKE_OWED_SQL, {"holder": holder, "lease": lease_seconds()})
-        rows = [_row(values) for values in await cursor.fetchall()]
-    return sorted(rows, key=lambda row: row.written_at)
+        cursor = await conn.execute(_RENEW_SQL, {"id": end_id, "holder": holder, "lease": lease_seconds()})
+        return bool(cursor.rowcount == 1)
+
+
+async def take_owed_end(holder: str, passed: list[str]) -> EndRow | None:
+    """Take the hold of the oldest lapsed record owed a step or a tell not in ``passed``; ``None`` where none is."""
+    async with skeleton_transaction() as conn:
+        cursor = await conn.execute(_TAKE_OWED_SQL, {"holder": holder, "passed": passed, "lease": lease_seconds()})
+        values = await cursor.fetchone()
+    return None if values is None else _row(values)
 
 
 __all__ = [
@@ -406,8 +416,9 @@ __all__ = [
     "read_end_on",
     "release_end_on",
     "release_pass_claim_on",
+    "renew_end_hold",
     "repoint_receipts_on",
-    "take_owed_ends",
+    "take_owed_end",
     "works_on_of",
     "write_step_on",
 ]

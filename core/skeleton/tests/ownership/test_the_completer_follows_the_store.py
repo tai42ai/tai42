@@ -30,16 +30,15 @@ def passes(monkeypatch: pytest.MonkeyPatch) -> LoopPasses:
     async def locked(_interval: int) -> bool:
         return True
 
-    async def take_transfers(_holder: str) -> list[Any]:
+    async def take_transfer(_holder: str, _passed: list[str]) -> None:
         await recorded.record()
-        return []
 
-    async def take_ends(_holder: str) -> list[Any]:
-        return []
+    async def take_end(_holder: str, _passed: list[str]) -> None:
+        return None
 
     monkeypatch.setattr(completer, "_complete_lock", locked)
-    monkeypatch.setattr(completer, "take_untold_transfers", take_transfers)
-    monkeypatch.setattr(completer, "take_owed_ends", take_ends)
+    monkeypatch.setattr(completer, "take_untold_transfer", take_transfer)
+    monkeypatch.setattr(completer, "take_owed_end", take_end)
     return recorded
 
 

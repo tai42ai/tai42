@@ -48,6 +48,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     "tai42_skeleton.routers.config": ("GET", "/api/config/mode", None),
     "tai42_skeleton.routers.connections": ("GET", "/api/connections", None),
     "tai42_skeleton.routers.conversations": ("GET", "/api/conversations", None),
+    "tai42_skeleton.routers.doors": ("GET", "/api/doors", None),
     "tai42_skeleton.routers.extensions": ("GET", "/api/extensions", None),
     "tai42_skeleton.routers.health": ("GET", "/health", None),
     "tai42_skeleton.routers.hooks": ("GET", "/api/hooks", None),
@@ -55,9 +56,13 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # interaction is ever looked up, so this proves the route is mounted without a
     # seeded interaction.
     "tai42_skeleton.routers.interactions": ("POST", "/api/interactions/e2e-probe/answer", {}),
+    "tai42_skeleton.routers.limits": ("GET", "/api/me/limits", None),
     "tai42_skeleton.routers.login": ("GET", "/api/login/methods", None),
     "tai42_skeleton.routers.manifest": ("GET", "/api/manifest", None),
     "tai42_skeleton.routers.marketplace": ("GET", "/api/marketplace/installed", None),
+    # A body carrying no file is rejected (400) before anything is ingested, so this proves the
+    # upload door is mounted without storing a media.
+    "tai42_skeleton.routers.media": ("POST", "/api/media", {}),
     "tai42_skeleton.routers.member_actions": ("GET", "/api/auth/member-actions", None),
     "tai42_skeleton.routers.members": ("GET", "/api/auth/members", None),
     # A concrete non-``/api`` GET (like ``/health``). The route is ``authed=True``, but
@@ -67,6 +72,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     "tai42_skeleton.routers.notifications": ("GET", "/api/notifications", None),
     # The capabilities answer reads no trace: every backend, the noop one included, answers it.
     "tai42_skeleton.routers.observability": ("GET", "/api/observability/capabilities", None),
+    "tai42_skeleton.routers.ownership": ("GET", "/api/ownership/team-things", None),
     "tai42_skeleton.routers.presets": ("GET", "/api/presets", None),
     # The principal listing is authed: on this bare stack (gate off) it answers 200,
     # proving the door is mounted.
@@ -78,6 +84,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     "tai42_skeleton.routers.runs": ("GET", "/api/runs", None),
     "tai42_skeleton.routers.sandbox": ("GET", "/api/sandbox", None),
     "tai42_skeleton.routers.schedules": ("GET", "/api/schedules", None),
+    "tai42_skeleton.routers.sessions": ("GET", "/api/sessions", None),
     # An empty body is rejected at the HTTP edge (422) — the request model requires
     # owner_display_name — before the token check or any initialize work, so this proves the
     # public setup door is mounted without initializing anything.

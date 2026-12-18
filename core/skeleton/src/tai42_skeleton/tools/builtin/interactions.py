@@ -18,8 +18,8 @@ from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, Suspend
 from tai42_contract.tools import TOOL_META_PAUSES
 
 from tai42_skeleton.interactions import ask as _ask
-from tai42_skeleton.operations.errors import refusals_as_tool_errors
 from tai42_skeleton.operations.interactions import answer_interaction
+from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 
 # A sync ask returns the ``AskAnswer`` JSON ``{answer, reply_to, params}``, the object a parked
 # ask's driver hands back too, so the tool declares that object's schema. An async ask's park

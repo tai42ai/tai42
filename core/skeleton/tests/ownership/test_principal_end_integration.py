@@ -6,6 +6,7 @@ Postgres. Selected without them, the tests fail.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -14,6 +15,8 @@ import pytest
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts.errors import PrincipalEndRefusedError
 from tai42_contract.sessions import ExpiryCause
+from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle
 from tai42_skeleton.access_control.owed_completions import (
@@ -25,9 +28,10 @@ from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAd
 from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard
 from tai42_skeleton.operations import principals as principals_door
 from tai42_skeleton.operations._authority import Caller
-from tai42_skeleton.ownership import end_steps, tells
+from tai42_skeleton.ownership import completer, end_rows, end_steps, principal_end, tells
 from tai42_skeleton.ownership.completer import complete_once
-from tai42_skeleton.ownership.end_rows import EndRow
+from tai42_skeleton.ownership.end_rows import EndRow, take_owed_end
+from tai42_skeleton.ownership.holds import new_holder_token
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 
 from ._acts_world import (
@@ -173,6 +177,36 @@ async def test_an_end_nobody_can_receive_is_refused_with_nothing_written(acts_wo
         await principal_lifecycle.set_principal_disabled(world.maker, True)
 
     assert str(refused.value) == f"principal {world.maker} holds 1 things and no administrator is bound to receive them"
+    assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
+    assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
+    assert world.gadgets.records["g-private"].owner == world.maker
+
+
+async def test_an_end_whose_performer_was_removed_while_it_waited_is_refused_with_nothing_written(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    world.gadgets.records["g-private"] = gadget(world.maker)
+    held = Held(
+        principal_end.list_principal_end,
+        when=lambda _guard, principal, _kind: principal == world.second_admin,
+    )
+    monkeypatch.setattr(principal_end, "list_principal_end", held)
+
+    async def remove_the_performer() -> None:
+        with acting_as(world.admin):
+            await principal_lifecycle.delete_principal(world.second_admin)
+
+    async def disable_as_the_performer() -> None:
+        with acting_as(world.second_admin):
+            await principal_lifecycle.set_principal_disabled(world.maker, True)
+
+    removed, ended = await interleave(held, remove_the_performer(), disable_as_the_performer)
+
+    assert not isinstance(removed, BaseException), removed
+    assert await column("SELECT count(*) FROM access_control_principals WHERE user_id = %s", world.second_admin) == 0
+    assert isinstance(ended, PrincipalEndRefusedError), ended
+    assert str(ended) == f"principal {world.maker} holds 1 things and no administrator is bound to receive them"
     assert await column("SELECT disabled FROM access_control_principals WHERE user_id = %s", world.maker) is False
     assert await column("SELECT count(*) FROM principal_ends WHERE principal = %s", world.maker) == 0
     assert world.gadgets.records["g-private"].owner == world.maker
@@ -829,6 +863,117 @@ async def test_a_worker_whose_hold_was_lost_in_a_step_before_the_pass_passes_not
     assert world.told_to(world.admin) == [
         "Max's account was disabled. Revoked: 1 connections (c-1). Passed to you: 1 gadgets (g-private)."
     ]
+
+
+async def test_a_step_that_outlasts_the_lease_keeps_its_hold_and_no_other_worker_takes_the_record(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    monkeypatch.setenv("TAI_SESSIONS_LEASE_SECONDS", "1")
+    reset_all_settings()
+    world.links.records["c-1"] = link(world.maker)
+    held = Held(end_steps.revoke_connection)
+    monkeypatch.setattr(end_steps, "revoke_connection", held)
+    act = asyncio.ensure_future(disable_the_maker(world))
+    await asyncio.wait_for(held.reached.wait(), WAIT_TIMEOUT_S)
+    first_lease = await column("SELECT lease_until FROM principal_ends WHERE principal = %s", world.maker)
+
+    async def first_lease_passed() -> bool:
+        return bool(await column("SELECT now() > %s", first_lease))
+
+    await poll_until(first_lease_passed)
+    taken = await take_owed_end(new_holder_token(), [])
+    held.release()
+    await act
+
+    assert taken is None
+    assert world.revoked == ["c-1"]
+    assert world.told_to(world.admin) == ["Max's account was disabled. Revoked: 1 connections (c-1)."]
+
+
+async def test_an_end_waiting_its_turn_in_a_pass_is_never_told_under_another_worker_s_hold(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = acts_world
+    monkeypatch.setenv("TAI_SESSIONS_LEASE_SECONDS", "1")
+    reset_all_settings()
+    world.links.records["c-1"] = link(world.maker)
+    world.gadgets.records["g-bot"] = gadget(world.service)
+    world.failing.add("c-1")
+    recorded = tells.record_notification
+    with acting_as(world.admin):
+        with pytest.raises(PrincipalEndNotCompleteError, match="vendor down"):
+            await principal_lifecycle.set_principal_disabled(world.maker, True)
+        monkeypatch.setattr(tells, "record_notification", _feed_down)
+        with pytest.raises(PrincipalEndNotToldError, match="feed store down"):
+            await principal_lifecycle.set_principal_disabled(world.service, True)
+    monkeypatch.setattr(tells, "record_notification", recorded)
+    world.failing.clear()
+    await lapse_ends(world.maker, world.service)
+    held = Held(end_steps.revoke_connection)
+    monkeypatch.setattr(end_steps, "revoke_connection", held)
+    passing = asyncio.ensure_future(complete_once())
+    await asyncio.wait_for(held.reached.wait(), WAIT_TIMEOUT_S)
+    reached = await column("SELECT now()")
+
+    async def one_lease_passed() -> bool:
+        return bool(await column("SELECT now() > %s + interval '1 second'", reached))
+
+    await poll_until(one_lease_passed)
+    other = new_holder_token()
+    taken = await column(
+        "UPDATE principal_ends SET holder = %s, lease_until = now() + interval '1 hour' "
+        "WHERE principal = %s AND (holder IS NULL OR lease_until < now()) RETURNING principal",
+        other,
+        world.service,
+    )
+    held.release()
+    await passing
+
+    assert taken == world.service
+    assert [call["message"] for call in world.told] == ["Max's account was disabled. Revoked: 1 connections (c-1)."]
+    assert await column(
+        "SELECT holder = %s AND administrator_told_at IS NULL FROM principal_ends WHERE principal = %s",
+        other,
+        world.service,
+    )
+
+
+async def test_a_self_ended_record_with_no_enabled_reader_is_taken_once_a_pass(
+    acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Its tell finds no enabled administrator and releases the hold while the record stays owed: the pass
+    # takes it once, never again, and ends.
+    world = acts_world
+    world.links.records["c-own"] = link(world.second_admin)
+    recorded = tells.record_notification
+    monkeypatch.setattr(tells, "record_notification", _feed_down)
+    with acting_as(world.second_admin), pytest.raises(PrincipalEndNotToldError, match="feed store down"):
+        await principal_lifecycle.set_principal_disabled(world.second_admin, True)
+    monkeypatch.setattr(tells, "record_notification", recorded)
+    await column(
+        "UPDATE access_control_principals SET disabled = true WHERE user_id = %s RETURNING user_id", world.admin
+    )
+    await lapse_ends(world.second_admin)
+    taken: list[str] = []
+    take = end_rows.take_owed_end
+
+    async def counted(holder: str, passed: list[str]) -> EndRow | None:
+        row = await take(holder, passed)
+        if row is not None:
+            assert row.principal not in taken, "the pass took one record twice"
+            taken.append(row.principal)
+        return row
+
+    monkeypatch.setattr(completer, "take_owed_end", counted)
+    await complete_once()
+
+    assert taken == [world.second_admin]
+    assert world.told == []
+    assert await column(
+        "SELECT holder IS NULL AND administrator_told_at IS NULL FROM principal_ends WHERE principal = %s",
+        world.second_admin,
+    )
 
 
 async def test_a_disable_again_while_the_first_end_is_not_done_writes_no_second_record(acts_world: ActsWorld) -> None:

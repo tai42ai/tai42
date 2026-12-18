@@ -1,4 +1,4 @@
-"""The ownership completer's pass: one at a time by its lock, every owed act taken, a failure that act's alone."""
+"""The ownership completer's pass: one at a time by its lock, each owed act taken at its turn, a failure its own."""
 
 from __future__ import annotations
 
@@ -15,17 +15,23 @@ from tai42_skeleton.ownership import completer
 
 @pytest.fixture
 def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    done: dict[str, list[Any]] = {"told": [], "marked": [], "completed": [], "taken": []}
+    done: dict[str, list[Any]] = {"told": [], "marked": [], "completed": [], "taken": [], "steps": []}
+    lapsed = {
+        "transfers": [SimpleNamespace(id="t-1", kind="gadgets"), SimpleNamespace(id="t-2", kind="gadgets")],
+        "ends": [SimpleNamespace(id="e-1"), SimpleNamespace(id="e-2")],
+    }
 
-    async def take_transfers(holder: str) -> list[Any]:
-        done["taken"].append(("transfers", holder))
-        return [SimpleNamespace(id="t-1", kind="gadgets"), SimpleNamespace(id="t-2", kind="gadgets")]
+    def taker(acts: str) -> Any:
+        async def take(holder: str, passed: list[str]) -> Any:
+            done["taken"].append((acts, holder, list(passed)))
+            act = next((act for act in lapsed[acts] if act.id not in passed), None)
+            done["steps"].append(f"take {act.id if act else None}")
+            return act
 
-    async def take_ends(holder: str) -> list[Any]:
-        done["taken"].append(("ends", holder))
-        return [SimpleNamespace(id="e-1"), SimpleNamespace(id="e-2")]
+        return take
 
     async def tell(row: Any, noun: str) -> None:
+        done["steps"].append(f"work {row.id}")
         if row.id == "t-1":
             raise ConnectionError("feed store down")
         done["told"].append((row.id, noun))
@@ -35,6 +41,7 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         return True
 
     async def complete(row: Any, holder: str) -> None:
+        done["steps"].append(f"work {row.id}")
         if row.id == "e-1":
             raise RuntimeError("vendor down")
         done["completed"].append(row.id)
@@ -45,8 +52,8 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         "instance",
         SimpleNamespace(app=SimpleNamespace(ownership=SimpleNamespace(registration=lambda key: registration))),
     )
-    monkeypatch.setattr(completer, "take_untold_transfers", take_transfers)
-    monkeypatch.setattr(completer, "take_owed_ends", take_ends)
+    monkeypatch.setattr(completer, "take_untold_transfer", taker("transfers"))
+    monkeypatch.setattr(completer, "take_owed_end", taker("ends"))
     monkeypatch.setattr(completer, "tell_former_owner", tell)
     monkeypatch.setattr(completer, "mark_transfer_told", mark)
     monkeypatch.setattr(completer, "complete_end", complete)
@@ -67,7 +74,27 @@ async def test_a_pass_completes_every_owed_act_and_logs_each_failure_as_its_own(
     assert owed["told"] == [("t-2", "gadget")]
     assert owed["marked"] == ["t-2"]
     assert owed["completed"] == ["e-2"]
-    assert [kind for kind, _ in owed["taken"]] == ["transfers", "ends"]
+    assert owed["steps"] == [
+        "take t-1",
+        "work t-1",
+        "take t-2",
+        "work t-2",
+        "take None",
+        "take e-1",
+        "work e-1",
+        "take e-2",
+        "work e-2",
+        "take None",
+    ]
+    assert [(kind, passed) for kind, _, passed in owed["taken"]] == [
+        ("transfers", []),
+        ("transfers", ["t-1"]),
+        ("transfers", ["t-1", "t-2"]),
+        ("ends", []),
+        ("ends", ["e-1"]),
+        ("ends", ["e-1", "e-2"]),
+    ]
+    assert len({holder for _, holder, _ in owed["taken"]}) == 1
     messages = [record.getMessage() for record in caplog.records]
     assert messages == [
         "ownership completer: transfer t-1 is not yet told; a later interval retries",

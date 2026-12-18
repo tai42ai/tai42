@@ -68,6 +68,8 @@ from tai42_e2e.manifests import (
     build_monitoring_stack,
     build_off_stack,
     build_owned_keys_stack,
+    build_ownership_idle_stack,
+    build_ownership_no_accounts_stack,
     build_ownership_stack,
     build_postgres_mcp_stack,
     build_projection_authz_stack,
@@ -99,7 +101,7 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.oauth_idp import OAuthIdp
-from tai42_e2e.principals import ensure_human
+from tai42_e2e.principals import ensure_members_principals
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
 from tai42_e2e.refusing_proxy import RefusingProxy
@@ -380,15 +382,8 @@ def _boot_ownership(
     with boot_seeded_stack(
         infra, root, builder, functools.partial(seed_bootstrap_key, infra), resource_kwargs=resource_kwargs
     ) as (stack, _):
-        asyncio.run(_hold_ownership_members(stack))
+        asyncio.run(ensure_members_principals(stack.api(), OWNERSHIP_MEMBERS))
         yield stack
-
-
-async def _hold_ownership_members(stack: TaiStack) -> None:
-    root = stack.api()
-    for principals in OWNERSHIP_MEMBERS.values():
-        for principal in principals:
-            await ensure_human(root, principal)
 
 
 @pytest.fixture(scope="module")
@@ -402,6 +397,32 @@ def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oaut
     }
     yield from _boot_ownership(
         infra, tmp_path_factory.mktemp("ownership"), build_ownership_stack, resource_kwargs=resource_kwargs
+    )
+
+
+@pytest.fixture(scope="module")
+def ownership_idle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The ownership stack whose idle sessions sleep within seconds: a session's wake comes after an administrator's
+    act on its sources."""
+    yield from _boot_ownership(infra, tmp_path_factory.mktemp("ownership-idle"), build_ownership_idle_stack)
+
+
+@pytest.fixture(scope="module")
+def ownership_no_accounts_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
+    """The ownership stack with no accounts provider, whose one administrator is the seeded root principal: it
+    restarts with access control off. Its connections are signed in through the stub sign-in service."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("ownership-no-accounts"),
+        build_ownership_no_accounts_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
     )
 
 

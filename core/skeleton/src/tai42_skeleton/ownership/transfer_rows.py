@@ -25,10 +25,12 @@ _INSERT_SQL: Final = (
 
 _TOLD_SQL: Final = "UPDATE owner_transfers SET told_at = now(), holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
+# One row is taken, the oldest not in ``passed``, so a hold is taken only when its row is told.
 _TAKE_UNTOLD_SQL: Final = (
     f"UPDATE owner_transfers SET holder = %(holder)s, lease_until = {LEASE_AHEAD} "  # noqa: S608 -- constant fragment
-    "WHERE id IN (SELECT id FROM owner_transfers "
-    f"WHERE told_at IS NULL AND {LAPSED} ORDER BY transferred_at FOR UPDATE SKIP LOCKED) "
+    "WHERE id = (SELECT id FROM owner_transfers "
+    f"WHERE told_at IS NULL AND NOT (id = ANY(%(passed)s::uuid[])) AND {LAPSED} "
+    "ORDER BY transferred_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
     f"RETURNING {_COLUMNS}"
 )
 
@@ -93,12 +95,12 @@ async def mark_transfer_told(row_id: str, holder: str) -> bool:
         return bool(cursor.rowcount == 1)
 
 
-async def take_untold_transfers(holder: str) -> list[TransferRow]:
-    """Take the hold of every row not yet told whose hold has lapsed, oldest first."""
+async def take_untold_transfer(holder: str, passed: list[str]) -> TransferRow | None:
+    """Take the hold of the oldest lapsed row not yet told and not in ``passed``; ``None`` where none is."""
     async with skeleton_transaction() as conn:
-        cursor = await conn.execute(_TAKE_UNTOLD_SQL, {"holder": holder, "lease": lease_seconds()})
-        rows = [_row(values) for values in await cursor.fetchall()]
-    return sorted(rows, key=lambda row: row.transferred_at)
+        cursor = await conn.execute(_TAKE_UNTOLD_SQL, {"holder": holder, "passed": passed, "lease": lease_seconds()})
+        values = await cursor.fetchone()
+    return None if values is None else _row(values)
 
 
-__all__ = ["TransferRow", "insert_transfer_on", "mark_transfer_told", "take_untold_transfers"]
+__all__ = ["TransferRow", "insert_transfer_on", "mark_transfer_told", "take_untold_transfer"]

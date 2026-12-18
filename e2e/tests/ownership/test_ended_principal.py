@@ -16,8 +16,9 @@ an administrator ends a principal through the principals door, the member action
 - an administrator removing their own principal with things held is refused, and disabling it passes nothing;
 - a repeated disable writes no second record, and a removal after a disable names nothing the disable did;
 - an invite of an email already registered rolls back the principal it created: no record, no notification;
-- a removal whose worker is lost in the middle of its steps is completed by the ownership completer from its record,
-  the notification written once;
+- a removal whose worker died after its connections step, the vendor refusing the revocation, is completed by the
+  ownership completer from its record's tally, the notification naming the revoked connection and the vendor's
+  ``failed`` answer once;
 - an OAuth reconnect whose callback completes after its owner's disable is refused as the owner's ended standing, the
   connection the end revoked staying revoked.
 """
@@ -71,7 +72,7 @@ from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.team_things import team_things_rows
 from tai42_e2e_kinds.names import SIGNIN_KIND
 
-from ._end_support import end_held_at_its_revoke, end_rows, signed_in_connection, signin_vendor_app
+from ._end_support import end_held_at_its_pass, end_records, end_rows, signed_in_connection, signin_vendor_app
 from ._ownership_support import (
     HOOKS,
     PRESETS,
@@ -359,7 +360,7 @@ async def test_a_removal_after_a_disable_names_what_went_with_the_account_and_no
     assert notebook not in await plugin_records_listed(stack, admin.token, "notebook")
 
 
-async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_record_and_told_once(
+async def test_a_removal_whose_worker_died_after_its_connections_step_is_completed_from_its_tally_and_told_once(
     ownership_stack: TaiStack, uniq: Callable[[str], str], oauth_idp: OAuthIdp
 ) -> None:
     stack = ownership_stack
@@ -372,15 +373,23 @@ async def test_a_removal_whose_worker_is_lost_mid_step_is_completed_from_its_rec
     ended_name = await display_name_of(root, holder.owner_id)
     async with signin_vendor_app(root):
         connection = await signed_in_connection(holder_api)
-        # The administrator's key is a client of the first replica, the one the loss takes.
-        async with end_held_at_its_revoke(oauth_idp, remove_principal(admin.key, holder.owner_id)) as ending:
-            stack.kill("serve-a")
-            with contextlib.suppress(httpx.HTTPError):
-                await ending
-        stack.restart("serve-a")
+        oauth_idp.set_refuse_revocation(True)
+        try:
+            # The administrator's key is a client of the first replica, the one the loss takes.
+            removal = remove_principal(admin.key, holder.owner_id)
+            async with end_held_at_its_pass(stack, PRESETS.kind_key, preset, removal) as ending:
+                (record,) = end_records(stack, holder.owner_id)
+                assert (record.done, record.revoked) == (False, ((connection, "failed"),)), record
+                stack.kill("serve-a")
+                with contextlib.suppress(httpx.HTTPError):
+                    await ending
+            stack.restart("serve-a")
 
-        message = await _end_notification(admin.account, ended_name, "removed")
+            message = await _end_notification(admin.account, ended_name, "removed")
+        finally:
+            oauth_idp.set_refuse_revocation(False)
         assert f"Revoked: 1 connections ({connection})." in message, message
+        assert f"Not revoked at the vendor, revoke there: {connection}." in message, message
         assert f"Passed to you: 1 presets ({preset})." in message, message
         assert end_rows(stack, holder.owner_id) == [("removed", True)]
 

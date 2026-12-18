@@ -22,9 +22,11 @@ from tai42_e2e.stack import TaiStack
 from ._ownership_support import (
     FIRE_LATER_KINDS,
     OWNED_KINDS,
+    SCHEDULE_RUNS_AS_ARG,
     SCHEDULES,
     OwnedKindDoors,
     notifications_with_message,
+    schedule_detail,
     slug,
 )
 
@@ -37,9 +39,6 @@ pytestmark = pytest.mark.needs(
 )
 
 _RUNS_AS_NOT_HELD = "runs_as names a key the owner does not hold"
-
-# The reserved job kwarg a schedule's ``runs_as`` key rides on.
-_SCHEDULE_RUNS_AS_ARG = "backend_schedule_runs_as"
 
 
 @pytest.mark.parametrize("kind", list(OWNED_KINDS.values()), ids=list(OWNED_KINDS))
@@ -98,10 +97,9 @@ async def test_a_schedule_created_naming_no_runs_as_carries_none(
 
     await SCHEDULES.create(api, name, None, {}, 200)
 
-    async with doors_stack.mcp() as mcp:
-        detail = (await mcp.call_tool("backend_get_schedule", {"name": name})).data
+    detail = await schedule_detail(doors_stack, name)
     assert detail["owner"] == DEPLOYMENT_PRINCIPAL, detail
-    assert _SCHEDULE_RUNS_AS_ARG not in detail["kwargs"], detail
+    assert SCHEDULE_RUNS_AS_ARG not in detail["kwargs"], detail
 
 
 async def test_a_note_naming_the_deployment_lands_on_its_feed_and_another_id_is_refused(

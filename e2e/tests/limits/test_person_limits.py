@@ -15,7 +15,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS
-from tai42_e2e.principals import ensure_human
+from tai42_e2e.principals import ensure_human, ensure_members_principals
 from tai42_e2e.stack import TaiStack
 
 # The catch-all scope the auth seed registers and maps every non-public route to.
@@ -32,9 +32,7 @@ _DEFAULTS = {
 
 async def _members_principals(root: ApiClient) -> None:
     for members in (LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS):
-        for principals in members.values():
-            for principal in principals:
-                await ensure_human(root, principal)
+        await ensure_members_principals(root, members)
 
 
 async def _key_of(stack: TaiStack, root: ApiClient, uniq: Callable[[str], str], owner: str) -> ApiClient:

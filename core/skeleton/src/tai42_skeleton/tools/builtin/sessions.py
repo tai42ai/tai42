@@ -10,8 +10,8 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations.errors import refusals_as_tool_errors
 from tai42_skeleton.operations.sessions.turn_wait import wait_for_input_turn
+from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 
 
 @tai42_app.tools.tool(tags={"sessions"}, tier="read")

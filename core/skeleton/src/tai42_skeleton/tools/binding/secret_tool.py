@@ -14,11 +14,12 @@ from tai42_contract.secrets import contains_secrets, mask_secrets, unwrap_secret
 from tai42_kit.interactions.park_marker import resume_buffered_marker, suspended_interaction_marker
 from tai42_kit.utils.data import makefun_func_name
 
+from tai42_skeleton.tools.binding.refusal_tool import _RefusalAsToolErrorTool
 from tai42_skeleton.tools.binding.schema import _parse_tool_function, _refuse_var_positional, _resolved_signature
 from tai42_skeleton.tools.reveal_gate import inprocess_reveal_gate, note_secret_reveal
 
 
-class _SecretRevealingTool(FunctionTool):
+class _SecretRevealingTool(_RefusalAsToolErrorTool):
     """A FastMCP tool that reveals wrapped secrets in its return before the MCP ``tools/call`` result is serialized.
 
     ``convert_result`` has three present-tense modes, keyed on the in-process

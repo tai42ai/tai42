@@ -42,6 +42,7 @@ from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
+from tai42_skeleton.tools.tool_errors import tool_error_words
 
 logger = logging.getLogger(__name__)
 
@@ -129,11 +130,15 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
 
     A driver's FAILED terminal RAISES :class:`RunTerminalFailed` carrying the outcome WHOLE: an
     agent loop reads a tool failure as TEXT, so the whole opaque outcome is rendered as JSON text
-    (the contract helper, reading no key inside it, naming no engine). Any other body failure
-    becomes the generic named tool error.
+    (the contract helper, reading no key inside it, naming no engine). A platform refusal the body
+    met answers the refusal's words; a tool error it raised from one answers its own words. Neither is
+    logged as a failure. Any other body failure becomes the generic named tool error.
     """
     if isinstance(exc, RunTerminalFailed):
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
+    words = tool_error_words(exc)
+    if words is not None:
+        return ClientToolError(tool_name, words)
     logger.warning("in-process tool %r failed: %s", tool_name, exc, exc_info=exc)
     return ClientToolError(tool_name, f"Error calling tool {tool_name!r}: {exc}")
 

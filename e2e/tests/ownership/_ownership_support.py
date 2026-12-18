@@ -277,6 +277,15 @@ async def create_owned(
     return await kind.create(as_key(stack, maker), name, runs_as, extra or {}, expect)
 
 
+#: The reserved job kwarg a schedule's ``runs_as`` key rides on.
+SCHEDULE_RUNS_AS_ARG = "backend_schedule_runs_as"
+
+
+async def schedule_detail(stack: TaiStack, name: str, *, auth: str | None = None) -> dict[str, Any]:
+    """The schedule ``name`` as ``backend_get_schedule`` answers it, job kwargs included, read with the key ``auth``."""
+    return await mcp_answer(stack, auth, "backend_get_schedule", {"name": name})
+
+
 def holds_paused(stack: TaiStack) -> bool:
     """Whether the stack's backend holds a paused schedule."""
     return stack.infra.variants.backend.name != _PAUSELESS_BACKEND

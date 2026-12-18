@@ -1,4 +1,5 @@
-"""The existence view's act routes address a record by the key its kind's own routes address it by."""
+"""The existence view's routes: the view hands the operation its query, each act addresses a record by the key its
+kind's own routes address it by."""
 
 from __future__ import annotations
 
