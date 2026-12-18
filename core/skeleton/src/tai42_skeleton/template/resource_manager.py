@@ -37,7 +37,7 @@ from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.include_reach import reaches, roots_reaching
+from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read, template_reads
@@ -590,6 +590,13 @@ class ResourceManager:
         Reads only the texts ``roots`` reach, never a listing of the store.
         """
         return await roots_reaching(roots, targets, lambda template_id: self._references_of(template_id, {}))
+
+    async def reached_from(self, roots: frozenset[str]) -> frozenset[str]:
+        """Every id the texts ``roots`` include, extend or import by a literal name, at any depth.
+
+        Reads only the texts ``roots`` reach, never a listing of the store.
+        """
+        return await reached_from(roots, lambda template_id: self._references_of(template_id, {}))
 
     async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
         """Render ``text`` — its stored resource by ``id``, else its inline ``content``.

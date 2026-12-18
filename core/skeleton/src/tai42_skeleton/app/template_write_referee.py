@@ -8,10 +8,10 @@ writer reaches with a body it would refuse to save, and the library by the build
 templates compile under the library the write leaves. What meets a text out of the acting principal's reach is not
 judged by the write: it is judged where it renders, as its user.
 
-The referee first reads the holders' records: the state template documents as the write leaves them, none with the
-states feature off, and the texts a backup restore in progress writes. Its judgment then reads the store. During a
-backup restore the write is judged on the store as the restore leaves it: the state templates and stored texts the
-restore puts stand in for the stored ones, and the jq library is the one the restore leaves.
+The referee first reads the holders' stored records: the state template documents, none with the states feature off.
+Its judgment then reads the store and the views of what a backup restore in progress writes. During a restore the
+write is judged on the store as the restore leaves it: the state templates and stored texts the restore puts stand in
+for the stored ones, and the jq library is the one the restore leaves.
 
 Each holder: the library's first (:mod:`~tai42_skeleton.app.jq_library_holds`); then a state template's, locator
 ``{"template": <id>, "site": <sites>}``, summary
@@ -38,46 +38,42 @@ async def stored_text_write_referee(template_id: str, content: str | bytes) -> W
 
     The judgment answers every stored object that refuses ``content`` as the new text stored at ``template_id``.
     """
-    from tai42_skeleton.backup.sections import restored_texts
-
-    templates = await _state_templates_left()
-    restored = await restored_texts()
+    stored = await _stored_state_templates()
 
     async def judgment() -> list[ReferenceHolder]:
-        return await _refusals(template_id, content, templates, restored)
+        return await _refusals(template_id, content, stored)
 
     return judgment
 
 
-async def _state_templates_left() -> dict[str, StateTemplateDocument]:
-    """The state template documents as the write leaves them, by name: the stored, the restore's in their place."""
+async def _stored_state_templates() -> dict[str, StateTemplateDocument]:
+    """The stored state template documents, by name; ``{}`` with the states feature off."""
     from tai42_skeleton.app import instance
-    from tai42_skeleton.states.backup import restored_templates
     from tai42_skeleton.states.db import states_store_configured
 
     if not states_store_configured():
         return {}
-    templates = {document.name: document for document in await instance.app._states_service.list_templates()}
-    templates.update(await restored_templates())
-    return templates
+    return {document.name: document for document in await instance.app._states_service.list_templates()}
 
 
 async def _refusals(
-    template_id: str,
-    content: str | bytes,
-    templates: Mapping[str, StateTemplateDocument],
-    restored: Mapping[str, str],
+    template_id: str, content: str | bytes, stored: Mapping[str, StateTemplateDocument]
 ) -> list[ReferenceHolder]:
-    """The holders that refuse ``content`` at ``template_id``: the library's verdict, then ``templates`` compiled.
+    """The holders that refuse ``content`` at ``template_id``: the library's verdict, then the templates compiled.
 
-    ``restored`` takes the place of the stored texts at their ids, ``content`` at ``template_id``.
+    The templates are ``stored``, the restore's in their place; the texts the restore writes take the place of the
+    stored texts at their ids, ``content`` at ``template_id``.
     """
     from tai42_skeleton.app import instance
+    from tai42_skeleton.backup.sections import restored_texts
+    from tai42_skeleton.states.backup import restored_templates
 
+    templates = {**stored, **await restored_templates()}
     try:
         text = content if isinstance(content, str) else content.decode("utf-8")
     except UnicodeDecodeError:
         text = None
+    restored = await restored_texts()
     standing_in = {**restored, template_id: text} if text is not None else dict(restored)
     verdict = await library_write_verdict(template_id, text, standing_in)
     holders = [] if verdict.refusal is None else [verdict.refusal]

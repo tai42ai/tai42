@@ -23,7 +23,6 @@ from tai42_skeleton.jq_library import (
     any_file_reads,
     in_library_place,
     library_candidate,
-    library_texts,
 )
 from tai42_skeleton.template.errors import NOT_UTF8_CONTENT
 from tai42_skeleton.tools import holder_kinds
@@ -44,30 +43,31 @@ async def library_write_verdict(template_id: str, text: str | None, standing_in:
     """The library's verdict on ``text`` as the new text stored at ``template_id``.
 
     ``text`` is ``None`` when the new content is not UTF-8 text; each text of ``standing_in`` takes the place of the
-    stored text at its id, ``text`` among them. The files are those the write leaves: the restore's changes where a
-    ``jq_library`` restore is in progress, else the held texts. Where none reads ``template_id`` the library left is
-    the restore's, else the live one. Content that is not UTF-8 text is the refusal of a library that reads it; any
-    other content builds the library as the acting principal renders it, and a
-    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` refusing it is the refusal, unless it met a text out of the
-    acting principal's reach. The error refusing the held texts' read, and any other fault, raise.
+    stored text at its id, ``text`` among them. The files and the library the write leaves are the ``jq_library``
+    restore's (:func:`~tai42_skeleton.backup.jq_library_section.restored_library`) where one in progress leaves a
+    library, else the held texts and the live library; the texts judged for a read of ``template_id`` are the texts
+    built. Content that is not UTF-8 text is the refusal of a library that reads it; any other content builds the
+    library as the acting principal renders it, and a :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError`
+    refusing it is the refusal, unless it met a text out of the acting principal's reach. The error refusing the held
+    texts' read, and any other fault, raise.
     """
     from tai42_skeleton.app import instance
     from tai42_skeleton.backup.jq_library_section import restored_library
     from tai42_skeleton.states.service.program_compile import judged_at_use
 
     restored = await restored_library()
-    left = LibraryVerdict(None, None if restored is None else restored.library)
+    restore = None if restored is None or restored.library is None else restored
+    left = LibraryVerdict(None, None if restore is None else restore.library)
     manager = instance.app.storage.resource_manager
     if in_library_place(template_id) or not manager.has_provider:
         return left
-    changes = {} if restored is None else restored.changes
-    files = await instance.app._jq_library.texts() if restored is None else await library_texts(manager, changes)
+    files = await instance.app._jq_library.texts() if restore is None else restore.files
     if not await any_file_reads(manager, files, template_id, standing_in):
         return left
     if text is None:
         return LibraryVerdict(_write_holder(template_id, NOT_UTF8_CONTENT), left.library)
     try:
-        library = await library_candidate(manager, changes, instance.app.bus, standing_in=standing_in)
+        library = await library_candidate(manager, files, instance.app.bus, standing_in=standing_in)
     except JqLibraryError as exc:
         return left if judged_at_use(exc) else LibraryVerdict(_write_holder(template_id, str(exc)), left.library)
     return LibraryVerdict(None, library)
@@ -76,8 +76,8 @@ async def library_write_verdict(template_id: str, text: str | None, standing_in:
 async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
     """A holder for each of ``ids`` a held library file reaches by a literal name, at any depth, in id order.
 
-    Nothing for an id under the library's directory, or with no storage provider. The error refusing the held texts'
-    read, and a store fault, raise.
+    One walk of the files' literal names answers every id. Nothing for an id under the library's directory, or with
+    no storage provider. The error refusing the held texts' read, and a store fault, raise.
     """
     from tai42_skeleton.app import instance
 
@@ -85,7 +85,7 @@ async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
     manager = instance.app.storage.resource_manager
     if not targets or not manager.has_provider:
         return []
-    files = frozenset(await instance.app._jq_library.texts())
+    reached = await manager.reached_from(frozenset(await instance.app._jq_library.texts()))
     kind = holder_kinds.JQ_LIBRARY
     return [
         kind.holder(
@@ -94,7 +94,7 @@ async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
             summary=f"{kind.kind} {LIBRARY_DIR_ID!r} reads {template_id!r}",
         )
         for template_id in targets
-        if await manager.roots_reaching(files, frozenset({template_id}))
+        if template_id in reached
     ]
 
 

@@ -13,13 +13,14 @@ report.
 
 ``overwrite`` writes every archived file; ``skip`` only the files the target does not hold.
 
-:func:`restored_library` answers the file changes the restore in progress makes and the library they leave, so a
-check made before this section runs, such as the storage section's stored-text check, judges on the library as the
-restore leaves it.
+:func:`restored_library` answers the library files' texts the restore in progress leaves and the library they make,
+so a check made before this section runs, such as the storage section's stored-text check, judges on the library as
+the restore leaves it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,7 +30,7 @@ from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibrary
 
 from tai42_skeleton.backup.registry import current_import_mode, restored_view
-from tai42_skeleton.jq_library import JqLibraryChanges, checked_library_write, library_after, library_changes
+from tai42_skeleton.jq_library import checked_library_write, library_after, library_changes, library_texts_after
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.template.errors import HolderUnreadableError, NoStorageProviderError, StoredObjectHeldError
 
@@ -58,20 +59,23 @@ def _read(payload: dict[str, Any]) -> tuple[bool, ArchivedLibraryFiles]:
 
 @dataclass(frozen=True)
 class RestoredLibrary:
-    """What the ``jq_library`` restore in progress writes: its file changes, and the library they leave.
+    """What the ``jq_library`` restore in progress leaves: the library files' authored texts, and the library.
 
-    ``library`` is ``None`` where that library refuses, so the importer writes nothing.
+    ``files`` are the stored files' texts by file id, the restore's changes applied, read once; ``library`` is the
+    library they make, ``None`` where it refuses, so the importer writes nothing; ``files`` are then ``{}`` where
+    their own read is what refuses.
     """
 
-    changes: JqLibraryChanges
+    files: Mapping[str, str]
     library: JqLibrary | None
 
 
 async def restored_library() -> RestoredLibrary | None:
-    """What the ``jq_library`` restore in progress writes; ``None`` outside one, or when its payload puts nothing.
+    """What the ``jq_library`` restore in progress leaves; ``None`` outside one, or when its payload puts nothing.
 
-    Read as the importer reads its payload, against the store as the import found it: the changes the importer's
-    write makes (:func:`~tai42_skeleton.jq_library.library_changes`) and the library
+    Read as the importer reads its payload, against the store as the import found it: the texts the importer's write
+    leaves (:func:`~tai42_skeleton.jq_library.library_changes`,
+    :func:`~tai42_skeleton.jq_library.library_texts_after`) and the library
     :func:`~tai42_skeleton.jq_library.library_after` builds of them, with the texts the ``storage`` restore writes in
     place. A payload the importer refuses whole, and files no storage provider can store, put nothing; the importer
     reports them.
@@ -85,15 +89,19 @@ async def _library_left(payload: Any) -> RestoredLibrary | None:
     if not isinstance(payload, dict):
         return None
     try:
-        _overwrite, files = _read(payload)
-        changes = await library_changes(files.changes)
+        _overwrite, archived = _read(payload)
+        changes = await library_changes(archived.changes)
     except (BackupPayloadVersionError, TypeError, ValueError, NoStorageProviderError):
         return None
     try:
-        library = await library_after(changes, standing_in=await restored_texts())
+        files = await library_texts_after(changes)
     except JqLibraryError:
-        library = None
-    return RestoredLibrary(changes, library)
+        return RestoredLibrary({}, None)
+    try:
+        library = await library_after(files, standing_in=await restored_texts())
+    except JqLibraryError:
+        return RestoredLibrary(files, None)
+    return RestoredLibrary(files, library)
 
 
 async def import_jq_library(payload: dict[str, Any]) -> BackupSectionReport:

@@ -22,7 +22,7 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY
 import tai42_skeleton.jq_library.writes as writes_mod
 import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.jq_library import library_candidate
+from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.template import NoStorageProviderError
@@ -60,7 +60,8 @@ async def _overlapped(place: LibraryPlace, *writes: Awaitable[object]) -> list[o
 
 
 async def _stored_library_verifies() -> None:
-    await library_candidate(tai42_app.storage.resource_manager, {}, instance.app.bus)
+    manager = tai42_app.storage.resource_manager
+    await library_candidate(manager, await library_texts(manager, {}), instance.app.bus)
 
 
 def _one_refused(results: list[object]) -> ValidationRejectedError:
@@ -285,7 +286,8 @@ async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_em
     no_store: LibraryPlace,
 ) -> None:
     changes = await writes_mod.library_changes(lambda _stored: {"jq-library/files/base.jq": None})
-    assert await writes_mod.library_after(changes) is NO_LIBRARY
+    assert await writes_mod.library_texts_after(changes) == {}
+    assert await writes_mod.library_after({}) is NO_LIBRARY
 
 
 @pytest.mark.usefixtures("door_context")

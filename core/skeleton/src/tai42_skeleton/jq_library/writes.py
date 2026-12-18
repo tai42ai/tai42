@@ -5,8 +5,9 @@ files stored when it starts: its changes are computed from a fresh listing, the 
 verified as one, every registered jq library referee is asked whether a stored jq program breaks against that
 library, and every file it removes is checked deletable. Only then does the caller's block run, with that library
 pinned as the current one, and :meth:`LibraryWrite.commit` stores the changes under one fleet eviction of the whole
-library place. :func:`library_changes` answers the changes a write would make and :func:`library_after` builds the
-library they leave, writing nothing, for a check that judges on the library a write is about to make.
+library place. :func:`library_changes` answers the changes a write would make, :func:`library_texts_after` the
+files' texts they leave and :func:`library_after` the library those texts make, writing nothing, for a check that
+judges on the library a write is about to make.
 
 Lock order: the library lock (fleet, ``bus.exclusive("jq-library")``) is outer and the states attachments lock is
 inner; the set door and the backup library section take only the outer one; no code path takes the attachments
@@ -27,7 +28,7 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, pinned
 
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import EvictTemplate
-from tai42_skeleton.jq_library.holder import library_candidate
+from tai42_skeleton.jq_library.holder import library_candidate, library_texts
 from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, template_file_id
 from tai42_skeleton.jq_library.reads import stored_ids, stored_text
 from tai42_skeleton.template.errors import NoStorageProviderError
@@ -42,6 +43,7 @@ __all__ = [
     "checked_library_write",
     "library_after",
     "library_changes",
+    "library_texts_after",
     "template_library_file",
 ]
 
@@ -128,7 +130,7 @@ async def checked_library_write(
         if not applied:
             yield LibraryWrite(manager, {})
             return
-        candidate = await library_candidate(manager, applied, instance.app.bus)
+        candidate = await library_candidate(manager, await library_texts(manager, applied), instance.app.bus)
         with pinned(candidate):
             broken = await instance.app.jq_library_referee_reports(named)
             if broken:
@@ -152,20 +154,34 @@ async def library_changes(changes: Callable[[frozenset[str]], JqLibraryChanges])
     return changes(await stored_ids(manager, LIBRARY_DIR_ID))
 
 
-async def library_after(changes: JqLibraryChanges, *, standing_in: Mapping[str, str] | None = None) -> JqLibrary:
-    """The verified library ``changes`` of the stored ids (:func:`library_changes`) leave; nothing stored or pinned.
+async def library_texts_after(changes: JqLibraryChanges) -> dict[str, str]:
+    """The authored texts, by file id, of the files ``changes`` of the stored ids (:func:`library_changes`) leave.
+
+    Read as :func:`checked_library_write` reads them for the same changes; ``{}`` with no storage provider. Raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when a file the library is built from is not a ``.jq``
+    file, not stored or not UTF-8 text.
+    """
+    manager = tai42_app.storage.resource_manager
+    if not manager.has_provider:
+        return {}
+    return await library_texts(manager, changes)
+
+
+async def library_after(texts: Mapping[str, str], *, standing_in: Mapping[str, str] | None = None) -> JqLibrary:
+    """The verified library the library files' authored ``texts`` (:func:`library_texts_after`) make; nothing stored.
 
     The library :func:`checked_library_write` pins for the same changes, built without its lock and without asking
-    its referees; given ``standing_in``, each of its texts is read in place of the stored text at its id as the files
-    render. Raises :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses; with no storage
-    provider it is the empty library.
+    its referees, and nothing read from the store but what the files render; given ``standing_in``, each of its texts
+    is read in place of the stored text at its id as the files render. Raises
+    :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` when that library refuses; with no storage provider it
+    is the empty library.
     """
     from tai42_skeleton.app import instance
 
     manager = tai42_app.storage.resource_manager
     if not manager.has_provider:
         return NO_LIBRARY
-    return await library_candidate(manager, changes, instance.app.bus, standing_in=standing_in)
+    return await library_candidate(manager, texts, instance.app.bus, standing_in=standing_in)
 
 
 def _refuse_texts_without_store(changes: JqLibraryChanges) -> None:

@@ -1,7 +1,7 @@
 """Which stored texts a text reaches through ``{% include %}``/``{% extends %}``/``{% import %}``, at any depth.
 
-A text reaches each template it names by a literal name, and every template those reach. Both
-walks go forward from the texts a caller holds, reading each text's references through
+A text reaches each template it names by a literal name, and every template those reach. Every
+walk goes forward from the texts a caller holds, reading each text's references through
 ``references_of``, which answers ``None`` for an id that holds no template: one not stored, not
 UTF-8 text, or not parsing. Such an id is reached but reaches nothing further, as a render that
 reaches it stops there. Each level's reads are in flight together; a read that fails propagates
@@ -55,6 +55,34 @@ async def reaches(roots: frozenset[str], target: str, references_of: ReferencesO
     return False
 
 
+async def _literal_names_read(
+    roots: frozenset[str], unread: frozenset[str], references_of: ReferencesOf
+) -> dict[str, frozenset[str]]:
+    """The literal names of each text ``roots`` reach by literal names at any depth, ``roots`` included, by id.
+
+    Each text is read once; no id of ``unread`` is read, so the walk does not go on through one. A text that holds
+    no template names nothing.
+    """
+    names: dict[str, frozenset[str]] = {}
+    level = set(roots - unread)
+    read: set[str] = set()
+    while level:
+        read |= level
+        following: set[str] = set()
+        for template_id, references in (await _references_of_each(level, references_of)).items():
+            if references is None:
+                continue
+            names[template_id] = references.literal
+            following |= references.literal
+        level = following - read - unread
+    return names
+
+
+async def reached_from(roots: frozenset[str], references_of: ReferencesOf) -> frozenset[str]:
+    """Every id ``roots`` name by literal names at any depth; a root only where a text reached names it."""
+    return frozenset().union(*(await _literal_names_read(roots, frozenset(), references_of)).values())
+
+
 async def roots_reaching(roots: frozenset[str], targets: frozenset[str], references_of: ReferencesOf) -> frozenset[str]:
     """Every id of ``roots`` that reaches one of ``targets`` by literal names at any depth.
 
@@ -65,18 +93,9 @@ async def roots_reaching(roots: frozenset[str], targets: frozenset[str], referen
     render with.
     """
     included_by: dict[str, set[str]] = {}
-    read: set[str] = set()
-    level = set(roots - targets)
-    while level:
-        read |= level
-        following: set[str] = set()
-        for template_id, references in (await _references_of_each(level, references_of)).items():
-            if references is None:
-                continue
-            for name in references.literal:
-                included_by.setdefault(name, set()).add(template_id)
-            following |= references.literal
-        level = following - read - targets
+    for template_id, names in (await _literal_names_read(roots, targets, references_of)).items():
+        for name in names:
+            included_by.setdefault(name, set()).add(template_id)
     reaching: set[str] = set()
     level = set(targets)
     while level:
@@ -85,4 +104,4 @@ async def roots_reaching(roots: frozenset[str], targets: frozenset[str], referen
     return frozenset(reaching & roots)
 
 
-__all__ = ["ReferencesOf", "reaches", "roots_reaching"]
+__all__ = ["ReferencesOf", "reached_from", "reaches", "roots_reaching"]

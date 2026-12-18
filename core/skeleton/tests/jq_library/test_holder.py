@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("jq")
 
-from tai42_contract.template import TemplateEviction
+from tai42_contract.template import TemplatedText, TemplateEviction
 from tai42_kit.compute import compute_pool
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data import jq_library as kit_jq_library
@@ -31,7 +31,8 @@ from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus
-from tai42_skeleton.jq_library import StoredJqLibrary, library_candidate
+from tai42_skeleton.jq_library import StoredJqLibrary, library_candidate, library_texts
+from tai42_skeleton.jq_library import holder as holder_module
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.reads import template_reads
@@ -258,6 +259,26 @@ async def test_of_files_that_do_not_render_the_refusal_names_the_first_by_file_i
         await stored.holder.current()
 
 
+async def test_of_renders_failing_otherwise_the_first_failure_by_file_id_propagates_as_itself() -> None:
+    async def render(text: TemplatedText) -> str:
+        raise LookupError(text.content)
+
+    with pytest.raises(LookupError, match=r"^a$"):
+        await holder_module._rendered({"jq-library/files/a.jq": "a", "jq-library/files/z.jq": "z"}, render)
+
+
+async def test_the_renders_of_the_files_run_at_once() -> None:
+    texts = {f"jq-library/files/f{index}.jq": f"def f{index}: 1;" for index in range(3)}
+    barrier = asyncio.Barrier(len(texts))
+
+    async def render(text: TemplatedText) -> str:
+        await barrier.wait()
+        return text.content or ""
+
+    async with asyncio.timeout(5):
+        assert await holder_module._rendered(texts, render) == texts
+
+
 async def test_a_file_that_is_not_utf8_text_refuses_the_library_naming_it(stored: _Stored) -> None:
     stored.store.items["jq-library/files/binary.jq"] = ""
     stored.store.failures["jq-library/files/binary.jq"] = UnicodeDecodeError(
@@ -315,11 +336,10 @@ async def test_a_def_named_like_a_template_program_is_refused_naming_its_file(st
 
 async def test_a_candidate_applies_new_and_dropped_files_over_the_stored_ones(stored: _Stored) -> None:
     held = await stored.holder.current()
-    candidate = await library_candidate(
-        stored.manager,
-        {"jq-library/files/math.jq": None, "jq-library/files/triple.jq": "def triple: base * 3;"},
-        stored.bus,
+    texts = await library_texts(
+        stored.manager, {"jq-library/files/math.jq": None, "jq-library/files/triple.jq": "def triple: base * 3;"}
     )
+    candidate = await library_candidate(stored.manager, texts, stored.bus)
     assert candidate.files == (
         "jq-library/files/base.jq",
         "jq-library/files/triple.jq",
@@ -332,16 +352,19 @@ async def test_a_candidate_applies_new_and_dropped_files_over_the_stored_ones(st
 
 
 async def test_a_candidate_renders_a_new_text_including_a_stored_text(stored: _Stored) -> None:
-    candidate = await library_candidate(
-        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{% include "parts/mark.txt" %}";'}, stored.bus
+    texts = await library_texts(
+        stored.manager, {"jq-library/files/mark.jq": 'def mark: "{% include "parts/mark.txt" %}";'}
     )
+    candidate = await library_candidate(stored.manager, texts, stored.bus)
     with pinned(candidate):
         assert await run_jq_first("mark", None) == "loud "
 
 
 async def test_a_candidate_that_breaks_the_library_is_refused_naming_the_file(stored: _Stored) -> None:
     with pytest.raises(JqLibraryError, match=r"jq library file 'jq-library/state-templates/words\.jq'"):
-        await library_candidate(stored.manager, {"jq-library/files/base.jq": None}, stored.bus)
+        await library_candidate(
+            stored.manager, await library_texts(stored.manager, {"jq-library/files/base.jq": None}), stored.bus
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -382,7 +405,8 @@ async def test_the_proof_of_a_written_candidate_is_remembered_for_the_reload(
     await stored.holder.current()
     pool = _count_compiles(monkeypatch)
     text = "def base: 7;"
-    candidate = await library_candidate(stored.manager, {"jq-library/files/base.jq": text}, stored.bus)
+    texts = await library_texts(stored.manager, {"jq-library/files/base.jq": text})
+    candidate = await library_candidate(stored.manager, texts, stored.bus)
     assert pool.compiles == 1
     await stored.manager.upload_template("jq-library/files/base.jq", text)
     reloaded = await stored.holder.current()

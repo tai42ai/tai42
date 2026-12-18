@@ -24,6 +24,7 @@ from tai42_skeleton.jq_library.writes import (
     checked_library_write,
     library_after,
     library_changes,
+    library_texts_after,
     template_library_file,
 )
 
@@ -44,6 +45,7 @@ __all__ = [
     "library_candidate",
     "library_changes",
     "library_texts",
+    "library_texts_after",
     "stored_text",
     "template_file_id",
     "template_library_file",

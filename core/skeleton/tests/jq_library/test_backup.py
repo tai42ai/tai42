@@ -21,7 +21,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.backup.jq_library_section import export_jq_library, import_jq_library, restored_library
 from tai42_skeleton.backup.registry import import_mode, restoring
 from tai42_skeleton.backup.sections import _export_storage
-from tai42_skeleton.jq_library import library_candidate
+from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations.state_templates import put_state_template
 from tai42_skeleton.states import backup as states_backup
 
@@ -54,7 +54,8 @@ def _unit(files: dict[str, str]) -> dict:
 
 
 async def _stored_library_verifies() -> None:
-    await library_candidate(tai42_app.storage.resource_manager, {}, instance.app.bus)
+    manager = tai42_app.storage.resource_manager
+    await library_candidate(manager, await library_texts(manager, {}), instance.app.bus)
 
 
 async def test_the_section_exports_every_file_under_the_place_by_its_key(place: LibraryPlace) -> None:
@@ -221,18 +222,18 @@ async def test_the_restored_library_is_the_one_the_import_in_progress_leaves(pla
         restored = await restored_library()
 
     assert restored is not None
-    assert restored.changes == {"jq-library/files/u.jq": "def g: f + 1;"}
+    assert restored.files == {"jq-library/files/a.jq": "def f: 1;", "jq-library/files/u.jq": "def g: f + 1;"}
     assert restored.library is not None
     assert restored.library.files == ("jq-library/files/a.jq", "jq-library/files/u.jq")
     assert "jq-library/files/u.jq" not in place.store.items
 
 
-async def test_the_restored_library_is_none_for_a_unit_the_importer_refuses_its_changes_kept(
+async def test_the_restored_library_is_none_for_a_unit_the_importer_refuses_its_files_kept(
     place: LibraryPlace,
 ) -> None:
     with import_mode("overwrite"), restoring({"jq_library": _unit({"files/b.jq": "def f: 2;"})}):
         restored = await restored_library()
 
     assert restored is not None
-    assert restored.changes == {"jq-library/files/b.jq": "def f: 2;"}
+    assert restored.files == {"jq-library/files/a.jq": "def f: 1;", "jq-library/files/b.jq": "def f: 2;"}
     assert restored.library is None

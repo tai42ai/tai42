@@ -11,7 +11,8 @@ that principal refuses that use, loudly, and is held by nothing. The rendered te
 are equal share it. Loads and evictions may run on different threads (each event loop has its own), so the loads' watch
 lists, a load's decision to be held and the memo share one lock with the eviction that drops the texts. The files are
 also holders of the stored texts they read: :func:`any_file_reads` answers whether one reads a text, and
-:func:`library_candidate` builds the library a write of such a text leaves.
+:func:`library_candidate` builds the library a write leaves from the files' texts, which :func:`library_texts`
+reads with the write's changes applied.
 """
 
 from __future__ import annotations
@@ -172,23 +173,22 @@ class StoredJqLibrary:
 
 async def library_candidate(
     manager: ResourceManager,
-    changes: Mapping[str, str | None],
+    texts: Mapping[str, str],
     bus: WorkerBus,
     *,
     standing_in: Mapping[str, str] | None = None,
 ) -> JqLibrary:
-    """The library the files under :data:`LIBRARY_DIR_ID` would make with ``changes`` applied, proved on ``bus``.
+    """The library the library files' authored ``texts``, by file id, make, proved on ``bus``.
 
-    ``changes`` maps a file id under the directory to its new text, or to ``None`` to leave the file out. Every text
-    renders as the acting principal, as each use renders it; given ``standing_in``, each of its texts is read in
-    place of the stored text at its id, as
-    :meth:`~tai42_skeleton.template.resource_manager.ResourceManager.render_standing_in` reads it. Nothing is stored
-    or held; the fleet remembers the proof, so the reload after the write compiles nothing. Raises
+    Every text renders as the acting principal, as each use renders it; given ``standing_in``, each of its texts is
+    read in place of the stored text at its id, as
+    :meth:`~tai42_skeleton.template.resource_manager.ResourceManager.render_standing_in` reads it. The store is read
+    only for what the texts render; nothing is held or stored, and the fleet remembers the proof, so the reload after
+    the write compiles nothing. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqLibraryError` naming the file (and def) that refuses the library or the
     file that does not render for the acting principal, and
     :class:`~tai42_kit.utils.data.jq_errors.JqLibraryProofTimeoutError` when its proof ran out of budget.
     """
-    texts = await library_texts(manager, changes)
     if standing_in is None:
         rendered = await _rendered(texts, manager.render_templated_text)
     else:

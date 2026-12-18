@@ -38,6 +38,7 @@ from tai42_skeleton.interactions.media_ingest import _sniff_isobmff, bind_media,
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
+from .._fakes.listing import keys_under
 from ..conversations.conftest import media_meta_on_fakeredis
 
 # -- magic-byte fixtures (a valid header is enough for filetype) ---------------
@@ -111,6 +112,9 @@ class _FakeStorage:
         if path not in self.blobs:
             raise FileNotFoundError(path)
         del self.blobs[path]
+
+    async def list(self, directory: str | None = None) -> list[str]:
+        return keys_under(self.blobs, directory)
 
 
 # -- fixtures -----------------------------------------------------------------

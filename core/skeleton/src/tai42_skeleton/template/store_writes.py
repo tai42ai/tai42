@@ -3,9 +3,10 @@
 Every write first refuses content a stored object that uses the written id does not accept, then
 evicts the render state of what it replaced, so the next render reads the new content; every
 delete first refuses an object a holder still names, directly or through a held text that
-includes, extends or imports it at any depth. Both checks read the holders' records under the
-holder fault mapping (:meth:`StoreWrites._gathered`) and everything they read from the store
-outside it, so a store fault propagates as itself.
+includes, extends or imports it at any depth. Both checks read the holders' stored records
+under the holder fault mapping (:meth:`StoreWrites._gathered`) and everything they read from the
+store, or from a backup restore in progress's views of what it writes, outside it, so a fault
+there propagates as itself.
 """
 
 import logging
@@ -40,9 +41,9 @@ class StoreWrites:
     one of a set of ids through the store; ``write_referee`` reads the records of the holders of a
     stored id and answers the :data:`WriteJudgment` of a new content for it (the composition
     layer's write referee); ``evict_id`` drops the render state of one id and ``evict_dir`` of
-    everything under a directory. ``held_templates`` and ``write_referee`` read records and run
-    under the holder fault mapping; ``roots_reaching``, ``held_through_store`` and the judgment
-    read the store and run outside it.
+    everything under a directory. ``held_templates`` and ``write_referee`` read the holders' stored
+    records and run under the holder fault mapping; ``roots_reaching``, ``held_through_store`` and
+    the judgment read the store and a backup restore's views and run outside it.
     """
 
     def __init__(

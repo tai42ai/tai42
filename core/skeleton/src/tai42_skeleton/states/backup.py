@@ -28,12 +28,14 @@ it would silently strand it).
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
 from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_kit.utils.data.jq_library import pinned
 
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -199,7 +201,8 @@ async def restored_templates() -> dict[str, StateTemplateDocument]:
     """The template documents the ``states`` restore in progress writes, by name; nothing is written.
 
     The importer's own decision over its payload, against the store as the import found it and the texts the
-    ``storage`` restore writes before it; ``{}`` outside an import, when it restores no ``states`` section, or when
+    ``storage`` restore writes before it, its programs compiled under the jq library the ``jq_library`` restore
+    leaves, as the importer compiles them; ``{}`` outside an import, when it restores no ``states`` section, or when
     the importer refuses its payload whole.
     """
     from tai42_skeleton.backup.registry import restored_view
@@ -216,11 +219,15 @@ async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
         read_payload_version(payload, supported=_VERSION, section=_SECTION)
     except BackupPayloadVersionError:
         return {}
+    from tai42_skeleton.backup.jq_library_section import restored_library
     from tai42_skeleton.backup.sections import restored_texts
 
-    return await _concrete_states().restored_templates(
-        payload, overwrite=current_import_mode() == "overwrite", stored_with_it=frozenset(await restored_texts())
-    )
+    restored = await restored_library()
+    library = None if restored is None else restored.library
+    with nullcontext() if library is None else pinned(library):
+        return await _concrete_states().restored_templates(
+            payload, overwrite=current_import_mode() == "overwrite", stored_with_it=frozenset(await restored_texts())
+        )
 
 
 def register_states_backup_section(registry: Any) -> None:

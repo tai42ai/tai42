@@ -1,11 +1,11 @@
-"""``roots_reaching``: which held texts reach a set of targets, walking forward from the held texts only."""
+"""``roots_reaching`` and ``reached_from``: what held texts reach, walking forward from the held texts only."""
 
 from __future__ import annotations
 
 import pytest
 from tai42_kit.settings import NotConfiguredError, require
 
-from tai42_skeleton.template.include_reach import ReferencesOf, reaches, roots_reaching
+from tai42_skeleton.template.include_reach import ReferencesOf, reached_from, reaches, roots_reaching
 from tai42_skeleton.template.render_cache import TemplateReferences
 
 
@@ -65,6 +65,13 @@ async def test_the_targets_are_never_read() -> None:
 
     assert await roots_reaching(frozenset({"top"}), frozenset({"t", "u"}), texts) == frozenset({"top"})
     assert texts.read == ["top"]
+
+
+async def test_the_reached_set_holds_every_literal_name_at_any_depth_each_text_read_once() -> None:
+    texts = _Texts({"top": _names("a"), "a": _names("b", "top"), "b": _names("c", computed=True), "other": _names()})
+
+    assert await reached_from(frozenset({"top", "other"}), texts) == frozenset({"a", "b", "c", "top"})
+    assert sorted(texts.read) == ["a", "b", "c", "other", "top"]
 
 
 async def _unset(template_id: str) -> TemplateReferences | None:

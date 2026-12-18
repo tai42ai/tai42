@@ -31,6 +31,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.listing import keys_under
 from .._fakes.template_holders import fresh_referees
 from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
@@ -70,6 +71,9 @@ class _FakeProvider:
             raise FileNotFoundError(path)
         self.existing.discard(path)
         self.deleted.append(path)
+
+    async def list(self, directory: str | None = None) -> list[str]:
+        return keys_under(self.existing, directory)
 
 
 @pytest.fixture(autouse=True)

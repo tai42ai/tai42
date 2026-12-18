@@ -14,7 +14,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_contract.template import TemplateEviction
+from tai42_kit.settings import NotConfiguredError
+from tai42_kit.utils.data.jq_library import bind_library_provider
 
+from tai42_skeleton.app import instance
+from tai42_skeleton.backup.registry import import_mode, restoring
+from tai42_skeleton.backup.sections import _import_storage
 from tai42_skeleton.operations import state_templates as state_templates_ops
 
 from .._fakes.stored_programs import (
@@ -258,3 +264,68 @@ async def test_a_unit_whose_library_refuses_leaves_the_stored_templates_judging(
     assert len(errors["jq_library"]) == 1
     assert _stored(installed, _OWN) == "t_old > 0"
     assert _stored(installed, "jq-library/state-templates/t.jq") == "def t_old: 1;"
+
+
+async def test_a_restored_text_broken_for_a_template_whose_inline_check_calls_a_def_of_its_archived_jq_file_is_refused(
+    monkeypatch: pytest.MonkeyPatch, installed: InstalledPrograms
+) -> None:
+    template = {
+        "name": "n",
+        "schema": _SCHEMA,
+        "declarations": {"schema": {"type": "object"}, "check": {"content": "n_one > 0"}},
+        "template_jq": {"uses": {"purpose": "input", "jq": {"id": _NEW}}},
+    }
+    errors = await restore_backup(
+        monkeypatch,
+        {"storage": storage_rows({_NEW: _BAD_JQ}), **template_sections((template, "def n_one: 1;"))},
+    )
+
+    assert len(errors["storage"]) == 1
+    assert f"state template 'n' uses '{_NEW}' at template_jq.uses.jq; the new text fails there" in errors["storage"][0]
+    assert _NEW not in installed.store.items
+
+
+async def test_a_restored_text_a_file_of_a_refused_library_unit_includes_restores(
+    monkeypatch: pytest.MonkeyPatch, installed: InstalledPrograms
+) -> None:
+    errors = await restore_backup(
+        monkeypatch,
+        {
+            "storage": storage_rows({"b/x": "1"}),
+            **template_sections(files={"bad.jq": "def broken: (;", "base.jq": 'def base: {% include "b/x" %};'}),
+        },
+    )
+
+    assert errors["storage"] == []
+    assert len(errors["jq_library"]) == 1
+    assert "jq-library/files/bad.jq" in errors["jq_library"][0]
+    assert _stored(installed, "b/x") == "1"
+    assert "jq-library/files/base.jq" not in installed.store.items
+
+
+async def test_during_a_states_restore_a_store_fault_of_a_restored_row_s_write_propagates_as_itself(
+    monkeypatch: pytest.MonkeyPatch, installed: InstalledPrograms
+) -> None:
+    rows = storage_rows({_NEW: _GOOD})
+    checked = {
+        "name": "c",
+        "schema": _SCHEMA,
+        "declarations": {"schema": {"type": "object"}, "check": {"content": "c_one > 0"}},
+    }
+    states = template_sections((checked, None))["states"]
+
+    async def unset(_directory: str | None = None) -> list[str]:
+        raise NotConfiguredError("storage is not configured")
+
+    monkeypatch.setattr(installed.store, "list", unset)
+    instance.app._fire_template_evicted(TemplateEviction(path="jq-library", prefix=True))
+    replaced = bind_library_provider(instance.app._jq_library)
+    try:
+        with (
+            import_mode("overwrite"),
+            restoring({"storage": rows, "states": states}),
+            pytest.raises(NotConfiguredError, match=r"^storage is not configured$"),
+        ):
+            await _import_storage(rows)
+    finally:
+        bind_library_provider(replaced)
