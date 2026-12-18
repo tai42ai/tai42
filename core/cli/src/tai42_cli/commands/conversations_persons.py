@@ -20,7 +20,9 @@ def get_person(
     """Read a person — its identity, folded addresses and stored ``locale``.
 
     ``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when
-    none is known.
+    none is known. The person is read as the caller's routes show it: only its addresses on the
+    routes the caller reads, each address's ``routes`` cut to those. A person none of whose routes
+    the caller reads is a 404, as an unknown one is.
 
     Example: ``tai conversations get-person 4f1c0e2a-...``
     """

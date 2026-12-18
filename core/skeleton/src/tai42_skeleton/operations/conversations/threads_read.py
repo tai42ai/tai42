@@ -42,7 +42,7 @@ from .models import (
     ThreadListQuery,
     TranscriptQuery,
 )
-from .record_reach import assert_record_reader, record_view
+from .record_reach import assert_record_reader, person_routes_in_reach, record_view
 from .routes import _route_in_reach, _route_named, _validate_route_name
 
 
@@ -304,12 +304,7 @@ async def _read_person_thread(
         or route_name not in person_routes(person)
     ):
         raise _thread_not_found(thread_id)
-    stored = [(name, await manager.get_route(name)) for name in sorted(person_routes(person))]
-    reached = dict(
-        await records_in_reach(
-            ((name, stored_route) for name, stored_route in stored if stored_route is not None), feature=ROUTE_FEATURE
-        )
-    )
+    reached = await person_routes_in_reach(manager, person)
     transcript, unreadable = await manager.records.list_person_thread_records(
         list(reached), thread_id, limit=limit, after=after, newest_first=order == "desc", q=q
     )

@@ -43,8 +43,8 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   ``{thread_id, text, address, media?, options?}``; returns ``{message_id, thread_id}``. The
   ``thread_id`` and ``address`` ride the body because the id holds a percent-encoded
   principal; ``media``/``options`` are OPTIONAL richer-send forms delivered with the text.
-- ``GET /api/conversations/{route_name}/thread/mode?thread_id=`` (AUTHED) — read a thread's
-  control mode and its source (``thread`` override or ``route`` default).
+- ``GET /api/conversations/{route_name}/thread/mode?thread_id=`` (AUTHED, the route's readers)
+  — read a thread's control mode and its source (``thread`` override or ``route`` default).
 - ``PUT /api/conversations/{route_name}/thread/mode`` (AUTHED) — set a thread's mode override
   from a ``{thread_id, mode}`` body.
 

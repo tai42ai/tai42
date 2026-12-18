@@ -15,6 +15,7 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.channels import ChannelTemplate, OptionSection, ReplyOption
 from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import mode as mode_module
@@ -30,6 +31,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import FakeManager, create_record, serve_stores
 from .fake_record_redis import FakeRecordRedis
 
@@ -66,6 +68,8 @@ def wired(monkeypatch):
         return _operator("op-1")
 
     monkeypatch.setattr(ops, "resolve_caller", _caller)
+    # The deployment's own principal reads every route these tests serve: access control off for the ownership rule.
+    set_access_control(monkeypatch, enable=False)
     return SimpleNamespace(redis=fake, manager=manager)
 
 
@@ -519,8 +523,8 @@ async def test_mode_doors_reject_a_blank_thread_id(wired):
         await ops.get_conversation_thread_mode("chat", "   ")
 
 
-async def test_mode_get_unknown_route_is_a_404(wired):
-    with pytest.raises(NotFoundError):
+async def test_mode_get_unknown_route_is_the_one_checks_404(wired):
+    with pytest.raises(RecordOutOfReachError, match=r"^route nope is not yours or does not exist$"):
         await ops.get_conversation_thread_mode("nope", _ROUTE_THREAD)
 
 

@@ -215,6 +215,13 @@ class PersonDeleteResult(BaseModel):
     absorbed_person_ids: list[str]
 
 
+class PersonLocaleSetResult(BaseModel):
+    """A person's stored locale write: the person and the locale it now holds, ``None`` when cleared."""
+
+    person_id: str
+    locale: str | None
+
+
 class ThreadMessageAck(BaseModel):
     """The stored id of an operator message sent by hand into a thread."""
 

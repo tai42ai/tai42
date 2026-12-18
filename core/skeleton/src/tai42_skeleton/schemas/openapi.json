@@ -13563,6 +13563,32 @@
         "title": "PersonLimitsOverride",
         "type": "object"
       },
+      "PersonLocaleSetResult": {
+        "description": "A person's stored locale write: the person and the locale it now holds, ``None`` when cleared.",
+        "properties": {
+          "locale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locale"
+          },
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "locale"
+        ],
+        "title": "PersonLocaleSetResult",
+        "type": "object"
+      },
       "PolicyRollback": {
         "description": "Re-point a user's enforced policy to a prior version.",
         "properties": {
@@ -33955,7 +33981,7 @@
         "x-destructive": true
       },
       "get": {
-        "description": "The person row named by ``person_id`` — its identity, folded addresses and stored ``locale``.\n\n``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when\nnone is known. The subject read that serves a person's locale. A blank ``person_id`` is a\n400; an unknown one a 404; no backend a loud 501.",
+        "description": "The person row named by ``person_id`` — its identity, folded addresses and stored ``locale``.\n\n``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when\nnone is known. The subject read that serves a person's locale. The person is read by the\nreaders of its routes, each reading the addresses on the routes it reads, an address's\n``routes`` cut to those. A blank ``person_id`` is a 400; an unknown one, or one none of whose\nroutes the caller reads, the one 404; no backend a loud 501.",
         "operationId": "get_api_conversations_persons_person_id",
         "parameters": [
           {
@@ -34040,7 +34066,7 @@
     },
     "/api/conversations/persons/{person_id}/locale": {
       "put": {
-        "description": "Set (or clear) a person's stored ``locale``.\n\nThe operator override the rendering layer resolves text against, winning over the\nchannel-seeded value on every later turn. ``locale`` is a BCP 47 tag (canonicalized here —\n``he-il`` stores as ``he-IL``); ``null`` clears it back to no-locale-known. A blank\n``person_id`` or a malformed ``locale`` is a 400; an unknown person a 404; a person being\nerased a 503 with nothing changed; no backend a loud 501. Returns the updated person.",
+        "description": "Set (or clear) a person's stored ``locale``.\n\nThe operator override the rendering layer resolves text against, winning over the\nchannel-seeded value on every later turn. ``locale`` is a BCP 47 tag (canonicalized here —\n``he-il`` stores as ``he-IL``); ``null`` clears it back to no-locale-known. A blank\n``person_id`` or a malformed ``locale`` is a 400; an unknown person a 404; a person being\nerased a 503 with nothing changed; no backend a loud 501. Returns ``{\"person_id\", \"locale\"}``,\nthe locale the person now holds.",
         "operationId": "put_api_conversations_persons_person_id_locale",
         "parameters": [
           {
@@ -34059,7 +34085,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/Person"
+                      "$ref": "#/components/schemas/PersonLocaleSetResult"
                     }
                   },
                   "required": [
@@ -35366,7 +35392,7 @@
     },
     "/api/conversations/{route_name}/thread/mode": {
       "get": {
-        "description": "The mode in force for ``thread_id`` on ``route_name`` and where it comes from.\n\nReturns ``{\"mode\", \"source\"}``, ``source`` being ``thread`` for a per-thread override and\n``route`` for the no-override default. A route-keyed thread's default is the route's\n``initial_mode``; a LINKED person's aggregated thread defaults to ``manual`` when ANY\nroute the person spans defaults to ``manual``, else ``agent``.\n\nThe thread-belongs-to-route guard is the thread delete's: a route-keyed id off the route\nis a 400, a person thread off the named route a 404. An unknown route is a loud 404; a\nblank ``thread_id`` a 400.",
+        "description": "The mode in force for ``thread_id`` on ``route_name`` and where it comes from.\n\nReturns ``{\"mode\", \"source\"}``, ``source`` being ``thread`` for a per-thread override and\n``route`` for the no-override default. A route-keyed thread's default is the route's\n``initial_mode``; a LINKED person's aggregated thread defaults to ``manual`` when ANY\nroute the person spans defaults to ``manual``, else ``agent``.\n\nThe mode is read by the route's readers, decided by the one check as the route's own read\nis: anyone else, the route unknown or not, meets the one 404, and a sharee reading a\ndisabled route its 409. The thread-belongs-to-route guard is the thread delete's: a\nroute-keyed id off the route is a 400, a person thread off the named route a 404. A blank\n``thread_id`` is a 400.",
         "operationId": "get_api_conversations_route_name_thread_mode",
         "parameters": [
           {
@@ -35426,6 +35452,16 @@
               }
             },
             "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
           },
           "501": {
             "content": {
