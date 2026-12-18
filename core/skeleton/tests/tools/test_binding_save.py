@@ -21,12 +21,16 @@ from tai42_contract.hooks.models import HookParams
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import (
     AttachConflictError,
+    DeclarationInUseError,
+    SchemaNarrowsError,
     StateNotFoundError,
+    StatePendingSaveTimeoutError,
+    StatesError,
     TemplateInUseError,
     TemplateValidationError,
     ValueValidationError,
 )
-from tai42_contract.states.models import AttachBody
+from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import sections
@@ -49,6 +53,7 @@ from tai42_skeleton.tools.programs_attach_guard import (
 )
 from tai42_skeleton.versioning.restore_checks import restore_check_opener
 
+from ..states.fake_service_store import _subject
 from ._binding_save_fixtures import (
     STATE,
     TEMPLATE,
@@ -62,6 +67,7 @@ from ._binding_save_fixtures import (
 from ._binding_save_fixtures import template as make_template
 
 _OTHER = "other-view"
+_RECORD = {"title": "one"}
 
 
 @pytest.fixture
@@ -80,6 +86,12 @@ async def _declared(svc: StatesService, *templates: tuple[str, str]) -> None:
 
 async def _attached(svc: StatesService) -> list[str]:
     return [row["template"] for row in await svc.list_attachments(STATE.name)]
+
+
+async def _record(svc: StatesService) -> dict[str, Any]:
+    record = await svc.read(STATE.name, _subject())
+    assert record is not None
+    return record.data
 
 
 class _WriteFailedError(RuntimeError):
@@ -167,8 +179,59 @@ async def test_only_the_attachments_this_save_made_are_detached(
     assert await _attached(svc) == [TEMPLATE]
 
 
+@pytest.mark.parametrize("step", ["check_attach", "attach"])
+@pytest.mark.parametrize(
+    ("refusal", "message"),
+    [
+        (SchemaNarrowsError, "stored records that do not fit template 'rows-view'"),
+        (DeclarationInUseError, "pending saves that stand against attaching template 'rows-view'"),
+    ],
+)
+async def test_an_attach_the_stored_data_refuses_is_told_by_the_two_names_and_logged_in_full(
+    svc: StatesService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+    refusal: type[StatesError],
+    message: str,
+) -> None:
+    Stored(monkeypatch, [])
+    await _declared(svc, (TEMPLATE, "free"))
+    full = refusal("subject thread/t1: 'one' does not fit", extra={"reasons": ["one"], "held": [{"key": "t1"}]})
+
+    async def _refuse(*args: Any, **kwargs: Any) -> None:
+        raise full
+
+    monkeypatch.setattr(svc, step, _refuse)
+    with pytest.raises(refusal, match=f"^state 'alerts' has {message}") as caught:
+        await _door_save(svc, binding(templates=[TEMPLATE]))
+    assert "t1" not in str(caught.value)
+    assert caught.value.extra == {"state": "alerts", "template": "rows-view"}
+    assert caught.value.__cause__ is full
+    assert "subject thread/t1: 'one' does not fit" in caplog.text
+
+
+async def test_an_attach_that_waits_out_a_pending_save_names_no_subject_and_logs_it(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    Stored(monkeypatch, [])
+    await _declared(svc, (TEMPLATE, "free"))
+    full = StatePendingSaveTimeoutError("subject thread/t1 still has pending save 7 after 30.0s", save_id="7")
+
+    async def _time_out(*args: Any, **kwargs: Any) -> None:
+        raise full
+
+    monkeypatch.setattr(svc, "attach", _time_out)
+    with pytest.raises(StatePendingSaveTimeoutError, match=r"^state 'alerts' still has a pending save") as caught:
+        await _door_save(svc, binding(templates=[TEMPLATE]))
+    assert "t1" not in str(caught.value)
+    assert caught.value.save_id == "7"
+    assert caught.value.__cause__ is full
+    assert "subject thread/t1 still has pending save 7" in caplog.text
+
+
 async def test_a_detach_that_fails_raises_the_undo_error_from_the_write_failure(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"))
@@ -185,9 +248,31 @@ async def test_a_detach_that_fails_raises_the_undo_error_from_the_write_failure(
     assert caught.value.__cause__ is write_failed
     assert str(caught.value) == (
         "the binding save did not complete and its attachments could not all be detached: template 'rows-view' "
-        "on state 'alerts' attached for preset 'p' (database down)"
+        "on state 'alerts' attached for preset 'p'; the server log tells why"
     )
+    assert "database down" in caplog.text
     assert is_binding_refusal(caught.value) is False
+
+
+@pytest.mark.parametrize("value", [{"rows": [{"id": 1}]}, {}], ids=["filled", "empty"])
+async def test_an_undo_keeps_the_attachment_a_record_gained_a_value_under_and_logs_the_record(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: dict[str, Any]
+) -> None:
+    Stored(monkeypatch, [])
+    await _declared(svc, (TEMPLATE, "free"), (_OTHER, "free"))
+    document = {**_RECORD, TEMPLATE: value}
+
+    async def _gain() -> None:
+        await svc.replace(STATE.name, _subject(), document, origin=WriteOrigin())
+
+    write_failed = _write_failed()
+    with pytest.raises(BindingSaveUndoError, match="template 'rows-view' on state 'alerts'") as caught:
+        await _door_save(svc, binding(templates=[TEMPLATE, _OTHER]), during=_gain, write_fails=write_failed)
+    assert caught.value.__cause__ is write_failed
+    assert "holds a value" not in str(caught.value)
+    assert "t1 holds a value at ['rows-view']" in caplog.text
+    assert await _attached(svc) == [TEMPLATE]
+    assert await _record(svc) == document
 
 
 async def test_the_dry_run_consults_the_attach_validators_and_attaches_nothing(
@@ -482,6 +567,23 @@ async def test_a_row_refused_only_by_a_row_the_backend_does_not_write_is_restore
     assert report.created == 1
     assert report.details["skipped_existing"] == 1
     assert tool.calls == [["S1"], ["S2"]]
+
+
+@pytest.mark.parametrize("verdict", ["skipped_existing", "error"])
+async def test_a_row_the_backend_does_not_write_leaves_a_state_with_records_as_it_was(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    Stored(monkeypatch, [])
+    await _declared(svc, (TEMPLATE, "free"))
+    await svc.replace(STATE.name, _subject(), _RECORD, origin=WriteOrigin())
+    schema = await svc.effective_schema_for(STATE.name)
+    row = _row_report(skipped_existing=True) if verdict == "skipped_existing" else _row_report(error="bad cadence")
+    report = await _restore_schedules([_schedule_row("a", TEMPLATE)], _ImportTool({"a": row}))
+    assert report.errors == (["schedule 'a' (row 0): bad cadence"] if verdict == "error" else [])
+    assert await _attached(svc) == []
+    assert await svc.effective_schema_for(STATE.name) == schema
+    assert await _record(svc) == _RECORD
+    assert await svc.list_migrations(STATE.name) == []
 
 
 async def test_a_schedules_restore_keeps_only_the_written_rows_attachments(

@@ -147,6 +147,7 @@ def test_fresh_install_replay_matches_template(
         "state_attachments",
         "state_records",
         "state_writes",
+        "state_migrations",
         "state_applied_ops",
         "state_subject_aliases",
     } <= _public_tables(harness_settings, scratch_db)

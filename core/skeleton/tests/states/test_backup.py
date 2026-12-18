@@ -153,7 +153,7 @@ class _FakeStatesFacet:
     async def get_declaration(self, name):
         return object() if name in self.existing else None
 
-    async def put_declaration(self, decl):
+    async def put_declaration(self, decl, *, migration=None, origin=None):
         if decl.name in self.fail:
             raise StatesError(f"declaration {decl.name} refused")
         self.put_declarations.append(decl.name)

@@ -15,6 +15,7 @@ from tai42_skeleton.states.service.attachments import _AttachmentMixin
 from tai42_skeleton.states.service.attachments_lock import _AttachmentsLockMixin
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.service.declarations import _DeclarationMixin
+from tai42_skeleton.states.service.migration import _MigrationMixin
 from tai42_skeleton.states.service.pending_saves import _PendingSavesMixin
 from tai42_skeleton.states.service.provenance import _ProvenanceMixin
 from tai42_skeleton.states.service.reconcile import _ReconcileMixin
@@ -26,6 +27,7 @@ from tai42_skeleton.states.service.registries import (
     StatesConsumerListerRegistry,
 )
 from tai42_skeleton.states.service.rendered import RenderedTemplates
+from tai42_skeleton.states.service.schema_change import _SchemaChangeMixin
 from tai42_skeleton.states.service.subjects import _SubjectMixin
 from tai42_skeleton.states.service.template_jq import _TemplateJqMixin
 from tai42_skeleton.states.service.templates import _TemplateMixin
@@ -41,7 +43,9 @@ class StatesService(
     _TemplateMixin,
     _TemplateJqMixin,
     _SubjectMixin,
+    _SchemaChangeMixin,
     _DeclarationMixin,
+    _MigrationMixin,
     _RecordMixin,
     _AttachmentMixin,
     _AttachmentsLockMixin,

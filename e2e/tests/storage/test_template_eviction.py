@@ -114,9 +114,11 @@ async def test_a_resource_upload_rerenders_the_template_jq_that_reads_it_on_ever
     await api_a.put(
         f"/api/states/{state}",
         json={
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api_a.put(

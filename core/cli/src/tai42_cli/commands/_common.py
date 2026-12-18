@@ -285,6 +285,23 @@ def read_file_or_stdin(source: str, *, param_hint: str) -> str:
         raise typer.BadParameter(f"cannot read {source!r}: {exc}", param_hint=param_hint) from exc
 
 
+def read_document(data: str | None, file: Path | None) -> Any:
+    """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
+
+    Giving both options is a usage error, and so is an empty stdin when neither is given.
+    """
+    if data is not None and file is not None:
+        raise typer.BadParameter("pass the document through only one of --data / --file")
+    if data is not None:
+        return parse_json_value(data, param_hint="--data")
+    if file is not None:
+        return parse_json_value(file.read_text(encoding="utf-8"), param_hint="--file")
+    text = sys.stdin.read()
+    if not text.strip():
+        raise typer.BadParameter("no document on stdin (pass --data, --file, or pipe JSON)")
+    return parse_json_value(text, param_hint="stdin")
+
+
 def load_json_object_arg(
     inline: str | None,
     file: str | None,

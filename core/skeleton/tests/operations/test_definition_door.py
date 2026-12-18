@@ -10,8 +10,10 @@ from __future__ import annotations
 import pytest
 from tai42_contract.states.errors import (
     AttachConflictError,
+    DeclarationInUseError,
     InvalidPathError,
     RegimeViolationError,
+    SchemaNarrowsError,
     SchemaValidationError,
     StateNotFoundError,
     StatesError,
@@ -42,6 +44,8 @@ class _ProbeValueRefusalError(ValueValidationError):
         (TemplateValidationError, BadRequestError),
         (StateNotFoundError, NotFoundError),
         (AttachConflictError, ConflictError),
+        (SchemaNarrowsError, ConflictError),
+        (DeclarationInUseError, ConflictError),
     ],
 )
 def test_each_binding_refusal_maps_to_its_status(error_class: type[StatesError], status: type) -> None:
@@ -62,6 +66,8 @@ def test_the_mapped_classes_are_exactly_the_refusal_set() -> None:
         TemplateValidationError,
         StateNotFoundError,
         AttachConflictError,
+        SchemaNarrowsError,
+        DeclarationInUseError,
     } == BINDING_REFUSALS
 
 

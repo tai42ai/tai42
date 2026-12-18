@@ -50,10 +50,12 @@ async def _declare_state(api: ApiClient, name: str) -> None:
     await api.put(
         f"/api/states/{name}",
         json={
-            "description": "e2e schedule-keyed status",
-            "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-            "subject_kinds": [_SUBJECT["kind"]],
-            "default_subject_kind": _SUBJECT["kind"],
+            "declaration": {
+                "description": "e2e schedule-keyed status",
+                "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
+                "subject_kinds": [_SUBJECT["kind"]],
+                "default_subject_kind": _SUBJECT["kind"],
+            }
         },
     )
 

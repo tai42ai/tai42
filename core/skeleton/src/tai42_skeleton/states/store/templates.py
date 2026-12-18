@@ -64,8 +64,8 @@ class _TemplateStore(_StoreBase):
 
     async def upsert_template(
         self, name: str, body: dict[str, Any], shipped_hash: str | None, *, conn: AsyncConnection[Any] | None = None
-    ) -> None:
-        """Write a template document.
+    ) -> int:
+        """Write a template document; its new ``version``.
 
         ``shipped_hash`` is the seed applier's canonical-body hash on a shipped default (NULL
         for an operator upload); it is the only field the applier uses to tell an unedited
@@ -77,9 +77,10 @@ class _TemplateStore(_StoreBase):
                 "INSERT INTO state_templates (name, body, shipped_hash, updated_at) VALUES (%s, %s, %s, now()) "
                 "ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, "
                 "shipped_hash = EXCLUDED.shipped_hash, updated_at = now(), "
-                "version = nextval('state_catalog_versions')",
+                "version = nextval('state_catalog_versions') RETURNING version",
                 (name, Jsonb(body), shipped_hash),
             )
+            return int((await cur.fetchone())["version"])
 
     async def delete_template(self, name: str) -> bool:
         async with (

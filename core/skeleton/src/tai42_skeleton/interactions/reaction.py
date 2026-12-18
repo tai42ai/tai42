@@ -10,8 +10,9 @@ events, with the values filled so far, to :func:`react` — the single seam that
   answer path's own schema caps (``schema_mismatch``), never a reinvented check — a value's
   declared shape is checked by the surface before a reaction and by the answer door after submit;
 * runs the asker's ``reaction_tool`` through ``run_tool`` under the stored rebound identity and
-  state context (exactly as the continuation does), bounded by ONE deadline here, so a handler
-  that raises or times out surfaces LOUDLY — never a stale or silent value;
+  state context (exactly as the continuation does), as a bounded run of ONE deadline set here: it
+  is cut a little ahead of the deadline, so its own failure handling runs, and a handler that
+  raises or times out surfaces LOUDLY — never a stale or silent value;
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
   display only for declared slots);
@@ -35,7 +36,6 @@ never a submitted value), so no submitted check applies there — nothing unvett
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
@@ -58,6 +58,7 @@ from tai42_contract.interactions import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions import display_blocks_of, display_slot_text
+from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -268,26 +269,31 @@ async def _run_reaction(
     deadline: float,
 ) -> Any:
     # Run the asker's reaction handler through ``run_tool`` under the stored rebound identity
-    # and state context (the continuation's identity), bounded by the one deadline. A raise or a
-    # deadline miss surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS:
-    # nothing is recorded, resolved, or rewritten.
+    # and state context (the continuation's identity), bounded by the one deadline. The bound
+    # cuts the handler, which may handle that as its own failure; a raise or a deadline miss
+    # surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS: nothing is
+    # recorded, resolved, or rewritten.
     from tai42_skeleton.authz.execution import bind_execution_identity
 
     args = {"interaction_id": interaction_id, "event": event, "values": values}
     park_ctx: AbstractContextManager[Any] = state_context(state_ctx) if state_ctx is not None else nullcontext()
+    bound: RunBound | None = None
     try:
         async with bind_execution_identity(identity, bound_fingerprint=fingerprint or ""):
             with park_ctx:
-                return await asyncio.wait_for(
-                    tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by),
-                    timeout=deadline,
-                )
-    except TimeoutError as exc:
-        logger.exception(
-            "reaction handler %r for interaction %s exceeded the %ss deadline", reaction_tool, interaction_id, deadline
-        )
-        raise FormReactionHandlerError(f"reaction handler {reaction_tool!r} exceeded the {deadline}s deadline") from exc
+                async with bounded_run(deadline) as bound:
+                    return await tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by)
     except Exception as exc:
+        if isinstance(exc, TimeoutError) and bound is not None and bound.timed_out():
+            logger.exception(
+                "reaction handler %r for interaction %s exceeded the %ss deadline",
+                reaction_tool,
+                interaction_id,
+                deadline,
+            )
+            raise FormReactionHandlerError(
+                f"reaction handler {reaction_tool!r} exceeded the {deadline}s deadline"
+            ) from exc
         logger.exception("reaction handler %r for interaction %s failed", reaction_tool, interaction_id)
         raise FormReactionHandlerError(f"reaction handler {reaction_tool!r} failed") from exc
 

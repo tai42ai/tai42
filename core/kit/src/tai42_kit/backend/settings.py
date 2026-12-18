@@ -42,8 +42,9 @@ class BackendDispatchSettings(TaiBaseSettings):
         gt=0,
         description=(
             "The dispatch's job budget in seconds: the longest a dispatched job may run on the worker, "
-            "and how long a synchronous dispatch waits for its result. Worker-side limits are bound when "
-            "the worker starts, so a change converges through a process recycle."
+            "and how long a synchronous dispatch waits for its result. The job is cut 3 seconds before it (at half "
+            "of a budget under 6 seconds), so its own failure handling runs inside the budget. Worker-side limits "
+            "are bound when the worker starts, so a change converges through a process recycle."
         ),
         json_schema_extra={"reload": "recycle"},
     )

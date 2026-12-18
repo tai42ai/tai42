@@ -16,6 +16,7 @@ import asyncio
 import threading
 
 from tai42_contract.app import tai42_app
+from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
@@ -44,14 +45,12 @@ nested_inner_parked = asyncio.Event()
 @tai42_app.tools.tool
 async def nested_inner(seconds: float = 0.0) -> str:
     """A tool reached through the shared seam from ``nested_outer``. Records whether the
-    turn budget was ALREADY armed at entry (the re-entrancy guard, so it opens no window
+    turn budget was ALREADY armed at entry (the turn runs under its bound, so it opens no window
     of its own) and whether it completed; an outer window cancelling it mid-sleep leaves
     the completion flag False. Signal ``nested_inner_parked`` on reaching the sleep so the
     outer window's cancellation is delivered while parked, not mid-dispatch."""
     global nested_inner_completed, nested_inner_saw_armed
-    from tai42_skeleton.tools.turn_budget import _turn_budget_armed
-
-    nested_inner_saw_armed = _turn_budget_armed.get()
+    nested_inner_saw_armed = run_bound() is not None
     nested_inner_parked.set()
     await asyncio.sleep(seconds)
     nested_inner_completed = True

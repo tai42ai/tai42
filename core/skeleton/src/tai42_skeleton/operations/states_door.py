@@ -1,9 +1,9 @@
 """The door every states operation runs its facet call through.
 
 :func:`states_door` maps the store's typed errors (:mod:`tai42_contract.states.errors`) to the operation error the
-adapter answers with — 501 not-configured, 404 not-found, 409 exists/in-use/conflict, 422 schema/subject/regime/
-path/value, 412 narrowing-needs-confirmation — so one mapping governs every door; :func:`states_facet` is the
-facet those calls go to.
+adapter answers with — 501 not-configured, 404 not-found, 409 exists/in-use/conflict/narrows/migration-failed, 422
+schema/subject/regime/path/value/migration-program, 503 a pending save not finished in time — so one mapping governs
+every door; :func:`states_facet` is the facet those calls go to.
 """
 
 from __future__ import annotations
@@ -12,14 +12,18 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from pydantic import ValidationError
 from tai42_contract.errors import UnavailableError
+from tai42_contract.states import StateMigration
 from tai42_contract.states.errors import (
     AttachConflictError,
     DeclarationInUseError,
     DeferredCallRefusedError,
     InvalidPathError,
-    NonAdditiveRedeclareError,
+    MigrationFailedError,
+    MigrationProgramError,
     RegimeViolationError,
+    SchemaNarrowsError,
     SchemaValidationError,
     StateExistsError,
     StateNotFoundError,
@@ -40,6 +44,12 @@ from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupported
 
 # The machine-readable code the states OFF refusal carries; the message is the store's own.
 NOT_CONFIGURED_CODE = "states-not-configured"
+# The codes that tell apart the refusals of a schema change (a re-declare, an attach, a detach, a template replace): a
+# schema narrower than the stored records allow, a migration that failed on one of them, and a migration whose program
+# was refused before it ran.
+SCHEMA_NARROWS_CODE = "state-schema-narrows"
+MIGRATION_FAILED_CODE = "state-migration-failed"
+MIGRATION_PROGRAM_CODE = "state-migration-program"
 
 # The store's typed errors → the operation error (hence HTTP status) the door answers.
 # StatesNotConfiguredError is handled first (it carries the stable OFF code); every other
@@ -48,7 +58,9 @@ NOT_CONFIGURED_CODE = "states-not-configured"
 _ERROR_MAP: dict[type[StatesError], type] = {
     StateNotFoundError: NotFoundError,
     StateExistsError: ConflictError,
-    NonAdditiveRedeclareError: ConflictError,
+    SchemaNarrowsError: ConflictError,
+    MigrationFailedError: ConflictError,
+    MigrationProgramError: ValidationRejectedError,
     DeclarationInUseError: ConflictError,
     SubjectFoldError: ConflictError,
     TemplateExistsError: ConflictError,
@@ -65,6 +77,14 @@ _ERROR_MAP: dict[type[StatesError], type] = {
     DeferredCallRefusedError: ValidationRejectedError,
 }
 
+# The machine-readable code a refusal carries beside the raiser's own payload, for the classes that share a status
+# with others on the same door.
+_ERROR_CODES: dict[type[StatesError], str] = {
+    SchemaNarrowsError: SCHEMA_NARROWS_CODE,
+    MigrationFailedError: MIGRATION_FAILED_CODE,
+    MigrationProgramError: MIGRATION_PROGRAM_CODE,
+}
+
 
 @contextmanager
 def states_door() -> Iterator[None]:
@@ -79,7 +99,19 @@ def states_door() -> Iterator[None]:
             raise
         # A structured payload the raiser attached (e.g. a reconcile refusal's orphan list)
         # rides onto the operation error body so a UI keys its follow-up on the data.
-        raise mapped(str(exc), extra=exc.extra) from exc
+        code = _ERROR_CODES.get(type(exc))
+        extra = exc.extra if code is None else {**(exc.extra or {}), "code": code}
+        raise mapped(str(exc), extra=extra) from exc
+
+
+def parse_migration(migration: dict[str, Any] | None) -> StateMigration | None:
+    """A request's ``migration`` object as the contract's model; ``422`` when it is not one."""
+    if migration is None:
+        return None
+    try:
+        return StateMigration.model_validate(migration)
+    except ValidationError as exc:
+        raise ValidationRejectedError(f"invalid migration: {exc.errors(include_url=False)}") from exc
 
 
 def states_facet() -> Any:

@@ -2,8 +2,8 @@
 
 Covers ``/api/states*``, ``/api/state-pending-saves*`` and ``/api/state-retention/prune``.
 
-Thin wrappers over the platform state routes: declare and inspect states, attach templates,
-read/write/erase/fold a subject's record, page a subject's write audit trail, list a
+Thin wrappers over the platform state routes: declare, migrate and inspect states, attach
+templates, read/write/erase/fold a subject's record, page a subject's write audit trail, list a
 state's consumers, prune expired records, and list, retry or discard the pending saves
 written before a reply and applied after it. A record is addressed by its subject —
 ``--target-kind``/``--target-name``/``--kind``/``--key`` — and a document/patch/op batch is
@@ -12,7 +12,6 @@ read from a JSON ``--data`` string, a ``--file`` path, or stdin.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,6 +24,7 @@ from tai42_cli.commands._common import (
     emit_result,
     parse_json_object,
     parse_json_value,
+    read_document,
     seg,
 )
 
@@ -41,24 +41,6 @@ _KEY = Annotated[str, typer.Option("--key", help="The subject key within its kin
 
 def _record_path(name: str, target_kind: str, target_name: str, kind: str, key: str) -> str:
     return f"/api/states/{seg(name)}/records/{seg(target_kind)}/{seg(target_name)}/{seg(kind)}/{seg(key)}"
-
-
-def _read_document(data: str | None, file: Path | None) -> Any:
-    """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
-
-    A document must be supplied through exactly one source.
-    """
-    sources = [s for s in (data is not None, file is not None) if s]
-    if len(sources) > 1:
-        raise typer.BadParameter("pass the document through only one of --data / --file")
-    if data is not None:
-        return parse_json_value(data, param_hint="--data")
-    if file is not None:
-        return parse_json_value(file.read_text(), param_hint="--file")
-    text = sys.stdin.read()
-    if not text.strip():
-        raise typer.BadParameter("no document on stdin (pass --data, --file, or pipe JSON)")
-    return parse_json_value(text, param_hint="stdin")
 
 
 # -- declarations -------------------------------------------------------------
@@ -88,11 +70,26 @@ def put_state(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     data: Annotated[str | None, typer.Option("--data", help="The declaration JSON object.")] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the declaration JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="A file holding the declaration JSON.", exists=True, dir_okay=False, readable=True),
+    ] = None,
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration",
+            help="A file holding the jq program that rewrites every stored record to the new schema.",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+        ),
+    ] = None,
 ) -> None:
-    """Create or re-declare a state from a declaration document."""
+    """Create or re-declare a state from a declaration document, migrating its records with ``--migration``."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = {"declaration": read_document(data, file)}
+    if migration is not None:
+        body["migration"] = {"program": migration.read_text(encoding="utf-8")}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}", json=body))
 
@@ -113,6 +110,15 @@ def state_stats(ctx: typer.Context, name: Annotated[str, typer.Argument(help="Th
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/stats"))
+
+
+@app.command("migrations")
+@covers(("GET", "/api/states/{name}/migrations"))
+def list_state_migrations(ctx: typer.Context, name: Annotated[str, typer.Argument(help="The state name.")]) -> None:
+    """List the migrations applied to a state's records, newest first."""
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/migrations"))
 
 
 # -- attachments --------------------------------------------------------------
@@ -163,11 +169,28 @@ def attach_state_template(
     data: Annotated[
         str | None, typer.Option("--data", help="The attach body JSON (path/parameters/declarations).")
     ] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the attach body JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="A file holding the attach body JSON.", exists=True, dir_okay=False, readable=True),
+    ] = None,
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration",
+            help="A file holding the jq program that rewrites every stored record to the new schema.",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+        ),
+    ] = None,
 ) -> None:
-    """Attach a template on a state at a path with its parameters and declarations."""
+    """Attach a template on a state at a path, migrating the state's records with ``--migration``."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_document(data, file)
+    if migration is not None:
+        if not isinstance(body, dict):
+            raise typer.BadParameter("the attach body must be a JSON object")
+        body["migration"] = {"program": migration.read_text(encoding="utf-8")}
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
 
@@ -199,11 +222,22 @@ def detach_state_template(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     template: Annotated[str, typer.Argument(help="The template name.")],
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration",
+            help="A file holding the jq program that rewrites every stored record to the schema without the template.",
+            exists=True,
+            dir_okay=False,
+            readable=True,
+        ),
+    ] = None,
 ) -> None:
-    """Detach a template from a state."""
+    """Detach a template from a state, migrating the state's records with ``--migration``."""
     ctx_obj = app_context(ctx)
+    body = None if migration is None else {"migration": {"program": migration.read_text(encoding="utf-8")}}
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.delete(f"/api/states/{seg(name)}/attachments/{seg(template)}"))
+        emit_result(ctx_obj, client.delete(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
 
 
 # -- subjects + records -------------------------------------------------------
@@ -251,11 +285,16 @@ def validate_state_record(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     data: Annotated[str | None, typer.Option("--data", help="The candidate document JSON.")] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the candidate document JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option(
+            "--file", help="A file holding the candidate document JSON.", exists=True, dir_okay=False, readable=True
+        ),
+    ] = None,
 ) -> None:
     """Check a candidate document against a state's effective schema without storing it."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.post(f"/api/states/{seg(name)}/records/validate", json=body))
 
@@ -302,11 +341,14 @@ def replace_state_record(
     kind: _KIND,
     key: _KEY,
     data: Annotated[str | None, typer.Option("--data", help="The document JSON.")] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the document JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="A file holding the document JSON.", exists=True, dir_okay=False, readable=True),
+    ] = None,
 ) -> None:
     """Replace a subject's whole document."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(_record_path(name, target_kind, target_name, kind, key), json=body))
 
@@ -321,11 +363,14 @@ def merge_state_record(
     kind: _KIND,
     key: _KEY,
     data: Annotated[str | None, typer.Option("--data", help="The patch JSON.")] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the patch JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="A file holding the patch JSON.", exists=True, dir_okay=False, readable=True),
+    ] = None,
 ) -> None:
     """Shallow-merge a patch into a subject's document."""
     ctx_obj = app_context(ctx)
-    body = _read_document(data, file)
+    body = read_document(data, file)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.patch(_record_path(name, target_kind, target_name, kind, key), json=body))
 
@@ -340,12 +385,15 @@ def apply_state_record(
     kind: _KIND,
     key: _KEY,
     data: Annotated[str | None, typer.Option("--data", help="A JSON array of ops (or {ops, op_id}).")] = None,
-    file: Annotated[Path | None, typer.Option("--file", help="A file holding the ops JSON.")] = None,
+    file: Annotated[
+        Path | None,
+        typer.Option("--file", help="A file holding the ops JSON.", exists=True, dir_okay=False, readable=True),
+    ] = None,
     op_id: Annotated[str | None, typer.Option("--op-id", help="An idempotency key for the batch.")] = None,
 ) -> None:
     """Apply an ordered op batch to a subject's document."""
     ctx_obj = app_context(ctx)
-    payload = _read_document(data, file)
+    payload = read_document(data, file)
     if isinstance(payload, dict) and "ops" in payload:
         body = {"ops": payload["ops"], "op_id": payload.get("op_id", op_id)}
     else:
@@ -395,6 +443,13 @@ def eval_state_template_jq(
         emit_result(ctx_obj, client.get(path, params=params or None))
 
 
+def _read_input_file(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise typer.BadParameter(f"cannot read {path!r}: {exc}", param_hint="--input") from exc
+
+
 @template_jq_app.command("apply")
 @covers(("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/template-jq/{program}"))
 def apply_state_template_jq(
@@ -416,7 +471,7 @@ def apply_state_template_jq(
     body: dict[str, Any] = {}
     if input_ is not None:
         if input_.startswith("@"):
-            body["input"] = parse_json_value(Path(input_[1:]).read_text(), param_hint=input_)
+            body["input"] = parse_json_value(_read_input_file(input_[1:]), param_hint=input_)
         else:
             body["input"] = parse_json_value(input_, param_hint="--input")
     if op_id is not None:

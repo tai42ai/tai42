@@ -2,18 +2,22 @@
 
 The methods each concern mixin reaches through the assembled :class:`PostgresStatesStore`'s MRO, declared
 once so every mixin type-checks its sibling calls. The concrete implementations live on the connection,
-record-read and record-write mixins.
+record-read, record-write and migration mixins.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from jsonschema import Draft202012Validator
 from psycopg import AsyncConnection
 from tai42_contract.states.models import CompletedOrigin, StateSubject
+
+if TYPE_CHECKING:
+    from .migrations import RecordMigration
 
 
 class ApplyEntry(Protocol):
@@ -82,3 +86,16 @@ class _StoreBase(ABC):
         op_id: str | None,
     ) -> None:
         """Record one ``state_writes`` provenance row in the caller's transaction."""
+
+    @abstractmethod
+    async def _migrate_records(
+        self,
+        cur: Any,
+        state: str,
+        records: AsyncIterator[dict[str, Any]],
+        migration: RecordMigration,
+        *,
+        from_version: int,
+        to_version: int,
+    ) -> int:
+        """Replace every streamed record with its migrated document, record the migration; count the rewritten."""

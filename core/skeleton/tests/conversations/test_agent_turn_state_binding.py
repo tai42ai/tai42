@@ -24,6 +24,7 @@ from tai42_contract.interactions import (
 from tai42_contract.states import StateAttach, StateBinding, StateInjection, StateSubject, StateUpdate
 from tai42_contract.template import TemplatedText
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -37,7 +38,6 @@ from tai42_skeleton.interactions.ask.park import AsyncParkBinding, resolve_async
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context
-from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.state_binding import DeferredBinding, current_deferred_binding
 
 from ..tools._fake_states_facet import FakeResourceManager, FakeStates, fake_storage
@@ -71,7 +71,7 @@ class _TurnStates(FakeStates):
         return current_state_context()
 
     async def read(self, state, subject):
-        self.read_budget_armed.append(turn_budget_module._turn_budget_armed.get())
+        self.read_budget_armed.append(run_bound() is not None)
         return await super().read(state, subject)
 
 

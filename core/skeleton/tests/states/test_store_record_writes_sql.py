@@ -20,6 +20,7 @@ from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
+from .guarded_writes import guarded
 
 _ORIGIN = CompletedOrigin(
     consumer="state_apply",
@@ -372,7 +373,7 @@ async def test_entry_reloads_after_attach(
     _seed_template(pg)
     await _apply_once(store, catalog, "a")
     assert _joins(pg) == 1
-    await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
     assert _joins(pg) == 2  # attach bumped the version → entry miss
 
@@ -382,10 +383,10 @@ async def test_entry_reloads_after_update_attachment_declarations(
 ) -> None:
     pg.seed_declaration("alerts")
     _seed_template(pg)
-    await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
     joins = _joins(pg)
-    await store.update_attachment_declarations("alerts", "m", {"x": 1}, effective_schema=_EFF)
+    await guarded(store, store.update_attachment_declarations, "alerts", "m", {"x": 1}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
     assert _joins(pg) == joins + 1
 
@@ -397,10 +398,10 @@ async def test_entry_reloads_after_template_body_replace(
     # which bumps the declaration's version.
     pg.seed_declaration("alerts")
     _seed_template(pg)
-    await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
     joins = _joins(pg)
-    await store.update_attachment_parameters("alerts", "m", {"p": 1}, effective_schema=_EFF)
+    await guarded(store, store.update_attachment_parameters, "alerts", "m", {"p": 1}, effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
     assert _joins(pg) == joins + 1
 
@@ -410,10 +411,10 @@ async def test_entry_reloads_after_detach(
 ) -> None:
     pg.seed_declaration("alerts")
     _seed_template(pg)
-    await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema=_EFF)
     await _apply_once(store, catalog, "a")
     joins = _joins(pg)
-    await store.delete_attachment("alerts", "m", effective_schema=_EFF)
+    await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=_EFF)
     await _apply_once(store, catalog, "b")
     assert _joins(pg) == joins + 1
 
