@@ -223,11 +223,12 @@ async def _check_declarations(
             if isinstance(decl.schema_, dict):
                 validate_schema(decl.schema_)
             await assert_templates_recorded(declaration_template_refs(decl), ValueError)
-            await _check_records_rules(service, decl, effective)
+            held = None if overwrite else await service._store.get_declaration(decl.name)
+            if held is None:
+                await _check_records_rules(service, decl, effective)
         except _ROW_ERRORS as exc:
             decision.refused.declarations[str(name)] = str(exc)
             continue
-        held = None if overwrite else await service._store.get_declaration(decl.name)
         if held is not None:
             decision.kept.declarations[decl.name] = held["effective_schema"]
         else:

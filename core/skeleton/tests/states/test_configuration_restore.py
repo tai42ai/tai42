@@ -382,6 +382,21 @@ async def test_with_records_present_a_compatible_restored_schema_a_stored_record
     assert target.declarations()["beacons"]["effective_schema"] == _BEACONS_SCHEMA
 
 
+async def test_a_skip_restore_keeps_a_held_state_whose_stored_record_the_restored_schema_refuses(
+    target: _Target,
+) -> None:
+    payload = await _source(target.svc)
+    target.seed("t1", {"n": 1, "z": 5})
+    stored = copy.deepcopy(target.declarations()["alerts"])
+    _alerts_effective(payload)["properties"]["z"] = {"type": "string"}
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+    assert report.errors == []
+    assert report.details["declarations"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert report.details["attachments"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert target.declarations()["alerts"] == stored
+
+
 async def test_a_record_landing_after_the_row_checks_that_the_restored_schema_refuses_rolls_the_restore_back(
     target: _Target, monkeypatch: pytest.MonkeyPatch
 ) -> None:
