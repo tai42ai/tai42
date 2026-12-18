@@ -38,9 +38,8 @@ if TYPE_CHECKING:
 # The registry lives in its own private repo, kept out of the monorepo lock;
 # the ``tai42-marketplace`` package sits in that repo's ``api/`` subdirectory, so
 # the install spec targets it with ``#subdirectory=api``. The opt-in marketplace
-# suite installs it out-of-band at boot from this pinned ref (the git insteadOf
-# token config rewrites the URL — no token handling here).
-_MARKETPLACE_GIT_URL = "https://github.com/tai42ai/tai-marketplace"
+# suite installs it out-of-band at boot from this pinned ref.
+#
 # The pinned registry commit MUST carry the framework migration runner
 # (``db migrate``/``db status``) — :meth:`MarketplaceService._apply_ddl` drives
 # that CLI path and nothing older. An unresolvable pin fails the out-of-band
@@ -60,6 +59,23 @@ _MARKETPLACE_REF_ENV = "TAI_E2E_MARKETPLACE_REF"
 # malformed value fails loudly here rather than surfacing as an opaque
 # ``git+…@<garbage>`` install error deep in ``_install_marketplace``.
 _MARKETPLACE_SHA_RE = r"[0-9a-f]{40}"
+
+# The GitHub owner the registry's repo is installed from. It has no default: the job
+# or shell that runs the marketplace area names it.
+_MARKETPLACE_OWNER_ENV = "TAI_E2E_MARKETPLACE_OWNER"
+
+
+def _marketplace_git_url() -> str:
+    """The registry's install address under the owner ``TAI_E2E_MARKETPLACE_OWNER``
+    names (the git insteadOf token config rewrites the URL — no token handling here).
+    An unset or blank owner raises, naming the env var."""
+    owner = os.environ.get(_MARKETPLACE_OWNER_ENV, "")
+    if not owner.strip():
+        raise RuntimeError(
+            f"{_MARKETPLACE_OWNER_ENV} is unset or blank; set it to the GitHub owner the "
+            "tai-marketplace registry is installed from"
+        )
+    return f"https://github.com/{owner}/tai-marketplace"
 
 
 def _marketplace_ref() -> str:
@@ -167,6 +183,7 @@ class MarketplaceService:
         port: int | None = None,
         admin_token: str | None = None,
     ) -> None:
+        self._git_url = _marketplace_git_url()
         self._infra = infra
         self.root = root
         self.host = "127.0.0.1"
@@ -254,15 +271,13 @@ class MarketplaceService:
             self._install_marketplace()
         return str(candidate)
 
-    @staticmethod
-    def _install_marketplace() -> None:
+    def _install_marketplace(self) -> None:
         """Create the dedicated registry venv and ``uv pip install`` tai42-marketplace
-        at the resolved ref (:func:`_marketplace_ref` — the dispatched
-        ``TAI_E2E_MARKETPLACE_REF`` or the checked-in pin) into it — apart from the
-        SUT's workspace venv, so the registry's own dependency caps never mutate the
-        workspace's first-party packages (the git insteadOf token config rewrites the
-        URL — no token handling here). Raises loudly on a non-zero exit with the
-        captured output."""
+        from its owner's repo (:func:`_marketplace_git_url`) at the resolved ref
+        (:func:`_marketplace_ref` — the dispatched ``TAI_E2E_MARKETPLACE_REF`` or the
+        checked-in pin) into it — apart from the SUT's workspace venv, so the registry's
+        own dependency caps never mutate the workspace's first-party packages. Raises
+        loudly on a non-zero exit with the captured output."""
         venv = _registry_venv_dir()
         mk = subprocess.run(
             ["uv", "venv", "--clear", "--python", sys.executable, str(venv)],
@@ -274,7 +289,7 @@ class MarketplaceService:
             raise RuntimeError(
                 f"creating the registry venv at {venv} failed (exit {mk.returncode}):\n{mk.stdout}\n{mk.stderr}"
             )
-        spec = f"tai42-marketplace @ git+{_MARKETPLACE_GIT_URL}@{_marketplace_ref()}#subdirectory=api"
+        spec = f"tai42-marketplace @ git+{self._git_url}@{_marketplace_ref()}#subdirectory=api"
         proc = subprocess.run(
             ["uv", "pip", "install", "--python", str(_registry_python()), spec],
             capture_output=True,

@@ -31,10 +31,10 @@ plus the shared ``TAI_E2E_REDIS_URL`` / ``TAI_E2E_PG_*`` infra coordinates.
 When ``TAI_E2E_MARKETPLACE`` is on, the runner additionally forges the fixture
 wheels, boots the tai42-marketplace registry (on the pinned
 ``TAI_E2E_UI_MP_PORT``, admin token ``TAI_E2E_UI_MP_ADMIN_TOKEN``), seeds the
-fixture catalog, wires the studio stack at it, and pnpm-builds + serves the
-public ``../tai-marketplace/web`` site on ``TAI_E2E_UI_MP_WEB_PORT`` with its
-``/api`` proxy pointed at the registry. When off, none of that runs and the
-runner is behaviorally identical.
+fixture catalog and wires the studio stack at it. When off, none of that runs.
+When ``TAI_E2E_MARKETPLACE_SITE`` is on beside it, the runner also pnpm-builds and
+serves the public ``../tai-marketplace/web`` site on ``TAI_E2E_UI_MP_WEB_PORT`` with
+its ``/api`` proxy pointed at the registry.
 """
 
 from __future__ import annotations
@@ -108,7 +108,8 @@ class StudioRunnerSettings(BaseSettings):
     studio_checkpoint_db: bool = False
     # The pinned marketplace coordinates the browser specs address directly: registry port,
     # public site port, and registry admin token. Only consulted when TAI_E2E_MARKETPLACE is
-    # on. These defaults MUST match the ``ui/tests/helpers.ts`` constants.
+    # on, the site port only when TAI_E2E_MARKETPLACE_SITE is too. These defaults MUST match
+    # the ``ui/tests/helpers.ts`` constants.
     ui_mp_port: int = 8778
     ui_mp_web_port: int = 8779
     ui_mp_admin_token: str = "mp-admin-e2e-DO-NOT-USE-IN-PRODUCTION-000"
@@ -366,22 +367,23 @@ class _MarketplaceWebSite:
 @dataclass
 class _MarketplaceBundle:
     """The marketplace surfaces the browser leg boots alongside the studio stack:
-    the package index, the registry service, and the public web site. Torn down
-    together after the stack (whose advisories poll targets the registry)."""
+    the package index, the registry service, and the public web site (``None`` when
+    its opt-in is off). Torn down together after the stack (whose advisories poll
+    targets the registry)."""
 
     index: FixturePackageIndex
     service: MarketplaceService
-    website: _MarketplaceWebSite
+    website: _MarketplaceWebSite | None
 
     def teardown(self) -> None:
         """Reap the web site, then the registry, then the index — each guarded so
         one failure never hides another, all aggregated into one raise."""
+        teardowns: list[tuple[str, Callable[[], object]]] = []
+        if self.website is not None:
+            teardowns.append(("web site", self.website.teardown))
+        teardowns += [("registry", self.service.teardown), ("package index", self.index.stop)]
         errors: list[str] = []
-        for label, fn in (
-            ("web site", self.website.teardown),
-            ("registry", self.service.teardown),
-            ("package index", self.index.stop),
-        ):
+        for label, fn in teardowns:
             try:
                 fn()
             except Exception as exc:
@@ -403,10 +405,12 @@ def _resolve_web_repo() -> Path:
     return web
 
 
-def _start_marketplace(infra: Infra, root: Path, runner: StudioRunnerSettings) -> _MarketplaceBundle:
+def _start_marketplace(
+    infra: Infra, root: Path, runner: StudioRunnerSettings, *, with_site: bool
+) -> _MarketplaceBundle:
     """Forge the fixture wheels, boot the registry on the pinned port + admin
-    token, seed the fixture catalog, and pnpm-build + serve the public site with
-    its ``/api`` proxy pointed at the registry. On any failure the partial
+    token, seed the fixture catalog and, ``with_site``, pnpm-build + serve the public
+    site with its ``/api`` proxy pointed at the registry. On any failure the partial
     allocation is reaped before the error propagates."""
     artifacts_dir = root / "mp-artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -431,14 +435,15 @@ def _start_marketplace(infra: Infra, root: Path, runner: StudioRunnerSettings) -
         # while the shared pytest catalog stays alpha/beta/gamma. Its kinds are neither
         # tool nor extension, so it never disturbs the existing browse assertions.
         asyncio.run(seed_epsilon_listing(service, index, artifacts))
-        website = _MarketplaceWebSite(
-            _resolve_web_repo(),
-            port=runner.ui_mp_web_port,
-            proxy_target=service.base_url,
-            log_dir=root / "logs",
-        )
-        website.build()
-        website.start()
+        if with_site:
+            website = _MarketplaceWebSite(
+                _resolve_web_repo(),
+                port=runner.ui_mp_web_port,
+                proxy_target=service.base_url,
+                log_dir=root / "logs",
+            )
+            website.build()
+            website.start()
         return _MarketplaceBundle(index=index, service=service, website=website)
     except BaseException:
         if website is not None:
@@ -596,6 +601,19 @@ def _teardown_ancillary(mp_bundle: _MarketplaceBundle | None, ancillary: _Ancill
         raise RuntimeError("studio runner teardown found errors:\n  " + "\n  ".join(errors))
 
 
+def _pinned_ports(settings: HarnessSettings, runner: StudioRunnerSettings) -> list[int]:
+    """The fixed ports this run claims: the browser, LLM-stub and IdP ones, plus each
+    opted-in surface's own."""
+    pinned = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port]
+    if runner.studio_stack is None:
+        pinned.append(runner.ui_setup_port)
+    if settings.marketplace:
+        pinned.append(runner.ui_mp_port)
+    if settings.marketplace_site:
+        pinned.append(runner.ui_mp_web_port)
+    return pinned
+
+
 def main() -> None:
     settings = HarnessSettings()
     runner = StudioRunnerSettings()
@@ -606,16 +624,9 @@ def main() -> None:
     build_stack = _resolve_stack_builder(runner)
     with_setup_stack = runner.studio_stack is None
 
-    # Free the fixed browser / LLM-stub / IdP ports before booting: a prior hard-killed run
-    # can leave a session-leader bound on the exact ports this stack claims. Under the
-    # marketplace gate the registry + public-site ports are pinned too, so reap them the same;
-    # the login (setup) stack's own port is reaped when it rides along.
-    pinned_ports = [runner.ui_port, runner.ui_llm_port, runner.ui_idp_port]
-    if with_setup_stack:
-        pinned_ports.append(runner.ui_setup_port)
-    if settings.marketplace:
-        pinned_ports += [runner.ui_mp_port, runner.ui_mp_web_port]
-    _free_pinned_ports(pinned_ports)
+    # Free the fixed ports before booting: a prior hard-killed run can leave a
+    # session-leader bound on the exact ports this stack claims.
+    _free_pinned_ports(_pinned_ports(settings, runner))
 
     infra = connect_infra(settings)
     ancillary = _start_ancillary(runner)
@@ -630,11 +641,11 @@ def main() -> None:
     # (the two share this process's one Redis-DB allocator). Torn down in the outer finally.
     setup_stack: TaiStack | None = None
     try:
-        # Boot the registry + public site BEFORE allocating the stack's resources,
+        # Boot the marketplace bundle BEFORE allocating the stack's resources,
         # so the stack can be wired at them. Torn down in the outer finally, after
         # the stack (whose advisories poll targets the registry).
         if settings.marketplace:
-            mp_bundle = _start_marketplace(infra, root, runner)
+            mp_bundle = _start_marketplace(infra, root, runner, with_site=settings.marketplace_site)
         # Boot the unseeded setup stack BEFORE the seeded stack: Playwright gates the whole
         # suite on the seeded stack's URL, and the login spec needs the setup stack up by
         # the time any test runs — bringing it up first guarantees both are ready together.

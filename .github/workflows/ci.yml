@@ -843,6 +843,9 @@ jobs:
       # repository variable. TAI_E2E_KEY is its login key.
       TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # The owner the marketplace registry is installed from: the repository variable,
+      # else this repository's own owner.
+      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
       # Whether this run sees each Claude Code vendor secret, for the real legs'
       # steps (a step's `if:` cannot read `secrets`); the values stay in that step.
       HAS_CLAUDE_CODE_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL != '' }}
@@ -875,7 +878,7 @@ jobs:
         if: steps.mp.outputs.enabled == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/tai42ai/".insteadOf "https://github.com/tai42ai/"
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
       - name: Sync the locked venv
         # The registry is not in the lock; the marketplace suite installs it
         # out-of-band at boot from its pinned ref (the git auth above lets that
@@ -1107,6 +1110,9 @@ jobs:
       # repository variable. TAI_E2E_KEY is its login key.
       TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # The owner the marketplace registry is installed from: the repository variable,
+      # else this repository's own owner.
+      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1117,11 +1123,11 @@ jobs:
       - run: uv python install 3.13
         if: env.TAI_E2E_TARGET == ''
       - name: Detect marketplace access
-        # The marketplace browser leg clones the PRIVATE tai-marketplace monorepo
-        # (its web/ workspace is the browse site), installs the PRIVATE
-        # tai42-marketplace registry git source, and runs under
-        # TAI_E2E_MARKETPLACE=1; all need the RELEASE_PLEASE_TOKEN secret, absent on
-        # fork PRs. Skip loudly then.
+        # The marketplace browser leg installs the PRIVATE tai42-marketplace registry
+        # git source and runs under TAI_E2E_MARKETPLACE=1; both need the
+        # RELEASE_PLEASE_TOKEN secret, absent on fork PRs. Skip loudly then. The
+        # registry's public site stays off here (TAI_E2E_MARKETPLACE_SITE): its specs
+        # run where the site itself is under test, in fleet-e2e.yml.
         id: mp
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -1137,7 +1143,7 @@ jobs:
         if: env.TAI_E2E_TARGET == '' && steps.mp.outputs.enabled == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/tai42ai/".insteadOf "https://github.com/tai42ai/"
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
       - name: Sync the locked venv
         # The registry is not in the lock; the marketplace browser leg installs it
         # out-of-band at boot from its pinned ref (the git auth above lets that
@@ -1159,10 +1165,11 @@ jobs:
       - name: Clone tai-studio at the declared ref (public, no token)
         if: env.TAI_E2E_TARGET == ''
         env:
+          STUDIO_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
           STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/tai42ai/tai-studio
+          git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"
           if [ "$STUDIO_REF" != "main" ]; then
             # Fetch the declared ref explicitly — a branch that has since moved on,
             # or a bare sha, is not reachable from the default clone — and fail
@@ -1189,11 +1196,6 @@ jobs:
             echo ""
             echo "Browser suite ran against tai-studio \`$STUDIO_REF\` @ \`$studio_sha\`."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Clone tai-marketplace (private, marketplace browser leg)
-        if: env.TAI_E2E_TARGET == '' && steps.mp.outputs.enabled == 'true'
-        env:
-          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git clone --depth 1 "https://x-access-token:${MP_TOKEN}@github.com/tai42ai/tai-marketplace"
       - name: Build the Studio SPA
         uses: ./.github/actions/studio-spa
         with:

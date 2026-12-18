@@ -225,9 +225,12 @@ a change to a shared root, sets `run_e2e`):
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
   `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui`, or a manual
   `workflow_dispatch`) it also
-  widens the matrix onto firefox + webkit. With the token it also clones the private
-  `tai-marketplace` monorepo (its `web/` workspace is the browse site) and runs the
-  marketplace browser specs under `TAI_E2E_MARKETPLACE=1`.
+  widens the matrix onto firefox + webkit. With the token it also runs the Studio's
+  marketplace spec (`marketplace.spec.ts`) over the registry, under
+  `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site
+  (`marketplace-web.spec.ts`, `a11y-audit.spec.ts`, `viewport-sweep.spec.ts`) skip
+  here: they run in `.github/workflows/fleet-e2e.yml` when `tai-marketplace` dispatches
+  it, with the site and the registry at the dispatched commit.
 - `e2e-memory` — the memory suite (`TAI_E2E_MEMORY=1`, see "Memory area" below):
   boots a two-worker serve with the chain extension on the jemalloc allocator
   environment, runs the same 64 jq programs eight times over a ~20 MiB document,
@@ -243,14 +246,16 @@ a change to a shared root, sets `run_e2e`):
   and `postgres:16-alpine` service containers and the `libjemalloc2` package, which
   it installs.
 
-The marketplace legs need the private `tai42ai/tai-marketplace` repo, so they run
+The `e2e` and `ui-e2e` jobs read `tai-marketplace` and `tai-studio` from the owner the
+`TAI_E2E_REPO_OWNER` repository variable names, by default this repository's own owner.
+The marketplace legs need that owner's private `tai-marketplace` repo, so they run
 only when the `RELEASE_PLEASE_TOKEN` secret is available — a fork PR has no
 secrets, so those steps skip with a visible
 `::warning::` rather than failing. Other external consumers install this harness as
 the published `tai42-e2e` package and run their own suites against it. Any consumer
 booting the studio stack must also install the Studio reference plugin, which the
 studio profile manifest names but the harness does not carry as a dependency. The
-browser legs build it from the same `tai42ai/tai-studio` checkout as the SPA
+browser legs build it from the same `tai-studio` checkout as the SPA
 (`pnpm --filter @tai42/e2e run build:reference-plugin`) and install
 `tai-studio/e2e/reference-plugin` into the synced venv with `--no-deps`, so its bundle
 always targets that checkout's plugin API version.
@@ -270,26 +275,34 @@ synchronously, and the skeleton REALLY pip-builds them into each stack's own
 `TAI_PLUGINS_DIR` — in-process plugins into its plugin layer, an `mcp-server` package
 into its own environment there — so every lifecycle spec ends with its own uninstall,
 and a session guard raises loudly if any fixture distribution ever lands in the
-harness's own venv, which stands in for the image (never auto-cleaning). The ui leg additionally
-pnpm-builds and serves the public `tai-marketplace/web` checkout and drives the Studio
-marketplace page and the public site over a browser.
+harness's own venv, which stands in for the image (never auto-cleaning). The ui leg drives
+the Studio marketplace page over a browser. With `TAI_E2E_MARKETPLACE_SITE=1` beside it (off
+by default, and refused without `TAI_E2E_MARKETPLACE=1`), it additionally pnpm-builds and
+serves the public site from the sibling `tai-marketplace/web` checkout and drives it too.
 
 ```bash
 docker compose up -d
-TAI_E2E_MARKETPLACE=1 uv run --no-sync pytest tests/marketplace
+TAI_E2E_MARKETPLACE_OWNER=<owner> TAI_E2E_MARKETPLACE=1 uv run --no-sync pytest tests/marketplace
 # the browser legs (built Studio dist + the tai-marketplace/web checkout):
-cd ui && TAI_E2E_MARKETPLACE=1 pnpm exec playwright test tests/marketplace.spec.ts tests/marketplace-web.spec.ts
+cd ui && TAI_E2E_MARKETPLACE_OWNER=<owner> TAI_E2E_MARKETPLACE=1 TAI_E2E_MARKETPLACE_SITE=1 \
+  pnpm exec playwright test tests/marketplace.spec.ts tests/marketplace-web.spec.ts
 ```
+
+`TAI_E2E_MARKETPLACE_OWNER` names the GitHub owner the registry is installed from
+(`https://github.com/<owner>/tai-marketplace`). It has no default: with the suite on and the
+owner unset or blank, the harness raises naming it.
 
 `TAI_E2E_MARKETPLACE_REF` (unset by default) pins the registry to a specific
 tai-marketplace commit instead of the checked-in pin: the value must be a full
 40-char lowercase-hex sha, the dedicated registry venv is keyed by it, and the
 out-of-band install resolves that commit. The fleet-e2e workflow sets it to the
-source sha under test when a tai-marketplace push drives the run, so the registry
+source sha under test when a tai-marketplace push drives the run, and
+`TAI_E2E_MARKETPLACE_OWNER` to the owner of the repository it runs in, so the registry
 boots at the exact commit being validated. Reproduce a dispatched run locally:
 
 ```bash
-TAI_E2E_MARKETPLACE_REF=<40-hex-sha> TAI_E2E_MARKETPLACE=1 uv run --no-sync pytest tests/marketplace
+TAI_E2E_MARKETPLACE_OWNER=<owner> TAI_E2E_MARKETPLACE_REF=<40-hex-sha> TAI_E2E_MARKETPLACE=1 \
+  uv run --no-sync pytest tests/marketplace
 ```
 
 ## Memory area (opt-in)

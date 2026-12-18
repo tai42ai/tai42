@@ -159,10 +159,12 @@ export default defineConfig({
           TAI_E2E_UI_LLM_PORT: String(LLM_PORT),
           TAI_E2E_UI_IDP_PORT: String(IDP_PORT),
           TAI_E2E_UI_API_KEY: API_KEY,
-          // The opt-in marketplace gate + its pinned coordinates. When unset the
-          // runner boots nothing marketplace-flavored and the specs skip; the pnpm
-          // site build (only under the gate) lands inside the timeout above.
+          // The opt-in marketplace gates + their pinned coordinates. With the first unset
+          // the runner boots nothing marketplace-flavored and the specs skip; the pnpm
+          // site build (only under the second) lands inside the timeout above.
           TAI_E2E_MARKETPLACE: process.env.TAI_E2E_MARKETPLACE ?? "0",
+          TAI_E2E_MARKETPLACE_SITE:
+            process.env.TAI_E2E_MARKETPLACE_SITE ?? "0",
           TAI_E2E_UI_MP_PORT: String(MP_PORT),
           TAI_E2E_UI_MP_WEB_PORT: String(MP_WEB_PORT),
           TAI_E2E_UI_MP_ADMIN_TOKEN: MP_ADMIN_TOKEN,

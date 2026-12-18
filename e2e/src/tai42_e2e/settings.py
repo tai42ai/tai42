@@ -13,9 +13,9 @@ import os
 import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -347,6 +347,12 @@ class HarnessSettings(BaseSettings):
     # is skipped at collection.
     marketplace: bool = Field(default=False)
 
+    # Opt in to the public marketplace site of the browser suite: the studio runner
+    # builds it from the sibling tai-marketplace checkout and serves it over the
+    # registry ``marketplace`` boots, so it needs that opt-in on. When false, the
+    # runner boots the registry alone and the site's specs skip.
+    marketplace_site: bool = Field(default=False)
+
     # Opt in to the fleet-consistency suite (boots the multi-worker / REPLICAS stacks
     # under the app worker bus). When false, tests/fleet is skipped at collection.
     fleet: bool = Field(default=False)
@@ -391,6 +397,15 @@ class HarnessSettings(BaseSettings):
     # one — a bare origin or the name of a target file (see :mod:`tai42_e2e.target`).
     # Unset or empty, each stack is built by the run.
     target: str | None = None
+
+    @model_validator(mode="after")
+    def _site_needs_the_registry(self) -> Self:
+        if self.marketplace_site and not self.marketplace:
+            raise ValueError(
+                "TAI_E2E_MARKETPLACE_SITE is on while TAI_E2E_MARKETPLACE is off: the site is served over "
+                "the registry TAI_E2E_MARKETPLACE boots; turn both on"
+            )
+        return self
 
     @field_validator("target")
     @classmethod
