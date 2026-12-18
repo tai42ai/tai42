@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import signal
 from collections.abc import Callable, Collection
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -26,6 +25,7 @@ from ._claude_support import (
     BASH_ALLOWED,
     claude_code_killed,
     claude_session,
+    content_blocks,
     content_texts,
     engine_home,
     model_held,
@@ -80,7 +80,7 @@ SUMMARY: Final = f"<summary>{SUMMARY_TEXT}</summary>"
 #: A template's settings under which Claude Code compacts by itself once a reply reports a context near its window.
 AUTO_COMPACTING: Final = {"settings": {"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"}}}
 
-#: The workspace file that holds the moment each silent hook ran, a line for each.
+#: The workspace file that holds a line for each run of the silent hook.
 _HOOK_RUNS: Final = "hook-runs.txt"
 
 #: ``AUTO_COMPACTING`` with the shell run unasked and a ``PostToolUse`` hook that prints nothing.
@@ -88,7 +88,7 @@ SILENT_HOOK_AUTO_COMPACTING: Final = {
     "settings": {
         **AUTO_COMPACTING["settings"],
         **BASH_ALLOWED["settings"],
-        **_hook("PostToolUse", f"date -u +%FT%T.%3NZ >> {_HOOK_RUNS}"),
+        **_hook("PostToolUse", f"echo ran >> {_HOOK_RUNS}"),
     }
 }
 
@@ -261,9 +261,30 @@ async def auto_compacted_after_a_silent_hook(
     boundary = _automatic_boundary(entries)
 
     ran = (session_workspace(stack, session_id) / _HOOK_RUNS).read_text(encoding="utf-8").splitlines()
-    assert len(ran) == 1, f"the hook of {session_id} ran at {ran}, not once"
-    assert datetime.fromisoformat(ran[0]) < datetime.fromisoformat(boundary["timestamp"]), (
-        f"the hook of {session_id} ran at {ran[0]}, the compaction at {boundary['timestamp']}"
+    assert len(ran) == 1, f"the hook of {session_id} ran {len(ran)} times, not once"
+    # Claude Code writes the call's result once its PostToolUse hooks have ended.
+    bash_calls = {
+        block["id"]
+        for entry in entries
+        if entry.get("type") == "assistant"
+        for block in content_blocks(entry["message"]["content"])
+        if block["type"] == "tool_use" and block["name"] == "Bash"
+    }
+    hooked = [
+        at
+        for at, entry in enumerate(entries)
+        if entry.get("type") == "user"
+        and any(
+            block["type"] == "tool_result" and block["tool_use_id"] in bash_calls
+            for block in content_blocks(entry["message"]["content"])
+        )
+    ]
+    assert len(hooked) == 1, f"the conversation of {session_id} holds the hooked call's result at rows {hooked}"
+    compacted_at = entries.index(boundary)
+    between = [entry.get("type") for entry in entries[min(hooked[0], compacted_at) + 1 : max(hooked[0], compacted_at)]]
+    assert hooked[0] < compacted_at, (
+        f"the compaction of {session_id} is row {compacted_at}, before the hooked call's result at row {hooked[0]}; "
+        f"the rows between are {between}"
     )
     said_by_hook = [entry for entry in entries if hook_entry(entry, "PostToolUse")]
     assert said_by_hook == [], f"the hook of {session_id} said something: {said_by_hook}"
