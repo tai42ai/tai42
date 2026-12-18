@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -462,45 +462,35 @@ def stream_frames(
     json_body: Any | None = None,
     params: Mapping[str, Any] | None = None,
 ) -> None:
-    r"""Stream an SSE run to stdout frame by frame — never buffering the whole run.
+    """Stream an SSE route to stdout, one :func:`print_frame` line per frame as it arrives, never buffered whole."""
+    with ctx_obj.client() as client:
+        for event, data, frame_id in client.stream(method, path, json=json_body, params=params):
+            print_frame(event, data, frame_id)
 
-    Each server frame is written on its own line and flushed as it arrives. A frame
-    that carries an out-of-band ``event:`` type (the interactions stream) is rendered
-    as ``{"event": <type>, "data": <payload>}`` so the operator can tell, say, an
-    answered interaction from a removed one; a frame with no event type (the runs
-    stream, whose type rides inside its JSON) is rendered as its ``data`` payload
-    unchanged.
+
+def print_frame(event: str | None, data: str, frame_id: str | None) -> None:
+    r"""Print one SSE frame as its JSON line, flushed at once.
 
     A frame is the MOST attacker-influenced data the CLI prints, so its control
     characters (terminal escapes) are stripped before it reaches the terminal — the
     rendered line carries no newline and JSON ``\\uXXXX`` escapes stay literal, so
     legitimate payloads are unaffected.
     """
-    with ctx_obj.client() as client:
-        for line in _iter_stream(client.stream(method, path, json=json_body, params=params)):
-            print(strip_control(line), flush=True)
+    print(strip_control(_render_frame(event, data, frame_id)), flush=True)
 
 
-def _render_frame(event: str | None, data: str) -> str:
-    """Render one SSE frame for display, surfacing an out-of-band ``event:`` type.
+def _render_frame(event: str | None, data: str, frame_id: str | None) -> str:
+    """Render one SSE frame as the line ``{"id": <id>, "event": <type>, "data": <payload>}``.
 
-    A frame with no event type prints its ``data`` payload exactly as received. A
-    frame that carries an event type prints ``{"event": <type>, "data": <payload>}``
-    with the payload parsed as JSON (as these routes always send), falling back to an
-    event-prefixed line if the payload is not JSON — never dropping the type.
+    ``id`` is left out where the frame has none. The payload is parsed as JSON, as the
+    routes send it; one that is not JSON is carried as a string of its raw text.
     """
-    if event is None:
-        return data
     try:
         payload = json.loads(data)
     except json.JSONDecodeError:
-        return f"event: {event}, data: {data}"
-    return json.dumps({"event": event, "data": payload})
-
-
-def _iter_stream(frames: Iterator[tuple[str | None, str]]) -> Iterator[str]:
-    for event, data in frames:
-        yield _render_frame(event, data)
+        payload = data
+    cursor = {} if frame_id is None else {"id": frame_id}
+    return json.dumps({**cursor, "event": event, "data": payload})
 
 
 def fetch_download(

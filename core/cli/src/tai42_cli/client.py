@@ -16,7 +16,7 @@ The wire contract:
 """
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
@@ -133,24 +133,25 @@ def _unwrap(response: httpx.Response) -> Any:
     return body["data"]
 
 
-def iter_sse_data(lines: Iterator[str]) -> Iterator[tuple[str | None, str]]:
-    """Yield ``(event, data)`` for each SSE frame from a line iterator.
+def iter_sse_data(lines: Iterator[str]) -> Iterator[tuple[str | None, str, str | None]]:
+    """Yield ``(event, data, id)`` for each SSE frame from a line iterator.
 
     The server emits one JSON object per frame as a single ``data:`` line
-    terminated by a blank line. A frame's type may ride INSIDE that JSON (the
-    agents/runs stream sends no ``event:`` line) OR arrive OUT OF BAND on an
-    ``event:`` line (the interactions stream), so the parser surfaces the
-    ``event:`` value when present and yields ``None`` for it otherwise.
+    terminated by a blank line. ``event`` and ``id`` are the values of that
+    frame's own ``event:`` and ``id:`` lines, each ``None`` where the frame has none.
     Comment/keepalive lines (a leading ``:``) and any other SSE fields are
-    ignored; multi-line ``data:`` values are joined with newlines.
+    ignored; multi-line ``data:`` values are joined with newlines. A frame the
+    stream ends inside, before its blank line, is incomplete and is not yielded.
     """
     event: str | None = None
+    frame_id: str | None = None
     data_parts: list[str] = []
     for line in lines:
         if line == "":
             if data_parts:
-                yield event, "\n".join(data_parts)
+                yield event, "\n".join(data_parts), frame_id
             event = None
+            frame_id = None
             data_parts = []
             continue
         if line.startswith(":"):
@@ -161,8 +162,8 @@ def iter_sse_data(lines: Iterator[str]) -> Iterator[tuple[str | None, str]]:
             data_parts.append(value)
         elif field == "event":
             event = value
-    if data_parts:
-        yield event, "\n".join(data_parts)
+        elif field == "id":
+            frame_id = value
 
 
 class ApiClient:
@@ -236,7 +237,7 @@ class ApiClient:
         *,
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
-        content: bytes | None = None,
+        content: bytes | Iterable[bytes] | None = None,
         headers: Mapping[str, str] | None = None,
         files: Mapping[str, tuple[str, bytes]] | None = None,
     ) -> httpx.Response:
@@ -245,8 +246,9 @@ class ApiClient:
         Still raises the typed error on a failure status. The download routes (a
         bare backup document, a CSV/JSON export) answer outside the ``{"data": ...}``
         envelope, so their callers read the body directly while keeping this
-        module's auth, base URL, and typed errors. ``content`` sends raw bytes as the body, ``files`` a
-        multipart form of ``{field: (filename, bytes)}``.
+        module's auth, base URL, and typed errors. ``content`` is the raw body: bytes, or an
+        iterable of byte chunks (an open binary file included) sent as it is read and never
+        held whole. ``files`` sends a multipart form of ``{field: (filename, bytes)}``.
         """
         response = self._client.request(
             method, path, json=json, params=params, content=content, headers=headers, files=files
@@ -294,6 +296,30 @@ class ApiClient:
         return self.request("DELETE", path, params=params)
 
     @contextmanager
+    def open_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: Any | None = None,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Iterator[httpx.Response]:
+        """Open the auth'd request's RAW response with its body still unread.
+
+        Entering opens the connection and checks the status: a connection that
+        cannot be made raises on entry, a failure status raises the typed error
+        on entry, so the caller tells a response never opened from one that opened
+        and then dropped while its body is read. The caller reads the body in
+        chunks (``iter_bytes``) inside the ``with``; leaving it closes the response.
+        """
+        with self._client.stream(method, path, json=json, params=params, headers=headers) as response:
+            if response.status_code >= 400:
+                response.read()
+                raise _error_from_response(response)
+            yield response
+
+    @contextmanager
     def open_stream(
         self,
         method: str,
@@ -302,28 +328,14 @@ class ApiClient:
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
-    ) -> Iterator[Iterator[tuple[str | None, str]]]:
-        """Open a streaming run's response, then give its SSE frames as ``(event, data)``.
+    ) -> Iterator[Iterator[tuple[str | None, str, str | None]]]:
+        """Open an SSE response as :meth:`open_raw` does, then give its frames as ``(event, data, id)``.
 
-        Entering opens the connection and checks the status: a connection that
-        cannot be made raises on entry, a failure status raises the typed error
-        on entry, so the caller tells a stream never opened from one that opened
-        and then dropped while its frames are read. The frames are read frame by
-        frame as they arrive. ``event`` is the frame's out-of-band ``event:`` type
-        when the server sends one (the interactions stream) and ``None`` otherwise
-        (the runs stream, whose type rides inside the JSON ``data``). ``headers``
-        are sent beside the stream's ``accept``.
+        The frames are read one by one as they arrive, each as :func:`iter_sse_data`
+        yields it. ``headers`` are sent beside the stream's ``accept``.
         """
-        with self._client.stream(
-            method,
-            path,
-            json=json,
-            params=params,
-            headers={**(headers or {}), "accept": "text/event-stream"},
-        ) as response:
-            if response.status_code >= 400:
-                response.read()
-                raise _error_from_response(response)
+        accept = {**(headers or {}), "accept": "text/event-stream"}
+        with self.open_raw(method, path, json=json, params=params, headers=accept) as response:
             yield iter_sse_data(response.iter_lines())
 
     def stream(
@@ -334,7 +346,7 @@ class ApiClient:
         json: Any | None = None,
         params: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
-    ) -> Iterator[tuple[str | None, str]]:
-        """Yield each SSE frame of :meth:`open_stream` as ``(event, data)``, incrementally."""
+    ) -> Iterator[tuple[str | None, str, str | None]]:
+        """Yield each SSE frame of :meth:`open_stream` as ``(event, data, id)``, incrementally."""
         with self.open_stream(method, path, json=json, params=params, headers=headers) as frames:
             yield from frames

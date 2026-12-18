@@ -84,6 +84,28 @@ def test_interactions_stream_distinguishes_event_types(monkeypatch: pytest.Monke
     assert answered["data"] == removed["data"] == payload
 
 
+def test_a_frame_prints_as_one_json_line_led_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The third frame has neither an id nor a type, the fourth a payload that is not JSON.
+    body = (
+        b'id: 5-0\nevent: add\ndata: {"n": 1}\n\n'
+        b'event: add\ndata: {"n": 2}\n\n'
+        b'data: {"n": 3}\n\n'
+        b"id: 6-0\nevent: add\ndata: plain\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    result = run_cli(monkeypatch, handler, ["interactions", "stream"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        '{"id": "5-0", "event": "add", "data": {"n": 1}}',
+        '{"event": "add", "data": {"n": 2}}',
+        '{"event": null, "data": {"n": 3}}',
+        '{"id": "6-0", "event": "add", "data": "plain"}',
+    ]
+
+
 def test_framed_event_control_chars_are_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
     # A terminal escape smuggled into a typed frame must still be stripped, and the
     # event type must survive so the frame stays attributable.
