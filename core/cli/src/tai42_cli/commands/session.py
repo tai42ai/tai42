@@ -45,13 +45,15 @@ def _emit_new_session(ctx_obj: AppContext, record: Mapping[str, Any]) -> None:
 @covers(("POST", "/api/sessions"))
 def open_session(
     ctx: typer.Context,
-    agent: Annotated[str, typer.Argument(help="The agent template to open a session of.")],
-    version: Annotated[int | None, typer.Option("--version", help="The template version; the newest without.")] = None,
+    agent: Annotated[str, typer.Argument(help="The agent to open a session of.")],
+    version: Annotated[
+        int | None, typer.Option("--version", help="The agent's version; the active one without.")
+    ] = None,
     keep_running: Annotated[
         bool | None,
         typer.Option(
             "--keep-running/--no-keep-running",
-            help="Keep the engine up between turns, or not; the template's default without either.",
+            help="Keep the engine up between turns, or not; the agent's default without either.",
         ),
     ] = None,
 ) -> None:
@@ -71,7 +73,7 @@ def open_session(
 def list_sessions(
     ctx: typer.Context,
     state: Annotated[str | None, typer.Option("--state", help="Only the sessions in this state.")] = None,
-    agent: Annotated[str | None, typer.Option("--agent", help="Only the sessions of this agent template.")] = None,
+    agent: Annotated[str | None, typer.Option("--agent", help="Only the sessions of this agent.")] = None,
 ) -> None:
     """List your sessions.
 
@@ -176,7 +178,7 @@ def move_version(
     session_id: Annotated[str, typer.Argument(help="Session id.")],
     version: Annotated[int | None, typer.Argument(metavar="[N]", help="The version to move to.")] = None,
 ) -> None:
-    """Move a session to a version of its agent (the newest without n; an older n rolls back).
+    """Move a session to a version of its agent (the active one without n; an older n rolls back).
 
     Example: ``tai session agent-version <id> 3``
     """
