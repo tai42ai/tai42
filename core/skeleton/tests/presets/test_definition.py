@@ -214,3 +214,28 @@ async def test_an_admin_s_restore_of_a_preset_naming_another_maker_s_private_sch
         absent = _body(output_schema={"id": "x/absent"}).model_dump(mode="json")
         with pytest.raises(PresetDefinitionError, match=r"^stored id 'x/absent' at output_schema is not a stored"):
             await _restore(absent)
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_an_admin_s_restore_of_a_preset_whose_inline_map_computes_its_include_name_renders_nothing(
+    gated, monkeypatch, sharing
+) -> None:
+    from tai42_skeleton.app import instance
+
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.gated_stored_files import stage_stored_file
+    from .._fakes.recording_storage import RecordingStorage
+
+    _patch_seams(monkeypatch)
+    stage_stored_file(gated, "x/part", ".", owner="x", **sharing)
+    raw = _body(input_schema={"type": "object"}, input_map={"content": '{% include "x/pa" ~ "rt" %}'})
+    provider = instance.app.storage.provider
+    assert isinstance(provider, RecordingStorage)
+    reads_before = len(provider.calls)
+
+    with bound_caller_identity("root", is_admin=True):
+        await _restore(raw.model_dump(mode="json"))
+
+    assert [call for call in provider.calls[reads_before:] if call[0] != "stat"] == []

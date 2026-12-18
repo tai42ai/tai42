@@ -56,7 +56,7 @@ from tai42_skeleton.states.service.program_compile import compile_programs_readi
 from tai42_skeleton.states.template_refs import declaration_template_refs, state_template_template_refs
 from tai42_skeleton.states.templates import validate_template_document, validate_template_fragment
 from tai42_skeleton.storage.references import assert_templates_recorded
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text, stored_ids_named
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service import StatesService
@@ -277,7 +277,7 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], de
             effective_parameters = validate_attach_parameters(doc, parameters)
             validate_attach_declarations_schema(doc, declarations)
             check = doc.declarations.check if doc.declarations is not None else None
-            if check is not None and stored_ids_named(check):
+            if check is not None and reads_stored_text(check):
                 await assert_templates_recorded(_check_refs(check), TemplateValidationError)
             else:
                 await evaluate_declarations_check(doc, declarations, effective_parameters)

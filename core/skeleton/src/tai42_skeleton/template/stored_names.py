@@ -2,8 +2,8 @@
 
 An inline body's ``{% include %}`` / ``{% import %}`` / ``{% extends %}`` of a literal name loads that
 stored file at every render, so it is a stored reference as an id is. A name the body computes at
-render time cannot be read before it; a body that does not parse names nothing here, and its
-render refuses it.
+render time cannot be read before it, yet the body still loads a stored text. A body that does not
+parse names nothing here, and its render refuses it.
 """
 
 from __future__ import annotations
@@ -15,34 +15,29 @@ from tai42_contract.template import TemplatedText
 _PARSER = SandboxedEnvironment()
 
 
+def _loaded_names(content: str) -> list[str | None]:
+    """Each name ``content`` loads, ``None`` for one it computes; nothing when it does not parse."""
+    try:
+        parsed = _PARSER.parse(content)
+    except TemplateSyntaxError:
+        return []
+    return list(meta.find_referenced_templates(parsed))
+
+
 def stored_ids_named(text: TemplatedText) -> list[str]:
     """The stored ids ``text`` names, in order, each once: its ``id``, else each literal name its body loads."""
     if text.id is not None:
         return [text.id]
     if not text.content:
         return []
-    try:
-        parsed = _PARSER.parse(text.content)
-    except TemplateSyntaxError:
-        return []
-    return list(dict.fromkeys(name for name in meta.find_referenced_templates(parsed) if name is not None))
+    return list(dict.fromkeys(name for name in _loaded_names(text.content) if name is not None))
 
 
 def reads_stored_text(text: TemplatedText) -> bool:
-    """Whether a render of ``text`` reads a stored text: its ``id``, or any load its inline body makes.
-
-    A load of a computed name counts, since its target is known only at render time; a body that does
-    not parse reads none, and its render refuses it.
-    """
+    """Whether a render of ``text`` reads a stored text: its ``id``, or a literal or computed name its body loads."""
     if text.id is not None:
         return True
-    if not text.content:
-        return False
-    try:
-        parsed = _PARSER.parse(text.content)
-    except TemplateSyntaxError:
-        return False
-    return any(True for _name in meta.find_referenced_templates(parsed))
+    return bool(text.content) and bool(_loaded_names(text.content))
 
 
 __all__ = ["reads_stored_text", "stored_ids_named"]

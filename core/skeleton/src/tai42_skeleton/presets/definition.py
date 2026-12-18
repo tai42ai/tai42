@@ -29,7 +29,7 @@ from tai42_skeleton.presets.manager import branch_input_schema_error, preset_nam
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
 from tai42_skeleton.presets.store import stored_preset_body, stored_preset_ownership
 from tai42_skeleton.storage.references import assert_templates_recorded
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text, stored_ids_named
 from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check
 
 if TYPE_CHECKING:
@@ -138,9 +138,10 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
     """The restore's rules over ``body``: as :func:`check_preset_body`, rendering no stored file.
 
     A restore is no principal's use of a stored file: each one a schema or a map names must be a
-    stored file the records hold, and that field's body rules run at its use; the inline fields
-    are checked as the door checks them. The binding is admitted into the import's region
-    ``save`` as a restore's, which asks the records only.
+    stored file the records hold, and a field that loads one, by id or by a literal or computed
+    name, has its body rules run at its use; the other fields are checked as the door checks them.
+    The binding is admitted into the import's region ``save`` as a restore's, which asks the
+    records only.
     """
     refs = [
         TemplateRef(id=resource_id, site=site)
@@ -153,7 +154,7 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
         for resource_id in _stored_ids(value)
     ]
     await assert_templates_recorded(refs, PresetDefinitionError)
-    await _check_document(body, name=name, rendered=lambda value: not _stored_ids(value), description_given=True)
+    await _check_document(body, name=name, rendered=lambda value: not _loads_stored_text(value), description_given=True)
     if isinstance(body.state_binding, StateBinding):
         from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
@@ -162,6 +163,10 @@ async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, nam
 
 def _stored_ids(value: Any) -> list[str]:
     return stored_ids_named(value) if isinstance(value, TemplatedText) else []
+
+
+def _loads_stored_text(value: Any) -> bool:
+    return isinstance(value, TemplatedText) and reads_stored_text(value)
 
 
 async def _check_document(

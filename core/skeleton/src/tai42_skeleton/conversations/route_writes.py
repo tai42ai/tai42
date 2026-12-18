@@ -3,7 +3,8 @@
 The route's caller rules (the target's existence on the live registries, the caller's authority to
 delegate the runs_as key) stay at the door that has a caller; this service judges the route
 itself. The door proves each stored file an expression names as the writer's use and renders and
-compiles those expressions; the restore asks only the records; both compile the inline expressions.
+compiles every expression that loads a stored file; the restore asks only the records and renders
+none of those; both compile the expressions that load no stored file.
 Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
 (an expression that does not compile, an ``our_identity`` that is not an address or is already
@@ -27,7 +28,7 @@ from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import route_template_refs
 
 # The named jq variables each expression may read, declared at compilation so an author
@@ -99,16 +100,16 @@ async def _assert_expr_compiles(field: str, text: TemplatedText, variables: tupl
 
 
 async def _assert_stored_exprs_compile(route: ConversationRoute) -> None:
-    """Render and compile each expression that names a stored file (by id, or by an inline body that loads one)."""
+    """Render and compile each expression that reads a stored file (by id, or by an inline body that loads one)."""
     for field, text, variables in _route_exprs(route):
-        if stored_ids_named(text):
+        if reads_stored_text(text):
             await _assert_expr_compiles(field, text, variables)
 
 
 async def _assert_inline_exprs_compile(route: ConversationRoute) -> None:
-    """Render and compile each expression the row carries whole, naming no stored file."""
+    """Render and compile each expression the row carries whole, loading no stored file by any name."""
     for field, text, variables in _route_exprs(route):
-        if not stored_ids_named(text):
+        if not reads_stored_text(text):
             await _assert_expr_compiles(field, text, variables)
 
 
@@ -154,8 +155,9 @@ async def write_route(route: ConversationRoute, *, manager: BaseConversationsMan
 async def restore_route(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
     """Write the restored ``route`` for its owner: each stored template id must be a stored file the records hold.
 
-    A restore is no principal's use of those files and renders none of them: an expression naming
-    one is rendered and compiled at each turn as the route's key, where a failure is the turn's.
+    A restore is no principal's use of those files and renders none of them: an expression that
+    loads one, by id or by a literal or computed name, is rendered and compiled at each turn as
+    the route's key, where a failure is the turn's.
     The rest is :func:`_write_route_checked`.
     """
     await _assert_bindable(route)

@@ -1,4 +1,4 @@
-"""The stored ids a templated text names: its id, or each literal name its inline body loads."""
+"""The stored ids a templated text names (its id, or each literal name its body loads), and whether it reads one."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text, stored_ids_named
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
 
@@ -22,6 +22,18 @@ def test_an_inline_body_names_each_literal_include_import_and_extends_once() -> 
 def test_an_inline_body_loading_nothing_or_a_computed_name_names_nothing() -> None:
     assert stored_ids_named(TemplatedText(content=".ready")) == []
     assert stored_ids_named(TemplatedText(content="{% include name %}")) == []
+
+
+def test_a_text_reads_a_stored_text_by_id_or_by_a_literal_or_computed_load_name() -> None:
+    assert reads_stored_text(TemplatedText(id="jq/gate"))
+    assert reads_stored_text(TemplatedText(content='{% include "parts/a" %}'))
+    assert reads_stored_text(TemplatedText(content='{% include "parts/" ~ "a" %}'))
+    assert reads_stored_text(TemplatedText(content="{% import name as m %}"))
+
+
+def test_a_text_loading_nothing_or_not_parsing_reads_no_stored_text() -> None:
+    assert not reads_stored_text(TemplatedText(content=".ready"))
+    assert not reads_stored_text(TemplatedText(content="{{ .x }}{% include %}"))
 
 
 def test_a_hook_s_inline_condition_including_a_stored_file_is_a_reference_at_its_site() -> None:

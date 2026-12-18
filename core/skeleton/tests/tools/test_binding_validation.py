@@ -572,3 +572,35 @@ async def test_a_restore_refuses_a_template_not_attached_and_attaches_none() -> 
     with pytest.raises(StateNotFoundError, match=r"^template 'rows-view' is not attached on state 'status'$"):
         await validate_restored_binding(fake_app(states), rows_binding(templates=["rows-view"]), holder=None)
     assert states.attached_now == []
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_a_restored_binding_whose_inline_slot_computes_its_include_name_renders_nothing(
+    monkeypatch: pytest.MonkeyPatch, sharing: dict[str, Any]
+) -> None:
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+    from .._fakes.recording_storage import RecordingStorage
+
+    with tai42_app.bound(instance.build_app()):
+        records = stage_gated_stored_files(monkeypatch)
+        stage_stored_file(records, "x/part", ".key", owner="x", **sharing)
+        app: Any = SimpleNamespace(
+            states=FakeStates(attached={"status": []}, templates={}), storage=instance.app.storage
+        )
+        binding = StateBinding(
+            states=[StateAttach(state="status", subject_expr=TemplatedText(content='{% include "x/pa" ~ "rt" %}'))]
+        )
+        provider = instance.app.storage.provider
+        assert isinstance(provider, RecordingStorage)
+
+        with bound_caller_identity("root", is_admin=True):
+            await validate_restored_binding(app, binding, holder=None)
+
+        assert [call for call in provider.calls if call[0] != "stat"] == []

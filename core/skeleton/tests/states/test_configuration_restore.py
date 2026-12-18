@@ -33,6 +33,7 @@ from tai42_skeleton.tools import binding_save
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.recording_storage import RecordingStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore, _template_doc
 
@@ -43,8 +44,10 @@ _NOT_JQ = "not jq ((("
 
 
 @contextmanager
-def _gated_service(monkeypatch: pytest.MonkeyPatch, store: Any) -> Iterator[StatesService]:
-    """The maker ``x``'s state on its private base, template fragment and check, through the real check."""
+def _gated_service(
+    monkeypatch: pytest.MonkeyPatch, store: Any
+) -> Iterator[tuple[StatesService, MemoryStoredFileOwnership]]:
+    """The maker ``x``'s state on its private base, template fragment and check, through the real check; its records."""
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
     with tai42_app.bound(instance.build_app()):
@@ -55,19 +58,24 @@ def _gated_service(monkeypatch: pytest.MonkeyPatch, store: Any) -> Iterator[Stat
         stage_stored_file(records, "x/prog", _NOT_JQ, owner="x")
         svc = StatesService(store=store)
         monkeypatch.setattr(instance.app._serving_core, "_states_service", svc)
-        yield svc
+        yield svc, records
 
 
 @pytest.fixture
-def gated(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
-    with _gated_service(monkeypatch, FakeStatesStore()) as svc:
-        yield svc
+def gated_records(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[StatesService, MemoryStoredFileOwnership]]:
+    with _gated_service(monkeypatch, FakeStatesStore()) as gated:
+        yield gated
+
+
+@pytest.fixture
+def gated(gated_records: tuple[StatesService, MemoryStoredFileOwnership]) -> StatesService:
+    return gated_records[0]
 
 
 @pytest.fixture
 def gated_sql(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
     """The gated state over the real store's SQL, run against the in-memory Postgres."""
-    with _gated_service(monkeypatch, PostgresStatesStore()) as svc:
+    with _gated_service(monkeypatch, PostgresStatesStore()) as (svc, _records):
         yield svc
 
 
@@ -447,3 +455,28 @@ async def test_the_restored_templates_are_the_documents_the_import_in_progress_w
     assert set(overwritten) == {"frag-by-id", "added"}
     assert set(skipped) == {"added"}
     assert set(_rows(gated).templates) == {"frag-by-id"}
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_an_admin_s_restore_of_an_attachment_whose_check_computes_its_include_name_evaluates_nothing(
+    gated_records: tuple[StatesService, MemoryStoredFileOwnership], sharing: dict[str, Any]
+) -> None:
+    svc, records = gated_records
+    stage_stored_file(records, "x/part", "true", owner="x", **sharing)
+    payload = await _source(svc)
+    computed = {"content": ". == \"{% include 'x/pa' ~ 'rt' %}\" or true"}
+    payload["templates"][0] = {
+        **payload["templates"][0],
+        "declarations": {**payload["templates"][0]["declarations"], "check": computed},
+    }
+    fresh = _fresh()
+    reads_before = len(_provider().calls)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+
+    assert report.errors == []
+    assert set(_rows(fresh).attachments) == {("alerts", "frag-by-id")}
+    assert [call for call in _provider().calls[reads_before:] if call[0] != "stat"] == []

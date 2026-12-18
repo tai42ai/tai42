@@ -53,7 +53,7 @@ from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.ownership import check_act
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
 #: The door every hook fire enters through.
@@ -117,8 +117,9 @@ class BaseHooksManager(ABC):
         A broken condition or door-contract expression would otherwise surface only as a hook
         that never fires (indistinguishable from a false condition). The fire renders each
         expression as a template, then runs the program; so does this check, as the writer, for
-        each text that names no stored file. A text naming one (by id or by an inline load) is
-        checked by the entry against its records, and renders and compiles at each fire. The four
+        each text that loads no stored file. A text loading one is not rendered here: one naming it
+        by id or by a literal name is checked by the entry against its records; one computing the
+        name is checked at each fire, where every such text renders and compiles. The four
         door-contract expressions read the run's parked interactions as ``$parked``, so they are
         compiled with that variable declared.
         """
@@ -128,7 +129,7 @@ class BaseHooksManager(ABC):
             for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr")
         ]
         for field, text, variables in fields:
-            if text is None or not text.content or stored_ids_named(text):
+            if text is None or not text.content or reads_stored_text(text):
                 continue
             try:
                 program = await tai42_app.storage.resource_manager.render_templated_text(text)

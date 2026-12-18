@@ -45,7 +45,7 @@ from tai42_contract.states.errors import (
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import binding_template_refs
 from tai42_skeleton.tools.programs_attach_guard import (
     BindingHolder,
@@ -256,8 +256,8 @@ async def validate_restored_binding(app: TaiMCP, binding: StateBinding, *, holde
     Each template the binding names must already be attached on its state (the states section
     restores attachments before every section that restores a binding); one that is not is the
     refusal ``template '<t>' is not attached on state '<s>'``. Each stored id a slot names must be
-    a stored file the records hold, and a slot naming one is not rendered (a restore is no
-    principal's use of it); the inline slots render and compile.
+    a stored file the records hold, and a slot that loads one, by id or by a literal or computed
+    name, is not rendered (a restore is no principal's use of it); the other slots render and compile.
     """
     await assert_templates_recorded(binding_template_refs(binding), ValueValidationError)
     with saving_holder_scope(holder):
@@ -281,11 +281,11 @@ async def _validate_attaches(app: TaiMCP, binding: StateBinding, *, restore: boo
 async def _compile_slot(
     app: TaiMCP, slot: str, text: TemplatedText, *, restore: bool, variables: Sequence[str] = ()
 ) -> None:
-    """Render one binding slot and compile its program; on a restore a slot naming a stored file is not rendered.
+    """Render one binding slot and compile its program; on a restore a slot loading a stored file is not rendered.
 
     Such a slot is rendered and compiled at each run of the binding, as that run's principal.
     """
-    if restore and stored_ids_named(text):
+    if restore and reads_stored_text(text):
         return
     await compile_check(await render_slot(app, slot, text), variables=list(variables))
 
