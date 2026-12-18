@@ -12,7 +12,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, TypedDict, cast
 
-import langgraph.checkpoint.redis as saver_mod
+import langgraph.checkpoint.redis as redis_saver_mod
 import pytest
 
 from tai42_kit.llm.checkpoint import checkpoint as cp
@@ -418,7 +418,7 @@ async def test_real_redis_saver_never_closes_an_injected_client():
 
     client.aclose = _spy_aclose  # type: ignore[method-assign]
 
-    saver = saver_mod.AsyncRedisSaver(redis_client=client, ttl=None)
+    saver = redis_saver_mod.AsyncRedisSaver(redis_client=client, ttl=None)
     await saver.__aexit__(None, None, None)
     assert closes == []
 

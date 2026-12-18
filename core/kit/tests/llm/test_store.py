@@ -9,7 +9,7 @@ import sys
 import types
 from typing import Any
 
-import langgraph.store.redis as store_mod
+import langgraph.store.redis as redis_store_mod
 import pytest
 
 from tai42_kit.llm.store import store as st
@@ -372,7 +372,7 @@ async def test_real_redis_store_never_closes_an_injected_client():
 
     client.aclose = _spy_aclose  # type: ignore[method-assign]
 
-    store = store_mod.AsyncRedisStore(redis_client=client)
+    store = redis_store_mod.AsyncRedisStore(redis_client=client)
     await store.__aexit__(None, None, None)
     assert closes == []
 

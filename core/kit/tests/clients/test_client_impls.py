@@ -714,7 +714,7 @@ def test_pg_disconnection_exceptions():
     assert pg_mod.PostgresClient()._disconnection_exceptions() == (psycopg.OperationalError,)
 
 
-def _pg_fake_pool(monkeypatch, pg_mod):
+def _pg_fake_pool(monkeypatch):
     """Make ``PostgresClient`` pool a fake whose ``closed`` flag records its close."""
 
     class _FakePool:
@@ -759,7 +759,7 @@ async def test_pg_operational_error_in_a_lease_evicts_the_pool(monkeypatch, make
 
     from tai42_kit.loop_bound import release_loop_bound_resources
 
-    _pg_fake_pool(monkeypatch, pg_mod)
+    _pg_fake_pool(monkeypatch)
     client = pg_mod.PostgresClient()
     try:
         with pytest.raises(ClientDisconnectedError):

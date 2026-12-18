@@ -645,7 +645,6 @@ def test_voided_tags_missing_tag_fails_loudly(tmp_path: Path):
 # ---------------------------------------------------------- griffe end-to-end run
 # Full main() over a synthetic git repo, exercising the module diff + griffe
 # breakage classification + the gate's attribute-value rule + decision together.
-# Skipped where griffe is absent.
 
 
 def _run_main(
