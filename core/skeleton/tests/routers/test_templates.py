@@ -47,7 +47,8 @@ from .._fakes.template_holders import (
     HELD_HOLDERS,
     HELD_TEMPLATE_REFUSAL,
     app_held_templates,
-    app_write_refused_by,
+    app_held_through_store,
+    app_write_referee,
     fresh_referees,
     hold_jq_gate,
 )
@@ -164,7 +165,8 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                write_refused_by=app_write_refused_by,
+                held_through_store=app_held_through_store,
+                write_referee=app_write_referee,
                 stored_uses=EveryStoredIdUsable,
             )
         )
@@ -195,7 +197,8 @@ def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                write_refused_by=app_write_refused_by,
+                held_through_store=app_held_through_store,
+                write_referee=app_write_referee,
                 stored_uses=EveryStoredIdUsable,
             )
         )
@@ -428,7 +431,8 @@ def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesSt
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
@@ -565,7 +569,8 @@ def no_provider(monkeypatch) -> None:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))

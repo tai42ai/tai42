@@ -29,7 +29,7 @@ from ..states.fake_service_store import FakeStatesStore
 from ..template._manager_fixtures import _InMemoryStorage
 from .bus import FakeBus
 from .stored_use import EveryStoredIdUsable
-from .template_holders import app_write_refused_by
+from .template_holders import app_held_through_store, app_write_referee
 
 
 class ShapedStorage(_InMemoryStorage):
@@ -88,7 +88,8 @@ def install_library_place(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=place.held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)

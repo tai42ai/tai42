@@ -17,6 +17,7 @@ from typing import cast
 
 import pytest
 from starlette.requests import Request
+from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.settings import NotConfiguredError
@@ -24,6 +25,9 @@ from tai42_kit.settings import NotConfiguredError
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.storage import _content_disposition
 from tai42_skeleton.routers import storage as router
+from tai42_skeleton.states import db as states_db
+from tai42_skeleton.states import service as states_service
+from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
@@ -51,12 +55,14 @@ from .._fakes.template_holders import (
     HOOK_HOLDER,
     PRESET_HOLDER,
     app_held_templates,
-    app_write_refused_by,
+    app_held_through_store,
+    app_write_referee,
     fresh_referees,
     hold_jq_gate,
 )
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
+from ..states.fake_service_store import FakeStatesStore
 
 
 class _FakeStorage(Storage):
@@ -117,7 +123,8 @@ def install(monkeypatch, files: MemoryStoredFileOwnership):
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                write_refused_by=app_write_refused_by,
+                held_through_store=app_held_through_store,
+                write_referee=app_write_referee,
                 stored_uses=EveryStoredIdUsable,
             ),
         )
@@ -610,6 +617,70 @@ async def test_a_delete_reading_several_held_texts_from_an_unconfigured_provider
         monkeypatch.setattr(fake, call, unset)
     resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
     assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
+
+
+# -- with states on, a store fault is the store's and a states record fault is unreadable ----------
+
+_STATES_TEMPLATE = {
+    "kind": "state-template",
+    "name": "tee",
+    "schema": {"type": "object"},
+    "template_jq": {"uses": {"purpose": "input", "jq": {"id": "jq/body"}}},
+}
+
+
+def _states_on(monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
+    """Turn the states feature on over a store holding one template whose program body reads ``jq/body``."""
+    for module in (states_db, states_service):
+        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    store = FakeStatesStore()
+    store.templates["tee"] = {"name": "tee", "body": _STATES_TEMPLATE, "shipped_hash": None, "updated_at": 1}
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))  # type: ignore[arg-type]
+    return store
+
+
+@pytest.mark.parametrize(
+    ("door", "request_"),
+    [
+        ("upload_resource", lambda: _body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode())),
+        ("delete_resource", lambda: path_params_request(resource_id="a.txt")),
+    ],
+)
+async def test_with_states_on_a_provider_whose_reads_are_unconfigured_is_501_naming_the_variable(
+    install, files, monkeypatch, door, request_
+):
+    fake = install(_FakeStorage())
+    files.own("a.txt")
+    _states_on(monkeypatch)
+
+    async def unset(*_args, **_kwargs):
+        raise NotConfiguredError(_UNSET)
+
+    for call in ("stat", "load_range", "load_bytes", "load_object", "load", "upload", "upload_bytes", "delete"):
+        monkeypatch.setattr(fake, call, unset)
+    with tai42_app.bound(instance.app):
+        resp = await getattr(router, door)(request_())
+    assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
+
+
+async def test_with_states_on_a_states_record_fault_refuses_a_write_as_a_holder_that_could_not_be_read(
+    install, files, monkeypatch
+):
+    fake = cast(_FakeStorage, install(_FakeStorage()))
+    files.own("a.txt")
+    store = _states_on(monkeypatch)
+
+    async def unreadable():
+        raise RuntimeError("the states database is gone")
+
+    monkeypatch.setattr(store, "list_templates", unreadable)
+    with tai42_app.bound(instance.app):
+        resp = await router.upload_resource(_body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode()))
+    assert resp.status_code == 500
+    assert response_json(resp) == {
+        "error": "stored text 'a.txt' cannot be written: a holder could not be read (RuntimeError)"
+    }
+    assert fake.objects == {}
 
 
 # -- Content-Disposition filename is a well-formed quoted-string ---------------

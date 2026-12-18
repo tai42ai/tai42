@@ -882,13 +882,14 @@ def _no_provider_storage() -> _StorageFacet:
     from tai42_skeleton.template import ResourceManager
 
     from .._fakes.stored_use import EveryStoredIdUsable
-    from .._fakes.template_holders import app_held_templates, app_write_refused_by
+    from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
     manager = ResourceManager(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     return _storage(manager)

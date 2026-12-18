@@ -13,12 +13,14 @@ report.
 
 ``overwrite`` writes every archived file; ``skip`` only the files the target does not hold.
 
-:func:`restored_library` answers the library the restore in progress leaves, so a check made before this section
-runs, such as the storage section's stored-text check, judges on the library as the restore leaves it.
+:func:`restored_library` answers the file changes the restore in progress makes and the library they leave, so a
+check made before this section runs, such as the storage section's stored-text check, judges on the library as the
+restore leaves it.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.backup import BackupSectionReport
@@ -27,7 +29,7 @@ from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import JqLibrary
 
 from tai42_skeleton.backup.registry import current_import_mode, restored_view
-from tai42_skeleton.jq_library import checked_library_write, library_after
+from tai42_skeleton.jq_library import JqLibraryChanges, checked_library_write, library_after, library_changes
 from tai42_skeleton.jq_library.backup import ArchivedLibraryFiles, export_files
 from tai42_skeleton.template.errors import HolderUnreadableError, NoStorageProviderError, StoredObjectHeldError
 
@@ -54,25 +56,44 @@ def _read(payload: dict[str, Any]) -> tuple[bool, ArchivedLibraryFiles]:
     return overwrite, ArchivedLibraryFiles(payload.get("files"), overwrite=overwrite)
 
 
-async def restored_library() -> JqLibrary | None:
-    """The library the ``jq_library`` restore in progress leaves; ``None`` outside one, or when it leaves it as is.
+@dataclass(frozen=True)
+class RestoredLibrary:
+    """What the ``jq_library`` restore in progress writes: its file changes, and the library they leave.
 
-    Read as the importer reads its payload, against the store as the import found it: the library
-    :func:`~tai42_skeleton.jq_library.library_after` builds of the changes the importer's write makes. A payload the
-    importer refuses whole, a library that refuses and files no storage provider can store put nothing; the
-    importer reports them.
+    ``library`` is ``None`` where that library refuses, so the importer writes nothing.
+    """
+
+    changes: JqLibraryChanges
+    library: JqLibrary | None
+
+
+async def restored_library() -> RestoredLibrary | None:
+    """What the ``jq_library`` restore in progress writes; ``None`` outside one, or when its payload puts nothing.
+
+    Read as the importer reads its payload, against the store as the import found it: the changes the importer's
+    write makes (:func:`~tai42_skeleton.jq_library.library_changes`) and the library
+    :func:`~tai42_skeleton.jq_library.library_after` builds of them, with the texts the ``storage`` restore writes in
+    place. A payload the importer refuses whole, and files no storage provider can store, put nothing; the importer
+    reports them.
     """
     return await restored_view(_SECTION, _library_left)
 
 
-async def _library_left(payload: Any) -> JqLibrary | None:
+async def _library_left(payload: Any) -> RestoredLibrary | None:
+    from tai42_skeleton.backup.sections import restored_texts
+
     if not isinstance(payload, dict):
         return None
     try:
         _overwrite, files = _read(payload)
-        return await library_after(files.changes)
-    except (BackupPayloadVersionError, TypeError, ValueError, *_REFUSALS):
+        changes = await library_changes(files.changes)
+    except (BackupPayloadVersionError, TypeError, ValueError, NoStorageProviderError):
         return None
+    try:
+        library = await library_after(changes, standing_in=await restored_texts())
+    except JqLibraryError:
+        library = None
+    return RestoredLibrary(changes, library)
 
 
 async def import_jq_library(payload: dict[str, Any]) -> BackupSectionReport:
@@ -107,6 +128,7 @@ def register_jq_library_backup_section(registry: Any) -> None:
 
 
 __all__ = [
+    "RestoredLibrary",
     "export_jq_library",
     "import_jq_library",
     "register_jq_library_backup_section",

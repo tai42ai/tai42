@@ -23,7 +23,7 @@ from tai42_skeleton.template import ResourceManager
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 _SKILL_DIR = f"{INSTALLED_SKILLS_DIR_ID}/notes-skill/1.0.0"
 _SKILL_MD = f"{_SKILL_DIR}/SKILL.md"
@@ -47,7 +47,8 @@ def _serving(store: RecordingStorage, monkeypatch: pytest.MonkeyPatch):
         store,
         on_evicted=lambda _: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     return tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))

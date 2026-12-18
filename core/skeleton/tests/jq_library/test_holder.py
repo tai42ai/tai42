@@ -40,7 +40,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_stored_file
 from .._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
 from .._fakes.stored_use import EveryStoredIdUsable
-from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _no_write_refusals
+from ..template._manager_fixtures import _held_through_no_store, _InMemoryStorage, _no_holders, _no_write_referee
 from .conftest import GatedLibrary
 
 _FILES = {
@@ -71,7 +71,8 @@ class _Stored:
             registry.provider,
             on_evicted=self.holder.evicted,
             held_templates=_no_holders,
-            write_refused_by=_no_write_refusals,
+            held_through_store=_held_through_no_store,
+            write_referee=_no_write_referee,
             stored_uses=EveryStoredIdUsable,
         )
 
@@ -294,7 +295,8 @@ async def test_with_no_storage_provider_there_is_no_library() -> None:
         None,
         on_evicted=lambda _eviction: None,
         held_templates=_no_holders,
-        write_refused_by=_no_write_refusals,
+        held_through_store=_held_through_no_store,
+        write_referee=_no_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     assert await StoredJqLibrary(lambda: manager, WorkerBus.local).current() is NO_LIBRARY

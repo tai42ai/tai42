@@ -29,7 +29,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -74,7 +74,8 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
 

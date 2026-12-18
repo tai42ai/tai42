@@ -16,6 +16,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template.store_writes import WriteJudgment
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -80,15 +81,37 @@ async def _no_holders() -> dict[str, list[ReferenceHolder]]:
     return {}
 
 
+async def _held_through_no_store(ids: frozenset[str]) -> list[ReferenceHolder]:
+    return []
+
+
 async def _no_write_refusals(template_id: str, content: str | bytes) -> list[ReferenceHolder]:
     return []
+
+
+def write_referee_judging(
+    judge: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]],
+) -> Callable[[str, str | bytes], Awaitable[WriteJudgment]]:
+    """A write referee that reads no record and whose judgment is ``judge`` of the written id and content."""
+
+    async def referee(template_id: str, content: str | bytes) -> WriteJudgment:
+        async def judgment() -> list[ReferenceHolder]:
+            return await judge(template_id, content)
+
+        return judgment
+
+    return referee
+
+
+_no_write_referee = write_referee_judging(_no_write_refusals)
 
 
 def _manager(
     items: dict[str, str] | None = None,
     held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]] = _no_holders,
-    write_refused_by: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]] = _no_write_refusals,
+    write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]] = _no_write_referee,
     *,
+    held_through_store: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]] = _held_through_no_store,
     on_evicted: Callable[[TemplateEviction], None] = lambda _eviction: None,
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()
@@ -98,7 +121,8 @@ def _manager(
         registry.provider,
         on_evicted=on_evicted,
         held_templates=held_templates,
-        write_refused_by=write_refused_by,
+        held_through_store=held_through_store,
+        write_referee=write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     return manager, store

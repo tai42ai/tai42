@@ -51,7 +51,7 @@ from tai42_skeleton.template.render_cache import (
 from tai42_skeleton.template.render_locale import compiled_for_locale, list_format, locale_variant_ids, with_locale
 from tai42_skeleton.template.settings import template_cache_settings
 from tai42_skeleton.template.sources import SourceLoader
-from tai42_skeleton.template.store_writes import StoreWrites
+from tai42_skeleton.template.store_writes import StoreWrites, WriteJudgment
 from tai42_skeleton.template.stored_uses import StoredUses
 
 #: The process-wide source of :attr:`ResourceManager.epoch`: never reset, so every manager built in
@@ -124,7 +124,8 @@ class ResourceManager:
         *,
         on_evicted: Callable[[TemplateEviction], None],
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        write_refused_by: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]],
+        held_through_store: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]],
+        write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         stored_uses: Callable[[], StoredUses],
     ):
         """Wire the sandboxed Jinja environment and the render caches from settings.
@@ -132,14 +133,16 @@ class ResourceManager:
         ``provider`` is the Storage backend, or ``None`` when none is registered; ``on_evicted``
         receives every eviction this manager applies; ``held_templates`` answers every held stored
         id with its holders, the check every delete reads first, walked forward from the held ids
-        (:meth:`roots_reaching`); ``write_refused_by`` answers every holder of a stored id that
-        refuses a new content for it, the check every write reads first; ``stored_uses`` starts the
-        use check of one render or one read of a stored id as a source.
+        (:meth:`roots_reaching`), with the holders ``held_through_store`` answers for the deleted ids;
+        ``write_referee`` reads the records of the holders of a stored id and answers the judgment of
+        a new content for it, the check every write reads first (:class:`StoreWrites`);
+        ``stored_uses`` starts the use check of one render or one read of a stored id as a source.
         """
         self._provider = provider
         self._on_evicted = on_evicted
         self._held_templates = held_templates
-        self._write_refused_by = write_refused_by
+        self._held_through_store = held_through_store
+        self._write_referee = write_referee
         self._stored_uses = stored_uses
         self.epoch: int = next(_EPOCHS)
         self.generation: int = 0
@@ -169,7 +172,8 @@ class ResourceManager:
             lambda: self.provider,
             held_templates=self._held_templates,
             roots_reaching=self.roots_reaching,
-            write_refused_by=self._write_refused_by,
+            held_through_store=self._held_through_store,
+            write_referee=self._write_referee,
             evict_id=self.evict_compiled,
             evict_dir=self.evict_dir,
         )

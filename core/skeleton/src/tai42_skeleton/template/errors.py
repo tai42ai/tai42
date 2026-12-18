@@ -65,6 +65,10 @@ class StoredTextRefusedError(HoldersRefusalError):
     """
 
 
+# The reason a holder of a stored text gives for refusing a new content that is not UTF-8 text.
+NOT_UTF8_CONTENT = "the new content is not UTF-8 text"
+
+
 class HolderUnreadableError(Exception):
     """A write or delete refused because a holder of what it would change could not be read.
 

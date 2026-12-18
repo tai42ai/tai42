@@ -115,11 +115,11 @@ def _refuse_platform_place(resource_id: str) -> None:
     The places are the records' reserved prefix and the jq library's place: no stored file is written under either.
     """
     # The jq library's package reaches the worker bus, whose start imports this module.
-    from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID
+    from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, in_library_place
 
     if is_reserved_key(resource_id):
         raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
-    if resource_id == LIBRARY_DIR_ID or resource_id.startswith(directory_prefix(LIBRARY_DIR_ID)):
+    if in_library_place(resource_id):
         raise BadRequestError(
             f"'{resource_id}' is under the jq library's place '{LIBRARY_DIR_ID}', which is written only through "
             "PUT /api/jq-library/files, PUT /api/state-templates/{name} and DELETE /api/state-templates/{name}"

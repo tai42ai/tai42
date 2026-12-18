@@ -1,8 +1,9 @@
 """Template-delete referees for the delete doors' tests: a hook and a preset naming ``jq/gate``.
 
 :func:`app_held_templates` is the held check a test's own ``ResourceManager`` reads: the app's
-referee registry, resolved at call time as the app's own manager resolves it. :func:`app_write_refused_by`
-is its write check: the platform's stored-text write referee the app's own manager reads.
+referee registry, resolved at call time as the app's own manager resolves it. :func:`app_held_through_store`
+is the delete check through the store and :func:`app_write_referee` the write check: the platform's own, as
+the app's own manager reads them.
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
+from tai42_skeleton.app.jq_library_holds import library_holders_of
+from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.operations import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
+from tai42_skeleton.template.store_writes import WriteJudgment
 from tai42_skeleton.tools import holder_kinds
 
 from .owned_records import FixtureRecord, registered_records
@@ -57,9 +60,14 @@ def app_held_templates() -> Awaitable[dict[str, list[ReferenceHolder]]]:
     return instance.app._template_delete_referee_registry.held_templates()
 
 
-def app_write_refused_by(template_id: str, content: str | bytes) -> Awaitable[list[ReferenceHolder]]:
-    """Every holder that refuses ``content`` at ``template_id``, as the app's own manager reads it."""
-    return stored_text_write_refusals(template_id, content)
+def app_held_through_store(ids: frozenset[str]) -> Awaitable[list[ReferenceHolder]]:
+    """Every holder of one of ``ids`` through the store, as the app's own manager reads it."""
+    return library_holders_of(ids)
+
+
+def app_write_referee(template_id: str, content: str | bytes) -> Awaitable[WriteJudgment]:
+    """The judgment of ``content`` at ``template_id``, its records read, as the app's own manager reads it."""
+    return stored_text_write_referee(template_id, content)
 
 
 async def hook_referee() -> dict[str, list[ReferenceHolder]]:

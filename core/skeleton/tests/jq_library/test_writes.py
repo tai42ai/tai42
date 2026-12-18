@@ -274,15 +274,18 @@ async def test_without_a_storage_provider_a_template_with_a_jq_file_is_the_501(n
     assert await no_store.states_store.list_templates() == []
 
 
-async def test_without_a_storage_provider_the_library_after_a_stored_text_is_the_501(no_store: LibraryPlace) -> None:
+async def test_without_a_storage_provider_the_library_changes_storing_a_text_are_the_501(
+    no_store: LibraryPlace,
+) -> None:
     with pytest.raises(NoStorageProviderError):
-        await writes_mod.library_after(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
+        await writes_mod.library_changes(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
 
 
 async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_empty_library(
     no_store: LibraryPlace,
 ) -> None:
-    assert await writes_mod.library_after(lambda _stored: {"jq-library/files/base.jq": None}) is NO_LIBRARY
+    changes = await writes_mod.library_changes(lambda _stored: {"jq-library/files/base.jq": None})
+    assert await writes_mod.library_after(changes) is NO_LIBRARY
 
 
 @pytest.mark.usefixtures("door_context")

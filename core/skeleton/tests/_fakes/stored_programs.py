@@ -33,7 +33,7 @@ from ..template.test_template_write_doors import _Store
 from .bus import FakeBus
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
-from .template_holders import app_held_templates, app_write_refused_by, fresh_referees
+from .template_holders import app_held_templates, app_held_through_store, app_write_referee, fresh_referees
 
 
 class InstalledPrograms(SimpleNamespace):
@@ -53,7 +53,8 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     install_held_stored_files(monkeypatch, store)

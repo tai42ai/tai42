@@ -12,7 +12,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from ._manager_fixtures import _InMemoryStorage
 
 
@@ -44,7 +44,8 @@ def _counting_manager(items: dict[str, str]) -> tuple[ResourceManager, _Counting
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     ), storage
 

@@ -9,7 +9,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .recording_storage import MappedStorage
 from .stored_use import EveryStoredIdUsable
-from .template_holders import app_held_templates, app_write_refused_by
+from .template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 
 def resource_manager_holding(resources: MutableMapping[str, str]) -> ResourceManager:
@@ -25,6 +25,7 @@ def resource_manager_holding(resources: MutableMapping[str, str]) -> ResourceMan
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )

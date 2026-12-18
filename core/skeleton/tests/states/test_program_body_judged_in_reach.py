@@ -29,7 +29,7 @@ from tai42_kit.utils.render import SchemaBodyError
 
 import tai42_skeleton.operations.storage as storage_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
+from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.backup.jq_library_section import import_jq_library
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.backup.sections import _import_storage
@@ -331,7 +331,8 @@ async def test_a_text_write_lands_over_a_template_whose_library_includes_a_text_
     _library_including(staged, "a/secret")
 
     with bound_caller_identity("b"):
-        assert await stored_text_write_refusals("b/t", _GOOD) == []
+        judgment = await stored_text_write_referee("b/t", _GOOD)
+        assert await judgment() == []
 
 
 async def test_a_states_restore_lands_a_template_whose_library_includes_a_text_out_of_the_restorer_s_reach(

@@ -16,7 +16,7 @@ from tai42_skeleton.template import sources as sources_mod
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 # A 1x1 transparent PNG — real bytes so Magika classifies it as an image.
 _PNG = base64.b64decode(
@@ -32,7 +32,8 @@ def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
 

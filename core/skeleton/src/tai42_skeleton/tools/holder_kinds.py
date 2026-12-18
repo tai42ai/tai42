@@ -60,6 +60,8 @@ SETTING: Final = HolderKind("setting", "config")
 STATE_DECLARATION: Final = HolderKind("state declaration", "states")
 #: A state template document. ``name`` is the template.
 STATE_TEMPLATE: Final = HolderKind("state template", "states")
+#: The stored jq library. ``name`` is its stored directory.
+JQ_LIBRARY: Final = HolderKind("jq library", "jq-library")
 #: An access-control policy row minted as an api key. ``name`` is the key's user id.
 API_KEY: Final = HolderKind("api key", "access-control")
 #: An access-control policy row of a principal. ``name`` is the principal's user id.
@@ -73,6 +75,7 @@ __all__ = [
     "CONVERSATION_CONFIG",
     "CONVERSATION_ROUTE",
     "HOOK",
+    "JQ_LIBRARY",
     "PARKED_INTERACTIONS",
     "PENDING_SAVE",
     "PRESET",

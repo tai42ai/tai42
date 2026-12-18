@@ -45,7 +45,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ..app._fixtures.reload import reload_with
 from .conftest import FakeStatesPg
@@ -363,7 +363,8 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
         stored_uses=EveryStoredIdUsable,
     )
     renders: list[str] = []
@@ -432,14 +433,16 @@ def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
-            write_refused_by=app_write_refused_by,
+            held_through_store=app_held_through_store,
+            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
         ResourceManager(
             None,
             on_evicted=lambda _eviction: None,
             held_templates=app_held_templates,
-            write_refused_by=app_write_refused_by,
+            held_through_store=app_held_through_store,
+            write_referee=app_write_referee,
             stored_uses=EveryStoredIdUsable,
         ),
     )

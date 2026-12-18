@@ -218,13 +218,21 @@ async def test_the_restored_library_is_the_one_the_import_in_progress_leaves(pla
 
     assert await restored_library() is None
     with import_mode("overwrite"), restoring({"jq_library": payload}):
-        library = await restored_library()
+        restored = await restored_library()
 
-    assert library is not None
-    assert library.files == ("jq-library/files/a.jq", "jq-library/files/u.jq")
+    assert restored is not None
+    assert restored.changes == {"jq-library/files/u.jq": "def g: f + 1;"}
+    assert restored.library is not None
+    assert restored.library.files == ("jq-library/files/a.jq", "jq-library/files/u.jq")
     assert "jq-library/files/u.jq" not in place.store.items
 
 
-async def test_the_restored_library_is_none_for_a_unit_the_importer_refuses(place: LibraryPlace) -> None:
+async def test_the_restored_library_is_none_for_a_unit_the_importer_refuses_its_changes_kept(
+    place: LibraryPlace,
+) -> None:
     with import_mode("overwrite"), restoring({"jq_library": _unit({"files/b.jq": "def f: 2;"})}):
-        assert await restored_library() is None
+        restored = await restored_library()
+
+    assert restored is not None
+    assert restored.changes == {"jq-library/files/b.jq": "def f: 2;"}
+    assert restored.library is None

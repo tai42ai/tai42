@@ -46,6 +46,7 @@ from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_st
 from tai42_skeleton.states.template_refs import state_template_program_bodies, state_template_template_refs
 from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, validate_template
 from tai42_skeleton.storage.references import assert_templates_usable
+from tai42_skeleton.template.errors import NOT_UTF8_CONTENT
 from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
@@ -173,38 +174,30 @@ class _TemplateMixin(_StatesServiceBase):
     async def program_body_refusals(
         self,
         template_id: str,
-        content: str | bytes,
+        text: str | None,
         *,
         templates: Mapping[str, StateTemplateDocument],
-        texts: Mapping[str, str],
+        standing_in: Mapping[str, str],
     ) -> list[ProgramBodyRefusal]:
-        """Every state template that refuses ``content`` stored at ``template_id``, by name.
+        """Every template of ``templates`` that refuses ``text`` as the new text stored at ``template_id``, by name.
 
-        Judged on the store as the write leaves it: ``templates`` take the place of the stored
-        templates of their names, and ``texts`` the place of the stored texts at their ids, with
-        ``content`` at ``template_id``. A template is judged when one of its program bodies reads
-        ``template_id``: as the body itself, or as an ``{% include %}``/``{% extends %}``/
-        ``{% import %}`` target at any depth. It is compiled as its save compiles it
-        (:func:`compile_programs`) by the acting principal, every body rendered with those texts in
-        place; a compile refusal is that template's refusal. A body that meets a stored text out of
-        the acting principal's reach is not judged by this write (:func:`judged_at_use`): it is
-        judged where it renders, as its user. Content that is not UTF-8 text is refused by every such
-        template. A stored template, or a text a body reads, that cannot be read raises.
+        Judged on the store as the write leaves it: ``templates`` are the state templates as the
+        write leaves them, and each text of ``standing_in`` takes the place of the stored text at
+        its id, ``text`` at ``template_id`` among them; ``text`` is ``None`` when the new content is
+        not UTF-8 text. A template is judged when one of its program bodies reads ``template_id``:
+        as the body itself, or as an ``{% include %}``/``{% extends %}``/``{% import %}`` target at
+        any depth. It is compiled as its save compiles it (:func:`compile_programs`) by the acting
+        principal, every body rendered with those texts in place; a compile refusal is that
+        template's refusal. A body that meets a stored text out of the acting principal's reach is
+        not judged by this write (:func:`judged_at_use`): it is judged where it renders, as its
+        user. Content that is not UTF-8 text is refused by every such template. A text a body reads
+        that cannot be read raises.
         """
         self._ensure_available()
         manager = tai42_app.storage.resource_manager
-        candidates = {
-            row["name"]: StateTemplateDocument.model_validate(row["body"]) for row in await self._store.list_templates()
-        }
-        candidates.update(templates)
-        try:
-            text = content if isinstance(content, str) else content.decode("utf-8")
-        except UnicodeDecodeError:
-            text = None
-        standing_in = {**texts, template_id: text} if text is not None else dict(texts)
         holders: list[tuple[StateTemplateDocument, tuple[str, ...]]] = []
-        for name in sorted(candidates):
-            document = candidates[name]
+        for name in sorted(templates):
+            document = templates[name]
             sites = tuple(
                 [
                     site
@@ -215,10 +208,7 @@ class _TemplateMixin(_StatesServiceBase):
             if sites:
                 holders.append((document, sites))
         if text is None:
-            return [
-                ProgramBodyRefusal(document.name, sites, "the new content is not UTF-8 text")
-                for document, sites in holders
-            ]
+            return [ProgramBodyRefusal(document.name, sites, NOT_UTF8_CONTENT) for document, sites in holders]
 
         async def render(body: TemplatedText) -> str:
             return await manager.render_standing_in(body, standing_in)
