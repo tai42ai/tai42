@@ -19,6 +19,7 @@ from typing import Any, ClassVar
 import pytest
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
+    SandboxDisk,
     SandboxError,
     SandboxFileNotFoundError,
     SandboxSessionSpec,
@@ -112,9 +113,9 @@ class _HomeDroppingSleepSandbox(_ContentDroppingSleepSandbox):
 
 
 class _DiskKeepingSandbox(FakeSandbox):
-    """A provider whose removal of a key's disks keeps them."""
+    """A provider whose removal of a key's disk keeps it."""
 
-    async def _remove_disks(self, workspace_key: str) -> None:
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
         return None
 
 

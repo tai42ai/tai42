@@ -1,7 +1,7 @@
 """The exec group scripts, run by a shell in a process namespace of their own.
 
 Their files sit in a temporary directory. Their ``/proc`` scan must see only the test's own processes,
-as inside the exec's container it sees only that container's.
+as inside the exec's container it sees only that container's. The host needs ``setpriv`` and libseccomp.
 """
 
 from __future__ import annotations
@@ -13,12 +13,13 @@ import shutil
 import signal
 import socket
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import pytest
 
+from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import (
     kill_process,
@@ -42,6 +43,7 @@ from tai42_kit.sandbox.exec_group_scripts import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
+from .kill_refusal import argv_refusing_kill
 from .proc_stat import stat_start_time
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 from .wrapped_exec import wrapped_exec
@@ -55,13 +57,20 @@ def _wrapper(directory: Path) -> str:
     return start_in_own_group(str(directory)) + wait_output_released() + f"rm -f {files}; " + 'exit "$r"'
 
 
-async def _run_kill(directory: Path, exec_id: str, *, path: str | None = None) -> tuple[int, bytes, bytes]:
-    """Run the kill of exec ``exec_id``, its commands found on ``path`` if given: its exit status, stdout and stderr."""
+async def _run_kill(
+    directory: Path,
+    exec_id: str,
+    *,
+    path: str | None = None,
+    launch: Callable[[list[str]], list[str]] | None = None,
+) -> tuple[int, bytes, bytes]:
+    """Run the kill of exec ``exec_id``: its exit status, stdout and stderr.
+
+    Its commands are found on ``path`` if given, and its shell's argv is run by ``launch``'s if given.
+    """
+    argv = ["sh", "-c", signal_own_group(str(directory)) + report_signalled(), exec_id]
     proc = await asyncio.create_subprocess_exec(
-        "sh",
-        "-c",
-        signal_own_group(str(directory)) + report_signalled(),
-        exec_id,
+        *(argv if launch is None else launch(argv)),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=None if path is None else {**os.environ, "PATH": path},
@@ -76,9 +85,11 @@ def _found(finding: str) -> tuple[int, bytes, bytes]:
     return 0, finding.encode() + b"\n", b""
 
 
-def _wrapped(directory: Path, exec_id: str, *argv: str) -> AbstractAsyncContextManager[asyncio.subprocess.Process]:
-    """Run ``argv`` under :func:`_wrapper` (:func:`wrapped_exec`)."""
-    return wrapped_exec(_wrapper(directory), directory, exec_id, *argv)
+def _wrapped(
+    directory: Path, exec_id: str, *argv: str, launch: Callable[[list[str]], list[str]] | None = None
+) -> AbstractAsyncContextManager[asyncio.subprocess.Process]:
+    """Run ``argv`` under :func:`_wrapper` (:func:`wrapped_exec`), its shell's argv run by ``launch``'s if given."""
+    return wrapped_exec(_wrapper(directory), directory, exec_id, *argv, launch=launch)
 
 
 @pytest.fixture
@@ -587,8 +598,22 @@ async def test_a_kill_waits_for_the_group_it_signalled_to_let_go_of_the_output(t
         assert await _run_kill(tmp_path, "grouped") == _found(KILL_SIGNALLED)
 
 
+async def test_a_kill_fails_on_a_process_group_it_cannot_signal(tmp_path: Path) -> None:
+    group = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+    try:
+        (tmp_path / "tai-exec.refused").write_text(f"{group.pid}\n")
+        status, stdout, stderr = await _run_kill(tmp_path, "refused", launch=argv_refusing_kill)
+        assert (status, stdout) == (1, b"")
+        assert b"Operation not permitted" in stderr
+        assert not process_has_ended(group.pid)
+    finally:
+        kill_process_group(group.pid)
+        await group.wait()
+
+
 async def test_a_kill_fails_on_a_process_whose_open_files_it_cannot_read(tmp_path: Path) -> None:
-    # A process that made itself non-dumpable hides its open files from its own user.
+    # A process that made itself non-dumpable hides its open files from a reader of its user
+    # without CAP_SYS_PTRACE: the wrapper and the kill run with no capability, so as root too.
     hidden = tmp_path / "hidden"
     hide = (
         "import ctypes, os, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); "
@@ -596,10 +621,10 @@ async def test_a_kill_fails_on_a_process_whose_open_files_it_cannot_read(tmp_pat
     )
     argv = ("sh", "-c", f'setsid python3 -c "{hide}" < /dev/null > /dev/null 2>&1 & sleep 30')
     with _stopped_at_exit(hidden):
-        async with _wrapped(tmp_path, "hidden", *argv):
+        async with _wrapped(tmp_path, "hidden", *argv, launch=argv_without_capabilities):
             await _until_exists(hidden)
             await poll_until(lambda: bool(hidden.read_text()))
-            status, stdout, stderr = await _run_kill(tmp_path, "hidden")
+            status, stdout, stderr = await _run_kill(tmp_path, "hidden", launch=argv_without_capabilities)
     assert (status, stdout) == (1, b"")
     assert f"cannot read the open files of process {hidden.read_text()}".encode() in stderr
 
@@ -1071,10 +1096,15 @@ async def test_a_kill_reads_a_process_whose_name_holds_a_newline(tmp_path: Path)
             assert await _run_kill(tmp_path, "named") == _found(KILL_SIGNALLED)
 
 
-async def _run_wrapped(directory: Path, exec_id: str, *argv: str) -> tuple[int, bytes, bytes, float]:
-    """Run ``argv`` under the wrapper to its end and its output's: exit status, stdout, stderr and seconds taken."""
+async def _run_wrapped(
+    directory: Path, exec_id: str, *argv: str, launch: Callable[[list[str]], list[str]] | None = None
+) -> tuple[int, bytes, bytes, float]:
+    """Run ``argv`` under the wrapper to its end and its output's: exit status, stdout, stderr and seconds taken.
+
+    The wrapper's shell argv is run by ``launch``'s if given.
+    """
     started = time.monotonic()
-    async with _wrapped(directory, exec_id, *argv) as wrapper:
+    async with _wrapped(directory, exec_id, *argv, launch=launch) as wrapper:
         status = await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S)
         took = time.monotonic() - started
         assert wrapper.stdout is not None
@@ -1228,7 +1258,8 @@ async def test_a_wrapper_waits_while_it_cannot_tell_whether_a_process_holds_its_
     tmp_path: Path,
 ) -> None:
     # The argv leaves a process that hides its open files for longer than a kill's settle: the
-    # wrapper cannot tell whether it holds the output, and waits until it has exited.
+    # wrapper, run with no capability so as root too, cannot tell whether it holds the output,
+    # and waits until it has exited.
     hidden = tmp_path / "hidden"
     hide = (
         "import ctypes, os, time; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0); "
@@ -1236,7 +1267,7 @@ async def test_a_wrapper_waits_while_it_cannot_tell_whether_a_process_holds_its_
     )
     argv = ("sh", "-c", f'python3 -c "{hide}" < /dev/null > /dev/null 2>&1 & while [ ! -s {hidden} ]; do :; done')
     with _stopped_at_exit(hidden):
-        status, _, _, took = await _run_wrapped(tmp_path, "hidden", *argv)
+        status, _, _, took = await _run_wrapped(tmp_path, "hidden", *argv, launch=argv_without_capabilities)
     assert status == 0
     assert took >= 3
     assert sorted(path.name for path in tmp_path.iterdir()) == ["hidden"]

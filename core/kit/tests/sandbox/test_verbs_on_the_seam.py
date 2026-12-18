@@ -96,7 +96,11 @@ async def test_a_destroy_ends_the_compute_then_removes_the_disks() -> None:
 
     await sandbox.destroy_session(row.id)
 
-    assert sandbox.acts == [("destroy", "own"), ("remove disks", "ws-1")]
+    assert sandbox.acts == [
+        ("destroy", "own"),
+        ("remove disk", ("ws-1", "workspace")),
+        ("remove disk", ("ws-1", "home")),
+    ]
     assert await _row_of(sandbox, row) is None
 
 
@@ -140,7 +144,7 @@ async def test_the_removal_of_a_workspace_no_row_holds_removes_its_disks() -> No
 
     await sandbox.remove_workspace("ws-1")
 
-    assert sandbox.acts == [("remove disks", "ws-1")]
+    assert sandbox.acts == [("remove disk", ("ws-1", "workspace")), ("remove disk", ("ws-1", "home"))]
 
 
 async def test_a_session_s_info_reports_its_own_compute_s_caps() -> None:

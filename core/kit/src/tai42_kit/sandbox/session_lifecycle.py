@@ -75,7 +75,7 @@ async def destroy_session(sandbox: ManagedSandbox, session_id: str, remove_works
     """
     while (row := await sandbox.session_ledger.read_row(session_id)) is not None:
         remove_disks = remove_workspace and row.durability == "persistent"
-        if remove_disks and type(sandbox)._remove_disks is ProviderPrimitives._remove_disks:
+        if remove_disks and type(sandbox)._remove_disk is ProviderPrimitives._remove_disk:
             raise SandboxVerbNotSupportedError("remove_workspace", type(sandbox).__name__)
         if row.state == "creating":
             ended = await _destroy_lapsed_create(sandbox, row, remove_disks=remove_disks)

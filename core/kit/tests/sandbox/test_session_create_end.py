@@ -51,7 +51,7 @@ async def _assert_left_as_found(sandbox: FakeSandbox, way: CreateOutcome, found:
     """No compute stands, the disks and their record do, and the key's row is the one ``way`` found."""
     assert sandbox.objects_of(KEY) == []
     assert await row_of(sandbox) == found
-    assert "remove disks" not in {name for name, _ in sandbox.acts}
+    assert "remove disk" not in {name for name, _ in sandbox.acts}
     assert await kept_disks_recorded(sandbox) is (way is not CreateOutcome.WAKE)
     if way is not CreateOutcome.FIRST:
         assert f"/ws/{KEY}/{KEPT_FILE}" in sandbox.disks_of(KEY)[0]
@@ -339,7 +339,7 @@ async def test_a_create_that_finds_another_claimant_once_its_disks_are_made_make
     )
     with pytest.raises(SandboxCreateTakenOverError):
         await sandbox.create_session(persistent_spec())
-    assert sandbox.acts == [("ensure disks", KEY)]
+    assert sandbox.acts == [("make disk", (KEY, "workspace")), ("make disk", (KEY, "home"))]
     row = await row_of(sandbox)
     assert row is not None
     assert row.claim == "another"

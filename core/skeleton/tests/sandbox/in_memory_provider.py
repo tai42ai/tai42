@@ -17,6 +17,7 @@ from typing import ClassVar
 from tai42_contract.sandbox import (
     ExecResult,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxError,
     SandboxExecHandle,
     SandboxFileNotFoundError,
@@ -164,7 +165,7 @@ class InMemorySandbox(ManagedSandbox):
     A session's compute is its entry in ``objects``, by the id its ref names, and its runtime session
     its entry in ``sessions``. A persistent key's disks are its file maps in ``disks`` and ``homes``.
     ``created_keys``, ``destroyed`` and ``removed`` record what the provider was asked: the workspace
-    key of each compute made, of each destroy of a compute that succeeded, and of each removal of disks.
+    key of each compute made, of each destroy of a compute that succeeded, and of each disk removed.
     """
 
     session_cls: ClassVar[type[InMemorySession]] = InMemorySession
@@ -188,9 +189,16 @@ class InMemorySandbox(ManagedSandbox):
             tiers=frozenset({"none", "internal", "egress"}), isolation=frozenset({"none", "container", "vm"})
         )
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        self.disks.setdefault(workspace_key, {})
-        self.homes.setdefault(workspace_key, {})
+    def _disk_maps(self, disk: SandboxDisk) -> dict[str, dict[str, bytes]]:
+        """The file maps of every key's ``disk``."""
+        return self.disks if disk == "workspace" else self.homes
+
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        return workspace_key in self._disk_maps(disk)
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        self._disk_maps(disk)[workspace_key] = {}
+        return True
 
     async def _create_compute(
         self,
@@ -229,10 +237,9 @@ class InMemorySandbox(ManagedSandbox):
         self.destroyed.append(runtime.workspace_key)
         return ended is not None
 
-    async def _remove_disks(self, workspace_key: str) -> None:
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
         self.removed.append(workspace_key)
-        self.disks.pop(workspace_key, None)
-        self.homes.pop(workspace_key, None)
+        self._disk_maps(disk).pop(workspace_key, None)
 
     async def _list_objects(self) -> list[ProviderObject]:
         return list(self.objects.values())

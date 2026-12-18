@@ -92,11 +92,19 @@ class ProviderPrimitives(ABC):
         """The facets this provider offers; none unless the provider declares them."""
         return ProviderCapabilities()
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        """Make the two durable disks of ``workspace_key`` where none stand; idempotent, and reads neither's content.
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
+        """Ready what the disks of the persistent ``spec`` need before any is made, refusing what it cannot honour.
 
-        A pair it half-made it removes before it raises.
+        Nothing unless the provider has some.
         """
+        return
+
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        """Whether the durable ``disk`` of ``workspace_key`` stands; reads none of its content."""
+        raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        """Make the durable ``disk`` of ``workspace_key``; ``False`` where it found another create made it first."""
         raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
 
     @abstractmethod
@@ -151,11 +159,8 @@ class ProviderPrimitives(ABC):
     async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
         """End the compute and every exec in it, its durable disks kept; return whether this call ended it."""
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        """Remove both durable disks of ``workspace_key``, each whatever the other's outcome.
-
-        The first failed removal raises, the other noted on it.
-        """
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        """Remove the durable ``disk`` of ``workspace_key``; one already gone is removed."""
         raise SandboxVerbNotSupportedError("remove_workspace", type(self).__name__)
 
     @abstractmethod

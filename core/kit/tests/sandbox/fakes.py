@@ -26,6 +26,7 @@ from tai42_contract.sandbox import (
     PreparedEnvironmentPackages,
     ProviderCapabilities,
     SandboxDirEntry,
+    SandboxDisk,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
@@ -727,7 +728,7 @@ class FakeSandbox(ManagedSandbox):
     a session reaches what its rule list accepts, written at its create and
     rewritten at each apply of a reach. A session's compute is its entry in ``objects``, by the id its ref names,
     and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
-    file map and its home map, both kept across a sleep and a reap until ``_remove_disks``; an
+    file map and its home map, both kept across a sleep and a reap until their removal; an
     ephemeral session's one disk dies with its compute. ``orphans`` are computes it lists that no
     session of its own made. A peer (:meth:`peer`) is a second worker over the same hosting layer:
     it shares the computes, the disks and the prepared environments.
@@ -836,12 +837,21 @@ class FakeSandbox(ManagedSandbox):
     async def capabilities(self) -> ProviderCapabilities:
         return self.facets
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+    def _disk_maps(self, disk: SandboxDisk) -> dict[str, dict[str, bytes]]:
+        """The file maps of every key's ``disk``."""
+        return self._persistent if disk == "workspace" else self.homes
+
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
         if not self.supports_persistent:
             raise SandboxSpecRejectedError("provider has no durable storage")
-        self.acts.append(("ensure disks", workspace_key))
-        self._persistent.setdefault(workspace_key, {})
-        self.homes.setdefault(workspace_key, {})
+
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        return workspace_key in self._disk_maps(disk)
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        self.acts.append(("make disk", (workspace_key, disk)))
+        self._disk_maps(disk).setdefault(workspace_key, {})
+        return True
 
     async def _create_compute(
         self,
@@ -931,10 +941,9 @@ class FakeSandbox(ManagedSandbox):
             *(ListedEnvironment(cache_key=cache_key) for cache_key in self.prepared),
         ]
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        self.acts.append(("remove disks", workspace_key))
-        self._persistent.pop(workspace_key, None)
-        self.homes.pop(workspace_key, None)
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        self.acts.append(("remove disk", (workspace_key, disk)))
+        self._disk_maps(disk).pop(workspace_key, None)
 
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
@@ -998,7 +1007,7 @@ class VerbLackingSandbox(FakeSandbox):
     directory verbs keep the base's refusals."""
 
     session_cls: ClassVar[type[FakeSandboxSession]] = VerbLackingSession
-    _remove_disks = ManagedSandbox._remove_disks
+    _remove_disk = ManagedSandbox._remove_disk
     _prepare_environment = ManagedSandbox._prepare_environment
     _remove_environment = ManagedSandbox._remove_environment
 

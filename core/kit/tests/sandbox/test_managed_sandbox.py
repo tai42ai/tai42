@@ -94,7 +94,7 @@ async def test_reap_ends_only_the_expired_keeps_their_disks_and_returns_their_id
 
     assert reaped == [stale.id]
     assert _acts(sandbox, "destroy compute") == stale_computes
-    assert _acts(sandbox, "remove disks") == []
+    assert _acts(sandbox, "remove disk") == []
     assert (await sandbox.get_session(live.id)).id == live.id
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session(stale.id)
@@ -161,7 +161,7 @@ async def test_destroy_session_removes_the_workspace_and_is_idempotent() -> None
     for _ in range(2):
         await sandbox.destroy_session(session.id)
         assert _acts(sandbox, "destroy compute") == computes
-        assert _acts(sandbox, "remove disks") == ["gone"]
+        assert _acts(sandbox, "remove disk") == [("gone", "workspace"), ("gone", "home")]
         assert await sandbox.session_ledger.read_workspace_row("gone") is None
 
     replacement = await sandbox.create_session(session_spec(workspace_key="gone", durability="persistent"))
@@ -174,16 +174,16 @@ async def test_a_sleep_of_a_gone_session_is_refused() -> None:
         await with_permissive_policy(FakeSandbox()).sleep_session("sbx-gone")
 
 
-class _LackingRemoveDisksSandbox(FakeSandbox):
-    """The fake without the remove-disks primitive: the base's refusing default stands."""
+class _LackingDiskRemovalSandbox(FakeSandbox):
+    """The fake without the disk removal primitive: the base's refusing default stands."""
 
-    _remove_disks = ManagedSandbox._remove_disks
+    _remove_disk = ManagedSandbox._remove_disk
 
 
-async def test_a_peer_s_destroy_that_needs_the_lacking_remove_disks_primitive_is_refused_before_it_ends_anything() -> (
+async def test_a_peer_s_destroy_that_needs_the_lacking_disk_removal_primitive_is_refused_before_it_ends_anything() -> (
     None
 ):
-    sandbox = with_permissive_policy(_LackingRemoveDisksSandbox())
+    sandbox = with_permissive_policy(_LackingDiskRemovalSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="peer-lacking", durability="persistent"))
     await session.put_file("kept.txt", b"kept")
     objects_before = dict(sandbox.objects)
@@ -192,7 +192,7 @@ async def test_a_peer_s_destroy_that_needs_the_lacking_remove_disks_primitive_is
     with pytest.raises(SandboxVerbNotSupportedError) as refused:
         await peer.destroy_session(session.id)
 
-    assert str(refused.value) == "remove_workspace: not supported by _LackingRemoveDisksSandbox"
+    assert str(refused.value) == "remove_workspace: not supported by _LackingDiskRemovalSandbox"
     assert (await session.info()).state == "running"
     assert sandbox.objects == objects_before
 
@@ -203,10 +203,10 @@ async def test_a_peer_s_destroy_that_needs_the_lacking_remove_disks_primitive_is
     assert b"kept" in sandbox.disks_of("peer-lacking")[0].values()
 
 
-async def test_a_peer_s_destroy_of_an_ephemeral_session_on_a_provider_lacking_the_remove_disks_primitive_ends_it() -> (
+async def test_a_peer_s_destroy_of_an_ephemeral_session_on_a_provider_lacking_the_disk_removal_primitive_ends_it() -> (
     None
 ):
-    sandbox = with_permissive_policy(_LackingRemoveDisksSandbox())
+    sandbox = with_permissive_policy(_LackingDiskRemovalSandbox())
     session = await sandbox.create_session(session_spec(workspace_key="peer-lacking-eph"))
 
     await with_permissive_policy(sandbox.peer()).destroy_session(session.id)

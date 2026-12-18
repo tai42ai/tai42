@@ -28,6 +28,7 @@ import fakeredis
 from tai42_contract.sandbox import (
     ExecResult,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxError,
     SandboxExecHandle,
     SandboxPolicy,
@@ -137,7 +138,7 @@ class FakeSandboxSession(ManagedSandboxSession):
 class FakeSandbox(ManagedSandbox):
     """Subprocess-backed fake provider for the agents tests.
 
-    A persistent key's workspace and home are directories under a temp root, kept until ``_remove_disks``; every
+    A persistent key's workspace and home are directories under a temp root, kept until their removal; every
     compute is a directory of its own holding its private directory and, for an ephemeral session, its workspace
     and home, removed with the compute.
     """
@@ -171,17 +172,19 @@ class FakeSandbox(ManagedSandbox):
     async def capabilities(self) -> ProviderCapabilities:
         return _CAPABILITIES
 
-    def _disks(self, workspace_key: str) -> tuple[Path, Path]:
-        return Path(self._root, "workspaces", workspace_key), Path(self._root, "homes", workspace_key)
+    def _disk(self, workspace_key: str, disk: SandboxDisk) -> Path:
+        return Path(self._root, f"{disk}s", workspace_key)
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        for disk in self._disks(workspace_key):
-            disk.mkdir(parents=True, exist_ok=True)
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        return self._disk(workspace_key, disk).is_dir()
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        for disk in self._disks(workspace_key):
-            with contextlib.suppress(FileNotFoundError):
-                shutil.rmtree(disk)
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        self._disk(workspace_key, disk).mkdir(parents=True, exist_ok=True)
+        return True
+
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(self._disk(workspace_key, disk))
 
     async def _create_compute(
         self,
@@ -200,7 +203,7 @@ class FakeSandbox(ManagedSandbox):
         compute_id = uuid.uuid4().hex
         directory = Path(self._root, "computes", compute_id)
         if spec.durability == "persistent":
-            workspace, home = self._disks(key)
+            workspace, home = self._disk(key, "workspace"), self._disk(key, "home")
             if not workspace.is_dir():
                 raise SandboxDiskGoneError("workspace")
             if not home.is_dir():

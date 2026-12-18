@@ -13,7 +13,13 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import ClassVar
 
 import pytest
-from tai42_contract.sandbox import SESSION_MARKER_NAME, ExecResult, SandboxDiskLostError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    SESSION_MARKER_NAME,
+    ExecResult,
+    SandboxDisk,
+    SandboxDiskLostError,
+    SandboxSessionSpec,
+)
 
 from tai42_kit.sandbox import (
     ClaimRenewal,
@@ -95,11 +101,11 @@ class _DiskMakingSandbox(FakeSandbox):
 class _EarlyMarkingSandbox(FakeSandbox):
     """A provider that marks the disks as it makes them, before any compute came up over them."""
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        await super()._ensure_disks(workspace_key, spec)
-        files, home = self.disks_of(workspace_key)
-        files[f"/ws/{workspace_key}/{SESSION_MARKER_NAME}"] = f"{workspace_key}\n".encode()
-        home[SESSION_MARKER_NAME] = f"{workspace_key}\n".encode()
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        made = await super()._make_disk(workspace_key, disk)
+        marker = f"/ws/{workspace_key}/{SESSION_MARKER_NAME}" if disk == "workspace" else SESSION_MARKER_NAME
+        self._disk_maps(disk)[workspace_key][marker] = f"{workspace_key}\n".encode()
+        return made
 
 
 async def _drive(

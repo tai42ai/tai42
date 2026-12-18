@@ -17,6 +17,7 @@ from typing import Any, ClassVar
 
 import pytest
 from tai42_contract.sandbox import (
+    SandboxDisk,
     SandboxDurability,
     SandboxError,
     SandboxSessionInfo,
@@ -80,17 +81,20 @@ async def test_a_recovery_s_end_of_a_compute_with_no_row_that_drops_its_disks_is
 
 
 class _StandingDisksEmptyingSandbox(FakeSandbox):
-    """A provider that empties the disk ``emptied`` of the two it is asked to make where they stand."""
+    """A provider whose read never finds the disk ``emptied``, so its make lays an empty one over one that stands."""
 
-    emptied: ClassVar[int] = 0
+    emptied: ClassVar[SandboxDisk] = "workspace"
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        await super()._ensure_disks(workspace_key, spec)
-        self.disks_of(workspace_key)[self.emptied].clear()
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        return disk != self.emptied and await super()._disk_stands(workspace_key, disk)
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        self._disk_maps(disk)[workspace_key] = {}
+        return True
 
 
 class _StandingHomeEmptyingSandbox(_StandingDisksEmptyingSandbox):
-    emptied: ClassVar[int] = 1
+    emptied: ClassVar[SandboxDisk] = "home"
 
 
 @pytest.mark.parametrize("sandbox", [_StandingDisksEmptyingSandbox(), _StandingHomeEmptyingSandbox()])
@@ -100,12 +104,12 @@ async def test_a_first_create_that_empties_the_disks_that_stand_is_caught(sandbo
 
 
 class _StandingDisksRefusingSandbox(FakeSandbox):
-    """A provider that fails where the disks it is asked to make stand."""
+    """A provider that fails where a disk it is asked to make stands."""
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        if workspace_key in self.homes:
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        if await super()._disk_stands(workspace_key, disk):
             raise SandboxError("the disks are there already")
-        await super()._ensure_disks(workspace_key, spec)
+        return False
 
 
 async def test_a_first_create_that_fails_on_the_disks_that_stand_fails_the_check_with_its_failure() -> None:

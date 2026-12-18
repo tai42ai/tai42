@@ -7,7 +7,8 @@ kit session every consumer receives (:mod:`~tai42_kit.sandbox.kit_session`), the
 (:mod:`~tai42_kit.sandbox.create_checks`) against the reach in force
 (:mod:`~tai42_kit.sandbox.reach_in_force`) and the create
 (:mod:`~tai42_kit.sandbox.session_create`), the verbs on a created row
-(:mod:`~tai42_kit.sandbox.session_lifecycle`), the prepared environments
+(:mod:`~tai42_kit.sandbox.session_lifecycle`), a persistent key's durable disks
+(:mod:`~tai42_kit.sandbox.durable_disks`), the prepared environments
 (:mod:`~tai42_kit.sandbox.prepared`) and the recovery (:mod:`~tai42_kit.sandbox.recovery`) — lives
 in the kit, so every provider holds them identically and no provider carries a copy.
 
@@ -20,14 +21,16 @@ from __future__ import annotations
 import contextlib
 import logging
 from abc import abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, final
 
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     PreparedEnvironment,
     PreparedEnvironmentRef,
     Sandbox,
+    SandboxDisk,
     SandboxError,
     SandboxPolicy,
     SandboxResourceReading,
@@ -36,7 +39,7 @@ from tai42_contract.sandbox import (
     SandboxSessionSpec,
 )
 
-from tai42_kit.sandbox import recovery, session_create, session_lifecycle
+from tai42_kit.sandbox import durable_disks, recovery, session_create, session_lifecycle
 from tai42_kit.sandbox.create_checks import (
     check_environment_offered,
     check_offered,
@@ -253,6 +256,18 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     async def recover_orphans(self) -> list[str]:
         """Reconcile the rows with the objects the provider lists (:mod:`~tai42_kit.sandbox.recovery`)."""
         return await recovery.recover_orphans(self)
+
+    # -- durable disks ---------------------------------------------------------
+
+    @final
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        """Make the durable disks of ``workspace_key`` that do not stand (:mod:`~tai42_kit.sandbox.durable_disks`)."""
+        await durable_disks.ensure_disks(self, workspace_key, spec)
+
+    @final
+    async def _remove_disks(self, workspace_key: str, disks: Iterable[SandboxDisk] = SANDBOX_DISKS) -> None:
+        """Remove each of ``disks`` of ``workspace_key`` (:mod:`~tai42_kit.sandbox.durable_disks`)."""
+        await durable_disks.remove_disks(self, workspace_key, disks)
 
     # -- prepared environments -------------------------------------------------
 

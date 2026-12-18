@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
@@ -31,6 +30,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxNetwork,
@@ -59,7 +59,6 @@ from tai42_kit.sandbox import (
 )
 from tai42_kit.sandbox.create_checks import check_prepare_reach
 from tai42_kit.sandbox.network import ReachPolicy
-from tai42_kit.utils.attempt_each import attempt_each
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
@@ -73,6 +72,7 @@ from tai42_sandbox_docker.container_config import (
     refuse_unenforceable,
     reported_caps,
     session_image,
+    volume_name,
     workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection, engine_response
@@ -179,28 +179,23 @@ class DockerSandbox(ManagedSandbox):
             await self._ensure_image(docker, image, settings.pull_policy)
         await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
-        """Make the workspace's and the home's volume of ``workspace_key`` where none stand.
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
+        """Ready the engine for ``spec``, so a create it would fail leaves no disk without its marker.
 
-        The engine is readied first: a create it would fail leaves no disk without its marker. A spec
-        naming a prepared environment has its image ensured by the prepare.
+        A spec naming a prepared environment has its image ensured by the prepare.
         """
         await self._ready_engine_for(spec, spec.image)
+
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         docker = await self._engine.client()
-        made: list[str] = []
-        try:
-            async with self._engine.typed_errors():
-                for name in (workspace_volume_name(workspace_key), home_volume_name(workspace_key)):
-                    if not await self._volume_stands(docker, name):
-                        made.append(name)
-                        await self._create_volume(docker, name, workspace_key)
-        except (asyncio.CancelledError, Exception) as failed:
-            await finish_after_failure(
-                self._remove_volumes(made),
-                failed,
-                timeout_seconds=self.sandbox_settings().create_timeout_seconds,
-                what=f"the removal of the half-made disks of workspace {workspace_key}",
-            )
+        async with self._engine.typed_errors():
+            return await self._volume_stands(docker, volume_name(workspace_key, disk))
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            await self._create_volume(docker, volume_name(workspace_key, disk), workspace_key)
+        return True
 
     async def _create_compute(
         self,
@@ -582,19 +577,10 @@ class DockerSandbox(ManagedSandbox):
                 ", ".join(addresses),
             )
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        await self._remove_volumes([workspace_volume_name(workspace_key), home_volume_name(workspace_key)])
-
-    async def _remove_volumes(self, names: Sequence[str]) -> None:
-        """Remove each durable volume of ``names`` whatever the others' outcome.
-
-        The first failed removal raises, the rest noted on it.
-        """
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        """Remove the durable volume of ``disk``; one already gone is removed."""
         docker = await self._engine.client()
-        await attempt_each(functools.partial(self._remove_volume, docker, name) for name in names)
-
-    async def _remove_volume(self, docker: Any, name: str) -> None:
-        """Remove the durable volume ``name``; one already gone is removed."""
+        name = volume_name(workspace_key, disk)
         async with self._engine.typed_errors():
             try:
                 volume = await docker.volumes.get(name)

@@ -141,7 +141,8 @@ async def test_a_disk_made_for_a_failed_make_that_cannot_be_removed_is_noted_on_
     with pytest.raises(SandboxError, match=r"tai-sbx\.ws\.home cannot be made: no space") as raised:
         await sandbox._ensure_disks("ws", session_spec(durability="persistent"))
     workspace = local_root.resolve() / "tai-sbx.ws.workspace"
-    assert raised.value.__notes__ == [f"{workspace} cannot be removed: the host kept tai-sbx.ws.workspace"]
+    left = SandboxError(f"{workspace} cannot be removed: the host kept tai-sbx.ws.workspace")
+    assert raised.value.__notes__ == [f"the removal of the half-made disks of workspace ws failed: {left!r}"]
 
 
 async def test_two_disks_that_cannot_be_removed_raise_the_first_with_the_second_noted(

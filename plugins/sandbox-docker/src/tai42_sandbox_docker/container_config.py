@@ -6,7 +6,7 @@ import json
 import secrets
 from typing import Any
 
-from tai42_contract.sandbox import SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_contract.sandbox import SandboxDisk, SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
 from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment, image_of, workspace_key_of
 
 from tai42_sandbox_docker.sessions import WORKSPACE_PATH
@@ -39,14 +39,19 @@ def container_name(workspace_key: str, durability: SandboxDurability) -> str:
     return name if durability == "persistent" else f"{name}.{secrets.token_hex(4)}"
 
 
+def volume_name(workspace_key: str, disk: SandboxDisk) -> str:
+    """The engine volume name of ``workspace_key``'s durable ``disk``."""
+    return f"{_NAME_PREFIX}{workspace_key}.{disk}"
+
+
 def workspace_volume_name(workspace_key: str) -> str:
     """The engine volume name of ``workspace_key``'s workspace disk."""
-    return f"{_NAME_PREFIX}{workspace_key}.workspace"
+    return volume_name(workspace_key, "workspace")
 
 
 def home_volume_name(workspace_key: str) -> str:
     """The engine volume name of ``workspace_key``'s home disk."""
-    return f"{_NAME_PREFIX}{workspace_key}.home"
+    return volume_name(workspace_key, "home")
 
 
 def random_mac_address() -> str:

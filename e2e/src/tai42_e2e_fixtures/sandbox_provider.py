@@ -64,6 +64,7 @@ from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
     SandboxDirEntry,
+    SandboxDisk,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
@@ -380,25 +381,23 @@ class FakeSandbox(ManagedSandbox):
 
     # -- the durable disks ------------------------------------------------------------------
 
-    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+    def _disk_path(self, workspace_key: str, disk: SandboxDisk) -> str:
+        """The persistent ``disk`` of ``workspace_key``."""
+        return self.workspace_disk(workspace_key) if disk == "workspace" else self.home_disk(workspace_key)
+
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
         # A create its switch ends leaves no disk of a first create behind.
         await self._meet_create_switch(spec)
-        workspace, home = self.workspace_disk(workspace_key), self.home_disk(workspace_key)
-        missing = [disk for disk in (workspace, home) if not os.path.isdir(disk)]
-        try:
-            make_dir(workspace)
-            make_dir(home)
-        except Exception as failed:
-            for disk in missing:
-                try:
-                    remove_tree(disk)
-                except SandboxError as left:
-                    failed.add_note(str(left))
-            raise
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        remove_tree(self.workspace_disk(workspace_key))
-        remove_tree(self.home_disk(workspace_key))
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        return os.path.isdir(self._disk_path(workspace_key, disk))
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        make_dir(self._disk_path(workspace_key, disk))
+        return True
+
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        remove_tree(self._disk_path(workspace_key, disk))
 
     # -- the compute ------------------------------------------------------------------------
 

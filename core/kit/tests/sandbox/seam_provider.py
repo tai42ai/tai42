@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from tai42_contract.sandbox import PreparedEnvironmentRef, ProviderCapabilities, SandboxSessionSpec
+from tai42_contract.sandbox import PreparedEnvironmentRef, ProviderCapabilities, SandboxDisk, SandboxSessionSpec
 
 from tai42_kit.sandbox import (
     ClaimRenewal,
@@ -62,15 +62,15 @@ class BareSandbox(ManagedSandbox):
 
 
 class DeclaringSandbox(BareSandbox):
-    """A provider that declares ``declared`` and removes disks."""
+    """A provider that declares ``declared`` and removes a disk."""
 
     declared = ProviderCapabilities()
 
     async def capabilities(self) -> ProviderCapabilities:
         return self.declared
 
-    async def _remove_disks(self, workspace_key: str) -> None:
-        self.acts.append(("remove disks", workspace_key))
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        self.acts.append(("remove disk", (workspace_key, disk)))
 
 
 def seam_spec(**overrides: object) -> SandboxSessionSpec:

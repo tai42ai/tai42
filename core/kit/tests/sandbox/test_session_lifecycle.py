@@ -343,7 +343,7 @@ async def test_a_destroy_of_a_persistent_session_removes_its_row_and_keeps_its_d
     assert await sandbox.session_ledger.list_rows() == []
     assert await row_of(sandbox) is None
     assert sandbox.objects_of(KEY) == []
-    assert _acts(sandbox, "remove disks") == ([KEY] if remove_workspace else [])
+    assert _acts(sandbox, "remove disk") == ([(KEY, "workspace"), (KEY, "home")] if remove_workspace else [])
     assert await kept_disks_recorded(sandbox) is not remove_workspace
 
     again = await sandbox.create_session(persistent_spec())
@@ -362,7 +362,7 @@ async def test_a_destroy_of_an_ephemeral_session_ends_it_and_records_no_disks(re
 
     assert await row_of(sandbox) is None
     assert sandbox.objects_of(KEY) == []
-    assert _acts(sandbox, "remove disks") == []
+    assert _acts(sandbox, "remove disk") == []
     assert not await kept_disks_recorded(sandbox)
 
 
@@ -824,7 +824,7 @@ async def test_a_destroy_of_a_lapsed_create_ends_the_compute_it_made_and_its_row
 
     await sandbox.destroy_session(row.id, remove_workspace=remove_workspace)
 
-    removed = [("remove disks", KEY)] if remove_workspace else []
+    removed = [("remove disk", (KEY, "workspace")), ("remove disk", (KEY, "home"))] if remove_workspace else []
     assert sandbox.acts == [("destroy compute", "half-made"), *removed]
     assert sandbox.orphans == []
     assert await sandbox.session_ledger.list_rows() == []

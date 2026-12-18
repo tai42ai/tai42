@@ -197,7 +197,8 @@ async def test_a_first_persistent_create_makes_its_disks_then_its_compute_and_ma
     [compute] = sandbox.objects_of(KEY)
     compute_id = compute.provider_ref["id"]
     assert sandbox.acts == [
-        ("ensure disks", KEY),
+        ("make disk", (KEY, "workspace")),
+        ("make disk", (KEY, "home")),
         ("create compute", compute_id),
         ("exec", marker_write_command(KEY, _PATHS)),
         _ENV_WRITE,
