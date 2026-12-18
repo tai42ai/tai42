@@ -9,11 +9,11 @@ values (a timeout carries partial-output LENGTHS, never content).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Literal, cast
+from typing import cast
 
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.errors import ErrorKind
-from tai42_contract.sandbox.models import SandboxSessionState
+from tai42_contract.sandbox.models import SandboxDisk, SandboxSessionState
 
 
 class SandboxError(Exception):
@@ -308,7 +308,7 @@ class SandboxDiskLostError(SandboxRefusedError):
     there is no marker.
     """
 
-    def __init__(self, disk: Literal["workspace", "home"], marker_id: str | None):
+    def __init__(self, disk: SandboxDisk, marker_id: str | None):
         """Build the refusal naming the lost ``disk`` and what its marker read."""
         found = "no marker" if marker_id is None else f"marker of {marker_id}"
         super().__init__(f"{disk} lost: {found}")

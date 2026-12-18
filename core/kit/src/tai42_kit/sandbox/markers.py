@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict
-from tai42_contract.sandbox import SandboxDurability, SandboxNetwork, SandboxSessionSpec
+from pydantic import BaseModel, ConfigDict, ValidationError
+from tai42_contract.sandbox import SandboxDurability, SandboxError, SandboxNetwork, SandboxSessionSpec
 
 # The presence marker, its value always ``"1"``, and the namespace of every other one.
 MARKER_SANDBOX = "tai42.sandbox"
@@ -75,11 +75,44 @@ class ComputeMarkers(BaseModel):
             text[MARKER_WAY_HOSTS] = ",".join(self.way_hosts)
         return text
 
+    @classmethod
+    def from_text(cls, text: Mapping[str, str], *, carrier: str) -> Self:
+        """The markers ``text`` holds, as :meth:`as_text` wrote them on the object ``carrier`` names.
+
+        Raises :class:`~tai42_contract.sandbox.SandboxError` naming ``carrier`` where ``text`` does not
+        hold the markers of a compute.
+        """
+        fields: dict[str, object] = {
+            field: text[marker]
+            for field, marker in (
+                ("workspace_key", MARKER_WORKSPACE),
+                ("durability", MARKER_DURABILITY),
+                ("network", MARKER_NETWORK),
+            )
+            if marker in text
+        }
+        try:
+            return cls.model_validate({**fields, "row_id": text.get(MARKER_ROW), "way_hosts": way_hosts_of(text)})
+        except ValidationError as exc:
+            raise SandboxError(f"{carrier} does not carry the kit's markers of a compute: {exc}") from exc
+
 
 def way_hosts_of(text: Mapping[str, str]) -> tuple[str, ...]:
     """The way-host addresses the markers ``text`` hold, as :meth:`ComputeMarkers.as_text` wrote them."""
     value = text.get(MARKER_WAY_HOSTS)
     return tuple(value.split(",")) if value else ()
+
+
+class DiskMarkers(BaseModel):
+    """The markers of a durable disk of the key ``workspace_key``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    workspace_key: str
+
+    def as_text(self) -> dict[str, str]:
+        """The markers by name, each value as text."""
+        return {MARKER_SANDBOX: "1", MARKER_WORKSPACE: self.workspace_key, MARKER_DURABILITY: "persistent"}
 
 
 class EnvironmentMarkers(BaseModel):

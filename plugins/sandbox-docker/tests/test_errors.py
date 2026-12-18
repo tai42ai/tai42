@@ -20,7 +20,14 @@ from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, Sandb
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
-from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_ROW, MARKER_SANDBOX, MARKER_WORKSPACE, ListedCompute
+from tai42_kit.sandbox import (
+    MARKER_DURABILITY,
+    MARKER_NETWORK,
+    MARKER_ROW,
+    MARKER_SANDBOX,
+    MARKER_WORKSPACE,
+    ListedCompute,
+)
 from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
 from tai42_sandbox_docker import engine_connection
@@ -481,7 +488,14 @@ async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it
     stopped = FakeContainer(
         container_id="stopped-1",
         name="tai-sbx-stopped",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsStopped", MARKER_DURABILITY: "persistent"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsStopped",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
     )
     stopped.stopped = True
     coming_up = FakeContainer(
@@ -492,6 +506,7 @@ async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it
                 MARKER_SANDBOX: "1",
                 MARKER_WORKSPACE: "wsComingUp",
                 MARKER_DURABILITY: "ephemeral",
+                MARKER_NETWORK: "egress",
                 MARKER_ROW: "sbx-coming-up",
             }
         },
@@ -529,7 +544,14 @@ async def test_the_listing_leaves_a_container_another_worker_is_removing_out_wit
     removing = FakeContainer(
         container_id="removing-1",
         name="tai-sbx-removing",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsRemoving", MARKER_DURABILITY: "ephemeral"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsRemoving",
+                MARKER_DURABILITY: "ephemeral",
+            }
+        },
     )
     removing.removing = True
     fake_docker.store_containers.append(removing)
@@ -555,7 +577,14 @@ async def test_two_listings_that_read_one_stopped_container_log_its_removal_once
     stopped = FakeContainer(
         container_id="stopped-2",
         name="tai-sbx-stopped-twice",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsStoppedTwice", MARKER_DURABILITY: "persistent"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsStoppedTwice",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
     )
     stopped.stopped = True
     fake_docker.store_containers.append(stopped)
@@ -578,7 +607,14 @@ async def test_the_destroy_of_a_compute_another_worker_is_removing_is_a_no_op(fa
     removing = FakeContainer(
         container_id="removing-2",
         name="tai-sbx-removing",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsRemoving", MARKER_DURABILITY: "persistent"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsRemoving",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
     )
     removing.running = True
     fake_docker.store_containers.append(removing)

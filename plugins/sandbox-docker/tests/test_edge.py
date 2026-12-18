@@ -11,7 +11,7 @@ from tai42_contract.sandbox import (
     SandboxPathOutsideWorkspaceError,
     SandboxRefusedError,
 )
-from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_SANDBOX, MARKER_WORKSPACE, ExecDeadline
+from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_NETWORK, MARKER_SANDBOX, MARKER_WORKSPACE, ExecDeadline
 from tai42_kit.sandbox.path_walk import walk_workspace_path
 from tai42_kit.sandbox.session import PathEntry
 
@@ -79,7 +79,14 @@ async def test_a_recovery_over_an_object_already_gone_when_its_destroy_runs_repo
     orphan = FakeContainer(
         container_id="orphan-eph",
         name=None,  # no Names -> display name falls back to the id
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral", MARKER_WORKSPACE: "x"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_DURABILITY: "ephemeral",
+                MARKER_WORKSPACE: "x",
+            }
+        },
     )
     orphan.delete_error = 404  # already gone when the sweep tries to remove it
     fake_docker.store_containers.append(orphan)

@@ -438,12 +438,26 @@ async def test_recover_orphans_destroys_each_rowless_container_keeping_the_persi
     ephemeral = FakeContainer(
         container_id="orphan-eph",
         name="tai-sbx-old-eph",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral", MARKER_WORKSPACE: "old-eph"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_DURABILITY: "ephemeral",
+                MARKER_WORKSPACE: "old-eph",
+            }
+        },
     )
     persistent = FakeContainer(
         container_id="orphan-per",
         name="tai-sbx-old-per",
-        config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "persistent", MARKER_WORKSPACE: "old-per"}},
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_DURABILITY: "persistent",
+                MARKER_WORKSPACE: "old-per",
+            }
+        },
     )
     fake_docker.store_containers.extend([ephemeral, persistent])
     fake_docker.store_volumes[workspace_volume_name("old-per")] = FakeVolume(workspace_volume_name("old-per"))
@@ -511,7 +525,13 @@ async def _slept_row(sandbox: DockerSandbox, spec: SandboxSessionSpec) -> Sessio
 
 def _leftover(fake_docker: FakeDocker, key: str) -> FakeContainer:
     """A container a creator that stopped left standing under ``key``'s persistent name."""
-    labels = {MARKER_SANDBOX: "1", MARKER_WORKSPACE: key, MARKER_DURABILITY: "persistent", MARKER_ROW: "gone"}
+    labels = {
+        MARKER_SANDBOX: "1",
+        MARKER_NETWORK: "egress",
+        MARKER_WORKSPACE: key,
+        MARKER_DURABILITY: "persistent",
+        MARKER_ROW: "gone",
+    }
     leftover = FakeContainer(container_id="leftover", name=f"tai-sbx.{key}", config={"Labels": labels})
     leftover.running = True
     fake_docker.store_containers.append(leftover)

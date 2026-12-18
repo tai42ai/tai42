@@ -34,12 +34,14 @@ import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     PreparedEnvironment,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxDurability,
     SandboxEnvironmentCapability,
     SandboxError,
@@ -84,10 +86,6 @@ from tai42_sandbox_local.settings import SandboxLocalSettings, sandbox_local_set
 
 logger = logging.getLogger(__name__)
 
-type _Disk = Literal["workspace", "home"]
-
-_DISKS: Final[tuple[_Disk, ...]] = ("workspace", "home")
-
 # In a compute directory: the empty directory the session's root is built on, and an ephemeral session's disks.
 _ROOT_MOUNT_POINT = "root"
 _SCRATCH = "scratch"
@@ -100,7 +98,7 @@ _HOLDER_NAME = "the namespace holder"
 _PREPARATION_TIER: Final[SandboxNetwork] = "egress"
 
 
-def _durable_disk(root: Path, workspace_key: str, disk: _Disk) -> Path:
+def _durable_disk(root: Path, workspace_key: str, disk: SandboxDisk) -> Path:
     """A key's durable disk: ``.`` joins the key, which no key holds, to the disk's name."""
     return root / f"tai-sbx.{workspace_key}.{disk}"
 
@@ -162,7 +160,7 @@ class LocalSandbox(ManagedSandbox):
         root = self._root()
         made: list[Path] = []
         try:
-            for disk in _DISKS:
+            for disk in SANDBOX_DISKS:
                 path = _durable_disk(root, workspace_key, disk)
                 try:
                     os.makedirs(root, exist_ok=True)
@@ -183,7 +181,7 @@ class LocalSandbox(ManagedSandbox):
     async def _remove_disks(self, workspace_key: str) -> None:
         root = self._root()
         failures: list[SandboxError] = []
-        for disk in _DISKS:
+        for disk in SANDBOX_DISKS:
             try:
                 _remove_tree(_durable_disk(root, workspace_key, disk))
             except SandboxError as failed:
@@ -212,7 +210,7 @@ class LocalSandbox(ManagedSandbox):
         )
         await computes.end_leftovers(markers, renew)
         if spec.durability == "persistent":
-            for disk in _DISKS:
+            for disk in SANDBOX_DISKS:
                 if not _durable_disk(root, row.workspace_key, disk).is_dir():
                     raise SandboxDiskGoneError(disk)
         environment_mount = _environment_mount(environment)

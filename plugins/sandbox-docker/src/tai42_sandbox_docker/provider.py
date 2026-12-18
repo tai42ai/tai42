@@ -22,7 +22,7 @@ import contextlib
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
@@ -30,7 +30,6 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
-    SandboxDurability,
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxNetwork,
@@ -39,14 +38,13 @@ from tai42_contract.sandbox import (
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
-    MARKER_DURABILITY,
     MARKER_ENVIRONMENT,
     MARKER_NETWORK,
     MARKER_ROW,
-    MARKER_SANDBOX,
     MARKER_WORKSPACE,
     ClaimRenewal,
     ComputeMarkers,
+    DiskMarkers,
     ListedCompute,
     ListedEnvironment,
     ManagedSandbox,
@@ -360,11 +358,7 @@ class DockerSandbox(ManagedSandbox):
             await docker.volumes.create(
                 {
                     "Name": name,
-                    "Labels": {
-                        MARKER_SANDBOX: "1",
-                        MARKER_WORKSPACE: workspace_key,
-                        MARKER_DURABILITY: "persistent",
-                    },
+                    "Labels": DiskMarkers(workspace_key=workspace_key).as_text(),
                 }
             )
         except DockerError as exc:
@@ -617,22 +611,24 @@ class DockerSandbox(ManagedSandbox):
             ListedEnvironment(cache_key=image["Labels"][MARKER_ENVIRONMENT]) for image in images
         ]
         for container in containers:
-            labels = container["Labels"] or {}
+            markers = ComputeMarkers.from_text(
+                container["Labels"] or {}, carrier=f"the session container {container.id}"
+            )
             ref: ProviderRef = {"container": container.id}
             state = container["State"]
             if state in _STANDING_STATES:
                 listed.append(
                     ListedCompute(
-                        workspace_key=labels[MARKER_WORKSPACE],
-                        durability=cast("SandboxDurability", labels[MARKER_DURABILITY]),
-                        row_id=labels.get(MARKER_ROW),
+                        workspace_key=markers.workspace_key,
+                        durability=markers.durability,
+                        row_id=markers.row_id,
                         provider_ref=ref,
                     )
                 )
                 continue
             await remove_fallen_compute(
                 lambda ref=ref: self._destroy_compute(ref),
-                owner=f"workspace {labels[MARKER_WORKSPACE]}",
+                owner=markers.owner,
                 descriptor=container.id,
                 why=f"its state is {state}",
             )

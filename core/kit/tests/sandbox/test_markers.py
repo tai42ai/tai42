@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox import ComputeMarkers, EnvironmentMarkers, way_hosts_of
+from tai42_kit.sandbox import ComputeMarkers, DiskMarkers, EnvironmentMarkers, way_hosts_of
 
 from .seam_provider import seam_spec
 
@@ -45,6 +46,50 @@ def test_the_way_hosts_an_object_carries_read_back_as_its_markers_wrote_them(way
     markers = ComputeMarkers.of_session(workspace_key="ws-1", row_id="sbx-1", spec=seam_spec(), way_hosts=way_hosts)
 
     assert way_hosts_of({"team": "relay", **markers.as_text()}) == way_hosts
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        ComputeMarkers(
+            workspace_key="ws-1", row_id="sbx-1", durability="persistent", network="internal", way_hosts=("192.0.2.1",)
+        ),
+        ComputeMarkers(workspace_key="ws-1", row_id=None, durability="ephemeral", network="none"),
+    ],
+    ids=["every-marker", "no-row-no-way-host"],
+)
+def test_the_markers_of_a_compute_read_back_from_their_text(markers: ComputeMarkers) -> None:
+    assert ComputeMarkers.from_text({"team": "relay", **markers.as_text()}, carrier="the object o-1") == markers
+
+
+_EPHEMERAL = {
+    "tai42.sandbox": "1",
+    "tai42.sandbox.workspace": "ws-1",
+    "tai42.sandbox.durability": "ephemeral",
+    "tai42.sandbox.network": "none",
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        {name: value for name, value in _EPHEMERAL.items() if name != "tai42.sandbox.workspace"},
+        {name: value for name, value in _EPHEMERAL.items() if name != "tai42.sandbox.network"},
+        {**_EPHEMERAL, "tai42.sandbox.durability": "kept"},
+    ],
+    ids=["no-key", "no-network", "unknown-durability"],
+)
+def test_a_text_that_does_not_hold_a_computes_markers_is_refused_naming_its_carrier(text: dict[str, str]) -> None:
+    with pytest.raises(SandboxError, match=r"^the object o-1 does not carry the kit's markers of a compute: "):
+        ComputeMarkers.from_text(text, carrier="the object o-1")
+
+
+def test_a_durable_disk_carries_its_presence_its_key_and_its_durability() -> None:
+    assert DiskMarkers(workspace_key="ws-1").as_text() == {
+        "tai42.sandbox": "1",
+        "tai42.sandbox.workspace": "ws-1",
+        "tai42.sandbox.durability": "persistent",
+    }
 
 
 def test_an_environment_object_carries_its_presence_and_its_key_alone() -> None:

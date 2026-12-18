@@ -48,6 +48,7 @@ from tai42_contract.sandbox.errors import (
     SandboxWorkspaceHeldError,
 )
 from tai42_contract.sandbox.models import (
+    SANDBOX_DISKS,
     SESSION_MARKER_NAME,
     ExecResult,
     PreparedEnvironment,
@@ -55,6 +56,7 @@ from tai42_contract.sandbox.models import (
     PreparedEnvironmentRef,
     SandboxDirEntry,
     SandboxDirEntryKind,
+    SandboxDisk,
     SandboxDurability,
     SandboxIsolation,
     SandboxNetwork,
@@ -73,6 +75,7 @@ from tai42_contract.sandbox.policy import (
 )
 
 __all__ = [
+    "SANDBOX_DISKS",
     "SESSION_MARKER_NAME",
     "ExecResult",
     "PreparedEnvironment",
@@ -84,6 +87,7 @@ __all__ = [
     "SandboxCreateTakenOverError",
     "SandboxDirEntry",
     "SandboxDirEntryKind",
+    "SandboxDisk",
     "SandboxDiskLostError",
     "SandboxDurability",
     "SandboxDurabilityChangeError",

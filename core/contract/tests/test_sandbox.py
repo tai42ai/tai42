@@ -193,6 +193,12 @@ def test_durability_literal_rejects_unknown_tier():
         _spec(durability="durable")
 
 
+def test_the_durable_disks_are_the_workspace_then_the_home():
+    from tai42_contract.sandbox import SANDBOX_DISKS
+
+    assert SANDBOX_DISKS == ("workspace", "home")
+
+
 def test_isolation_accepts_none_and_every_tier():
     assert _spec(isolation=None).isolation is None
     for tier in ("none", "container", "vm"):

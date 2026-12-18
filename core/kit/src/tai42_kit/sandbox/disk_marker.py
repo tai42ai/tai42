@@ -11,12 +11,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from tai42_contract.sandbox import ExecResult, SandboxDiskLostError, SandboxError
+from tai42_contract.sandbox import SANDBOX_DISKS, ExecResult, SandboxDiskLostError, SandboxError
 
 from tai42_kit.sandbox.session_marker import marker_path
-
-# The disks in the order their markers are written, read and judged.
-_DISKS: tuple[Literal["workspace", "home"], ...] = ("workspace", "home")
 
 _WRITE_SCRIPT = 'v="$1"; shift; for p; do printf "%s\\n" "$v" > "$p" || exit 1; done'
 
@@ -63,12 +60,12 @@ def check_markers_read(result: ExecResult, *, session_id: str, workspace_key: st
     _check_succeeded(result, act="read", session_id=session_id)
     # Only a newline ends a line: a marker the session rewrote may hold any other separator.
     *lines, rest = result.stdout.split("\n")
-    if rest or len(lines) != len(_DISKS):
+    if rest or len(lines) != len(SANDBOX_DISKS):
         raise SandboxError(
             f"the disk marker read of sandbox session {session_id} did not print one line for each of"
-            f" its {len(_DISKS)} disks"
+            f" its {len(SANDBOX_DISKS)} disks"
         )
-    for disk, marker_id in zip(_DISKS, lines, strict=True):
+    for disk, marker_id in zip(SANDBOX_DISKS, lines, strict=True):
         if marker_id != workspace_key:
             raise SandboxDiskLostError(disk, marker_id or None)
 

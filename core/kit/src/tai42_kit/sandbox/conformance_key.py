@@ -13,9 +13,9 @@ import contextlib
 import posixpath
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from tai42_contract.sandbox import ExecResult, SandboxSessionSpec
+from tai42_contract.sandbox import ExecResult, SandboxDisk, SandboxSessionSpec
 
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, permissive_policy
 from tai42_kit.sandbox.create_checks import resolve_spec
@@ -27,8 +27,6 @@ from tai42_kit.sandbox.session_create import creating_row
 if TYPE_CHECKING:
     from tai42_kit.sandbox.base import ManagedSandbox
     from tai42_kit.sandbox.session import ManagedSandboxSession
-
-type Disk = Literal["workspace", "home"]
 
 _ON_DISK_TIMEOUT_SECONDS = 30.0
 _ON_DISK_OUTPUT_MAX_BYTES = 1 << 16
@@ -121,12 +119,12 @@ async def compute_of_the_suite(
 # -- the content of the disks ------------------------------------------------
 
 
-def disk_root(runtime: ManagedSandboxSession, disk: Disk) -> str:
+def disk_root(runtime: ManagedSandboxSession, disk: SandboxDisk) -> str:
     """The directory ``disk`` is at in the compute of ``runtime``."""
     return runtime.workspace_path if disk == "workspace" else runtime.home_path
 
 
-def marker_on(runtime: ManagedSandboxSession, disk: Disk) -> str:
+def marker_on(runtime: ManagedSandboxSession, disk: SandboxDisk) -> str:
     """The path of the marker of ``disk`` in the compute of ``runtime``."""
     workspace, home = disk_marker_paths(workspace_path=runtime.workspace_path, home_path=runtime.home_path)
     return workspace if disk == "workspace" else home
@@ -163,7 +161,7 @@ async def remove_on_disk(runtime: ManagedSandboxSession, path: str) -> None:
     _check_ran(await _on_disk(runtime, ["rm", "-f", path]), f"remove {path}")
 
 
-async def empty_disk(runtime: ManagedSandboxSession, disk: Disk) -> None:
+async def empty_disk(runtime: ManagedSandboxSession, disk: SandboxDisk) -> None:
     """Remove everything ``disk`` holds, its marker too."""
     root = disk_root(runtime, disk)
     _check_ran(await _on_disk(runtime, ["sh", "-c", EMPTY_DIRECTORY_SCRIPT, "sh", root]), f"empty {root}")

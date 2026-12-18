@@ -16,7 +16,7 @@ import json
 import posixpath
 import re
 from datetime import datetime
-from typing import Literal, Self
+from typing import Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, computed_field, field_validator, model_validator
 
@@ -42,6 +42,12 @@ SandboxIsolation = Literal["none", "container", "vm"]
 # to durable disks named from ``workspace_key`` that survive sleep and reap;
 # ``ephemeral`` gives one disk that dies with the session.
 SandboxDurability = Literal["ephemeral", "persistent"]
+
+# The durable disks of a ``persistent`` session, each named from its ``workspace_key``.
+SandboxDisk = Literal["workspace", "home"]
+
+# Every durable disk, the workspace first: the order a provider makes, reads and judges them in.
+SANDBOX_DISKS: tuple[SandboxDisk, ...] = get_args(SandboxDisk)
 
 # A session row's state in the ledger: ``creating`` while its create's claim holds it,
 # ``running`` while its compute is up, ``asleep`` with its compute stopped and its disks kept.

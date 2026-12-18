@@ -10,12 +10,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from pydantic import JsonValue
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxDurability,
     SandboxError,
     SandboxResourceReading,
@@ -71,10 +72,10 @@ class ReadyEnvironment:
 class SandboxDiskGoneError(SandboxError):
     """A durable disk a compute was to come up over does not stand; nothing was made."""
 
-    def __init__(self, disk: Literal["workspace", "home"]) -> None:
+    def __init__(self, disk: SandboxDisk) -> None:
         """Build the failure for ``disk``."""
         super().__init__(f"the {disk} disk does not stand")
-        self.disk: Literal["workspace", "home"] = disk
+        self.disk: SandboxDisk = disk
 
 
 class ProviderPrimitives(ABC):

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     SESSION_MARKER_NAME,
     PreparedEnvironment,
     PreparedEnvironmentPackages,
@@ -45,8 +46,6 @@ from .conftest import FAKE_HOME, FAKE_IMAGE, fake_spec, fixture_module
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
-_DISKS = ("workspace", "home")
-
 
 def _disk(sandbox: Any, disk: str, key: str) -> Path:
     return Path(sandbox.workspace_disk(key) if disk == "workspace" else sandbox.home_disk(key))
@@ -74,7 +73,7 @@ async def _leftover_compute(sandbox: Any, key: str, row_id: str, durability: Any
 async def test_the_first_create_marks_both_disks_with_the_key_and_a_wake_leaves_them(fake_sandbox: Any) -> None:
     key = "marked"
     session = await fake_sandbox.create_session(fake_spec(key, "persistent"))
-    markers = [_disk(fake_sandbox, disk, key) / SESSION_MARKER_NAME for disk in _DISKS]
+    markers = [_disk(fake_sandbox, disk, key) / SESSION_MARKER_NAME for disk in SANDBOX_DISKS]
     assert [marker.read_text() for marker in markers] == [f"{key}\n"] * 2
     written = [marker.stat().st_mtime_ns for marker in markers]
     await fake_sandbox.sleep_session(session.id)
@@ -84,7 +83,7 @@ async def test_the_first_create_marks_both_disks_with_the_key_and_a_wake_leaves_
 
 
 @pytest.mark.parametrize("door", ["wake", "adoption"])
-@pytest.mark.parametrize("disk", _DISKS)
+@pytest.mark.parametrize("disk", SANDBOX_DISKS)
 @pytest.mark.parametrize("lost", ["no marker", "another's marker", "no disk"])
 async def test_a_create_over_a_disk_that_lost_its_marker_is_refused_and_the_key_stays_as_it_was(
     fake_sandbox: Any, door: str, disk: str, lost: str
@@ -157,7 +156,7 @@ async def test_a_first_create_that_could_not_make_its_home_leaves_neither_disk(
     monkeypatch.setattr(fixture_module(), "make_dir", _home_refused)
     with pytest.raises(SandboxError, match="the host refused the home"):
         await fake_sandbox.create_session(fake_spec(key, "persistent"))
-    assert [_disk(fake_sandbox, disk, key).exists() for disk in _DISKS] == [False, False]
+    assert [_disk(fake_sandbox, disk, key).exists() for disk in SANDBOX_DISKS] == [False, False]
     assert await fake_sandbox.list_sessions() == []
 
 
@@ -167,7 +166,7 @@ async def test_a_first_create_its_image_refuses_leaves_neither_disk(fake_sandbox
     ref = await fake_sandbox.prepare_environment(environment)
     with pytest.raises(SandboxRefusedError, match="refuses to create"):
         await fake_sandbox.create_session(fake_spec(key, "persistent", prepared=ref))
-    assert [_disk(fake_sandbox, disk, key).exists() for disk in _DISKS] == [False, False]
+    assert [_disk(fake_sandbox, disk, key).exists() for disk in SANDBOX_DISKS] == [False, False]
 
 
 async def test_a_create_that_failed_after_its_compute_directory_was_made_removes_it(
@@ -288,7 +287,7 @@ async def test_the_recovery_ends_a_compute_no_row_names_and_keeps_its_disks(fake
     assert any(str(gone) in act and act.endswith("whose row sbx-gone is gone") for act in acts), acts
     assert any(str(asleep) in act and act.endswith(f"whose row {session.id} is asleep") for act in acts), acts
     assert (gone.exists(), asleep.exists()) == (False, False)
-    assert all(_disk(fake_sandbox, disk, key).is_dir() for disk in _DISKS)
+    assert all(_disk(fake_sandbox, disk, key).is_dir() for disk in SANDBOX_DISKS)
     await fake_sandbox.destroy_session(session.id)
 
 

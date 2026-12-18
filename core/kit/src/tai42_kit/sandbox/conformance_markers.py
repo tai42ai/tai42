@@ -12,7 +12,7 @@ import functools
 from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from tai42_contract.sandbox import SandboxDiskLostError, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import SANDBOX_DISKS, SandboxDisk, SandboxDiskLostError, SandboxError, SandboxSessionSpec
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
@@ -26,7 +26,6 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import (
-    Disk,
     KeyState,
     compute_of_the_suite,
     drop_key,
@@ -48,7 +47,6 @@ from tai42_kit.sandbox.session import ManagedSandboxSession
 type _Door = Literal["wake", "adoption"]
 type _Loss = Callable[[ManagedSandboxSession], Awaitable[None]]
 
-_DISKS: tuple[Disk, ...] = ("workspace", "home")
 _OTHER_MARKER = "conf-other-workspace"
 
 
@@ -66,7 +64,7 @@ async def check_the_first_create_marks_both_disks(sandbox: ManagedSandbox, confi
 
 async def _expect_marked(session: KitSandboxSession, what: str) -> None:
     runtime = await runtime_of(session)
-    for disk in _DISKS:
+    for disk in SANDBOX_DISKS:
         marker = await read_on_disk(runtime, marker_on(runtime, disk))
         if marker != f"{session.workspace_key}\n":
             raise AssertionError(f"{what} left the {disk} disk's marker reading {marker!r}")
@@ -87,7 +85,7 @@ async def _check_door_over_lost_disks(sandbox: ManagedSandbox, config: SandboxCo
     spec = persistent_spec(config, key)
     try:
         session = await sandbox.create_session(spec)
-        for disk in _DISKS:
+        for disk in SANDBOX_DISKS:
             for found, lose in _losses(disk):
                 await session.put_file("kept.txt", b"kept")
                 await write_home_file(await runtime_of(session), "kept")
@@ -96,7 +94,7 @@ async def _check_door_over_lost_disks(sandbox: ManagedSandbox, config: SandboxCo
                 clause = f"{what} did not leave the disks as they were"
                 await expect_file_as_put(session, "kept.txt", b"kept", clause)
                 await expect_home_file(await runtime_of(session), "kept", clause)
-        for disk in _DISKS:
+        for disk in SANDBOX_DISKS:
             what = f"the {door} over an emptied {disk} disk"
             lose = functools.partial(empty_disk, disk=disk)
             session = await _lose_and_restore(sandbox, session, spec, door, disk, lose, "no marker", what)
@@ -109,7 +107,7 @@ async def _lose_and_restore(
     session: KitSandboxSession,
     spec: SandboxSessionSpec,
     door: _Door,
-    disk: Disk,
+    disk: SandboxDisk,
     lose: _Loss,
     found: str,
     what: str,
@@ -132,7 +130,7 @@ async def _lose_and_restore(
     return await sandbox.create_session(spec)
 
 
-def _losses(disk: Disk) -> tuple[tuple[str, _Loss], ...]:
+def _losses(disk: SandboxDisk) -> tuple[tuple[str, _Loss], ...]:
     """Each way ``disk`` stops being the session's own, its content kept: what its marker then reads, and the act."""
 
     async def remove_marker(runtime: ManagedSandboxSession) -> None:

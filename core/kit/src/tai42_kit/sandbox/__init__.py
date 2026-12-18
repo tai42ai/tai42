@@ -107,6 +107,7 @@ from tai42_kit.sandbox.markers import (
     MARKER_WAY_HOSTS,
     MARKER_WORKSPACE,
     ComputeMarkers,
+    DiskMarkers,
     EnvironmentMarkers,
     way_hosts_of,
 )
@@ -147,6 +148,7 @@ __all__ = [
     "ComputeMarkers",
     "ComputeRecord",
     "ComputeState",
+    "DiskMarkers",
     "Endpoint",
     "EngineHostsReader",
     "EnvironmentMarkers",
