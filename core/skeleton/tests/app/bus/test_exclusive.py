@@ -19,6 +19,8 @@ from tai42_skeleton.app.bus.exclusive import process_exclusive
 from tai42_skeleton.app.bus_settings import BusSettings
 from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
 
+from ..._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
+
 
 def test_two_holders_on_two_event_loops_never_overlap() -> None:
     bus = WorkerBus.local()
@@ -56,26 +58,8 @@ async def test_a_wait_past_the_bound_raises_naming_the_lock(monkeypatch: pytest.
                 pass
 
 
-class _LockSeeingItsWaiters:
-    """A process lock that keeps the threads blocked taking it."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.waiting: set[int] = set()
-
-    def acquire(self, timeout: float) -> bool:
-        self.waiting.add(threading.get_ident())
-        try:
-            return self._lock.acquire(timeout=timeout)
-        finally:
-            self.waiting.discard(threading.get_ident())
-
-    def release(self) -> None:
-        self._lock.release()
-
-
 async def test_a_waiter_cancelled_mid_wait_does_not_strand_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    lock = _LockSeeingItsWaiters()
+    lock = LockSeeingItsWaiters()
     monkeypatch.setitem(exclusive._process_locks, "test-cancel", lock)
     entered = asyncio.Event()
     release = asyncio.Event()

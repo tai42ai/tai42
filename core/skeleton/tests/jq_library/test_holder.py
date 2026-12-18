@@ -34,6 +34,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.reads import template_reads
 
+from .._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
 from .._fakes.stored_use import EveryStoredIdUsable
 from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _no_write_refusals
 
@@ -182,27 +183,11 @@ async def test_an_eviction_during_a_load_keeps_that_load_from_being_held(stored:
     assert await stored.holder.current() is not first
 
 
-class _LockSeeingItsWaiters:
-    """A lock that keeps the threads blocked taking it."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.waiting: set[int] = set()
-
-    def __enter__(self) -> None:
-        self.waiting.add(threading.get_ident())
-        self._lock.acquire()
-        self.waiting.discard(threading.get_ident())
-
-    def __exit__(self, *_: object) -> None:
-        self._lock.release()
-
-
 async def test_an_eviction_from_another_thread_as_a_load_lands_keeps_that_load_from_being_held(
     stored: _Stored,
 ) -> None:
     holder = stored.holder
-    lock = _LockSeeingItsWaiters()
+    lock = LockSeeingItsWaiters()
     evictor = threading.Thread(target=holder.evicted, args=(TemplateEviction(path="jq-library/files/math.jq"),))
 
     class _EvictedAsTheLoadStopsWatching(list[list[TemplateEviction]]):
