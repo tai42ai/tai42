@@ -83,8 +83,7 @@ def _route_tuple(node: ast.AST) -> tuple[str, str] | None:
 
 
 def _literal_name(node: ast.expr) -> str:
-    """The string a literal holds; any other expression stands as its source text, which no
-    derived shape names."""
+    """The string a literal holds; any other expression stands as its source text."""
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ast.unparse(node)
 
 
