@@ -36,6 +36,7 @@ async def _until_cancelled(log: list[str], name: str) -> None:
         raise
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_deferred_tail() -> None:
     """A background run of the retiring generation waits on fleet work while the reload retires it,
     so the retire neither drains nor cancels it. Once the wait ends, the run is ordinary work of
@@ -71,6 +72,7 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
     ]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -109,6 +111,7 @@ async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
     assert isinstance(record.exc_info[1], RuntimeError)
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_tail() -> None:
     """The generation is engaged when the retire starts: a background run waits on fleet work, so
     the synchronous drain of the admitted work is skipped and the run is kept out of the run drain.
@@ -168,6 +171,7 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
     ]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_retire_to_the_tail() -> None:
     """The generation is not engaged when the retire starts. An admitted request outlives the
     drain budget of the synchronous admitted drain, then starts a recorded wait on fleet work while

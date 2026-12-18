@@ -85,6 +85,7 @@ async def _listed() -> list[str]:
     return [row["id"] for row in response_data(await router.list_resources(path_params_request()))["resources"]]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_every_door_of_the_family_is_served_with_the_records_in_the_provider(
     provider: Storage, tmp_path: Path
 ) -> None:
@@ -426,6 +427,7 @@ async def test_a_restore_s_row_under_the_reserved_prefix_is_refused_and_the_rest
     assert sorted(await provider.list()) == [f"{STORED_FILE_RECORDS_PREFIX}clean.txt", "clean.txt"]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_with_access_control_off_a_configuration_naming_the_own_private_file_holds_it_and_a_shared_one(
     provider: Storage,
 ) -> None:

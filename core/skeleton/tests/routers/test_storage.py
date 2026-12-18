@@ -496,6 +496,7 @@ async def test_upload_of_bytes_a_text_only_provider_refuses_is_400_in_the_restor
     assert response_json(resp) == {"error": "the storage provider holds text only and cannot store this object"}
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_template_upload_of_a_new_key_the_provider_refuses_is_400_writing_nothing(files, install, monkeypatch):
     from tai42_skeleton.routers import templates as templates_router
 
@@ -512,6 +513,7 @@ async def test_template_upload_of_a_new_key_the_provider_refuses_is_400_writing_
     assert fake.objects == {}
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_template_upload_over_a_stored_file_the_provider_refuses_is_400_leaving_its_record(
     files, install, monkeypatch
 ):

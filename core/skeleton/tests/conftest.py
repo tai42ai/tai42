@@ -209,6 +209,16 @@ def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[Any]:
         return (yield)
 
 
+@pytest.fixture(autouse=True)
+def _process_app_unbound() -> Iterator[None]:
+    """Each test starts with no app bound and leaves the handle as it found it.
+
+    A boot during a test binds the process app, and nothing unbinds it.
+    """
+    with tai42_app.bound(None):
+        yield
+
+
 @pytest.fixture
 def process_app_bound() -> Iterator[TaiMCP]:
     """The process app bound onto ``tai42_app`` for the test, the binding on entry restored after it."""
@@ -1052,7 +1062,7 @@ def preset_manager_restored():
 
 @pytest.fixture
 def unbound_with_registries_restored():
-    """Run the test with no app bound, then restore the process-global operation and route registries.
+    """Restore the process-global operation and route registries after the test, which runs with no app bound.
 
     An app left bound reports ``effective_routers`` as its own router alone, pinning every later
     ``load_*_routes()`` in the process to the registry restored here."""
@@ -1060,7 +1070,7 @@ def unbound_with_registries_restored():
     from tai42_skeleton.operations.registry import operation_registry
 
     routes_snapshot = dict(route_registry._routes)
-    with tai42_app.bound(None), operation_registry.registrations_kept():
+    with operation_registry.registrations_kept():
         try:
             yield
         finally:
