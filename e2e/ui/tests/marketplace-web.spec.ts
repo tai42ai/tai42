@@ -1,5 +1,5 @@
 /**
- * The public marketplace web site (opt-in: `TAI_E2E_MARKETPLACE=1`), built
+ * The public marketplace web site (opt-in: `TAI_E2E_MARKETPLACE_SITE=1`), built
  * and served by the studio runner with its `/api` proxy pointed at the same
  * harness-run registry the Studio talks to. Read-only browse surfaces only — the
  * site has no login and no install: browse, facet filtering, a detail page with
@@ -15,8 +15,8 @@ import { needs, test } from './needs';
 needs('helper:marketplace-site');
 
 test.skip(
-  process.env.TAI_E2E_MARKETPLACE !== '1',
-  'marketplace area is opt-in (TAI_E2E_MARKETPLACE=1)',
+  process.env.TAI_E2E_MARKETPLACE_SITE !== '1',
+  'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)',
 );
 
 const ALPHA_REF = 'tai42/e2e-alpha';
@@ -66,7 +66,7 @@ test('browse, facet, and the detail readme/items/versions + advisory-withdrawn a
   // 3. Open alpha's detail by its card link (named by the listing title). The
   // install command confirms the detail header rendered.
   await page.getByRole('link', { name: ALPHA_TITLE, exact: true }).click();
-  await expect(page.getByText(`tai plugins install ${ALPHA_REF}`)).toBeVisible();
+  await expect(page.getByText(`tai marketplace install ${ALPHA_REF}`)).toBeVisible();
 
   // 3a. Readme tab is the default: the ingested README renders as a real HTML
   // table (the registry rendered the fixture's GFM description). Select by

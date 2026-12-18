@@ -1,6 +1,6 @@
 /**
  * The accessibility audit's AUTOMATED pass over the public marketplace web
- * site (opt-in: `TAI_E2E_MARKETPLACE=1`), built and served by the studio runner.
+ * site (opt-in: `TAI_E2E_MARKETPLACE_SITE=1`), built and served by the studio runner.
  * `viewport-sweep.spec.ts` proves browse alone carries no critical/serious axe
  * violation; this walks each of the site's surfaces — browse, a plugin detail
  * (whose default Readme tab is the prose surface, carrying the ingested GFM
@@ -17,8 +17,7 @@
  *
  * Chromium-only, like the sweep: this file sets its own concerns and the
  * firefox/webkit projects `testIgnore` it (a new project name would never run —
- * CI runs `--project=chromium` on PR and widens onto firefox+webkit when the ui
- * suite changed or the run is manual).
+ * CI addresses the projects by engine name).
  */
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,11 +27,6 @@ import { MP_WEB_URL } from './helpers';
 import { needs, test } from './needs';
 
 needs('helper:marketplace-site');
-
-// The suites run against the pinned marketplace revision (`_MARKETPLACE_PIN`).
-// That pin and the marketplace-web frontend are the same revision, so the browse
-// contract these pages render (kind facet / nullable updated_at / premium /
-// docs_url) is exactly what the backend serves.
 
 const WCAG_AA_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] as const;
 
@@ -53,7 +47,7 @@ const SURFACES: { name: string; path: string; ready: (page: Page) => Promise<voi
     name: 'detail (prose/readme)',
     path: ALPHA_DETAIL_PATH,
     ready: async (page) => {
-      await expect(page.getByText(`tai plugins install ${ALPHA_REF}`)).toBeVisible();
+      await expect(page.getByText(`tai marketplace install ${ALPHA_REF}`)).toBeVisible();
       // The default Readme tab renders the ingested GFM table — the prose surface.
       await expect(page.getByRole('columnheader', { name: 'Option', exact: true })).toBeVisible();
     },
@@ -89,7 +83,7 @@ interface SurfaceReport {
 for (const scheme of ['light', 'dark'] as const) {
   test.describe(`marketplace axe A+AA sweep (${scheme})`, () => {
     // The surfaces are all marketplace web pages, served only under the opt-in gate.
-    test.skip(process.env.TAI_E2E_MARKETPLACE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE=1)');
+    test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
     test.use({ viewport: { width: 1280, height: 900 }, colorScheme: scheme });
 
     test('every public surface carries no critical or serious violation', async ({ page }) => {
