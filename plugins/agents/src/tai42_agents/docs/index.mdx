@@ -682,7 +682,7 @@ not be read: …; rewind again". A rewind asked again for the same turn finishes
 A session runs on `TAI_AGENTS_CLAUDE_BASE_IMAGE`, or on a template's own image
 (`environment.image`), with the template's packages added. The kind pins one Claude Agent SDK
 release, `0.2.187`. The engine refuses an image whose SDK is another release: the session fails with
-`engine_version_mismatch`, saying to install the pin in the image. A template's own image must
+`engine_version_mismatch`, saying to install the pin where the engine runs. A template's own image must
 carry:
 
 - `python3` on `PATH`, with the Claude Agent SDK at the pin and the `mcp` package of release 1

@@ -306,7 +306,8 @@ def test_an_engine_of_another_sdk_is_refused_and_left(was_up: bool) -> None:
         assert hold.runtime.failures == [
             (
                 "engine_version_mismatch",
-                "the engine's claude-agent-sdk 0.1.0 is not the kind's pin 0.2.187: install the pin in the image",
+                "the engine's claude-agent-sdk 0.1.0 is not the kind's pin 0.2.187: "
+                "install the pin where the engine runs",
             )
         ]
         assert relay.killed

@@ -230,7 +230,7 @@ def _refuse_other_sdk(hello: HelloFrame) -> None:
         raise _StartFailedError(
             ErrorCode.ENGINE_VERSION_MISMATCH,
             f"the engine's claude-agent-sdk {hello.sdk_version} is not the kind's pin {CLAUDE_AGENT_SDK_VERSION}: "
-            "install the pin in the image",
+            "install the pin where the engine runs",
         )
 
 
