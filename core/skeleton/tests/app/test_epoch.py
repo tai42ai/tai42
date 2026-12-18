@@ -412,6 +412,7 @@ async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: 
     assert drained_supervisors == [0.01]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_floor(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -888,6 +889,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
     assert log == ["waiter held the lock", "waiter answered", "closed"]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_severed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
