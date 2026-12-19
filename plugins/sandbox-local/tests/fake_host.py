@@ -127,11 +127,18 @@ _PWD = """
 print(as_seen(os.getcwd()))
 """
 
+# The host's own tool of a name: the first on ``PATH`` past the stand-ins.
+_HOST_TOOL = """
+import os, shutil
+def host_tool(name):
+    places = os.pathsep.join(place for place in os.environ["PATH"].split(os.pathsep) if place != str(BIN))
+    return shutil.which(name, path=places)
+"""
+
 _MKTEMP = """
-import shutil, subprocess, sys
-places = os.pathsep.join(place for place in os.environ["PATH"].split(os.pathsep) if place != str(BIN))
+import subprocess, sys
 made = subprocess.run(
-    [shutil.which("mktemp", path=places), *sys.argv[1:]],
+    [host_tool("mktemp"), *sys.argv[1:]],
     env={**os.environ, "TMPDIR": session_paths(os.getcwd())["/tmp"]},
     capture_output=True,
     text=True,
@@ -143,7 +150,7 @@ sys.exit(made.returncode)
 """
 
 _CAT = """
-import os, shutil, sys
+import os, sys
 def session_groups():
     own = str(os.getpgrp())
     for entered in (BIN / "entered").iterdir():
@@ -166,9 +173,7 @@ if any(argument.startswith("/proc/") for argument in arguments):
     arguments = [argument for argument in arguments if in_session(argument, session)]
     if not arguments:
         sys.exit(0)
-places = os.pathsep.join(place for place in os.environ["PATH"].split(os.pathsep) if place != str(BIN))
-cat = shutil.which("cat", path=places)
-os.execv(cat, ["cat", *arguments])
+os.execv(host_tool("cat"), ["cat", *arguments])
 """
 
 _RESTORE = """
@@ -336,8 +341,8 @@ def install_fake_tools(directory: Path) -> FakeHost:
         "python3": _PYTHON,
         "npm": _INSTALL,
         "pwd": _SESSION_VIEW + _PWD,
-        "mktemp": _SESSION_VIEW + _MKTEMP,
-        "cat": _CAT,
+        "mktemp": _SESSION_VIEW + _HOST_TOOL + _MKTEMP,
+        "cat": _HOST_TOOL + _CAT,
     }
     for name, body in tools.items():
         tool = directory / name
