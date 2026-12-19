@@ -61,6 +61,11 @@ class InMemoryBytesStorage(InMemoryStorage[bytes]):
         super().__init__(items)
         self.content_types: dict[str, str] = {}
 
+    @classmethod
+    def of_texts(cls, texts: dict[str, str]) -> InMemoryBytesStorage:
+        """A store holding each text as its UTF-8 bytes."""
+        return cls({path: text.encode("utf-8") for path, text in texts.items()})
+
     async def load_bytes(self, path: str) -> bytes:
         return self.stored(path)
 

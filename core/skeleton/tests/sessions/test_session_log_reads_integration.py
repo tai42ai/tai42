@@ -1,7 +1,5 @@
 """The log's targeted reads on a REAL Postgres: the open turn, a turn's point, a call's result, the newest frame, a
 turn's own event.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

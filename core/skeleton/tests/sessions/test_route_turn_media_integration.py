@@ -7,8 +7,6 @@ principal the turn runs as fails the turn ``start_program_failed`` before ``turn
 claim and its horizon unmoved; another's or an expired upload fails it with the write's refusal. A holder lost during
 the shaping leaves the next holder to shape the input again. One lost between its admission and the turn's start
 fails the turn at its placement.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

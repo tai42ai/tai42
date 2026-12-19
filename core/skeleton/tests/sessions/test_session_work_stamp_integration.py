@@ -1,7 +1,5 @@
 """The open work's id on the log's envelope on a REAL Postgres and Redis: every event of open work carries its
 ``work_id`` beside ``turn``, never in its ``data``; a turn's own events and the session's carry none.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

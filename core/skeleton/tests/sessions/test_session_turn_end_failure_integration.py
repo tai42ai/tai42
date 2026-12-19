@@ -2,8 +2,6 @@
 
 The end is one write — ``turn.ended``, the session's state, the command done and the row's terminal — so a failure
 inside it leaves the turn open in the log, and the next holder ends it ``worker lost`` and never runs it again.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

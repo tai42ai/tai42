@@ -4,8 +4,6 @@ The stop ends the turn the input started where it runs, drops the input ``supers
 queue, and does nothing where its turn has ended; one pending when the input's turn would start drops the input in that
 ``turn.started`` write, with no turn. A turn it ended owes its address no error line, and an input it dropped no line.
 A turn Studio or the engine started on the session runs on to its own end.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

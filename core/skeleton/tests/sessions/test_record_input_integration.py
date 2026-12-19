@@ -10,8 +10,6 @@ it was. A run-once program keeps the upload its create's input names, claimed by
 naming an expired media is refused on ``input``, its other media claimed by none; an edit so refused leaves the
 record's earlier media bound. A run-once schedule's fire at an agent is the caller's own input at the schedules door,
 in a session of its own with no origin.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

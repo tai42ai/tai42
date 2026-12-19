@@ -1,7 +1,4 @@
-"""A sensitive ask raised inside a session, on a REAL Postgres and Redis: its answer returned wrapped, kept nowhere.
-
-They run on the live backends of the harness in ``conftest.py``.
-"""
+"""A sensitive ask raised inside a session, on a REAL Postgres and Redis: its answer returned wrapped, kept nowhere."""
 
 from __future__ import annotations
 

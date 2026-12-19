@@ -1,8 +1,6 @@
 """The hold on a REAL Postgres and Redis: its release, a command met as it releases, its renewal, a removed session,
 a failure the kind writes as the hold ends: left on the queue for the next holder, and the hold's end settled under a
 cancel during its cleanup.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

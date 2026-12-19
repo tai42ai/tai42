@@ -1,7 +1,4 @@
-"""The session and its actor on a REAL Postgres and Redis: the open, a turn, the stop, the close and the expiry.
-
-They run on the live backends of the harness in ``conftest.py``.
-"""
+"""The session and its actor on a REAL Postgres and Redis: the open, a turn, the stop, the close and the expiry."""
 
 from __future__ import annotations
 

@@ -1,8 +1,6 @@
 """The kind's report of its engine's end under the holder, between turns, on a REAL Postgres and Redis: the member's
 refusals and the reports that change nothing, the loss and the session's one ``error`` in one write, and the one rule
 that brings the engine up again or down after it.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

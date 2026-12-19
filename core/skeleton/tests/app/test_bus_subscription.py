@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import mimetypes
 import os
 from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
@@ -36,7 +35,6 @@ from redis.exceptions import ReadOnlyError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.errors import ClientDisconnectedError
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
@@ -78,7 +76,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 from .._fakes.bus import FakeBus
 from .._fakes.client_ctx import client_ctx_on_server
 from .._fakes.kit_redis import KitFakeRedis
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .._worker_bus import enable_bus
@@ -763,39 +761,10 @@ async def test_a_release_roll_op_naming_no_held_roll_fails() -> None:
 # real cache control, not a stub.
 
 
-class _StubStorage(Storage):
-    """In-memory provider: enough for a compile-once render + cache eviction."""
-
-    def __init__(self, items: dict[str, str]) -> None:
-        self.items = dict(items)
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
 def _install_manager(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> ResourceManager:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager = ResourceManager(
-        _StubStorage(items),
+        InMemoryTextStorage(items),
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
         held_through_store=app_held_through_store,

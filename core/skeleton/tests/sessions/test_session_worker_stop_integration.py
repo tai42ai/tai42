@@ -1,7 +1,5 @@
 """The worker's stop on a REAL Postgres and Redis: each holder told, its hold ended where it reads the queue within
 the bound, and past the bound its task ended with the session's queue as it was.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

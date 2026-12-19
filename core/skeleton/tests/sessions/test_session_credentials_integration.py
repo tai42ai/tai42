@@ -1,7 +1,4 @@
-"""Credentials in a session on a REAL Postgres and Redis: refreshed and placed again while the engine stays up.
-
-They run on the live backends of the harness in ``conftest.py``.
-"""
+"""Credentials in a session on a REAL Postgres and Redis: refreshed and placed again while the engine stays up."""
 
 from __future__ import annotations
 

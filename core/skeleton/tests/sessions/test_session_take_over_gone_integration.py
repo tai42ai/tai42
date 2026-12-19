@@ -3,8 +3,6 @@ of its engine's end during ``attach``, read as ``gone`` whatever the member retu
 with the session's one ``error``; then the one rule: the engine brought up again with ``keep_running``, else
 ``kind.shutdown`` called where an end was written. A report once ``attach`` returned is kept on the turn the take-over
 holds open and written in that turn's end write, whichever door ends it.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

@@ -2,8 +2,6 @@
 
 The open's environment, a turn's inbox, a bridge call met by a stop as it is written, a rewind the kind refuses and
 a close that drops a route-delivered input.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

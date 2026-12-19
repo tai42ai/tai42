@@ -2,8 +2,6 @@
 
 A build is due while ``built_version`` differs from ``agent_version`` or ``started_builds`` holds a version; each build
 appends its version before it writes, and the write that sets ``built_version`` empties the list.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

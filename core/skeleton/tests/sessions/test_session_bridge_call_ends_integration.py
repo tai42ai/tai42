@@ -3,8 +3,6 @@
 The dispatch's, the stop's and the take-over's end each write the call's ``bridge.result`` and its entry on the
 ``calls`` of the row of the turn it acts for in one write, whole or not at all; a turn the take-over ends
 ``worker lost`` gets its row's terminal.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

@@ -4,8 +4,6 @@ The step ends at the report: the input is dropped ``engine gone`` in the report'
 session's one ``error``, its sender answered once and no ``turn.started``; an engine turn's command is left unapplied
 there. A later raise of the step's call writes its ``session.failed`` alone, as does an owner the step cannot bind. A
 report that waits on the ``turn.started`` write is the turn's.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

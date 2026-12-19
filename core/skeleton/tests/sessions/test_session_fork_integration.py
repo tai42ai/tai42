@@ -1,8 +1,6 @@
 """The fork on a REAL Postgres and Redis: the new session opened by the source's holder, every end one write on both,
 and a failure the kind writes on the new session: executed by its own hold once the fork is done, else left on its
 queue for the session's next holder.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

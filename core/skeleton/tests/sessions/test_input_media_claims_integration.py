@@ -4,8 +4,6 @@ A pending upload of the caller an input names is claimed in its write and owned 
 settles; a media a record owns stays that record's, the input holding its id; any other id refuses the input. The
 input's reader answers over the input's own ``attachments``, so a written input's unsettled claim is settled where
 the ingest next meets the media.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

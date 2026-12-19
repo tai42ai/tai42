@@ -5,8 +5,6 @@ map gives the record's key, opened on the key's first fire. The input carries th
 address, and the shaped input and the binding the fire built, written at the enqueue; its turn is handed that input
 and applies the binding's updates at its end. A fire handed over again delivers the input it delivered, and an agent
 target whose session ended between its look-up and the write is looked up once more.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

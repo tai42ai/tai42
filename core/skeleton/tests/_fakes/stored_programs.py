@@ -29,8 +29,8 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
 from ..states.fake_service_store import FakeStatesStore
-from ..template.test_template_write_doors import _Store
 from .bus import FakeBus
+from .memory_storage import InMemoryBytesStorage
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
 from .template_holders import app_held_templates, app_held_through_store, app_write_referee, fresh_referees
@@ -39,7 +39,7 @@ from .template_holders import app_held_templates, app_held_through_store, app_wr
 class InstalledPrograms(SimpleNamespace):
     """What :func:`install_stored_programs` installed."""
 
-    store: _Store
+    store: InMemoryBytesStorage
     bus: FakeBus
     service: StatesService
     states_store: FakeStatesStore
@@ -47,7 +47,7 @@ class InstalledPrograms(SimpleNamespace):
 
 def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> InstalledPrograms:
     """Install ``texts`` in a provider behind a real manager, and a states service over the fake store, on the app."""
-    store = _Store(texts)
+    store = InMemoryBytesStorage.of_texts(texts)
     bus = FakeBus()
     manager = ResourceManager(
         store,

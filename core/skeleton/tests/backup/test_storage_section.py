@@ -12,7 +12,6 @@ the live stored file as it was; the rest of the section still restores.
 from __future__ import annotations
 
 import base64
-import builtins
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -34,8 +33,7 @@ from tai42_skeleton.storage.stored_files import StoredFileRecordLandingError
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.caller_reach import bound_caller
-from .._fakes.listing import keys_under
-from .._fakes.memory_storage import PathTypedStorage
+from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     FailingClaimOrHoldLandings,
@@ -52,68 +50,7 @@ from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
 
-class _MemoryStorage(Storage):
-    """A binary-native store keeping each object's bytes and the content type it was written with."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-        self.types: dict[str, str | None] = {}
-
-    async def load(self, path: str) -> str:
-        return (await self.load_bytes(path)).decode("utf-8")
-
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.objects[path]
-        except KeyError:
-            raise FileNotFoundError(path) from None
-
-    async def list(self, directory: str | None = None) -> builtins.list[str]:
-        return keys_under(sorted(self.objects), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        await self.upload_bytes(path, content.encode("utf-8"), "text/plain; charset=utf-8")
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.objects[path] = data
-        self.types[path] = content_type
-
-    async def stat(self, path: str) -> ObjectStat:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        return ObjectStat(content_type=self.types[path], size=len(self.objects[path]))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-    async def delete(self, path: str) -> None:
-        del self.objects[path]
-        del self.types[path]
-
-
-class _TextOnlyStorage(PathTypedStorage):
-    """A store holding text only: it implements the text methods and inherits the contract's bytes bridges."""
-
-    def __init__(self) -> None:
-        self.texts: dict[str, str] = {}
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.texts[path]
-        except KeyError:
-            raise FileNotFoundError(path) from None
-
-    async def list(self, directory: str | None = None) -> builtins.list[str]:
-        return keys_under(sorted(self.texts), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.texts[path] = content
-
-    async def delete(self, path: str) -> None:
-        del self.texts[path]
-
-
-class _FailingStorage(_MemoryStorage):
+class _FailingStorage(InMemoryBytesStorage):
     """A store whose reads fail the way an unreachable backend does."""
 
     async def load_bytes(self, path: str) -> bytes:
@@ -176,7 +113,7 @@ async def test_export_reads_each_stored_file_with_its_type_in_one_provider_read(
 async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_stored_type_and_record(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    store = _MemoryStorage()
+    store = InMemoryBytesStorage()
     await store.upload_bytes("greeting.j2", b"hello {{ name }}", "text/plain; charset=utf-8")
     # No suffix to infer a type from: the exported type is the one the store reports.
     await store.upload_bytes("assets/logo", _PNG, "image/png")
@@ -207,14 +144,14 @@ async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
 
 async def test_export_of_a_record_whose_object_is_gone_raises_naming_it(records: MemoryStoredFileOwnership) -> None:
     records.own("gone.txt")
-    with _bound(_manager(_MemoryStorage())), pytest.raises(RuntimeError, match=r"stored file 'gone.txt' has"):
+    with _bound(_manager(InMemoryBytesStorage())), pytest.raises(RuntimeError, match=r"stored file 'gone.txt' has"):
         await storage_section._export_storage()
 
 
 async def test_export_reads_a_stored_id_that_looks_like_a_url_scheme_as_a_stored_object(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    store = _MemoryStorage()
+    store = InMemoryBytesStorage()
     await store.upload_bytes("notes:2026.txt", b"plain", "text/plain")
     records.own("notes:2026.txt")
 
@@ -236,7 +173,7 @@ async def test_export_storage_failure_propagates(records: MemoryStoredFileOwners
 async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_its_type_and_record(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    source = _MemoryStorage()
+    source = InMemoryBytesStorage()
     await source.upload_bytes("greeting.j2", "hëllo {{ name }}".encode(), "text/x-jinja")
     await source.upload_bytes("assets/logo", _PNG, "image/png")
     records.own("greeting.j2", "alice", visibility="shared", shared_with=["bob"])
@@ -246,14 +183,14 @@ async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_
 
     before = dict(records.records)
     records.records.clear()
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     evictions: list[TemplateEviction] = []
     with _bound(_manager(target, evictions)), import_mode("overwrite"):
         report = await storage_section._import_storage(payload)
 
     assert (report.created, report.updated, report.skipped, report.errors) == (2, 0, 0, [])
-    assert target.objects == source.objects
-    assert target.types == source.types
+    assert target.items == source.items
+    assert target.content_types == source.content_types
     assert records.records == before
     # Every write evicts that path's compiled entry.
     assert [e.path for e in evictions] == ["assets/logo", "greeting.j2"]
@@ -262,21 +199,21 @@ async def test_export_then_restore_reproduces_every_stored_file_byte_equal_with_
 async def test_a_restore_in_skip_mode_leaves_an_existing_stored_file_untouched(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    target = _MemoryStorage()
+    target = InMemoryBytesStorage()
     await target.upload_bytes("a.txt", b"live", "text/plain")
     live = records.own("a.txt", "alice")
     with _bound(_manager(target)), import_mode("skip"):
         report = await storage_section._import_storage({"a.txt": _row(content_text="old", content_type=None)})
 
     assert report.details["skipped_existing"] == 1
-    assert target.objects == {"a.txt": b"live"}
+    assert target.items == {"a.txt": b"live"}
     assert records.records == {"a.txt": live}
 
 
 async def test_a_row_without_its_ownership_record_is_refused_and_the_rest_restores(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     payload = {
         "old.txt": {"content_text": "old shape", "content_type": None},
         "clean.j2": _row(content_text="fine", content_type="text/plain"),
@@ -287,14 +224,14 @@ async def test_a_row_without_its_ownership_record_is_refused_and_the_rest_restor
 
     assert (report.created, report.skipped) == (1, 1)
     assert report.errors == ["template 'old.txt': ownership: Field required"]
-    assert target.objects == {"clean.j2": b"fine"}
+    assert target.items == {"clean.j2": b"fine"}
     assert sorted(records.records) == ["clean.j2"]
 
 
 async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused_and_the_rest_restores(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("loose.bin", b"another's", "application/octet-stream")
     payload = {
         "loose.bin": _row(content_text="from the backup", content_type=None),
@@ -308,7 +245,7 @@ async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused
     assert report.errors == [
         "template 'loose.bin': cannot store 'loose.bin': an object that is no stored file holds that key"
     ]
-    assert target.objects == {"loose.bin": b"another's", "clean.j2": b"fine"}
+    assert target.items == {"loose.bin": b"another's", "clean.j2": b"fine"}
     assert sorted(records.records) == ["clean.j2"]
 
 
@@ -316,7 +253,7 @@ async def test_a_row_whose_key_holds_an_object_that_is_no_stored_file_is_refused
 async def test_a_row_under_the_reserved_prefix_is_refused_and_the_rest_restores(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     reserved = f"{STORED_FILE_RECORDS_PREFIX}a.txt"
     payload = {
         reserved: _row(content_text="from the backup", content_type=None),
@@ -330,14 +267,14 @@ async def test_a_row_under_the_reserved_prefix_is_refused_and_the_rest_restores(
     assert report.errors == [
         f"template {reserved!r}: key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"
     ]
-    assert target.objects == {"clean.j2": b"fine"}
+    assert target.items == {"clean.j2": b"fine"}
     assert sorted(records.records) == ["clean.j2"]
 
 
 async def test_a_restore_in_overwrite_mode_writes_the_backup_s_record_and_object_over_an_existing_stored_file(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records.own("a.txt", "alice")
     backed_up = StoredFileOwnership(owner="bob", visibility="shared", shared_with=["carol"])
@@ -347,7 +284,7 @@ async def test_a_restore_in_overwrite_mode_writes_the_backup_s_record_and_object
         report = await storage_section._import_storage({"a.txt": row})
 
     assert (report.created, report.updated, report.errors) == (0, 1, [])
-    assert target.objects == {"a.txt": b"from the backup"}
+    assert target.items == {"a.txt": b"from the backup"}
     assert records.records == {"a.txt": backed_up}
 
 
@@ -372,7 +309,7 @@ class _DeletedBeforeItsRow(MemoryStoredFileOwnership):
 async def test_an_overwrite_row_whose_stored_file_was_deleted_before_its_row_is_restored_as_a_create(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records = install_stored_file_ownership(monkeypatch, _DeletedBeforeItsRow(target, "a.txt"))
     records.own("a.txt", "alice")
@@ -383,7 +320,7 @@ async def test_an_overwrite_row_whose_stored_file_was_deleted_before_its_row_is_
         report = await storage_section._import_storage({"a.txt": row})
 
     assert (report.created, report.updated, report.errors) == (1, 0, [])
-    assert target.objects == {"a.txt": b"from the backup"}
+    assert target.items == {"a.txt": b"from the backup"}
     assert records.records == {"a.txt": backed_up}
 
 
@@ -409,7 +346,7 @@ class _ClaimedBeforeItsRow(MemoryStoredFileOwnership):
 async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritten_or_skipped_per_mode(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     records = install_stored_file_ownership(monkeypatch, _ClaimedBeforeItsRow(target, "a.txt"))
     backed_up = StoredFileOwnership(owner="deployment")
     payload = {
@@ -422,11 +359,11 @@ async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritte
 
     if mode == "overwrite":
         assert (report.created, report.updated, report.errors) == (1, 1, [])
-        assert target.objects == {"a.txt": b"from the backup", "b.txt": b"b"}
+        assert target.items == {"a.txt": b"from the backup", "b.txt": b"b"}
         assert records.records == {"a.txt": backed_up, "b.txt": backed_up}
     else:
         assert (report.details["skipped_existing"], report.created, report.errors) == (1, 1, [])
-        assert target.objects == {"a.txt": b"bob's", "b.txt": b"b"}
+        assert target.items == {"a.txt": b"bob's", "b.txt": b"b"}
         assert records.records == {"a.txt": StoredFileOwnership(owner="bob"), "b.txt": backed_up}
 
 
@@ -434,7 +371,7 @@ async def test_a_row_whose_key_became_a_stored_file_before_its_row_is_overwritte
 async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails_the_section_naming_the_key(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     records = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("claim"))
 
     with (
@@ -448,7 +385,7 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
         "stored a.txt; the landing of its record raised, so it may or may not stand: "
         f"{FailingClaimOrHoldLandings.LANDING_ERROR}"
     )
-    assert target.objects == {"a.txt": b"a"}
+    assert target.items == {"a.txt": b"a"}
     assert records.records == {}
 
 
@@ -456,7 +393,7 @@ async def test_a_new_row_whose_record_fails_to_land_after_its_object_write_fails
 async def test_a_new_row_whose_record_the_home_refuses_removes_its_object_and_raises_the_refusal(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider, mode: BackupMode
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     records = install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())
 
     with (
@@ -466,14 +403,14 @@ async def test_a_new_row_whose_record_the_home_refuses_removes_its_object_and_ra
     ):
         await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
 
-    assert target.objects == {}
+    assert target.items == {}
     assert records.records == {}
 
 
 async def test_an_overwrite_row_whose_held_record_fails_to_land_raises_the_landing_s_own_fault(
     monkeypatch: pytest.MonkeyPatch, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records = install_stored_file_ownership(monkeypatch, FailingClaimOrHoldLandings("hold"))
     live = records.own("a.txt", "alice")
@@ -488,7 +425,7 @@ async def test_an_overwrite_row_whose_held_record_fails_to_land_raises_the_landi
         await storage_section._import_storage({"a.txt": row})
 
     assert type(caught.value) is ConnectionError
-    assert target.objects == {"a.txt": b"from the backup"}
+    assert target.items == {"a.txt": b"from the backup"}
     assert records.records == {"a.txt": live}
 
 
@@ -500,7 +437,7 @@ def _shared_row(**content: object) -> dict[str, object]:
 async def test_an_overwrite_row_a_text_only_store_cannot_hold_leaves_the_live_record_and_object_as_they_were(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_TextOnlyStorage())
+    target = app_provider(InMemoryTextStorage())
     await target.upload("a.bin", "live")
     live = records.own("a.bin", "alice")
     row = _shared_row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png")
@@ -510,14 +447,14 @@ async def test_an_overwrite_row_a_text_only_store_cannot_hold_leaves_the_live_re
 
     assert (report.updated, report.skipped) == (0, 1)
     assert report.errors == ["template 'a.bin': the storage provider holds text only and cannot store this object"]
-    assert target.texts == {"a.bin": "live"}
+    assert target.items == {"a.bin": "live"}
     assert records.records == {"a.bin": live}
 
 
 async def test_an_overwrite_row_colliding_with_a_directory_leaves_the_live_record_as_it_was(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    app_provider(_MemoryStorage())
+    app_provider(InMemoryBytesStorage())
     renderer = _ConflictingRenderer("a/b")
     live = records.own("a/b", "alice")
 
@@ -549,7 +486,7 @@ async def test_an_overwrite_row_colliding_with_a_directory_leaves_the_live_recor
 async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider, entry: object, reason: str
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     payload = {"broken.bin": entry, "clean.j2": _row(content_text="fine", content_type="text/plain")}
 
     with _bound(_manager(target)), import_mode("overwrite"):
@@ -559,14 +496,14 @@ async def test_malformed_entry_is_a_per_path_rejection_and_the_rest_restores(
     assert len(report.errors) == 1
     assert report.errors[0].startswith("template 'broken.bin': ")
     assert reason in report.errors[0]
-    assert target.objects == {"clean.j2": b"fine"}
+    assert target.items == {"clean.j2": b"fine"}
     assert sorted(records.records) == ["clean.j2"]
 
 
 async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection_leaving_no_record(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_TextOnlyStorage())
+    target = app_provider(InMemoryTextStorage())
     payload = {
         "assets/logo": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
         "greeting.j2": _row(content_text="hello", content_type="text/plain"),
@@ -579,11 +516,11 @@ async def test_binary_entry_onto_a_text_only_store_is_a_per_path_rejection_leavi
     assert report.errors == [
         "template 'assets/logo': the storage provider holds text only and cannot store this object"
     ]
-    assert target.texts == {"greeting.j2": "hello"}
+    assert target.items == {"greeting.j2": "hello"}
     assert sorted(records.records) == ["greeting.j2"]
 
 
-class _RefusingStorage(_MemoryStorage):
+class _RefusingStorage(InMemoryBytesStorage):
     """A store refusing one key at its stat and its write with a ``ValueError`` in its own words."""
 
     def __init__(self, refused: str) -> None:
@@ -619,7 +556,7 @@ async def test_a_new_row_whose_key_the_provider_refuses_is_a_per_path_rejection_
 
     assert (report.created, report.skipped) == (2, 1)
     assert report.errors == ["template 'b.txt': key b.txt is kept by the store"]
-    assert target.objects == {"a.txt": b"a", "c.txt": b"c"}
+    assert target.items == {"a.txt": b"a", "c.txt": b"c"}
     assert sorted(records.records) == ["a.txt", "c.txt"]
 
 
@@ -627,8 +564,7 @@ async def test_an_overwrite_row_the_provider_refuses_to_write_leaves_the_live_re
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
     target = app_provider(_RefusingStorage("a.txt"))
-    target.objects["a.txt"] = b"live"
-    target.types["a.txt"] = None
+    target.items["a.txt"] = b"live"
     live = records.own("a.txt", "alice")
 
     with _bound(_manager(target)), import_mode("overwrite"):
@@ -638,7 +574,7 @@ async def test_an_overwrite_row_the_provider_refuses_to_write_leaves_the_live_re
 
     assert (report.updated, report.skipped) == (0, 1)
     assert report.errors == ["template 'a.txt': key a.txt is kept by the store"]
-    assert target.objects == {"a.txt": b"live"}
+    assert target.items == {"a.txt": b"live"}
     assert records.records == {"a.txt": live}
 
 
@@ -659,7 +595,7 @@ class _ConflictingRenderer:
 async def test_restore_conflict_is_recorded_and_restore_continues(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    app_provider(_MemoryStorage())
+    app_provider(InMemoryBytesStorage())
     renderer = _ConflictingRenderer("a/b")
     payload = {
         "a/b": _row(content_text="would clobber a directory", content_type=None),
@@ -679,7 +615,7 @@ async def test_restore_conflict_is_recorded_and_restore_continues(
 
 @pytest.mark.parametrize("path", ["./notes/x", "a/../notes/x"])
 async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemoryStoredFileOwnership, path: str) -> None:
-    target = _MemoryStorage()
+    target = InMemoryBytesStorage()
     payload = {path: _row(content_text="sneaky", content_type=None)}
 
     with _bound(_manager(target)), import_mode("overwrite"):
@@ -688,7 +624,7 @@ async def test_a_non_canonical_row_is_refused_by_the_key_guard(records: MemorySt
     message = f"non-canonical store key {path!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     assert report.errors == [f"template {path!r}: {message}"]
     assert report.skipped == 1
-    assert target.objects == {}
+    assert target.items == {}
     assert records.records == {}
 
 
@@ -731,7 +667,7 @@ _LOWERED = pytest.mark.parametrize(
 async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s_end_then_restores_whole(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider, left: list[str] | None, act: str
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records.records["a.txt"] = _owned("*")
     backed_up = _owned(left)
@@ -739,11 +675,11 @@ async def test_a_row_lowering_a_file_shared_with_everyone_waits_for_the_import_s
     with _bound(_manager(target)), import_mode("overwrite"):
         report = await storage_section._import_storage({"a.txt": _owned_row("from the backup", backed_up)})
         assert (report.created, report.updated, report.errors) == (0, 0, [])
-        assert (target.objects, records.records["a.txt"]) == ({"a.txt": b"live"}, _owned("*"))
+        assert (target.items, records.records["a.txt"]) == ({"a.txt": b"live"}, _owned("*"))
         await _run_deferred(report)
 
     assert (report.created, report.updated, report.errors) == (0, 1, [])
-    assert (target.objects, records.records) == ({"a.txt": b"from the backup"}, {"a.txt": backed_up})
+    assert (target.items, records.records) == ({"a.txt": b"from the backup"}, {"a.txt": backed_up})
 
 
 @_LOWERED
@@ -754,7 +690,7 @@ async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_
     left: list[str] | None,
     act: str,
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records.records["a.txt"] = _owned("*")
     payload = {"a.txt": _owned_row("from the backup", _owned(left)), "b.txt": _row(content_text="b", content_type=None)}
@@ -770,14 +706,14 @@ async def test_a_row_lowering_a_file_a_setting_names_is_rejected_whole_with_the_
         "change those configurations first"
     ]
     assert (report.created, report.updated, report.skipped) == (1, 0, 1)
-    assert target.objects == {"a.txt": b"live", "b.txt": b"b"}
+    assert target.items == {"a.txt": b"live", "b.txt": b"b"}
     assert records.records["a.txt"] == _owned("*")
 
 
 async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_the_end_even_while_named(
     stored_env: dict[str, str], records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     for path in ("kept.txt", "raised.txt"):
         await target.upload_bytes(path, b"live", "text/plain")
     records.records["kept.txt"] = _owned("*")
@@ -794,7 +730,7 @@ async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_th
         assert take_deferred_imports() == []
 
     assert (report.created, report.updated, report.errors) == (1, 2, [])
-    assert target.objects == {"kept.txt": b"other content", "raised.txt": b"raised", "new.txt": b"new"}
+    assert target.items == {"kept.txt": b"other content", "raised.txt": b"raised", "new.txt": b"new"}
     assert records.records == {"new.txt": _owned(None), "kept.txt": _owned("*"), "raised.txt": _owned("*")}
 
 
@@ -802,7 +738,7 @@ async def test_rows_that_create_keep_or_raise_a_file_s_sharing_restore_before_th
 async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouched_and_nothing_waits(
     records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records.records["a.txt"] = _owned("*")
 
@@ -811,13 +747,13 @@ async def test_a_skip_mode_row_over_a_file_shared_with_everyone_is_left_untouche
         assert take_deferred_imports() == []
 
     assert report.details["skipped_existing"] == 1
-    assert (target.objects, records.records) == ({"a.txt": b"live"}, {"a.txt": _owned("*")})
+    assert (target.items, records.records) == ({"a.txt": b"live"}, {"a.txt": _owned("*")})
 
 
 async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_unasked(
     stored_env: dict[str, str], records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
     await target.upload_bytes("a.txt", b"live", "text/plain")
     records.records["a.txt"] = _owned("*")
 
@@ -834,7 +770,7 @@ async def test_a_lowering_row_whose_file_was_lowered_before_the_end_restores_una
 async def test_a_lowering_row_s_records_read_failure_fails_the_section_before_any_row(
     monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership, app_provider: _InstallProvider
 ) -> None:
-    target = app_provider(_MemoryStorage())
+    target = app_provider(InMemoryBytesStorage())
 
     async def _unreadable(_resource_ids: object) -> dict[str, StoredFileOwnership]:
         raise ConnectionError("records unreachable")
@@ -846,4 +782,4 @@ async def test_a_lowering_row_s_records_read_failure_fails_the_section_before_an
         pytest.raises(ConnectionError, match="records unreachable"),
     ):
         await storage_section._import_storage({"a.txt": _row(content_text="a", content_type=None)})
-    assert target.objects == {}
+    assert target.items == {}

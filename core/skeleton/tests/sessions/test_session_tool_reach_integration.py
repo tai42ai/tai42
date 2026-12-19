@@ -1,7 +1,4 @@
-"""A session's tool reach on a REAL Postgres and Redis: kept on its row, its change a ``tools.changed``.
-
-They run on the live backends of the harness in ``conftest.py``.
-"""
+"""A session's tool reach on a REAL Postgres and Redis: kept on its row, its change a ``tools.changed``."""
 
 from __future__ import annotations
 

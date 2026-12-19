@@ -1,6 +1,5 @@
-"""An engine turn's origin kind on a REAL Postgres and Redis: named at the open, or at ``end(origin_kind)``, never both.
-
-They run on the live backends of the harness in ``conftest.py``.
+"""An engine turn's origin kind on a REAL Postgres and Redis: named at the open, or at ``end(origin_kind)``,
+never both.
 """
 
 from __future__ import annotations

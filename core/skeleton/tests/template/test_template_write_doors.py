@@ -34,47 +34,18 @@ from tai42_skeleton.operations.backup import import_backup
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
-from .._fakes.listing import keys_under
-from .._fakes.memory_storage import PathTypedStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 
-class _Store(PathTypedStorage):
-    """An in-memory provider holding text and bytes, with directory semantics."""
-
-    def __init__(self, items: dict[str, str]) -> None:
-        self.items: dict[str, bytes] = {key: value.encode("utf-8") for key, value in items.items()}
-
-    async def load(self, path: str) -> str:
-        return (await self.load_bytes(path)).decode("utf-8")
-
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content.encode("utf-8")
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.items[path] = data
-
-    async def delete(self, path: str) -> None:
-        if path not in self.items:
-            raise FileNotFoundError(path)
-        del self.items[path]
-
-
-def _install(monkeypatch: pytest.MonkeyPatch, items: dict[str, str], bus: FakeBus) -> tuple[ResourceManager, _Store]:
+def _install(
+    monkeypatch: pytest.MonkeyPatch, items: dict[str, str], bus: FakeBus
+) -> tuple[ResourceManager, InMemoryBytesStorage]:
     """Install ``items`` as the app's storage provider and a real manager over it on the app the doors read."""
-    store = _Store(items)
+    store = InMemoryBytesStorage.of_texts(items)
     manager = ResourceManager(
         store,
         on_evicted=instance.app._fire_template_evicted,

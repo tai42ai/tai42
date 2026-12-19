@@ -3,8 +3,6 @@
 With the ownership rule on, the kind's build reads a stored file of the session's owner through the one check, so
 the read passes only where the session's identity is bound around the build. The open, the fork, the wake and the move
 each run a build; each test makes its door's build the first that reads.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations

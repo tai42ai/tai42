@@ -4,8 +4,6 @@ A key's first fire opens a session of the acting principal with the record's ``o
 ``(kind, name, key)`` names it, in the open's write; two first fires together, on two workers, open one. The lookup
 passes over an entry whose session ended, is another principal's or is of another template, and the next open rewrites
 it. An entry is removed with the session it names.
-
-They run on the live backends of the harness in ``conftest.py``.
 """
 
 from __future__ import annotations
