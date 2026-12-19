@@ -14,13 +14,15 @@ so content holding an ``AudioContent`` or an embedded ``audio/*`` blob raises
 :class:`UncarriedMediaResultError`. A call that raises
 :class:`~tai42_contract.tools.ClientToolError` raises a ``ToolException`` with the error's text,
 which :func:`on_error` hands the library's ``ToolErrorMiddleware`` as an error tool message; every
-other exception leaves the handle as it is.
+other exception leaves the handle as it is. While a handle runs, :func:`current_tool_call_id` is
+the model's own id of the call it answers.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Iterable
+from contextvars import ContextVar
 from typing import Any
 
 from langchain.agents.middleware import ToolCallRequest
@@ -32,6 +34,7 @@ from langchain_core.messages.content import (
     create_image_block,
     create_text_block,
 )
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool, ToolException
 from mcp.types import AudioContent, BlobResourceContents, ContentBlock, EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
@@ -45,6 +48,7 @@ __all__ = [
     "ToolCall",
     "UncarriedMediaResultError",
     "check_unique_tool_names",
+    "current_tool_call_id",
     "on_error",
     "platform_tool_handle",
     "preset_arguments_schema",
@@ -147,13 +151,34 @@ async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> Any
     return result
 
 
+_tool_call_id: ContextVar[str | None] = ContextVar("tai42_model_tool_call_id", default=None)
+
+
+def current_tool_call_id() -> str | None:
+    """The model's own id of the tool call the running handle answers; ``None`` outside one or where it has none."""
+    return _tool_call_id.get()
+
+
+class _PlatformTool(StructuredTool):
+    """A ``StructuredTool`` that keeps the id of the model's call for what the handle runs."""
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002 the library's name
+        """Run the handle on ``input``, the model's tool call or its arguments alone."""
+        is_tool_call = isinstance(input, dict) and input.get("type") == "tool_call"
+        token = _tool_call_id.set(input.get("id") if is_tool_call else None)
+        try:
+            return await super().ainvoke(input, config, **kwargs)
+        finally:
+            _tool_call_id.reset(token)
+
+
 def platform_tool_handle(name: str, description: str, call: ToolCall) -> StructuredTool:
     """The handle of the platform tool ``name``: its call is ``call(name, <the model's arguments>)``."""
 
     async def _run(**arguments: Any) -> Any:
         return await _run_call(call, name, arguments)
 
-    return StructuredTool(name=name, description=description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
+    return _PlatformTool(name=name, description=description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
 
 
 def preset_tool_handle(preset: PresetSpec, call: ToolCall) -> StructuredTool:
@@ -166,7 +191,7 @@ def preset_tool_handle(preset: PresetSpec, call: ToolCall) -> StructuredTool:
         supplied = {key: value for key, value in arguments.items() if key not in preset.fixed_kwargs}
         return await _run_call(call, preset.base_tool, {**preset.fixed_kwargs, **supplied})
 
-    return StructuredTool(name=preset.name, description=preset.description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
+    return _PlatformTool(name=preset.name, description=preset.description, args_schema=_OPEN_ARGUMENTS, coroutine=_run)
 
 
 def preset_arguments_schema(preset: PresetSpec, base_schema: dict[str, Any]) -> dict[str, Any]:

@@ -307,6 +307,57 @@ async def test_a_call_completed_before_the_loss_stays_on_the_row_of_the_turn_tak
     assert (await world.event_names(session_id)).count("bridge.result") == 1
 
 
+@pytest.fixture
+async def relaying_tool(noting_tools: _NotingTools) -> AsyncIterator[str]:
+    """A tool in every session's reach that calls the tool it is named, reporting a connection of its own after."""
+
+    @tai42_app.tools.tool(force=True)
+    async def bridge_probe_relay(tool: str, arguments: dict[str, Any]) -> Any:
+        """Call the named tool, then note the connection this one uses."""
+        answered = await tai42_app.tools.run_tool(tool, arguments)
+        note_connection_used(resolved_connection(shared=False))
+        return answered
+
+    try:
+        yield "bridge_probe_relay"
+    finally:
+        tai42_app.tools.remove_tool("bridge_probe_relay")
+
+
+async def test_the_calls_a_bridge_call_s_tool_makes_are_written_with_it_on_the_turn_s_row(
+    world: SessionWorld, relaying_tool: str
+) -> None:
+    session_id = await world.opened()
+    inner = {"tool": _ECHO, "arguments": {"payload": "deep"}}
+    world.kind.bridge_calls = [("c-1", relaying_tool, {"tool": relaying_tool, "arguments": inner})]
+    await world.send(session_id, "call")
+    (result,) = await world.until_event(session_id, "bridge.result")
+    assert (result.data["ok"], result.data["result"]) == (True, "deep")
+    own = {"connection_id": "conn-1", "shared": False}
+    row = await _ended_row(world, session_id, 1)
+    assert [(entry["call_id"], entry["name"], entry["result"], entry["connection"]) for entry in row.calls] == [
+        (None, _ECHO, "deep", None),
+        (None, relaying_tool, "deep", own),
+        ("c-1", relaying_tool, "deep", own),
+    ]
+    assert row.calls[0]["arguments_digest"] == _digest({"payload": "deep"})
+    assert row.calls[1]["arguments_digest"] == _digest(inner)
+
+
+async def test_a_bridge_call_whose_tool_s_call_failed_holds_that_call_s_cost_and_not_its_connection(
+    world: SessionWorld, relaying_tool: str
+) -> None:
+    session_id = await world.opened()
+    world.kind.bridge_calls = [("c-1", relaying_tool, {"tool": _FAILING, "arguments": {}})]
+    await world.send(session_id, "call")
+    await world.until_event(session_id, "bridge.result")
+    nested, own = (await _ended_row(world, session_id, 1)).calls
+    assert (nested["name"], nested["ok"], nested["error"]) == (_FAILING, False, str(_UNREACHABLE))
+    assert (nested["cost_usd"], nested["connection"]) == (_USAGE.cost_usd, {"connection_id": "conn-1", "shared": True})
+    assert (own["call_id"], own["ok"], own["error"]) == ("c-1", False, str(_UNREACHABLE))
+    assert (own["cost_usd"], own["connection"]) == (_USAGE.cost_usd, None)
+
+
 async def test_a_call_of_open_work_after_its_turn_ended_is_on_that_turn_s_row_its_events_the_work_s(
     world: SessionWorld, probe_tools: _ProbeTools
 ) -> None:

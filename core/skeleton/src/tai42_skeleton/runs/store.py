@@ -91,6 +91,7 @@ _OUTCOME_SQL = (
     "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
     "attempts = COALESCE(%s::jsonb, attempts), "
     "connections = COALESCE(%s::jsonb, connections), "
+    "calls = COALESCE(%s::jsonb, calls), "
     f"{_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"
 )
 
@@ -247,6 +248,7 @@ class PostgresRunIndexStore:
         resumed_interactions: list[str] | None = None,
         attempts: list[dict[str, Any]] | None = None,
         connections: list[dict[str, Any]] | None = None,
+        calls: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
         """Terminally update a run (``update_outcome_in``) on a pooled connection of its own."""
@@ -261,6 +263,7 @@ class PostgresRunIndexStore:
                 resumed_interactions=resumed_interactions,
                 attempts=attempts,
                 connections=connections,
+                calls=calls,
                 usage=usage,
             )
 
@@ -276,9 +279,10 @@ class PostgresRunIndexStore:
         resumed_interactions: list[str] | None = None,
         attempts: list[dict[str, Any]] | None = None,
         connections: list[dict[str, Any]] | None = None,
+        calls: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
-        """Terminally update a run in ``conn``'s transaction: outcome, ``ended_at``, ids, attempts, connections, usage.
+        """Terminally update a run in ``conn``'s transaction: outcome, ``ended_at``, ids, figures.
 
         ``trace_id`` is backfilled when one is now available. ``COALESCE(%s, trace_id)``
         keeps a trace id captured at START and only fills a NULL — a later NULL sample
@@ -288,9 +292,10 @@ class PostgresRunIndexStore:
         single-park lifecycle joins fully; a re-park's new id is deliberately not
         recorded, so deeper chains are not walkable by this column). ``resumed_interactions``
         is the parked ids this run resumed or took across its span, ``attempts`` each
-        attempt's outcome and ``connections`` the connections it used; a ``None`` argument leaves
-        its column at its START default (``[]``)
-        via ``COALESCE``, so the terminal write only ever sets it, never nulls the NOT NULL column.
+        attempt's outcome, ``connections`` the connections it used and ``calls`` its nested calls'
+        entries; a ``None`` argument leaves its column as it stands (the START default ``[]``, or
+        the entries appended to it) via ``COALESCE``, so the terminal write never nulls the NOT
+        NULL column.
         ``usage`` is the run's reported usage, added to ``cost_usd``, ``input_tokens`` and
         ``output_tokens`` as ``add_usage_in`` adds it; a figure no usage reported stays NULL. A run the
         index does not hold is refused: its outcome would be lost.
@@ -298,6 +303,7 @@ class PostgresRunIndexStore:
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
         recorded_connections = Json(connections) if connections is not None else None
+        recorded_calls = Json(calls) if calls is not None else None
         cur = await conn.execute(
             _OUTCOME_SQL,
             (
@@ -308,6 +314,7 @@ class PostgresRunIndexStore:
                 resumed,
                 recorded_attempts,
                 recorded_connections,
+                recorded_calls,
                 *_figures(usage),
                 run_id,
             ),
@@ -322,13 +329,13 @@ class PostgresRunIndexStore:
         cur = await conn.execute(_ADD_USAGE_SQL, (*_figures(usage), run_id))
         _refuse_missing_run(cur, run_id)
 
-    async def append_call_in(self, conn: Any, run_id: str, entry: dict[str, Any]) -> None:
-        """Append one nested call entry to run ``run_id``'s ``calls`` in ``conn``'s transaction.
+    async def append_calls_in(self, conn: Any, run_id: str, entries: list[dict[str, Any]]) -> None:
+        """Append nested calls' ``entries``, in order, to run ``run_id``'s ``calls`` in ``conn``'s transaction.
 
-        Before or after the run's terminal write. A run the index does not hold is refused: the entry would be lost.
+        Before or after the run's terminal write. A run the index does not hold is refused: the entries would be lost.
         """
         cur = await conn.execute(
-            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json([entry]), run_id)
+            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json(entries), run_id)
         )
         _refuse_missing_run(cur, run_id)
 

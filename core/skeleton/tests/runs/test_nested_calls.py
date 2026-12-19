@@ -1,0 +1,379 @@
+"""The calls a run's tools make, recorded on the run's row through the real ``run_tool``.
+
+Each nested dispatch is one entry of the row's ``calls``, flat at every depth, in the order they ended: the tool's
+name, its arguments' digest, its result or its error, its attempts, its cost and its connection, and the engine's id
+of the call where a model made it. What a nested call used still counts on the row.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from fastmcp.tools.base import ToolResult
+from fastmcp.utilities.types import Image
+from tai42_contract.connectors.models import ResolvedConnection
+from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.monitoring import TokenUsage
+from tai42_contract.secrets import SecretValue
+from tai42_contract.tools import report_dispatch_usage
+
+from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.tools.binding import dispatch as dispatch_module
+from tai42_skeleton.tools.reveal_gate import note_secret_reveal
+
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from .._fakes.scripted_chat import answer, call
+from ..operations.model_call._rig import RigStores, bind_rig_stores, on_the_platform
+from ..sessions.conftest import resolved_connection
+
+pytestmark = pytest.mark.usefixtures("door_context", "preset_use_admitted", "preset_manager_restored")
+
+_ANSWERED = {"attempt": 1, "outcome": "success"}
+
+
+#: What the entry holds of each tool's result: a media object, a ``ToolResult`` and a secret in the body's return.
+_RESULTS = {
+    "picture": {"type": "image", "data": "cG5n", "mimeType": "image/png", "annotations": None, "_meta": None},
+    "answered_whole": {"held": 1},
+    "take": {"token": "[secret]"},
+}
+
+
+class _Live:
+    """An object no JSON encoder renders."""
+
+    def __str__(self) -> str:
+        return "a live object"
+
+
+@dataclass
+class _Platform:
+    """The platform's app, the runs index its rows are written to and the model call's stores."""
+
+    app: Any
+    runs: RecordingRunIndexStore
+    stores: RigStores
+    hanging: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def terminal(self) -> dict[str, Any]:
+        """The one row's end."""
+        assert len(self.runs.starts) == 1
+        [terminal] = self.runs.terminals
+        return terminal
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        return self.terminal["calls"]
+
+
+def _digest(arguments: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest()
+
+
+def _connection(connection_id: str) -> ResolvedConnection:
+    return resolved_connection(shared=False).model_copy(update={"id": connection_id})
+
+
+@pytest.fixture
+async def platform(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Platform]:
+    """The platform serving tools that call tools."""
+    stores = RigStores()
+    bind_rig_stores(monkeypatch, stores)
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
+    async with on_the_platform(monkeypatch) as app:
+        served = _Platform(app, runs, stores)
+        run_tool = app.tools.run_tool
+
+        @app.tools.tool(force=True)
+        async def echo(payload: Any = None) -> Any:
+            """Answer the payload."""
+            return payload
+
+        @app.tools.tool(force=True)
+        async def relay(tool: str, arguments: dict[str, Any] | None = None) -> Any:
+            """Call a tool."""
+            return await run_tool(tool, arguments or {})
+
+        @app.tools.tool(force=True)
+        async def batch(payloads: list[str]) -> list[Any]:
+            """Call ``echo`` once per payload, all at once."""
+            return await asyncio.gather(*(run_tool("echo", {"payload": payload}) for payload in payloads))
+
+        @app.tools.tool(force=True)
+        async def recover(tool: str) -> str:
+            """Call a tool and answer its failure."""
+            try:
+                return await run_tool(tool, {})
+            except Exception as exc:
+                return f"recovered: {exc}"
+
+        @app.tools.tool(force=True)
+        async def broken() -> str:
+            """Report a model call's usage and a connection, then fail."""
+            report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=0.5))
+            note_connection_used(_connection("conn-broken"))
+            raise RuntimeError("it broke")
+
+        @app.tools.tool(force=True)
+        async def costed(tool: str | None = None) -> str:
+            """Report a model call's usage and a connection, after calling a tool where one is named."""
+            if tool is not None:
+                await run_tool(tool, {})
+            report_dispatch_usage(TokenUsage(input_tokens=10, output_tokens=4, cost_usd=0.25))
+            note_connection_used(_connection(f"conn-over-{tool}"))
+            return "costed"
+
+        @app.tools.tool(force=True)
+        async def hand_over(kind: str) -> str:
+            """Call ``take`` with an argument no plain JSON holds."""
+            await run_tool("take", {"given": SecretValue("s3cr3t") if kind == "secret" else _Live()})
+            return "handed over"
+
+        @app.tools.tool(force=True)
+        async def take(given: Any) -> Any:
+            """Answer a secret."""
+            return {"token": SecretValue("0ther-s3cr3t")}
+
+        @app.tools.tool(force=True)
+        async def picture() -> Image:
+            """Answer a picture."""
+            return Image(data=b"png", format="png")
+
+        @app.tools.tool(force=True)
+        async def answered_whole() -> ToolResult:
+            """Answer a whole tool result."""
+            return ToolResult(content=[], structured_content={"held": 1})
+
+        @app.tools.tool(force=True)
+        async def hang() -> str:
+            """Report a model call's usage and wait until cancelled."""
+            report_dispatch_usage(TokenUsage(input_tokens=7))
+            served.hanging.set()
+            await asyncio.Event().wait()
+            return "never"
+
+        @app.tools.tool(force=True, meta={"tai42/pauses": True})
+        async def pause() -> SuspendedInteraction:
+            """Pause on a question."""
+            return SuspendedInteraction(
+                interaction_id="q-1",
+                expiry_at=datetime(2030, 1, 1, tzinfo=UTC) + timedelta(hours=1),
+                resume_owner="resume",
+                interaction_ids=["q-1"],
+            )
+
+        @app.tools.tool(force=True)
+        async def revealing() -> str:
+            """Answer a secret in the clear, as an edge that revealed it does."""
+            note_secret_reveal()
+            return "s3cr3t in the clear"
+
+        yield served
+
+
+async def test_a_tool_called_by_a_tool_is_one_entry_of_the_run_s_row(platform: _Platform) -> None:
+    assert await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": "hi"}}) == "hi"
+    assert platform.calls == [
+        {
+            "call_id": None,
+            "name": "echo",
+            "arguments_digest": _digest({"payload": "hi"}),
+            "ok": True,
+            "result": "hi",
+            "attempts": [_ANSWERED],
+            "cost_usd": None,
+            "connection": None,
+        }
+    ]
+
+
+async def test_a_run_whose_tool_calls_none_records_no_call(platform: _Platform) -> None:
+    await platform.app.tools.run_tool("echo", {"payload": "hi"})
+    assert platform.calls == []
+
+
+async def test_every_call_of_a_batch_is_an_entry(platform: _Platform) -> None:
+    payloads = [f"p{index}" for index in range(5)]
+    assert await platform.app.tools.run_tool("batch", {"payloads": payloads}) == payloads
+    assert sorted(entry["result"] for entry in platform.calls) == payloads
+    assert {entry["name"] for entry in platform.calls} == {"echo"}
+
+
+async def test_calls_at_every_depth_are_flat_in_the_order_they_ended_and_the_model_s_carries_its_id(
+    platform: _Platform,
+) -> None:
+    platform.stores.script(
+        call("relay", "call-of-the-model", tool="echo", arguments={"payload": "deep"}),
+        answer("the answer"),
+    )
+    asked = {"input": {"text": "go"}, "tools": ["relay"]}
+    await platform.app.tools.run_tool("relay", {"tool": "model_call", "arguments": asked})
+    assert [(entry["name"], entry["call_id"], entry["ok"]) for entry in platform.calls] == [
+        ("echo", None, True),
+        ("relay", "call-of-the-model", True),
+        ("model_call", None, True),
+    ]
+    assert [entry["result"] for entry in platform.calls] == ["deep", "deep", "the answer"]
+
+
+async def test_a_call_of_a_model_call_s_preset_carries_the_model_s_id(platform: _Platform) -> None:
+    platform.stores.script(call("say_hi", "call-of-the-preset"), answer("done"))
+    preset = {"name": "say_hi", "base_tool": "echo", "fixed_kwargs": {"payload": "hi"}}
+    await platform.app.tools.run_tool("model_call", {"input": {"text": "go"}, "presets": [preset]})
+    [entry] = platform.calls
+    assert (entry["call_id"], entry["name"], entry["result"]) == ("call-of-the-preset", "echo", "hi")
+    assert entry["arguments_digest"] == _digest({"payload": "hi"})
+
+
+async def test_two_calls_of_one_model_answer_each_carry_their_own_id(platform: _Platform) -> None:
+    both = [{"id": f"c-{payload}", "name": "echo", "args": {"payload": payload}} for payload in ("one", "two")]
+    platform.stores.script(answer(tool_calls=both), answer("done"))
+    await platform.app.tools.run_tool("model_call", {"input": {"text": "go"}, "tools": ["echo"]})
+    assert {entry["call_id"]: entry["result"] for entry in platform.calls} == {"c-one": "one", "c-two": "two"}
+
+
+@pytest.mark.parametrize("tool", ["picture", "answered_whole", "take"])
+async def test_a_tool_the_model_called_is_recorded_with_the_result_a_tool_calling_it_records(
+    platform: _Platform, tool: str
+) -> None:
+    arguments = {"given": "x"} if tool == "take" else {}
+    platform.stores.script(call(tool, "c-1", **arguments), answer("done"))
+    await platform.app.tools.run_tool("model_call", {"input": {"text": "go"}, "tools": [tool]})
+    [by_the_model] = platform.calls
+    platform.runs.starts.clear()
+    platform.runs.terminals.clear()
+    await platform.app.tools.run_tool("relay", {"tool": tool, "arguments": arguments})
+    [by_a_tool] = platform.calls
+    assert by_the_model == {**by_a_tool, "call_id": "c-1"}
+    assert by_a_tool["result"] == _RESULTS[tool]
+
+
+async def test_the_row_s_usage_and_connections_hold_what_its_nested_calls_used_and_each_entry_its_own(
+    platform: _Platform,
+) -> None:
+    await platform.app.tools.run_tool("costed", {"tool": "costed"})
+    [entry] = platform.calls
+    assert entry["cost_usd"] == 0.25
+    assert entry["connection"] == {"connection_id": "conn-over-None", "shared": False}
+    usage = platform.terminal["usage"]
+    assert (usage.input_tokens, usage.output_tokens, usage.cost_usd) == (20, 8, 0.5)
+    assert platform.terminal["connections"] == [
+        {"connection_id": "conn-over-None", "shared": False},
+        {"connection_id": "conn-over-costed", "shared": False},
+    ]
+
+
+async def test_a_call_s_cost_holds_its_own_calls_and_its_connection_is_the_one_it_used_itself(
+    platform: _Platform,
+) -> None:
+    await platform.app.tools.run_tool("relay", {"tool": "relay", "arguments": {"tool": "costed"}})
+    inner, outer = platform.calls
+    assert (inner["name"], inner["cost_usd"], inner["connection"]["connection_id"]) == (
+        "costed",
+        0.25,
+        "conn-over-None",
+    )
+    assert (outer["name"], outer["cost_usd"], outer["connection"]) == ("relay", 0.25, None)
+    assert platform.terminal["usage"].cost_usd == 0.25
+
+
+async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_on_the_row(platform: _Platform) -> None:
+    assert await platform.app.tools.run_tool("recover", {"tool": "broken"}) == "recovered: it broke"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"], entry["cost_usd"]) == ("broken", False, "it broke", 0.5)
+    assert "result" not in entry
+    assert [attempt["outcome"] for attempt in entry["attempts"]] == ["error"]
+    assert entry["connection"] == {"connection_id": "conn-broken", "shared": False}
+    usage = platform.terminal["usage"]
+    assert (usage.input_tokens, usage.cost_usd) == (2, 0.5)
+    assert platform.terminal["connections"] == [entry["connection"]]
+
+
+async def test_a_call_the_tool_gate_refuses_is_an_entry_with_its_refusal(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    enforced = dispatch_module.enforce_dispatch_gate
+
+    async def gate(app: Any, key: str) -> None:
+        if key == "echo":
+            raise PermissionError("echo is out of reach")
+        await enforced(app, key)
+
+    monkeypatch.setattr(dispatch_module, "enforce_dispatch_gate", gate)
+    assert await platform.app.tools.run_tool("recover", {"tool": "echo"}) == "recovered: echo is out of reach"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("echo", False, "echo is out of reach")
+    assert entry["attempts"] == []
+
+
+async def test_a_secret_argument_and_result_are_masked_in_the_entry(platform: _Platform) -> None:
+    await platform.app.tools.run_tool("hand_over", {"kind": "secret"})
+    [entry] = platform.calls
+    assert entry["arguments_digest"] == _digest({"given": "[secret]"})
+    assert entry["result"] == {"token": "[secret]"}
+
+
+async def test_a_live_argument_is_digested_by_its_text(platform: _Platform) -> None:
+    await platform.app.tools.run_tool("hand_over", {"kind": "live"})
+    [entry] = platform.calls
+    assert entry["arguments_digest"] == _digest({"given": "a live object"})
+
+
+async def test_a_result_an_edge_revealed_a_secret_in_is_recorded_as_the_placeholder(platform: _Platform) -> None:
+    await platform.app.tools.run_tool("relay", {"tool": "revealing"})
+    [entry] = platform.calls
+    assert entry["result"] == "[secret]"
+
+
+@pytest.mark.parametrize("payload", ["cut\x00off", float("nan")])
+async def test_a_result_the_row_cannot_hold_is_logged_and_left_out_of_its_entry(
+    platform: _Platform, caplog: pytest.LogCaptureFixture, payload: Any
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs.nested_calls"):
+        await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": payload}})
+    assert platform.runs.outcomes == ["success"]
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"]) == ("echo", True)
+    assert "result" not in entry
+    assert [record.getMessage() for record in caplog.records] == [
+        "runs-index: the result of nested call 'echo' cannot be recorded"
+    ]
+
+
+async def test_a_call_that_paused_is_an_entry_holding_its_pause(platform: _Platform) -> None:
+    @platform.app.tools.tool(force=True, meta={"tai42/pauses": True})
+    async def relay_pause() -> Any:
+        """Call the pausing tool."""
+        return await platform.app.tools.run_tool("pause", {})
+
+    await platform.app.tools.run_tool("relay_pause", {})
+    assert platform.runs.outcomes == ["parked"]
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["result"]["interaction_id"]) == ("pause", True, "q-1")
+
+
+async def test_an_aborted_run_writes_the_calls_it_made(platform: _Platform) -> None:
+    @platform.app.tools.tool(force=True)
+    async def echo_then_hang() -> str:
+        """Call ``echo``, then ``hang``."""
+        await platform.app.tools.run_tool("echo", {"payload": "first"})
+        return await platform.app.tools.run_tool("hang", {})
+
+    running = asyncio.create_task(platform.app.tools.run_tool("echo_then_hang", {}))
+    await asyncio.wait_for(platform.hanging.wait(), 10)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert platform.runs.outcomes == ["aborted"]
+    assert [(entry["name"], entry["ok"]) for entry in platform.calls] == [("echo", True), ("hang", False)]
+    assert platform.calls[1]["error"] == "CancelledError"
+    assert platform.terminal["usage"].input_tokens == 7

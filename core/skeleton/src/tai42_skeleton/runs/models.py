@@ -47,7 +47,9 @@ class RunRow:
     dispatch's row carries the SAME id, so one equality query joins a logical run's parked and
     resume rows. ``ended_at`` is ``None`` while the run is still ``running``. ``cost_usd``,
     ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``: none
-    reported); ``attempts`` each attempt's outcome; ``calls`` a turn's nested entries;
+    reported); ``attempts`` each attempt's outcome; ``calls`` one entry per nested call the run
+    made, flat at every depth, in the order they ended: an entry's cost holds the cost of the calls
+    inside it, so the entries' costs are never summed;
     ``connections`` the connections the run used; ``resumed_interactions`` the parked
     interaction ids this run resumed or took across its dispatch span. Timestamps are ISO-8601
     strings.

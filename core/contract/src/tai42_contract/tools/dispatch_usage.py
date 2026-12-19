@@ -1,9 +1,10 @@
 """The ambient seam through which a dispatch's usage is reported.
 
-The platform arms one collector around each outermost dispatch it records; any code running
-inside that dispatch — a model client's callback, a tool body, a nested dispatch — reports the
-usage it incurred through :func:`report_dispatch_usage`, and the dispatch's record sums the
-reports when it ends. The contract interprets nothing about a report.
+The platform arms one collector around each dispatch it records; any code running inside that
+dispatch — a model client's callback, a tool body — reports the usage it incurred through
+:func:`report_dispatch_usage`, and the dispatch's record sums the reports when it ends. A collector
+hides the one around it: a nested dispatch that arms its own reports what it collected on to the
+dispatch around it. The contract interprets nothing about a report.
 
 The collector is one shared list: a task created inside the armed block runs on a copy of the
 context and reports into the same list. Outside any armed dispatch a report is recorded nowhere,

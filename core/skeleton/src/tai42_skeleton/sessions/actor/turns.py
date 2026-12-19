@@ -676,16 +676,16 @@ def bridge_event_writer(holder: Holder, number: int, work_id: str | None) -> Bri
 def bridge_end_writer(holder: Holder, number: int, work_id: str | None) -> BridgeEndWriter:
     """The writer of a bridge call's end under turn ``number``, fenced by the holder's lease.
 
-    Its ``bridge.result``, stamped with the open work ``work_id`` where the call acts for one, and its entry on the
-    turn's row are one write.
+    Its ``bridge.result``, stamped with the open work ``work_id`` where the call acts for one, and the entries it adds
+    to the turn's row are one write.
     """
     held = holder.held
     run_id = turn_run_id(held.session_id, number)
 
-    async def write_end(data: dict[str, Any], entry: dict[str, Any]) -> None:
+    async def write_end(data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
         async with held.fenced() as write:
             await write.append(held.session_id, number, "bridge.result", data, work_id=work_id)
-            await get_run_index_store().append_call_in(write.conn, run_id, entry)
+            await get_run_index_store().append_calls_in(write.conn, run_id, entries)
 
     return write_end
 

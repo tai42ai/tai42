@@ -80,6 +80,7 @@ class RecordingRunIndexStore:
         resumed_interactions: list[str] | None = None,
         attempts: list[dict[str, Any]] | None = None,
         connections: list[dict[str, Any]] | None = None,
+        calls: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
         self.terminals.append(
@@ -92,6 +93,7 @@ class RecordingRunIndexStore:
                 "resumed_interactions": resumed_interactions,
                 "attempts": attempts,
                 "connections": connections,
+                "calls": calls,
                 "usage": usage,
             }
         )

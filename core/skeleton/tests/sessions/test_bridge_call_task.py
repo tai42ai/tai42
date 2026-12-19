@@ -15,6 +15,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.runs.nested_calls import open_nested_calls
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import bridge as bridge_module
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
@@ -38,9 +39,9 @@ class _Log:
     async def write_event(self, event: str, data: dict[str, Any]) -> None:
         self.events.append(event)
 
-    async def write_end(self, data: dict[str, Any], entry: dict[str, Any]) -> None:
+    async def write_end(self, data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
         self.events.append("bridge.result")
-        self.entries.append(entry)
+        self.entries.extend(entries)
 
     def child_ended(self, task: asyncio.Task[Any]) -> None:
         self.children.append(task)
@@ -207,7 +208,7 @@ async def test_a_call_whose_end_write_raises_fails_its_task_with_the_raise_and_w
     failure = RuntimeError("the run index refused the entry")
     ended: list[dict[str, Any]] = []
 
-    async def write_end(data: dict[str, Any], entry: dict[str, Any]) -> None:
+    async def write_end(data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
         # The one write of the end rolls back whole: its bridge.result is not of record.
         ended.append(data)
         raise failure
@@ -258,3 +259,32 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
     (entry,) = log.entries
     assert (entry["error"], entry["attempts"], entry["cost_usd"]) == ("call c-1 was stopped", [], 0.25)
     assert entry["connection"] == {"connection_id": "conn-1", "shared": False}
+
+
+async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_that_call(
+    log: _Log, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = asyncio.Event()
+    nested = {"call_id": None, "name": "inner", "ok": True}
+
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+            entries = open_nested_calls()
+            assert entries is not None
+            entries.append(nested)
+            called.set()
+            await asyncio.Event().wait()
+            return "never"
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    calling = asyncio.create_task(_bridge(log, acting).call("c-1", "notes", {}))
+    await asyncio.wait_for(called.wait(), WAIT_TIMEOUT_S)
+    end_call(acting.in_flight["c-1"], "stopped")
+    await calling
+    first, own = log.entries
+    assert first == nested
+    assert (own["call_id"], own["error"]) == ("c-1", "call c-1 was stopped")

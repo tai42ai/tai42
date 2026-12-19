@@ -24,6 +24,7 @@ from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
+from tai42_skeleton.tools.nested_call import recording_a_nested_call
 from tai42_skeleton.tools.retry import dispatch_with_retry
 from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_return_value
 
@@ -53,7 +54,9 @@ class _DispatchMixin(_ResolutionMixin):
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
         the arguments about to be fired; the resolution of the acting principal's connection of the
         connector the tool's item ships or uses, bound to the call; the retry policy around the
-        invocation; the recording of the result, each attempt and the connection on the run's row.
+        invocation; the recording of the result, each attempt and the connection on the run's row. A
+        nested call is recorded whole, a refusal of the gate among it, as one entry of its run's row
+        (:func:`recording_a_nested_call`).
 
         ``door_call`` is the door's own form of the invocation and of its result
         (:class:`~tai42_skeleton.tools.binding.door_call.DoorCall`) — the MCP ``tools/call`` edge's,
@@ -76,6 +79,30 @@ class _DispatchMixin(_ResolutionMixin):
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped
         # first so only supplied arguments reach the authorization, the tool and its own defaults.
         arguments = without_unset(arguments)
+
+        async def dispatch() -> Any:
+            return await self._dispatch(
+                key,
+                arguments,
+                offload_sync=offload_sync,
+                continues_chain=continues_chain,
+                extras=extras,
+                door_call=door_call,
+            )
+
+        return await recording_a_nested_call(key, arguments, dispatch)
+
+    async def _dispatch(
+        self,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        offload_sync: bool,
+        continues_chain: Sequence[str] | None,
+        extras: Mapping[str, Any] | None,
+        door_call: DoorCall | None,
+    ) -> Any:
+        """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
         # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
         # refused run has no visible effect — no run opens, no row; a detached fire resolves its
         # bound execution identity inside the scope, so its refusal is a recorded failed run.

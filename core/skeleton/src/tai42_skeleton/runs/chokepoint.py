@@ -69,6 +69,7 @@ from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
+from tai42_skeleton.runs.nested_calls import collecting_nested_calls
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 
@@ -332,7 +333,7 @@ async def record_outermost_run(
     ``running`` START row. On exit: UPDATE the terminal outcome — ``aborted`` if a cancellation
     escaped the block, ``error`` if anything else raised, else the observed outcome (``success`` /
     ``parked``, a suspended park carrying its interaction id) — with ``ended_at``, a backfilled
-    trace id, the attempts, the interaction ids this run resumed or took and the usage reported
+    trace id, the attempts, the nested calls, the interaction ids this run resumed or took and the usage reported
     through the contract's dispatch-usage seam, summed. The handle carries
     the row's id. A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF;
     a failed START write keeps the id and writes nothing terminal.
@@ -340,8 +341,9 @@ async def record_outermost_run(
     RESUMED-INTERACTION ROLL-UP — every visit under this run's span, nested dispatches included,
     appends its resumed/taken interaction ids to the ONE collector armed here, because a nested
     dispatch opens no runs-index row of its own; the row records the whole span's list at its
-    terminal write. Usage rolls up the same way: every report under the span, nested dispatches
-    included, lands in the one collector armed here.
+    terminal write. Usage rolls up the same way: every report under the span reaches the one collector
+    armed here, a nested dispatch's as that dispatch ends. So do the nested calls: the entry of each, at
+    every depth, is added to the one list armed here as the call ends, and written once.
     """
     if not component_store_configured(SKELETON_COMPONENT):
         yield RunRecord()
@@ -400,7 +402,11 @@ async def record_outermost_run(
         # resumes or takes a parked entry under this run — nested dispatches
         # included, since they open no row of their own — appends to this list, written at
         # the terminal below. The contextvar token resets when the ``with`` block exits.
-        with collect_resumed_interactions() as resumed, collect_dispatch_usage() as usage:
+        with (
+            collect_resumed_interactions() as resumed,
+            collect_dispatch_usage() as usage,
+            collecting_nested_calls() as calls,
+        ):
             try:
                 yield record
             except asyncio.CancelledError:
@@ -440,6 +446,7 @@ async def record_outermost_run(
                         resumed_interactions=list(resumed),
                         attempts=list(record.attempts),
                         connections=list(record.connections),
+                        calls=list(calls),
                         usage=summed_usage(usage),
                     )
                 except Exception:

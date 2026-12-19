@@ -22,12 +22,19 @@ from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientTool
 from tai42_kit.interactions.park_adoption import resolve_park_adoption
 from tai42_kit.interactions.park_marker import suspended_interaction_marker
-from tai42_kit.llm.platform_tools import ToolCall, platform_tool_handle, preset_arguments_schema, preset_tool_handle
+from tai42_kit.llm.platform_tools import (
+    ToolCall,
+    current_tool_call_id,
+    platform_tool_handle,
+    preset_arguments_schema,
+    preset_tool_handle,
+)
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.input import ToolsReach
 from tai42_skeleton.operations.model_call.pause.drive import DriveQuestions
 from tai42_skeleton.operations.model_call.pause.nested_dispatch import chained_tool_call
+from tai42_skeleton.runs.nested_calls import engine_call
 from tai42_skeleton.sessions.tool_reach import bound_tool_reach
 from tai42_skeleton.tools.reach_search import rank_reach, tool_line
 
@@ -98,7 +105,7 @@ def _taken_over(tool: str, result: Any, questions: DriveQuestions) -> Any:
 
 def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> ToolCall:
     async def call(name: str, arguments: dict[str, Any]) -> Any:
-        with chained_tool_call():
+        with chained_tool_call(), engine_call(current_tool_call_id()):
             # Taken over under the call's chain: a nested run's pause becomes this run's pause on the chain key.
             return _taken_over(name, await clients[name].invoke(arguments), questions)
 

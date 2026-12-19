@@ -276,6 +276,15 @@ async def test_the_terminal_write_carries_the_attempts_and_keeps_the_default_wit
     assert by_id["r2"].attempts == []
 
 
+async def test_the_terminal_write_carries_the_calls_and_keeps_the_row_s_without_them(pg, store):
+    await _seed(store, pg, "r1")
+    calls = [{"call_id": None, "name": "echo", "ok": True}]
+    await store.update_outcome("r1", "success", _iso(2), calls=calls)
+    assert [r.calls for r in await _rows(store)] == [calls]
+    await store.update_outcome("r1", "success", _iso(3))
+    assert [r.calls for r in await _rows(store)] == [calls]
+
+
 async def test_the_terminal_write_carries_the_usage_and_none_without_it(pg, store):
     await _seed(store, pg, "r1")
     await _seed(store, pg, "r2", at=1)

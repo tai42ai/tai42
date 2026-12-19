@@ -25,7 +25,7 @@ async def _no_write(event: str, data: dict[str, Any]) -> None:
     raise AssertionError("the search wrote the log")
 
 
-async def _no_end(data: dict[str, Any], entry: dict[str, Any]) -> None:
+async def _no_end(data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
     raise AssertionError("the search wrote a call's end")
 
 

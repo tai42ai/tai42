@@ -114,6 +114,11 @@ def collecting_call_attempts() -> Iterator[list[dict[str, Any]]]:
         _call_attempts.reset(token)
 
 
+def recorded_by_its_caller() -> bool:
+    """Whether the next dispatch is one nested call its caller records on an entry of its own."""
+    return _call_attempts.get() is not None
+
+
 @asynccontextmanager
 async def dispatch_scope(
     app: TaiMCP,
