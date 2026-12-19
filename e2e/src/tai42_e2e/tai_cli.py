@@ -69,16 +69,20 @@ class RunningTai:
         self._stdout = stdout
         self._stderr = stderr
 
+    def printed(self) -> str:
+        """What the command printed on stdout so far."""
+        return self._stdout.read_text()
+
     def wait_printed(self, text: str) -> None:
         """Wait until the command printed ``text`` on stdout."""
 
-        def printed() -> bool:
-            if text in self._stdout.read_text():
+        def seen() -> bool:
+            if text in self.printed():
                 return True
             assert self._process.poll() is None, f"tai ended before it printed {text!r}: {self._said()}"
             return False
 
-        wait_for(printed, deadline=_PRINTED_SECONDS, message=lambda: f"tai never printed {text!r}: {self._said()}")
+        wait_for(seen, deadline=_PRINTED_SECONDS, message=lambda: f"tai never printed {text!r}: {self._said()}")
 
     def type_line(self, line: str) -> None:
         """Type ``line`` and Enter at the command's terminal."""
@@ -91,10 +95,10 @@ class RunningTai:
     def ended(self) -> subprocess.CompletedProcess[str]:
         """The command's end, waited for: its exit code and all it printed."""
         code = self._process.wait(timeout=_COMMAND_SECONDS)
-        return subprocess.CompletedProcess(self._process.args, code, self._stdout.read_text(), self._stderr.read_text())
+        return subprocess.CompletedProcess(self._process.args, code, self.printed(), self._stderr.read_text())
 
     def _said(self) -> str:
-        return f"stdout {self._stdout.read_text()!r}, stderr {self._stderr.read_text()!r}"
+        return f"stdout {self.printed()!r}, stderr {self._stderr.read_text()!r}"
 
 
 @contextlib.contextmanager
