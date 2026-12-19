@@ -21,13 +21,15 @@ from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
     FinalMessage,
+    MessageDeltaEvent,
     MessageFinalEvent,
+    MessageText,
     ResolvedInput,
     SessionRuntime,
     TurnRuntime,
 )
 from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
@@ -177,6 +179,11 @@ async def test_a_route_delivered_turn_that_ends_with_no_final_is_answered_error(
 async def test_a_message_is_unanswered_until_the_line_its_force_stopped_turn_owes_is_sent(
     world: SessionWorld, replies: SentReplies
 ) -> None:
+    async def stopped_before_its_final(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        yield MessageDeltaEvent(frame_id="fd", data=MessageText(text="echo"))
+        await park_until(world.kind.hold_turn)
+
+    world.kind.turn = stopped_before_its_final  # type: ignore[method-assign]
     session_id = await world.opened()
     replies.session_id = session_id
     world.kind.hold_turn.clear()
