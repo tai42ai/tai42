@@ -24,24 +24,17 @@ from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 from tai42_skeleton.template.render_locale import LOCALE_CONTEXT_KEY
 
 from .._fakes.stored_use import EveryStoredIdUsable
-from ._manager_fixtures import _held_through_no_store, _InMemoryStorage, _manager, _no_holders, _no_write_referee
+from ._manager_fixtures import _held_through_no_store, _manager, _no_holders, _no_write_referee
 
 
 def _faulty_manager(items: dict[str, str], *, faulty: str = "", fault: Exception | None = None) -> ResourceManager:
     """A manager over ``items`` whose store raises ``fault`` reading ``faulty`` and a decode error reading
     ``binary.png``."""
-    store = _InMemoryStorage(items)
+    manager, store = _manager(items)
     store.failures["binary.png"] = UnicodeDecodeError("utf-8", b"\x89", 0, 1, "invalid start byte")
     if fault is not None:
         store.failures[faulty] = fault
-    return ResourceManager(
-        store,
-        on_evicted=lambda _eviction: None,
-        held_templates=_no_holders,
-        held_through_store=_held_through_no_store,
-        write_referee=_no_write_referee,
-        stored_uses=EveryStoredIdUsable,
-    )
+    return manager
 
 
 # --- the author's text at fault ---------------------------------------------
