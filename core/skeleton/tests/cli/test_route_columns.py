@@ -279,3 +279,27 @@ def test_a_field_excluded_from_the_response_body_is_no_column() -> None:
     assert gen._shape_of(_Rows) == gen.RouteShape(items_key="items", columns=("name",))
     assert gen._shape_of(_Summary) == gen.RouteShape(items_key=None, columns=("ids", "label"))
     assert gen._shape_of(_Envelope) == gen.RouteShape(items_key="ids", columns=("value",))
+
+
+def test_a_column_is_the_key_the_response_body_serializes_the_field_under() -> None:
+    from pydantic import BaseModel, ConfigDict, Field
+    from pydantic.alias_generators import to_camel
+
+    gen = _load_generator()
+
+    class _Row(BaseModel):
+        schema_: str = Field(alias="schema")
+        label: str = Field(serialization_alias="title")
+        plain: str
+
+    class _Rows(BaseModel):
+        model_config = ConfigDict(alias_generator=to_camel)
+
+        row_items: list[_Row]
+
+    class _Summary(BaseModel):
+        ids_: list[str] = Field(alias="ids")
+        label: str = Field(serialization_alias="title")
+
+    assert gen._shape_of(_Rows) == gen.RouteShape(items_key="rowItems", columns=("schema", "title", "plain"))
+    assert gen._shape_of(_Summary) == gen.RouteShape(items_key=None, columns=("ids", "title"))

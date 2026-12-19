@@ -10,11 +10,12 @@ of sync; run this module as a script to regenerate that committed file.
 
 A route is a table entry only when its ``response_model`` yields a flat list to
 tabulate: a ``RootModel[list[X]]`` (the body IS the list) or an envelope with exactly
-one list-typed field. The columns are the row model's field names in declaration
-order, or ``("value",)`` for a bare-scalar row. A model with no list field (a
-single-object result), more than one list field, or a list of open objects
-(``dict``/``JsonValue``) / unions is NOT auto-derivable — no entry is emitted and the
-command keeps an explicit column list.
+one list-typed field. The columns are the keys the response body serializes the row
+model's fields under (a field's serialization alias, else its name), in declaration
+order, leaving out a field excluded from the body; ``("value",)`` for a bare-scalar
+row. A model with no list field (a single-object result), more than one list field, or
+a list of open objects (``dict``/``JsonValue``) / unions is NOT auto-derivable — no
+entry is emitted and the command keeps an explicit column list.
 
 A bare-scalar list beside the model's own non-pagination scalar fields is NOT a list
 envelope but a SUMMARY object carrying an incidental list (an operation receipt or a
@@ -46,8 +47,8 @@ _PAGINATION_FIELDS = frozenset({"total", "page", "page_size", "count", "next", "
 
 
 class RouteShape(NamedTuple):
-    """The table shape ``emit_records`` renders for one route: the envelope list
-    field (``None`` when the body itself is the list) and the row columns."""
+    """The table shape ``emit_records`` renders for one route: the body key of the
+    envelope's list (``None`` when the body itself is the list) and the row columns."""
 
     items_key: str | None
     columns: tuple[str, ...]
@@ -65,9 +66,11 @@ def _is_model(annotation: Any) -> bool:
 
 
 def _body_fields(model: type[BaseModel]) -> dict[str, FieldInfo]:
-    """The fields ``model`` serializes into a response body, in declaration order: a
-    field marked ``exclude=True`` never reaches the client, so it is no column."""
-    return {name: field for name, field in model.model_fields.items() if not field.exclude}
+    """The fields ``model`` serializes into a response body, keyed by the body key each
+    is written under, in declaration order. FastAPI dumps a response model by alias, so a
+    field's key is its serialization alias, else its name; a field marked
+    ``exclude=True`` never reaches the client, so it is no column."""
+    return {field.serialization_alias or name: field for name, field in model.model_fields.items() if not field.exclude}
 
 
 def _row_columns(item_type: Any) -> tuple[str, ...] | None:
@@ -178,9 +181,10 @@ by ``core/skeleton/tests/cli/_gen_route_columns.py``; the drift gate in
 ``core/skeleton/tests/cli/test_route_columns.py`` fails if this table falls out of
 sync with the models. Regenerate with ``python core/skeleton/tests/cli/_gen_route_columns.py``.
 
-``emit_records`` reads a route's shape here: ``items_key`` is the envelope's list
-field (``None`` when the body itself is the list) and ``columns`` are the row
-model's field names in declaration order (``("value",)`` for a bare-scalar row).
+``emit_records`` reads a route's shape here: ``items_key`` is the body key of the
+envelope's list (``None`` when the body itself is the list) and ``columns`` are the
+keys the response body serializes the row model's fields under, in declaration order
+(``("value",)`` for a bare-scalar row).
 """
 
 from __future__ import annotations

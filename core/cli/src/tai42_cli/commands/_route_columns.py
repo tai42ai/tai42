@@ -6,9 +6,10 @@ by ``core/skeleton/tests/cli/_gen_route_columns.py``; the drift gate in
 ``core/skeleton/tests/cli/test_route_columns.py`` fails if this table falls out of
 sync with the models. Regenerate with ``python core/skeleton/tests/cli/_gen_route_columns.py``.
 
-``emit_records`` reads a route's shape here: ``items_key`` is the envelope's list
-field (``None`` when the body itself is the list) and ``columns`` are the row
-model's field names in declaration order (``("value",)`` for a bare-scalar row).
+``emit_records`` reads a route's shape here: ``items_key`` is the body key of the
+envelope's list (``None`` when the body itself is the list) and ``columns`` are the
+keys the response body serializes the row model's fields under, in declaration order
+(``("value",)`` for a bare-scalar row).
 """
 
 from __future__ import annotations
@@ -673,7 +674,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "name",
             "description",
             "parameters",
-            "schema_",
+            "schema",
             "regimes",
             "reads",
             "declarations",
@@ -689,7 +690,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         columns=(
             "name",
             "description",
-            "schema_",
+            "schema",
             "subject_kinds",
             "default_subject_kind",
             "retention_days",
@@ -1035,7 +1036,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
         columns=(
             "name",
             "description",
-            "schema_",
+            "schema",
             "subject_kinds",
             "default_subject_kind",
             "retention_days",
