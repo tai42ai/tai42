@@ -163,7 +163,7 @@ async def test_a_trigger_link_s_fire_of_a_hook_at_a_session_is_its_input_and_its
     await close(api, session_id)
 
 
-# A backend job fires the schedule and takes no hold: the walk starts the turn, fast on the take-over stack.
+# A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process")
 async def test_a_recurring_schedule_at_a_session_delivers_its_input_through_the_schedule_door(
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
@@ -193,7 +193,7 @@ async def test_a_recurring_schedule_at_a_session_delivers_its_input_through_the_
     await close(api, session_id)
 
 
-# A backend job fires the schedule and takes no hold: the walk starts the turn, fast on the take-over stack.
+# A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process")
 async def test_a_recurring_schedule_at_an_agent_opens_one_session_for_its_name_and_fires_into_it(
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]

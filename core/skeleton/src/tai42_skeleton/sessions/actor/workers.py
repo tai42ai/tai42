@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.sessions.actor.held import HeldSession, Hold
 from tai42_skeleton.sessions.actor.holder import Holder, new_holder_token
 from tai42_skeleton.sessions.actor.running_holders import held_here, serve
@@ -33,9 +34,7 @@ async def hold_and_serve(session_id: str) -> Holder | None:
     the command waits for its holder or for the walk. The record and the template the holder starts on are read under
     the hold, so no holder starts on a version another changed between a read and the take.
     """
-    from tai42_skeleton.app.instance import on_serving_loop
-
-    if not on_serving_loop():
+    if not instance.on_serving_loop():
         return None
     running = held_here(session_id)
     if running is not None and await running.holds():

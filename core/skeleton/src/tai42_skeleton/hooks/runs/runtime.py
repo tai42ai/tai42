@@ -64,6 +64,16 @@ def stopping() -> bool:
     return _STOPPING
 
 
+def spawns_attempts_now() -> bool:
+    """Whether an accept spawns its attempts at once: on the serving loop, the shutdown stop not begun.
+
+    Otherwise its jobs are written unclaimed and due now, for any process's sweep.
+    """
+    from tai42_skeleton.app.instance import on_serving_loop
+
+    return on_serving_loop() and not _STOPPING
+
+
 def set_stopping(value: bool) -> None:
     """Set or clear the stopping flag (the sweep's start clears it, its stop sets it)."""
     global _STOPPING
@@ -186,6 +196,7 @@ __all__ = [
     "release_slot",
     "set_stopping",
     "spawn_attempt",
+    "spawns_attempts_now",
     "stopping",
     "wake_waiters",
 ]

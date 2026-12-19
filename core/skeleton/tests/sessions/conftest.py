@@ -1176,34 +1176,38 @@ async def world(
     app = process_app_with_empty_manifest
     # The world is a serving worker: its holders run on the test's loop, as a serving process's do on its serving loop.
     app.bind_serving_loop()
-    sandbox = PreparingSandbox()
-    sandbox.bind_policy(resolve_sandbox_policy())
-    monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)
-    reset_kind_registry()
-    kind = ScriptedKind(f"scripted-{uuid.uuid4().hex[:8]}")
-    register_agent_kind(kind, kind_item(kind.name))
-    agent = f"assistant-{uuid.uuid4().hex[:8]}"
-    await agent_template_store().create(
-        agent,
-        AgentTemplateBody(kind=kind.name, instructions="be brief"),
-        AgentTemplateOwnership(owner=DEPLOYMENT_IDENTITY.principal or "deployment"),
-    )
-    world = SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
-    monkeypatch.setattr(route_turn, "_hooks", world.route_turns)
-
-    async def applied(bound: BoundInput, app: object, value: JsonValue, *, input_id: str, answers_reply: bool) -> None:
-        await world.route_turns.apply(bound, value, input_id, answers_reply)
-
-    monkeypatch.setattr(BoundInput, "apply_updates", applied)
-    with execution_identity_scope(DEPLOYMENT_IDENTITY):
-        yield world
-    await stop_holders()
-    async with skeleton_transaction() as conn:
-        await conn.execute(
-            "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
+    try:
+        sandbox = PreparingSandbox()
+        sandbox.bind_policy(resolve_sandbox_policy())
+        monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)
+        reset_kind_registry()
+        kind = ScriptedKind(f"scripted-{uuid.uuid4().hex[:8]}")
+        register_agent_kind(kind, kind_item(kind.name))
+        agent = f"assistant-{uuid.uuid4().hex[:8]}"
+        await agent_template_store().create(
+            agent,
+            AgentTemplateBody(kind=kind.name, instructions="be brief"),
+            AgentTemplateOwnership(owner=DEPLOYMENT_IDENTITY.principal or "deployment"),
         )
-        await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
-    app.unbind_serving_loop()
+        world = SessionWorld(kind=kind, sandbox=sandbox, agent=agent)
+        monkeypatch.setattr(route_turn, "_hooks", world.route_turns)
+
+        async def applied(
+            bound: BoundInput, app: object, value: JsonValue, *, input_id: str, answers_reply: bool
+        ) -> None:
+            await world.route_turns.apply(bound, value, input_id, answers_reply)
+
+        monkeypatch.setattr(BoundInput, "apply_updates", applied)
+        with execution_identity_scope(DEPLOYMENT_IDENTITY):
+            yield world
+        await stop_holders()
+        async with skeleton_transaction() as conn:
+            await conn.execute(
+                "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
+            )
+            await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
+    finally:
+        app.unbind_serving_loop()
     reset_kind_registry()
 
 

@@ -519,7 +519,6 @@ class BaseHooksManager(ABC):
         attempts are spawned at once. Off the serving loop, or once the shutdown stop has begun,
         they are kept unclaimed and due now, for any process's sweep.
         """
-        from tai42_skeleton.app.instance import on_serving_loop
         from tai42_skeleton.hooks.runs import runtime
         from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
 
@@ -532,7 +531,7 @@ class BaseHooksManager(ABC):
             ):
                 hooks_map = await self.list_hooks_by_topic(topic)
                 now = runtime.now()
-                spawn = on_serving_loop() and not runtime.stopping()
+                spawn = runtime.spawns_attempts_now()
                 claimed_by = runtime.claimed_by() if spawn else None
                 lease_until = now + self.settings.run_lease_seconds if spawn else None
                 jobs = [

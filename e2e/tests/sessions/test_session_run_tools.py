@@ -145,12 +145,13 @@ async def test_a_restricted_key_reads_its_own_input_s_turn_in_its_principal_s_se
     await close(owner, session_id)
 
 
+# A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process", "setting:extension:schedule_task")
 async def test_an_input_from_a_schedule_s_fire_records_the_schedule_door_and_runs_as_a_turn(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
+    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_stack, uniq)
-    api = key.api(sessions_stack.base_url())
+    key = person_key(sessions_takeover_stack, uniq)
+    api = key.api(sessions_takeover_stack.base_url())
     session_id = await _session(api, uniq)
     schedule_name = uniq("session-input").replace("_", "-")
     await api.post(
