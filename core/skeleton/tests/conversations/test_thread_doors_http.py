@@ -513,7 +513,7 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
 
     assert resp.status_code == 200, resp.text
-    assert closed == [("s-1", force)]
+    assert closed == [("s-1", force)] * (2 if force else 1)
     assert checkpoint_saver.deleted == []
 
 

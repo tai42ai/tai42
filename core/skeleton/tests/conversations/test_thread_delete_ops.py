@@ -631,7 +631,7 @@ async def test_an_agent_route_s_thread_delete_closes_its_session_then_forgets_it
 
     result = await ops.delete_conversation_thread("chat", THREAD, force=force)
 
-    assert closed == [("s-1", force)]
+    assert closed == [("s-1", force)] * (2 if force else 1)
     assert result == {"removed": 1, "route_name": "chat", "thread_id": THREAD, "states_erased": 0}
     assert checkpoint_saver.deleted == []
 
@@ -844,7 +844,7 @@ async def test_a_person_thread_delete_closes_only_the_agent_route_s_session(
 
     result = await ops.delete_conversation_thread("chat-b", PERSON_THREAD, force=force)
 
-    assert closed == [("s-a", force)]
+    assert closed == [("s-a", force)] * (2 if force else 1)
     assert result["removed"] == 2
 
 

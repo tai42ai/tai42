@@ -1,0 +1,222 @@
+"""A thread delete that meets a session's turn holding the thread's order while an ask waits.
+
+The message is accepted at the real door and its turn scheduled for real, so the thread's order is held to the end of
+the session's turn; the delete is the real operation. The sessions are faked at the hand-over and at
+the close: a forced close ends the turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from tai42_contract.sessions import SessionRecord
+from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
+
+from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
+from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
+
+from .conftest import _fake_bind, _settle, admit_every_use, hold_thread_turn, record_is
+from .linked_erase import (
+    LINE,
+    LINE_B,
+    LINE_IDENTITY,
+    P1,
+    P2,
+    P,
+    channel_address,
+    person,
+    person_thread_id,
+    route_thread_id,
+    standing_records,
+    states_pg,
+    world,
+)
+from .session_delivery import FakeSessions, serve_sessions
+
+pytestmark = pytest.mark.usefixtures("door_context", world.__name__, states_pg.__name__)
+
+_STRANGER = "+15550007777"
+_THREAD = route_thread_id(LINE.route_name, _STRANGER)
+
+
+class _Sessions(FakeSessions):
+    """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entries: dict[tuple[str, str], str] = {}
+        self.states: dict[str, str] = {}
+        self.closed: list[tuple[str, bool]] = []
+        self.state_after_close = "closed"
+        self._ended: dict[str, asyncio.Event] = {}
+
+    def entry(self, route_name: str, key: str) -> str:
+        """The session the key of ``route_name`` goes to, opened idle where it had none."""
+        session_id = self.entries.setdefault((route_name, key), f"s-{len(self.entries) + 1}")
+        self.states.setdefault(session_id, "idle")
+        return session_id
+
+    async def record_key_session_opened(self, agent: str, claim: RecordKeyClaim) -> str:
+        return self.entry(claim.name, claim.key)
+
+    async def deliver_input(self, session_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self.states[session_id] = "waiting"
+        return await super().deliver_input(session_id, *args, **kwargs)
+
+    async def until_input_ended(self, session_id: str, input_id: str) -> None:
+        await park_until(self._ended.setdefault(session_id, asyncio.Event()))
+
+    def end_turns(self) -> None:
+        for session_id in self.states:
+            self.end(session_id)
+
+    def end(self, session_id: str) -> None:
+        self._ended.setdefault(session_id, asyncio.Event()).set()
+
+    async def map_entry(self, kind: str, name: str, key: str) -> str | None:
+        return self.entries.get((name, key))
+
+    async def reached_session(self, session_id: str) -> SessionRecord:
+        return SessionRecord.model_construct(id=session_id, state=self.states[session_id], open_work={})
+
+    async def close_reached(self, record: SessionRecord, force: bool) -> dict[str, Any]:
+        self.closed.append((record.id, force))
+        self.states[record.id] = self.state_after_close
+        self.end(record.id)
+        return {}
+
+
+@pytest.fixture
+def sessions(world, monkeypatch) -> _Sessions:
+    fake = _Sessions()
+    serve_sessions(monkeypatch, fake)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
+    for name in ("map_entry", "reached_session", "close_reached"):
+        monkeypatch.setattr(threads_delete_module, name, getattr(fake, name))
+    return fake
+
+
+async def _waiting_message(address: str) -> str:
+    """A message of ``address`` on ``line`` that its session took, the turn on it waiting; its id."""
+    message_id = await turn_module.accept(
+        "twilio",
+        LINE_IDENTITY,
+        address,
+        address,
+        "hi",
+        f"PID-{address}",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await poll_until(lambda: record_is(message_id, DeliveryStatus.SILENT))
+    return message_id
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
+
+
+@in_virtual_time
+async def test_an_unforced_delete_of_a_waiting_turn_s_thread_is_the_close_s_409_at_once(world, sessions):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    began = _now()
+
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it") as refused:
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+
+    assert refused.value.extra == {"code": "close_refused"}
+    assert _now() - began < 1
+    assert sessions.closed == []
+    assert await standing_records(world, [message_id]) == [message_id]
+    sessions.end_turns()
+    await _settle()
+
+
+@in_virtual_time
+async def test_a_forced_delete_of_a_waiting_turn_s_thread_closes_the_session_and_forgets_the_thread_at_once(
+    world, sessions
+):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    began = _now()
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert _now() - began < 1
+    assert result["removed"] == 1
+    assert {session_id for session_id, _force in sessions.closed} == {"s-1"}
+    assert all(force for _session_id, force in sessions.closed)
+    assert await standing_records(world, [message_id]) == []
+    await _settle()
+
+
+@in_virtual_time
+async def test_a_linked_person_s_delete_with_one_route_s_turn_waiting_closes_no_session(world, sessions):
+    await world.routes(LINE, LINE_B)
+    await world.seed(person(P, channel_address(LINE, P1), channel_address(LINE_B, P2)), state=False)
+    sessions.entry(LINE_B.route_name, f"@person:{P}")
+    await _waiting_message(P1)
+    assert sorted(sessions.states.values()) == ["idle", "waiting"]
+    began = _now()
+
+    with pytest.raises(ConflictError, match="a turn is running; close with force to stop it"):
+        await ops.delete_conversation_thread(LINE_B.route_name, person_thread_id(P))
+
+    assert _now() - began < 1
+    assert sessions.closed == []
+    sessions.end_turns()
+    await _settle()
+
+
+@pytest.mark.parametrize("ended", ["closing", "closed"])
+@in_virtual_time
+async def test_a_forced_delete_whose_order_another_takes_is_the_503_and_a_retry_finishes_it(world, sessions, ended):
+    sessions.state_after_close = ended
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    holding, release = asyncio.Event(), asyncio.Event()
+    holder = asyncio.create_task(hold_thread_turn(get_turn_caps(), _THREAD, holding, release))
+    await asyncio.sleep(0.1)
+
+    with pytest.raises(ThreadBusyError):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert holding.is_set()
+    assert sessions.closed == [("s-1", True)]
+    assert await standing_records(world, [message_id]) == [message_id]
+    release.set()
+    await holder
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+
+    assert result["removed"] == 1
+    assert await standing_records(world, [message_id]) == []
+    await _settle()
+
+
+@pytest.mark.parametrize("force", [False, True])
+@in_virtual_time
+async def test_a_session_route_s_delete_waits_for_the_turn_and_closes_nothing(world, sessions, force):
+    await world.routes(LINE.model_copy(update={"target_kind": "session", "target_name": "s-own"}))
+    message_id = await _waiting_message(_STRANGER)
+
+    with pytest.raises(ThreadBusyError):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=force)
+    assert await standing_records(world, [message_id]) == [message_id]
+
+    sessions.end_turns()
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=force)
+
+    assert result["removed"] == 1
+    assert sessions.closed == []
+    await _settle()

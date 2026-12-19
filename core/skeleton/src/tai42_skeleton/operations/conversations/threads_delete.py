@@ -99,6 +99,18 @@ async def _thread_sessions(route_names: list[str], thread_id: str) -> list[Sessi
     return sessions
 
 
+async def _closable_thread_sessions(
+    route_names: list[str], thread_id: str, refusal: Callable[[SessionRecord], ConflictError | None]
+) -> list[SessionRecord]:
+    """The thread's sessions, each reached and checked: the first one ``refusal`` refuses raises its ``409``."""
+    sessions = await _thread_sessions(route_names, thread_id)
+    for session in sessions:
+        refused = refusal(session)
+        if refused is not None:
+            raise refused
+    return sessions
+
+
 async def _close_thread_sessions(
     route_names: list[str],
     thread_id: str,
@@ -108,14 +120,13 @@ async def _close_thread_sessions(
 ) -> None:
     """Close the session the thread's address goes to on each agent-targeted route of ``route_names``.
 
-    Every session is reached and, without ``force``, checked before any is closed, so a refusal closes none: the
-    first session ``refusal`` refuses raises its ``409``. Each is then closed through the one close operation.
+    Every session is reached and, without ``force``, checked before any is closed, so a refusal closes none. Each is
+    then closed through the one close operation.
     """
-    sessions = await _thread_sessions(route_names, thread_id)
-    for session in [] if force else sessions:
-        refused = refusal(session)
-        if refused is not None:
-            raise refused
+    if force:
+        sessions = await _thread_sessions(route_names, thread_id)
+    else:
+        sessions = await _closable_thread_sessions(route_names, thread_id, refusal)
     for session in sessions:
         await close_reached(session, force)
 
@@ -291,11 +302,15 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     spans.
 
     On each route the thread spans whose ``agent`` target opens a session per address, the delete is
-    first, under the thread's FIFO, the close of the session the thread's address goes to, through the one close
-    operation — the session's owner's act: ``404 session <id> is not yours or does not exist`` to every other
-    caller, the close's ``409`` while a turn runs or waits or work is open unless ``force`` —, its workspace removed
-    with it. Every such session is checked before any is closed: nothing is closed or forgotten where a close is
-    refused. The session holds that thread's memory, so no checkpoint is deleted for it.
+    first the close of the session the thread's address goes to, through the one close operation — the session's
+    owner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's ``409``
+    while a turn runs or waits or work is open unless ``force`` —, its workspace removed with it. Every such
+    session is checked before any is closed: nothing is closed or forgotten where a close is refused. A session's
+    turn on the thread's message holds the thread's FIFO to its end, so the refusal is answered before the FIFO is
+    waited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are
+    reached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that
+    thread's memory, so no checkpoint is deleted for it. A route whose target is an existing session closes
+    nothing: the delete waits for that session's turn on the thread's message.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -325,12 +340,14 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     Idempotent under re-run, so a partial completion is FINISHED by a retry.
 
     The whole teardown runs under the thread's per-thread FIFO (the lock an operator send and
-    an in-flight turn take), so an operator send already in flight on the thread within this
-    worker drains BEFORE the delete rather than half-behind it; a full queue is the loud,
-    retriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the
+    an in-flight turn take, and a session's turn on the thread's message holds), so an operator
+    send already in flight on the thread within this worker drains BEFORE the delete rather than
+    half-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is
+    torn down. As a live-caller sync door the
     acquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly
     HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a
-    block past the proxy timeout.
+    block past the proxy timeout. A session ``force`` closed stays closed where the delete is then
+    refused, and a retry finishes the delete.
 
     Returns ``{"removed", "route_name", "thread_id", "states_erased"}``, where ``removed`` counts
     the answer records this call deleted (0 when a prior run already cleared them, when their rows
@@ -352,6 +369,10 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     in_flight_409 = f"conversation thread {thread_id!r} has a turn in flight; retry once it drains"
     if await store.thread_has_live_intake(thread_id):
         raise ConflictError(in_flight_409)
+    if force:
+        await _close_thread_sessions(route_names, thread_id, force=True, refusal=close_refused)
+    else:
+        await _closable_thread_sessions(route_names, thread_id, close_refused)
     route = await _require_backend().get_route(route_name)
     session_kind = route is not None and route.target_kind != "tool"
     caps = get_turn_caps()
