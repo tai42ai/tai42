@@ -42,8 +42,8 @@ def _file_delete_head(path: str) -> str:
 class _Holds:
     """One read of what holds a set of stored ids, judged for any part of the set.
 
-    ``held`` is every held stored id with its holders; ``reaching`` the held ids the walk started
-    from that reach each id of the set; ``through_store`` the holders through the store of each id
+    ``held`` is every held stored id with its holders; ``reaching`` the held ids that reach each id
+    of the set through the texts the walk read; ``through_store`` the holders through the store of each id
     of the set.
     """
 
@@ -69,7 +69,8 @@ class StoreWrites:
     ``storage`` returns the active Storage provider, raising when none is registered;
     ``held_templates`` answers every held stored id with its holders (the composition layer's
     referee gather); ``roots_reaching_each`` answers, for each of a set of ids, which of a set of
-    stored texts include, extend or import it at any depth; ``held_through_store`` answers the
+    stored texts include, extend or import it at any depth, never reading the ids of a third set,
+    those a check judges first; ``held_through_store`` answers the
     holders that hold each of a set of ids through the store; ``write_referee`` reads the records of the holders of a
     stored id and answers the :data:`WriteJudgment` of a new content for it (the composition
     layer's write referee); ``evict_id`` drops the render state of one id and ``evict_dir`` of
@@ -83,7 +84,9 @@ class StoreWrites:
         storage: Callable[[], Storage],
         *,
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        roots_reaching_each: Callable[[frozenset[str], frozenset[str]], Awaitable[dict[str, frozenset[str]]]],
+        roots_reaching_each: Callable[
+            [frozenset[str], frozenset[str], frozenset[str]], Awaitable[dict[str, frozenset[str]]]
+        ],
         held_through_store: HeldThroughStore,
         write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         evict_id: Callable[[str], None],
@@ -126,14 +129,15 @@ class StoreWrites:
     async def _holds(self, ids: frozenset[str], head: str, judged_first: frozenset[str]) -> _Holds:
         """What holds ``ids``, read once, for a check that judges ``judged_first`` before any other id.
 
-        The walk starts from every held id outside ``judged_first``: a held one of those is refused as
-        itself before any id it reaches is judged, so its text is never read. The holders' records are
+        The walk starts from every held id and never reads an id of ``judged_first``, as a root or as a
+        text another root reaches: one of those is judged before any id its text could link, so its
+        text changes no answer. The holders' records are
         read under their fault mapping, ``head`` naming the refused change; the held texts, what they
         include and the holders through the store are read after them and outside it, so a store fault
         propagates as itself.
         """
         held = await self._gathered(self._held_templates(), head)
-        reaching = await self._roots_reaching_each(frozenset(held) - judged_first, ids)
+        reaching = await self._roots_reaching_each(frozenset(held), ids, judged_first)
         return _Holds(held, reaching, await self._held_through_store(ids))
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:

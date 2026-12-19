@@ -296,7 +296,9 @@ async def _configuration_holders() -> dict[str, list[ReferenceHolder]]:
     return held
 
 
-async def _reaching_none(_roots: frozenset[str], ids: frozenset[str]) -> dict[str, frozenset[str]]:
+async def _reaching_none(
+    _roots: frozenset[str], ids: frozenset[str], _unread: frozenset[str]
+) -> dict[str, frozenset[str]]:
     return dict.fromkeys(ids, frozenset())
 
 

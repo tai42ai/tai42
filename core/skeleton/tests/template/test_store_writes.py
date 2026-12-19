@@ -370,25 +370,84 @@ async def test_a_directory_whose_members_one_holder_reaches_is_refused_naming_it
     assert store.items == items
 
 
+# ``dir/x.j2``, held, includes ``dir/m``, held too.
+_INCLUDING_HELD_M = {"dir/x.j2": '{% include "dir/m" %}', "dir/m": "M"}
+
+_X_HOLDER = ReferenceHolder(kind="hook", tag="hooks", name="hx", summary="hook 'hx' names 'dir/x.j2' at condition")
+
+_M_HOLDER = ReferenceHolder(kind="hook", tag="hooks", name="hm", summary="hook 'hm' names 'dir/m' at condition")
+
+
+async def _holds_dir_x_and_m() -> dict[str, list[ReferenceHolder]]:
+    return {"dir/x.j2": [_X_HOLDER], "dir/m": [_M_HOLDER]}
+
+
 @pytest.mark.parametrize(
-    "delete",
+    ("items", "held_templates", "delete", "holders", "loads"),
     [
-        pytest.param(lambda m: m.delete_object("dir/a.j2", standing=nullcontext()), id="object"),
-        pytest.param(lambda m: m.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext()), id="objects"),
         pytest.param(
-            lambda m: m.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext()), id="dir"
+            _INCLUDING_A,
+            _holds_dir_a,
+            lambda m: m.delete_object("dir/a.j2", standing=nullcontext()),
+            [_HOLDER],
+            [],
+            id="object",
+        ),
+        pytest.param(
+            _INCLUDING_A,
+            _holds_dir_a,
+            lambda m: m.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext()),
+            [_HOLDER],
+            [],
+            id="objects",
+        ),
+        pytest.param(
+            _INCLUDING_A,
+            _holds_dir_a,
+            lambda m: m.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext()),
+            [_HOLDER],
+            [],
+            id="dir",
+        ),
+        pytest.param(
+            _INCLUDING_HELD_M,
+            _holds_dir_x_and_m,
+            lambda m: m.delete_object("dir/m", standing=nullcontext()),
+            [_X_HOLDER, _M_HOLDER],
+            ["dir/x.j2"],
+            id="object-a-held-text-includes",
+        ),
+        pytest.param(
+            _INCLUDING_HELD_M,
+            _holds_dir_x_and_m,
+            lambda m: m.delete_objects(["dir/m", "dir/x.j2"], standing=nullcontext()),
+            [_X_HOLDER, _M_HOLDER],
+            ["dir/x.j2"],
+            id="objects-a-held-text-includes",
+        ),
+        pytest.param(
+            _INCLUDING_HELD_M,
+            _holds_dir_x_and_m,
+            lambda m: m.delete_template_dir("dir", ["dir/m", "dir/x.j2"], standing=nullcontext()),
+            [_X_HOLDER, _M_HOLDER],
+            [],
+            id="dir-a-held-text-includes",
         ),
     ],
 )
 async def test_a_held_object_refused_as_itself_is_never_read(
+    items: dict[str, str],
+    held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
     delete: Callable[[ResourceManager], Awaitable[None]],
+    holders: list[ReferenceHolder],
+    loads: list[str],
 ) -> None:
-    manager, store = _manager(_INCLUDING_A, held_templates=_holds_dir_a)
+    manager, store = _manager(items, held_templates=held_templates)
 
     refused = await _held_error(delete(manager))
 
-    assert refused.holders == [_HOLDER]
-    assert store.loads == []
+    assert refused.holders == holders
+    assert store.loads == loads
 
 
 async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:

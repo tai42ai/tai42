@@ -21,6 +21,9 @@ class _Texts:
         return self._references.get(template_id)
 
 
+_READ_ALL: frozenset[str] = frozenset()
+
+
 def _names(*literal: str, computed: bool = False) -> TemplateReferences:
     return TemplateReferences(frozenset(literal), computed)
 
@@ -28,11 +31,12 @@ def _names(*literal: str, computed: bool = False) -> TemplateReferences:
 async def test_a_root_among_the_targets_is_read_and_reaches_itself_only_where_a_text_names_it() -> None:
     texts = _Texts({"a": _names("b"), "b": _names("a")})
 
-    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "c"}), _Texts({"a": _names("b")})) == {
+    lone = _Texts({"a": _names("b")})
+    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "c"}), _READ_ALL, lone) == {
         "a": frozenset(),
         "c": frozenset(),
     }
-    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "b"}), texts) == {
+    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "b"}), _READ_ALL, texts) == {
         "a": frozenset({"a"}),
         "b": frozenset({"a"}),
     }
@@ -42,45 +46,58 @@ async def test_a_root_among_the_targets_is_read_and_reaches_itself_only_where_a_
 async def test_a_root_reaches_a_target_at_depth_two() -> None:
     texts = _Texts({"top": _names("a"), "a": _names("b"), "b": _names(), "other": _names("x")})
 
-    assert await roots_reaching_each(frozenset({"top", "other"}), frozenset({"b"}), texts) == {"b": frozenset({"top"})}
+    assert await roots_reaching_each(frozenset({"top", "other"}), frozenset({"b"}), _READ_ALL, texts) == {
+        "b": frozenset({"top"})
+    }
     assert sorted(texts.read) == ["a", "b", "other", "top", "x"]
 
 
 async def test_a_cycle_ends_and_each_text_is_read_once() -> None:
     texts = _Texts({"a": _names("b"), "b": _names("a", "c"), "c": _names("a")})
 
-    assert await roots_reaching_each(frozenset({"a", "c"}), frozenset({"t"}), texts) == {"t": frozenset()}
+    assert await roots_reaching_each(frozenset({"a", "c"}), frozenset({"t"}), _READ_ALL, texts) == {"t": frozenset()}
     assert sorted(texts.read) == ["a", "b", "c"]
 
 
 async def test_an_id_that_holds_no_template_reaches_nothing() -> None:
     texts = _Texts({"top": _names("gone")})
 
-    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t"}), texts) == {"t": frozenset()}
+    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t"}), _READ_ALL, texts) == {"t": frozenset()}
     assert sorted(texts.read) == ["gone", "top"]
 
 
 async def test_a_name_given_by_an_expression_links_nothing_and_literal_siblings_are_followed() -> None:
     texts = _Texts({"top": _names("a", computed=True), "a": _names("t")})
 
-    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t"}), texts) == {"t": frozenset({"top"})}
-    assert await roots_reaching_each(frozenset({"top"}), frozenset({"x"}), texts) == {"x": frozenset()}
+    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t"}), _READ_ALL, texts) == {
+        "t": frozenset({"top"})
+    }
+    assert await roots_reaching_each(frozenset({"top"}), frozenset({"x"}), _READ_ALL, texts) == {"x": frozenset()}
 
 
 async def test_each_target_is_answered_with_the_roots_reaching_it_alone() -> None:
     texts = _Texts({"top": _names("a"), "other": _names("mid"), "mid": _names("b")})
 
-    assert await roots_reaching_each(frozenset({"top", "other"}), frozenset({"a", "b"}), texts) == {
+    assert await roots_reaching_each(frozenset({"top", "other"}), frozenset({"a", "b"}), _READ_ALL, texts) == {
         "a": frozenset({"top"}),
         "b": frozenset({"other"}),
     }
     assert sorted(texts.read) == ["a", "b", "mid", "other", "top"]
 
 
+async def test_no_unread_id_is_read_as_a_root_or_as_a_text_a_root_reaches() -> None:
+    texts = _Texts({"x": _names("m"), "m": _names("n"), "n": _names(), "other": _names("m")})
+
+    assert await roots_reaching_each(frozenset({"x", "m", "other"}), frozenset({"m"}), frozenset({"m"}), texts) == {
+        "m": frozenset({"x", "other"}),
+    }
+    assert sorted(texts.read) == ["other", "x"]
+
+
 async def test_a_target_is_read_through_so_a_root_reaches_what_it_includes() -> None:
     texts = _Texts({"top": _names("t"), "t": _names("u")})
 
-    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t", "u"}), texts) == {
+    assert await roots_reaching_each(frozenset({"top"}), frozenset({"t", "u"}), _READ_ALL, texts) == {
         "t": frozenset({"top"}),
         "u": frozenset({"top"}),
     }
@@ -110,7 +127,7 @@ async def _each_unreachable(template_id: str) -> TemplateReferences | None:
 
 
 async def _roots_reaching_each(references_of: ReferencesOf) -> object:
-    return await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), references_of)
+    return await roots_reaching_each(frozenset({"a", "b"}), frozenset({"t"}), _READ_ALL, references_of)
 
 
 async def _reaches(references_of: ReferencesOf) -> object:
