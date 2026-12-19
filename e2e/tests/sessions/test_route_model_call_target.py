@@ -20,9 +20,8 @@ from typing import Any
 import pytest
 
 from tai42_e2e.channel_stubs import TINY_PNG
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import decoded_records
-from tai42_e2e.session_driving import SESSION_DEADLINE, api_route, route_message, uploaded_media
+from tai42_e2e.session_driving import SESSION_DEADLINE, api_route, route_message, route_outcome, uploaded_media
 from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -55,16 +54,6 @@ async def _handed(stack: TaiStack, key: str, text: str) -> dict[str, Any]:
 
 def _lines(handed: dict[str, Any]) -> list[tuple[str, str]]:
     return [(line["role"], line["content"]) for line in handed["input"]["unseen"]]
-
-
-async def _answered(api: ApiClient, route: str, message_id: str) -> dict[str, Any]:
-    """The route's record of ``message_id`` once its turn has an outcome."""
-
-    async def outcome() -> dict[str, Any] | None:
-        record = await api.get(f"/api/conversations/{route}/messages/{message_id}")
-        return record if record["answer_status"] is not None else None
-
-    return await wait_for_async(outcome, deadline=SESSION_DEADLINE, message=f"{message_id} never had an outcome")
 
 
 async def test_with_no_program_the_call_takes_the_default_input_and_the_address_s_thread(
@@ -151,7 +140,7 @@ async def test_the_stamp_is_taken_back_unless_the_call_s_write_was_made(
     handed_first = await _handed(ownership_stack, key, "first")
     if stops:
         await route_message(api, route, user, "second", wait_seconds=0)
-    first = await _answered(api, route, sent["message_id"])
+    first = await route_outcome(api, route, sent["message_id"])
     if not stops:
         await route_message(api, route, user, "second", wait_seconds=0)
     handed_second = await _handed(ownership_stack, key, second_text)

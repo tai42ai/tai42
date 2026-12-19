@@ -423,6 +423,16 @@ async def route_opened_session(api: ApiClient, route: str) -> str:
     return str((await route_opened_row(api, route))["id"])
 
 
+async def route_outcome(api: ApiClient, route: str, message_id: str) -> dict[str, Any]:
+    """The record of the message ``message_id`` on ``route``, once its turn has an outcome: a session took it, say."""
+
+    async def outcome() -> dict[str, Any] | None:
+        record = await api.get(f"/api/conversations/{route}/messages/{message_id}")
+        return record if record["answer_status"] is not None else None
+
+    return await wait_for_async(outcome, deadline=SESSION_DEADLINE, message=f"{message_id} never had an outcome")
+
+
 async def route_reply(api: ApiClient, route: str, reply_id: str) -> dict[str, Any]:
     """The session's reply ``reply_id`` on ``route``, once its record is written."""
 
@@ -649,6 +659,7 @@ __all__ = [
     "route_message",
     "route_opened_row",
     "route_opened_session",
+    "route_outcome",
     "route_reply",
     "sandbox_probe",
     "send_abandoned",

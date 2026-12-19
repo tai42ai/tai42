@@ -29,6 +29,7 @@ from tai42_e2e.session_driving import (
     person_key,
     route_message,
     route_opened_row,
+    route_outcome,
     state,
     template,
 )
@@ -149,6 +150,7 @@ async def test_a_thread_delete_closes_the_address_s_session(
     await api_route(api, route, "agent", agent, key.key_id)
     sent = await route_message(api, route, uniq("end-user"), "hi", wait_seconds=0)
     opened = await route_opened_row(api, route)
+    await route_outcome(api, route, sent["message_id"])
 
     query = urlencode({"thread_id": sent["thread_id"], "force": "true"})
     await api.delete(f"/api/conversations/{route}/thread?{query}")
@@ -168,6 +170,7 @@ async def test_the_cli_s_thread_delete_is_refused_while_a_turn_waits_and_closes_
     sent = await route_message(api, route, uniq("end-user"), "hi", wait_seconds=0)
     opened = await route_opened_row(api, route)
     await state(api, opened["id"], "waiting")
+    await route_outcome(api, route, sent["message_id"])
     origin = ownership_stack.origin(ownership_stack.port_a)
     delete = ["conversations", "delete-thread", route, sent["thread_id"]]
 

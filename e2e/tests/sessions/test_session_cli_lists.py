@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tai42_e2e.connections import start_connect
-from tai42_e2e.pending_asks import pending_items
+from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.session_driving import close, event, opened, person_key, template, turn_row
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_text, run_tai, table_rows
@@ -36,7 +36,7 @@ async def test_a_turn_s_ask_and_its_run_are_rows_of_the_printed_lists(
     def listed(*args: str) -> list[dict[str, str]]:
         return table_rows(cli_text(run_tai(sessions_stack.origin(), key.token, tmp_path, *args, json_flag=False)))
 
-    (item,) = await pending_items(api)
+    item = await find_pending(sessions_stack, sessions_stack.port_a, key.token, ask["question"])
     (asked,) = listed("interactions", "list")
     assert list(asked) == [
         "interaction_id",
