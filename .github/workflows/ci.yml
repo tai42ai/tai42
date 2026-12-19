@@ -587,22 +587,22 @@ jobs:
           PROCESS_NAMESPACE_VARIABLE: ${{ matrix.variable }}
         run: env "$PROCESS_NAMESPACE_VARIABLE=1" uv run --no-sync pytest -m process_namespace
 
-  # The skeleton's offline suite, split by pytest-split into one group per matrix
-  # entry (evenly by count: no durations file is kept), each group spread over its
+  # The skeleton's offline suite, split by pytest-split into one shard per matrix
+  # entry (evenly by count: no durations file is kept), each shard spread over its
   # runner's cores by pytest-xdist. It runs OFFLINE and must NOT see a configured
   # database: a configured default database turns on DB-backed run-recording inside
-  # plain unit tests that fake no such seam, which hangs them. Each group hands its
+  # plain unit tests that fake no such seam, which hangs them. Each shard hands its
   # coverage data to skeleton-coverage, which holds the floor.
   skeleton-unit:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' }}
-    name: skeleton-unit (group ${{ matrix.group }})
+    name: skeleton-unit (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -614,15 +614,15 @@ jobs:
       - name: Pytest
         working-directory: core/skeleton
         env:
-          COVERAGE_FILE: .coverage.unit-${{ matrix.group }}
+          COVERAGE_FILE: .coverage.unit-${{ matrix.shard }}
         run: >-
           uv run --no-sync pytest -m "not integration and not module_isolation" -n auto
-          --splits ${{ strategy.job-total }} --group ${{ matrix.group }}
+          --splits ${{ strategy.job-total }} --group ${{ matrix.shard }}
           --cov --cov-report= --cov-fail-under=0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: skeleton-coverage-unit-${{ matrix.group }}
-          path: core/skeleton/.coverage.unit-${{ matrix.group }}
+          name: skeleton-coverage-unit-${{ matrix.shard }}
+          path: core/skeleton/.coverage.unit-${{ matrix.shard }}
           include-hidden-files: true
           if-no-files-found: error
 
@@ -688,7 +688,7 @@ jobs:
           if-no-files-found: error
 
   # The skeleton's coverage floor (its pyproject's fail_under) is applied to the
-  # combined data of every unit group and the integration pass: the real-Postgres
+  # combined data of every unit shard and the integration pass: the real-Postgres
   # stores' coverage is part of what carries it.
   skeleton-coverage:
     needs: [skeleton-unit, skeleton-integration]
@@ -718,8 +718,8 @@ jobs:
   # fresh process of its own, with nothing imported before it, so each module's
   # own import order and its dependencies' own state are the ones judged. That
   # costs minutes of CPU, so it runs on its own with TAI42_SKELETON_MODULE_ISOLATION
-  # set, and fails, naming the variable, when selected without it: the check
-  # matrix's skeleton pass deselects it, and it runs here, a heavy lane, gated off a
+  # set, and fails, naming the variable, when selected without it: the
+  # skeleton-unit shards deselect it, and it runs here, a heavy lane, gated off a
   # release train and a bookkeeping-only diff.
   module-isolation:
     needs: [reuse, changes]
