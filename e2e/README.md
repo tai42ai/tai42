@@ -204,8 +204,12 @@ A test for a fix that has not yet landed in the workspace is marked
 ## CI
 
 The fleet e2e runs from the monorepo root workflow, `.github/workflows/ci.yml`,
-in two jobs gated by the `changes` filter (any member carrying an e2e trigger, or
-a change to a shared root, sets `run_e2e`):
+in three jobs, each under a gate the `changes` job sets: `e2e` under `run_e2e`
+(any member carrying an e2e trigger, or a change to a shared root, sets it),
+`ui-e2e` under `run_ui`, and `e2e-memory` under `run_memory`. `e2e` and `ui-e2e`
+also skip a release-please train (its branch, and its release merge on `main`) and a
+diff that carries only release bookkeeping (`needs_heavy`), but for a forced-full
+dispatch or the weekly schedule:
 
 - `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
   into suite shards; with no e2e target set, the arq leg adds two entries of its
