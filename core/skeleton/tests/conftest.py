@@ -506,7 +506,7 @@ def fake_client_ctx(fake_redis: FakeRedis):
 
 @pytest.fixture
 def serve_tools(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
-    """Make the process app's tool registry also serve the given names, for this test.
+    """Make every app's tool facet, the process app's among them, also serve the given names, for this test.
 
     A write door looks every tool name it stores up through ``instance.app.tools.has_tool``;
     a test whose door stores a name its fakes run calls ``serve_tools("name", ...)`` first.
@@ -514,19 +514,21 @@ def serve_tools(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """
     from tai42_skeleton.app import instance
 
-    tools = instance.build_app().tools
-    real_get_tools = tools.get_tools
-    real_has_tool = tools.has_tool
+    facet = type(instance.build_app().tools)
+    real_get_tools = facet.get_tools
+    real_has_tool = facet.has_tool
     served: dict[str, object] = {}
 
-    async def _get_tools() -> dict[str, object]:
-        return {**await real_get_tools(), **served}
+    async def _get_tools(self: Any) -> dict[str, object]:
+        return {**await real_get_tools(self), **served}
 
-    async def _has_tool(key: str) -> bool:
-        return key in served or await real_has_tool(key)
+    async def _has_tool(self: Any, key: str) -> bool:
+        return key in served or await real_has_tool(self, key)
 
-    monkeypatch.setattr(tools, "get_tools", _get_tools)
-    monkeypatch.setattr(tools, "has_tool", _has_tool)
+    # Patched on the class: an undone patch of an object's method leaves the method on the object,
+    # where it hides every later patch of the class.
+    monkeypatch.setattr(facet, "get_tools", _get_tools)
+    monkeypatch.setattr(facet, "has_tool", _has_tool)
 
     def _serve(*names: str) -> None:
         served.update({name: object() for name in names})
