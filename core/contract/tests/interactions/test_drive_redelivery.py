@@ -7,8 +7,9 @@ import pytest
 from tai42_contract.interactions import drive_is_redelivered, reset_drive_redelivery, set_drive_redelivery
 
 
-def test_a_driver_told_nothing_reads_its_drive_as_redelivered():
-    assert drive_is_redelivered() is True
+def test_a_driver_told_nothing_is_refused():
+    with pytest.raises(RuntimeError, match="nothing declared whether the platform redelivers the resume it drives"):
+        drive_is_redelivered()
 
 
 @pytest.mark.parametrize("redelivered", [True, False])
@@ -22,4 +23,5 @@ def test_a_driver_reads_what_the_innermost_resume_declares_and_the_reset_restore
         assert drive_is_redelivered() is redelivered
     finally:
         reset_drive_redelivery(outer)
-    assert drive_is_redelivered() is True
+    with pytest.raises(RuntimeError):
+        drive_is_redelivered()

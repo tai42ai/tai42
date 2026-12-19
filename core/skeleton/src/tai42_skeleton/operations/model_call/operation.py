@@ -91,11 +91,8 @@ def _taken_for_this_call() -> Iterator[tuple[CallReport | None, Any]]:
         _report.reset(report_token)
 
 
-async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: Any) -> CallEnd:
-    """Drive a call that holds its thread, its uploads bound and its route told it runs.
-
-    A first call is never redelivered, so every raise ends its run and takes down what its drive left.
-    """
+async def _driven(prepared: PreparedCall, pause: DrivePause, report: CallReport | None, receipt: Any) -> CallEnd:
+    """Drive a call that holds its thread, its uploads bound and its route told it runs."""
     thread = prepared.thread
     if thread is not None and not thread.minted:
         await mark_thread_active(thread)
@@ -104,7 +101,7 @@ async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: An
         context = current_state_context()
         report.run_id = context.run if context is not None else None
         report.ready.set()
-    pause, pause_stands = DrivePause(), False
+    pause_stands = False
     try:
         end = await drive_call(
             prepared.parts,
@@ -116,9 +113,6 @@ async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: An
             written=receipt.mark if receipt is not None else None,
         )
         pause_stands = end.pause is not None
-    except BaseException:
-        await asyncio.shield(end_left(prepared.parts.tools.questions, pause, ThreadLeft()))
-        raise
     finally:
         if thread is not None and thread.minted and not pause_stands:
             await mark_minted_thread_finished(thread.provider, thread.stored_name)
@@ -126,11 +120,20 @@ async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: An
 
 
 async def run_model_call(arguments: ModelCallArguments) -> Any:
-    """Run one model call: its answer, or the platform's sentinel where it paused."""
+    """Run one model call: its answer, or the platform's sentinel where it paused.
+
+    A first call is never redelivered, so every raise ends its run and takes down what its drive left, once the thread
+    is let go: a takedown holds the thread itself.
+    """
     with _taken_for_this_call() as (report, receipt):
         prepared = await prepare_call(arguments)
-        async with thread_held_for_call(prepared.thread):
-            end = await _driven(prepared, report, receipt)
+        pause = DrivePause()
+        try:
+            async with thread_held_for_call(prepared.thread):
+                end = await _driven(prepared, pause, report, receipt)
+        except BaseException:
+            await asyncio.shield(end_left(prepared.parts.tools.questions, pause, ThreadLeft()))
+            raise
         if report is not None:
             report.end = end
         return end.pause if end.pause is not None else end.answer

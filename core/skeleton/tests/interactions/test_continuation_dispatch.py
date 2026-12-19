@@ -679,4 +679,5 @@ async def test_a_resumed_driver_is_told_whether_its_drive_is_redelivered(monkeyp
     assert seen == {"detached": not receives_outcome, "redelivered": not receives_outcome}
     # Both are unwound once the resume ends — never leaked past it.
     assert in_detached_run() is False
-    assert drive_is_redelivered() is True
+    with pytest.raises(RuntimeError):
+        drive_is_redelivered()

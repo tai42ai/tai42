@@ -1,10 +1,11 @@
 """A thread's drive lease: one drive of a thread its caller named at a time, on any worker.
 
 Every drive of such a thread, a call's first and a paused run's resume alike, holds the lease from before its first
-read of the thread to its end; the delete of the thread's stored conversation holds it too. The lease is the only
-thing a drive waits for while it holds a step of the pause index: a step's own lease is never waited for, so the two
-leases make no cycle. Two calls whose tools each call a model on the other's thread do wait for each other, until
-the turn budget or the bound ends a nested one, before it wrote anything.
+read of the thread to its end; the delete of the thread's stored conversation holds it too, and so does a step's
+takedown from its read of the thread to its write. The lease is the only thing a drive or a takedown waits for while
+it holds a step of the pause index: a step's own lease is never waited for, so the two leases make no cycle. Two
+calls whose tools each call a model on the other's thread do wait for each other, until the turn budget or the bound
+ends a nested one, before it wrote anything.
 
 A thread minted for one run is driven by that run alone and takes no lease.
 """
@@ -188,19 +189,35 @@ async def held_for_drive(thread: CallThread, bound: WaitBound) -> AsyncIterator[
 
 
 @asynccontextmanager
-async def held_for_delete(thread: CallThread) -> AsyncIterator[None]:
-    """Hold ``thread`` for the delete of its stored conversation, so no drive writes it back.
-
-    A delete made from inside a call that holds the thread is refused. Where the process holds no thread, every call
-    naming one is refused and there is no drive to wait for.
-    """
-    if _held_by_own_call(thread):
-        raise OwnCallsThreadDeleteError(thread.spoken_name)
+async def _held_beside_drives(thread: CallThread, lost: _Lost) -> AsyncIterator[None]:
+    """Hold ``thread`` for a write that is no drive's; where the process holds no thread, no drive of one runs."""
     hold = _chosen().hold
     if hold is None:
         yield
         return
-    async with hold(thread, WaitBound.from_now(), lambda: ThreadDeleteLostError(thread.spoken_name)):
+    async with hold(thread, WaitBound.from_now(), lost):
+        yield
+
+
+@asynccontextmanager
+async def held_for_delete(thread: CallThread) -> AsyncIterator[None]:
+    """Hold ``thread`` for the delete of its stored conversation, so no drive or takedown writes it back.
+
+    A delete made from inside a call that holds the thread is refused.
+    """
+    if _held_by_own_call(thread):
+        raise OwnCallsThreadDeleteError(thread.spoken_name)
+    async with _held_beside_drives(thread, lambda: ThreadDeleteLostError(thread.spoken_name)):
+        yield
+
+
+@asynccontextmanager
+async def held_for_takedown(thread: CallThread) -> AsyncIterator[None]:
+    """Hold ``thread`` for a step's takedown, from its read of the thread to its write; a lost hold is the ``503``.
+
+    A thread busy past the bound is the ``409``, the step left standing for the next call on the thread.
+    """
+    async with _held_beside_drives(thread, lambda: ThreadDriveLostError(thread.spoken_name)):
         yield
 
 
@@ -210,5 +227,6 @@ __all__ = [
     "choose_thread_drive_lease",
     "held_for_delete",
     "held_for_drive",
+    "held_for_takedown",
     "refuse_own_calls_thread",
 ]

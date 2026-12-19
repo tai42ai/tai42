@@ -79,6 +79,7 @@ async def _drive_visit(
     contract: DoorContractOutcome,
     kwargs: dict[str, object],
     start_requested: bool,
+    model_call: bool,
     route_state_binding: StateBinding | None,
     owned: Mapping[str, object],
     on_act: Callable[[VisitAct], Awaitable[None]],
@@ -90,8 +91,9 @@ async def _drive_visit(
     tool-route completion, under which the outermost minting call frame reads that completion as this
     run's out-of-band delivery address. ``visit`` deposits the route's ``state_binding`` around
     ``start`` alone — never around a resume/take/cancel continuation; ``owned``, the arguments the route
-    owns on the start, are written over its input after that binding's injections. ``on_act`` hears the
-    visit's acts. The caller owns the denied/failed dispatch guards.
+    owns on the start, are written over its input after that binding's injections. ``model_call`` is the
+    turn's one answer to whether the target runs a model call. ``on_act`` hears the visit's acts. The
+    caller owns the denied/failed dispatch guards.
     """
     # ``completion_delivery`` imports this module, so the constant is read lazily to keep
     # the door↔turn package free of an import cycle.
@@ -134,7 +136,8 @@ async def _drive_visit(
         # continuation and delivers back through the park-completion binding, so a missing
         # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
         # bind check, which governs the same two targets.
-        with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
+        landing = await caller_ask_landing_for_tool_route(route, model_call=model_call)
+        with tool_call_frame(), declare_caller_ask_landing(landing):
             return await hand_over(
                 ToolHandOver(
                     target_name=route.target_name,
@@ -309,6 +312,7 @@ async def _run_tool_turn(
                     contract=contract,
                     kwargs=kwargs,
                     start_requested=start_requested,
+                    model_call=face is not None,
                     route_state_binding=route_state_binding,
                     owned=owned,
                     on_act=acts.notice,

@@ -22,6 +22,7 @@ from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause import takedown
+from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
@@ -224,7 +225,7 @@ async def test_a_resumed_run_whose_question_cannot_be_withdrawn_has_its_end_reco
     assert "question q2 its drive stored and did not pause on could not be withdrawn" in caplog.text
 
 
-async def test_a_resumed_run_cancelled_while_its_question_is_withdrawn_has_its_end_recorded(
+async def test_a_resumed_run_cancelled_while_its_question_is_withdrawn_has_its_end_recorded_and_still_withdraws_it(
     rig: Rig, withdrawal: _HeldWithdrawal
 ) -> None:
     await _paused_on_a_minted_thread(rig)
@@ -238,6 +239,10 @@ async def test_a_resumed_run_cancelled_while_its_question_is_withdrawn_has_its_e
     with pytest.raises(asyncio.CancelledError):
         await resumed
 
+    async def withdrawn() -> bool:
+        return withdrawal.withdrawn == ["q2"]
+
+    await poll_until(withdrawn)
     end = await resume_model_call("q1", "blue")
     assert isinstance(end, RunFailed)
     assert end.outcome["error_type"] == "UsageMissingError"
@@ -411,6 +416,52 @@ async def test_a_step_that_cannot_be_ended_leaves_the_calls_own_end(
 
     assert "its drive indexed and left could not be ended" in caplog.text
     assert "index down" in caplog.text
+
+
+@pytest.mark.usefixtures("withdrawn")
+async def test_a_step_its_lease_holder_ends_is_left_to_it_without_an_error(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    persist = ParkIndex.persist
+
+    async def _held_once_written(self: ParkIndex, **step: Any) -> None:
+        await persist(self, **step)
+        await self.claim(step["thread_id"], step["step"]).acquire()
+        raise ValueError("ended once written")
+
+    monkeypatch.setattr(ParkIndex, "persist", _held_once_written)
+    rig.tools.add(asking_tool("q1"))
+    rig.script(call("ask"))
+
+    with pytest.raises(ValueError, match="ended once written"):
+        await rig.call(input={"text": "ask me"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+
+    assert len(await pause_index().live_steps(thread_key(DURABLE, stored_thread_name("alice", "t")))) == 1
+    assert "could not be ended" not in caplog.text
+
+
+@pytest.mark.usefixtures("withdrawn")
+async def test_a_step_ended_between_its_read_and_its_claim_is_passed_over_without_an_error(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    persist = ParkIndex.persist
+
+    async def _ended_once_written(self: ParkIndex, **step: Any) -> None:
+        await persist(self, **step)
+        raise ValueError("ended once written")
+
+    async def _gone(lease: Any, *_arguments: Any, **_fields: Any) -> None:
+        raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
+
+    monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
+    monkeypatch.setattr(takedown, "end_step", _gone)
+    rig.tools.add(asking_tool("q1"))
+    rig.script(call("ask"))
+
+    with pytest.raises(ValueError, match="ended once written"):
+        await rig.call(input={"text": "ask me"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+
+    assert "could not be ended" not in caplog.text
 
 
 async def test_a_minted_thread_is_finished_once_the_platform_gives_its_run_up(rig: Rig) -> None:

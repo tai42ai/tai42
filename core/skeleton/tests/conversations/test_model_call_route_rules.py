@@ -13,6 +13,7 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations.target_validators import (
     caller_ask_landing_for_tool_route,
+    runs_model_call,
     target_bind_refusal_lines,
 )
 from tai42_skeleton.operations import conversations as ops
@@ -65,11 +66,12 @@ async def test_a_model_call_target_declares_the_routes_landing_and_a_plain_tool_
         callback_url="https://example.com/cb",
     )
     route = wired.rows["chat"]
-    landing = await caller_ask_landing_for_tool_route(route)
+    landing = await caller_ask_landing_for_tool_route(route, model_call=await runs_model_call(route.target_name))
     assert landing is not None
     assert landing.can_land is False
     assert landing.label == "chat"
-    assert await caller_ask_landing_for_tool_route(route.model_copy(update={"target_name": "echo-tool"})) is None
+    plain = route.model_copy(update={"target_name": "echo-tool"})
+    assert await caller_ask_landing_for_tool_route(plain, model_call=await runs_model_call(plain.target_name)) is None
 
 
 async def test_a_targets_thread_is_on_the_store_its_preset_bakes(wired: Any, monkeypatch: pytest.MonkeyPatch) -> None:

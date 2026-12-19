@@ -188,17 +188,25 @@ def reset_chained_resume(token: Token[_ResumeFrame]) -> None:
     _resume_frame.reset(token)
 
 
-_drive_redelivery: ContextVar[bool] = ContextVar("tai42_drive_redelivery", default=True)
+_drive_redelivery: ContextVar[bool] = ContextVar("tai42_drive_redelivery")
 
 
 def drive_is_redelivered() -> bool:
     """Whether the platform drives the current resume again where the drive ends in a plain raise.
 
     ``False`` where a resumer waits for the resume's outcome: the raise goes to that resumer and the resume is over,
-    so a driver whose run must not be left standing ends it. ``True`` where the platform delivers the outcome itself,
-    and where nothing is declared.
+    so a driver whose run must not be left standing ends it. ``True`` where the platform delivers the outcome itself.
+
+    Raises:
+        RuntimeError: Nothing declared it around the resume.
     """
-    return _drive_redelivery.get()
+    try:
+        return _drive_redelivery.get()
+    except LookupError:
+        raise RuntimeError(
+            "nothing declared whether the platform redelivers the resume it drives: a resume runs inside the "
+            "platform's declaration"
+        ) from None
 
 
 def set_drive_redelivery(redelivered: bool) -> Token[bool]:

@@ -66,8 +66,8 @@ async def model_call_kill_handler(node: str, reason: str) -> bool:
     """End the step ``node`` belongs to for a run taken down; return whether the model call owns ``node``.
 
     A live step is ended under its lease, its thread written first (a lease a drive holds raises, so the platform
-    redelivers the kill at the drive's end). A resolved step that delivered its end drops its record; an aborted one
-    keeps it for a resume in flight to land on.
+    redelivers the kill at the drive's end; a thread held past the bound raises the same way). A resolved step that
+    delivered its end drops its record; an aborted one keeps it for a resume in flight to land on.
     """
     entry = await _owned_entry(node)
     if entry is None:

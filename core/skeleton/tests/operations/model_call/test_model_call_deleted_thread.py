@@ -1,6 +1,6 @@
 """The delete of a thread's stored conversation beside its runs: a kill the platform delivers again after it writes
-nothing into the thread, and a drive still running is waited for, so it writes nothing back after the delete, unless
-the delete runs inside it: that one is refused at once."""
+nothing into the thread, and a drive still running, or a step's takedown writing the thread, is waited for, so it
+writes nothing back after the delete, unless the delete runs inside it: that one is refused at once."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from tai42_skeleton.operations.model_call.errors import (
     ThreadBusyError,
     ThreadDeleteLostError,
 )
+from tai42_skeleton.operations.model_call.pause import resume, takedown
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.thread_store import delete_call_thread, target_thread
 
@@ -84,6 +85,63 @@ async def test_a_delete_waits_for_a_running_resume_which_writes_nothing_back(pla
     held.released.set()
     await answered
     await deleting
+    assert list(platform.stores.savers[DURABLE].list(None)) == []
+
+
+def _deleted_as_a_takedown_writes(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> list[asyncio.Task[None]]:
+    """Start the delete of thread ``t`` as a step's takedown is about to write it: the delete lands first unless the
+    takedown holds the thread. Returns the delete's task once started."""
+    deletes: list[asyncio.Task[None]] = []
+    write = takedown.write_thread_messages
+
+    async def _write(*arguments: Any, **named: Any) -> Any:
+        deleting = asyncio.create_task(delete_call_thread(await target_thread("model_call", "alice", "t")))
+        deletes.append(deleting)
+        if not await platform.stores.redis.exists(drive_key("t")):
+            await deleting
+        return await write(*arguments, **named)
+
+    monkeypatch.setattr(takedown, "write_thread_messages", _write)
+    return deletes
+
+
+async def _paused_on_t(platform: AskingPlatform) -> SuspendedInteraction:
+    platform.stores.script(step(ask_call("c1")))
+    paused = await platform.run(input={"text": "ask me"}, thread="t", tools=["ask"])
+    assert isinstance(paused, SuspendedInteraction)
+    return paused
+
+
+async def test_a_resumed_run_that_fails_as_a_delete_waits_leaves_the_thread_deleted(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paused = await _paused_on_t(platform)
+
+    async def _refused(*_arguments: Any) -> None:
+        raise ConnectionError("the tools are out of reach")
+
+    monkeypatch.setattr(resume, "build_loop_parts", _refused)
+    deletes = _deleted_as_a_takedown_writes(platform, monkeypatch)
+    await platform.answer(paused.interaction_id, "blue")
+
+    [deleting] = deletes
+    await deleting
+    assert await platform.live_steps("t") == []
+    assert list(platform.stores.savers[DURABLE].list(None)) == []
+
+
+async def test_a_kill_landing_as_a_delete_waits_leaves_the_thread_deleted(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paused = await _paused_on_t(platform)
+    deletes = _deleted_as_a_takedown_writes(platform, monkeypatch)
+    await platform.cancel(paused.interaction_id)
+
+    [deleting] = deletes
+    await deleting
+    assert await platform.live_steps("t") == []
     assert list(platform.stores.savers[DURABLE].list(None)) == []
 
 

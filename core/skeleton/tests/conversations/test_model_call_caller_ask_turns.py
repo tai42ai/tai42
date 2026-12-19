@@ -16,8 +16,10 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn import model_call as turn_model_call
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 
@@ -110,6 +112,34 @@ async def test_a_question_reaches_the_address_and_its_next_message_answers_it(
     assert '"answer": "blue"' in str(line.content)
     assert await platform.questions() == [question]
     assert await platform.standing() == []
+
+
+async def test_a_turn_reads_once_whether_its_target_runs_a_model_call(
+    conversations_env: Any, platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversations_env.seed_route("line")
+    await platform.saved_call("assistant", tools=["ask"], checkpoint_provider=DURABLE)
+    _serve_route(
+        monkeypatch,
+        platform,
+        "assistant",
+        reply_expr="if ($asks | length) > 0 then $asks[0].question else . end",
+        resume_expr="if ($parked | length) > 0 then {id: $parked[0].id, payload: .message} else null end",
+    )
+    read, targets = target_validators.runs_model_call, []
+
+    async def _read(target_name: str) -> bool:
+        targets.append(target_name)
+        return await read(target_name)
+
+    monkeypatch.setattr(target_validators, "runs_model_call", _read)
+    monkeypatch.setattr(turn_model_call, "runs_model_call", _read)
+    platform.stores.script(step(ask_call(to="caller", question="which colour?")))
+
+    asked = await _turn("paint it", "P1")
+
+    assert asked.answer == "which colour?"
+    assert targets == ["assistant"]
 
 
 @pytest.mark.parametrize(

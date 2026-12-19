@@ -78,7 +78,8 @@ class DrivePause:
 async def detach_claims(claims: Mapping[str, datetime | None]) -> None:
     """Detach each chained call of ``claims``, never paused on, so its nested run's end lands on a tombstone.
 
-    A detach that fails is logged as an error.
+    A detach that fails is logged as an error and the end it follows stands: a nested run's end that finds no pause is
+    the platform's to give up on.
     """
     if not claims:
         return

@@ -701,7 +701,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     A model call still running on the memory of a thread the erase clears is waited for as a later
     call waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. An erase
     that loses its hold on that memory is a 503 that says to delete again. An erase made by a tool of
-    a call on such a thread is refused with a 409: erase once that call has ended.
+    a call on such a thread is refused with the 409 ``thread <thread> is the thread of the call this
+    delete runs inside: delete it once that call has ended``.
 
     Returns ``{"person_id", "removed", "erased", "states_erased", "absorbed_person_ids"}``, where
     ``removed`` counts the answer records this call deleted across the person's routes, in every

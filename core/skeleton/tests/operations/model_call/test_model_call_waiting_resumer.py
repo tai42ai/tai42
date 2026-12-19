@@ -1,5 +1,6 @@
-"""A resume a resumer waits for is redelivered by nobody: a lost hold on its thread and a thread busy past the bound are
-the run's failed end, recorded on its step and raised to that resumer."""
+"""A resume a resumer waits for is redelivered by nobody: a lost hold on its thread is the run's failed end, recorded on
+its step and raised to that resumer; a thread busy past the bound is the ``409``, the step left to the next call on the
+thread."""
 
 from __future__ import annotations
 
@@ -14,9 +15,11 @@ from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.interactions import reaper
 from tai42_skeleton.operations.model_call import thread_lease
+from tai42_skeleton.operations.model_call.errors import ThreadBusyError
 from tai42_skeleton.operations.model_call.names import stored_thread_name
+from tai42_skeleton.operations.model_call.pause.thread_wait import UNHELD_STEP_CAUSE
 
-from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._asking_platform import AskingPlatform, answer, ask_call, asking_platform, step, tool_call
 from ._lost_drive import refresh_at_once
 from ._rig import DURABLE, HeldTool, drive_key
 
@@ -73,15 +76,37 @@ async def test_a_waited_for_resume_that_loses_its_thread_ends_the_run_failed(pla
     await _ended_failed(platform, question, raised.value, {"error_type": "ThreadDriveLostError", "error": lost})
 
 
-async def test_a_waited_for_resume_whose_thread_stays_busy_ends_the_run_failed(
+async def test_a_waited_for_resume_whose_thread_stays_busy_is_refused_and_its_step_ended_by_the_next_call(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     question = await _paused_on_a_caller_ask(platform)
-    monkeypatch.setattr(thread_lease, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=0))
-    await platform.stores.redis.set(drive_key("t"), "another worker", ex=60)
+    [live] = await platform.live_steps("t")
+    bounds = iter([0])
+    monkeypatch.setattr(
+        thread_lease, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=next(bounds, 5))
+    )
+    await platform.stores.redis.set(drive_key("t"), "another worker", px=300)
     platform.stores.script()
-    with pytest.raises(RunTerminalFailed) as raised:
+    with pytest.raises(ThreadBusyError) as raised:
         await platform.resume(question, "blue")
 
     busy = f"thread {_ON_T} is still busy after 0 seconds: a call is still running on it"
-    await _ended_failed(platform, question, raised.value, {"error_type": "ThreadBusyError", "error": busy})
+    assert (raised.value.status, str(raised.value)) == (409, busy)
+    for _pass in range(2):
+        assert await platform.ends("t") == []
+        assert await platform.live_steps("t") == [live]
+        assert await platform.standing() == []
+        assert not await platform.store.continuation_due_present(platform.redis, question)
+        await reaper.redeliver_due_continuations_once()
+
+    await platform.stores.redis.delete(drive_key("t"))
+    platform.stores.script(answer("went on"))
+    assert await platform.run(input={"text": "next"}, thread="t", checkpoint_provider=DURABLE) == "went on"
+
+    [end] = await platform.ends("t")
+    assert (end.resolution, end.value) == (
+        "aborted",
+        RunFailed(outcome={"status": "aborted", "reason": UNHELD_STEP_CAUSE}),
+    )
+    assert await platform.live_steps("t") == []
+    assert platform.tool_lines("t")[0] == '{"answer": "blue", "reply_to": null, "params": null}'

@@ -1,5 +1,5 @@
-"""What a resume's lost drive left on its thread is taken down by whoever then ends the run's step: the redelivery that
-fails before it pauses, or the platform's give-up."""
+"""What a lost drive left on its thread is taken down by whoever then ends the run's step: the redelivery that fails
+before it pauses, or the platform's give-up; and, where no step of it was indexed, by the next call on the thread."""
 
 from __future__ import annotations
 
@@ -17,8 +17,9 @@ from tai42_kit.interactions.park_marker import suspended_interaction_marker
 
 from tai42_skeleton.interactions import reaper
 from tai42_skeleton.operations.errors import NotFoundError
+from tai42_skeleton.operations.model_call import operation
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
-from tai42_skeleton.operations.model_call.pause import resume, takedown
+from tai42_skeleton.operations.model_call.pause import drive, resume, takedown
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import LEFT_PAUSE_END
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
@@ -202,6 +203,33 @@ async def test_a_first_call_that_loses_its_thread_once_its_pause_is_indexed_leav
     assert len(await platform.questions()) == 1
     assert await platform.standing() == []
     assert await platform.live_steps("t") == []
+
+
+async def test_the_next_call_withdraws_the_question_a_first_call_lost_before_its_step_was_indexed_left(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _worker_gone(*_arguments: Any) -> None:
+        raise ConnectionError("the worker is gone")
+
+    async def _nothing_runs_after(*_arguments: Any) -> None:
+        return None
+
+    with monkeypatch.context() as patched:
+        patched.setattr(drive, "persist_pause", _worker_gone)
+        patched.setattr(operation, "end_left", _nothing_runs_after)
+        platform.stores.script(step(ask_call("c1")))
+        with pytest.raises(Exception, match="the worker is gone"):
+            await platform.run(input={"text": "ask me"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+    [question] = await platform.standing()
+    assert await platform.live_steps("t") == []
+
+    platform.stores.script(answer("went on"))
+    assert await platform.run(input={"text": "next"}, thread="t", checkpoint_provider=DURABLE) == "went on"
+
+    assert platform.tool_lines("t") == [LEFT_PAUSE_END]
+    assert await platform.standing() == []
+    with pytest.raises(NotFoundError):
+        await platform.answer(question, "red")
 
 
 async def test_a_redelivery_that_fails_before_it_pauses_ends_the_step_the_lost_drive_indexed(

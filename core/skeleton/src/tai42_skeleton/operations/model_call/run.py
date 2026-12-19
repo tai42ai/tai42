@@ -42,6 +42,7 @@ from tai42_skeleton.operations.model_call.pause.drive import DrivePause, pause_b
 from tai42_skeleton.operations.model_call.pause.errors import PausedCheckpointMissingError
 from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware, left_pause_ends
 from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
+from tai42_skeleton.operations.model_call.pause.takedown import end_left, thread_left
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
 from tai42_skeleton.operations.model_call.tools import CallReach
@@ -171,9 +172,12 @@ async def drive_call(
 ) -> CallEnd:
     """Drive the loop once: with ``messages`` written into the thread first, or ``resume`` answering its pause.
 
-    The write of ``messages`` ends each pause left in the thread. A resume of a thread whose run has ended asks the
-    model nothing and ends with the answer the thread holds. ``pause`` is the caller's, and holds what the drive came to
-    of its pause; a drive that raises takes nothing down, its caller does where the raise ends the run.
+    The write of ``messages`` ends each pause left in the thread; what those pauses marked is then taken down by the
+    takedown's rule, inside the thread's hold: no live step of the thread can stand there, since the hold is given only
+    once none stands and a step is persisted only by a drive holding the thread. A resume of a thread whose run has
+    ended asks the model nothing and ends with the answer the thread holds. ``pause`` is the caller's, and holds what
+    the drive came to of its pause; a drive that raises takes nothing down, its caller does where the raise ends the
+    run.
     """
     with open_run_trace(input_=None) as root:
         loop = await _built_loop(parts, thread, can_pause, root.context)
@@ -182,10 +186,12 @@ async def drive_call(
                 if resume is not None:
                     await _refuse_gone_thread(loop)
                 if thread is not None and messages:
+                    left = await thread_left(thread.key)
                     await loop.write([*left_pause_ends(await loop.history()), *messages])
                     if written is not None:
                         written()
                     messages = ()
+                    await end_left((), DrivePause(), left)
                 text, structured = await _driven(loop, parts, messages, resume, sink)
                 usage = _usage(loop)
                 if can_pause and thread is not None:

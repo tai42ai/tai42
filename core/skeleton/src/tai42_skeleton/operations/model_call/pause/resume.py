@@ -162,11 +162,9 @@ async def tell_superseded_holder(routing: ChainedResume, entry: Mapping[str, Any
         await tai42_app.tools.run_tool(tool, payload, continues_chain=routing.asked_by)
 
 
-#: The raises of a resume whose step is another's to end: the drive that holds its lease, or the run's kill.
-_ANOTHERS_TO_END: Final = (LeaseLostError, ParkRunTakenDownError)
-
-#: The raises of a resume that a later drive of the step makes good; where the platform makes none, the run has failed.
-_MADE_GOOD_BY_REDELIVERY: Final = (ThreadBusyError, ThreadDriveLostError)
+#: The raises of a resume that leave its step standing for another: the drive that holds the step's lease, the run's
+#: kill, or the next call on its thread, which ends the step once it holds the thread.
+_LEFT_STANDING_FOR_ANOTHER: Final = (LeaseLostError, ParkRunTakenDownError, ThreadBusyError)
 
 
 def _raised_end(exc: Exception) -> RunFailed:
@@ -189,9 +187,10 @@ async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, 
         )
         async with held_for_drive(thread, WaitBound.from_now()):
             end = await drive_call(parts, thread, can_pause=True, pause=pause, resume=resume_map)
-    except _ANOTHERS_TO_END:
+    except _LEFT_STANDING_FOR_ANOTHER:
         raise
-    except _MADE_GOOD_BY_REDELIVERY as exc:
+    except ThreadDriveLostError as exc:
+        # A later drive of the step makes the lost hold good; where the platform makes none, the run has failed.
         if drive_is_redelivered():
             raise
         return _Resumed(_raised_end(exc), questions, pause)

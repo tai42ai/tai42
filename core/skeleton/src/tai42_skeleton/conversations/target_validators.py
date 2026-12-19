@@ -93,19 +93,18 @@ def caller_ask_landing_for_route(route: ConversationRoute) -> CallerAskLanding:
     )
 
 
-async def caller_ask_landing_for_tool_route(route: ConversationRoute) -> CallerAskLanding | None:
+async def caller_ask_landing_for_tool_route(route: ConversationRoute, *, model_call: bool) -> CallerAskLanding | None:
     """The caller-ask landing a ``target_kind=tool`` route declares around its run, or ``None``.
 
     A run whose caller-ask the route's reply/resume landing governs — an agent's (its run tool, or a preset over it)
-    and a model call's (a target whose declared run kind, read through its base chain, is ``model-call``) — gets the
-    route's landing, the same rule the bind check (:func:`_platform_target_lines`) applies at the route's write. Any
-    other tool binds its own resume continuation and delivers the answer through the door's park-completion
-    binding, so the door makes no claim (``None``) and a missing ``resume_expr`` does not refuse its park.
+    and a model call's (``model_call``, the turn's answer to :func:`runs_model_call`) — gets the route's landing, the
+    same rule the bind check (:func:`_platform_target_lines`) applies at the route's write. Any other tool binds its
+    own resume continuation and delivers the answer through the door's park-completion binding, so the door makes no
+    claim (``None``) and a missing ``resume_expr`` does not refuse its park.
     """
     from tai42_skeleton.app import instance
 
-    base = await _resolve_base_tool_name(route.target_name)
-    if base in instance.app.agents.all_agents() or await runs_model_call(route.target_name):
+    if model_call or await _resolve_base_tool_name(route.target_name) in instance.app.agents.all_agents():
         return caller_ask_landing_for_route(route)
     return None
 

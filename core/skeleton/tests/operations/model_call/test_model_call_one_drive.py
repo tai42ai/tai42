@@ -4,12 +4,13 @@ then goes on from what it left, over the thread's drive lease on the model call'
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.interactions import SuspendedInteraction, reset_drive_redelivery, set_drive_redelivery
 from tai42_kit.interactions.park_index import LeaseLostError
 from tai42_kit.time_testing import wait_reached
 
@@ -157,6 +158,16 @@ async def test_a_lost_thread_lease_ends_the_drive_failed_and_lands_nothing_more(
     assert await rig.redis.get(drive_key("t")) == "another worker"
 
 
+@contextlib.contextmanager
+def _redelivered() -> Iterator[None]:
+    """The platform's declaration, around a resume driven inside, that it redelivers the resume."""
+    token = set_drive_redelivery(True)
+    try:
+        yield
+    finally:
+        reset_drive_redelivery(token)
+
+
 async def test_a_resume_drives_under_the_thread_lease_and_lands_nothing_when_it_is_lost(
     rig: Rig, held: HeldTool, refreshed_at_once: None
 ) -> None:
@@ -166,7 +177,8 @@ async def test_a_resume_drives_under_the_thread_lease_and_lands_nothing_when_it_
     entry = await pause_index().read_entry("q1")
     assert entry is not None
     rig.script(call("slow", "c2"), answer("first answer"))
-    resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    with _redelivered():
+        resumed = asyncio.create_task(resume_model_call("q1", "blue"))
     await wait_reached(held.running, "the resumed run's tool")
     await rig.redis.delete(drive_key("t"))
     with pytest.raises(ThreadDriveLostError):
@@ -187,7 +199,7 @@ async def test_a_resume_that_never_gets_its_thread_lands_nothing(
     monkeypatch.setattr(thread_lease, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=0))
     await rig.redis.set(drive_key("t"), "another worker", ex=60)
     rig.script()
-    with pytest.raises(ThreadBusyError, match="a call is still running on it"):
+    with _redelivered(), pytest.raises(ThreadBusyError, match="a call is still running on it"):
         await resume_model_call("q1", "blue")
 
     await rig.redis.delete(drive_key("t"))

@@ -6,7 +6,8 @@ A thread that no longer holds the step is written nothing, and the step is ended
 give-up handler, a later call on the thread and a drive that left its own step end a step through this one module.
 
 What the thread's latest step holds marked beyond the members is what a lost drive of the run left: it is read with the
-members' places and taken down once the step's end is recorded, beside what a drive that raised kept of its own.
+members' places and taken down once the step's end is recorded, beside what a drive that raised kept of its own. A
+later call that ends the pauses a thread was left with takes down what they marked by the same rule.
 """
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ from datetime import datetime
 from typing import Any, Final
 
 from langchain_core.messages import BaseMessage, ToolMessage
-from langgraph.checkpoint.base import CheckpointTuple
+from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 from langgraph.graph import START, MessagesState, StateGraph
 from tai42_contract.interactions import RunFailed
 from tai42_kit.interactions.park_adoption import is_chained_park_key
-from tai42_kit.interactions.park_index import Barrier, DriveLease
+from tai42_kit.interactions.park_index import Barrier, DriveInProgressError, DriveLease
 from tai42_kit.llm.thread_write import write_thread_messages
 
 from tai42_skeleton.interactions.parked_runs import withdraw_left_question
@@ -31,7 +32,8 @@ from tai42_skeleton.operations.model_call.pause.drive import DrivePause, PausedS
 from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots, run_markers
-from tai42_skeleton.operations.model_call.thread_store import mark_minted_thread_finished, thread_saver
+from tai42_skeleton.operations.model_call.thread_lease import held_for_takedown
+from tai42_skeleton.operations.model_call.thread_store import CallThread, mark_minted_thread_finished, thread_saver
 
 logger = logging.getLogger(__name__)
 
@@ -85,38 +87,53 @@ async def _left_on_thread(thread_key: str, held: CheckpointTuple, members: Itera
     return left
 
 
-async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> ThreadLeft:
-    """Write each member's place in the step's thread: its buffered answer, else ``withdrawn: <cause>``.
-
-    A thread whose store holds no checkpoint is written nothing; a member whose place the thread no longer holds as a
-    pause is passed over. Returns what the thread held marked beyond the members, for :func:`end_left`.
-    """
+async def _latest(thread_key: str) -> tuple[BaseCheckpointSaver[Any], Any, CheckpointTuple | None]:
+    """The saver of the thread ``thread_key`` names, its config and its latest checkpoint, else ``None``."""
     provider, stored_name = split_thread_key(thread_key)
     saver = await thread_saver(provider)
     config: Any = {"configurable": {"thread_id": stored_name}}
-    held = await saver.aget_tuple(config)
-    if held is None:
-        logger.info("model call: thread %s no longer holds its paused step; nothing is written", thread_key)
-        return ThreadLeft()
-    left = await _left_on_thread(thread_key, held, barrier.expected)
-    slots = paused_slots(held.checkpoint["channel_values"].get("messages", []))
-    messages: list[ToolMessage] = [
-        answered_message(slots[member], barrier.outputs.get(member, f"withdrawn: {cause}"))
-        for member in barrier.expected
-        if member in slots
-    ]
-    if messages:
-        graph = StateGraph(MessagesState)
-        graph.add_node("written", _writes_nothing)
-        graph.add_edge(START, "written")
-        await write_thread_messages(graph.compile(checkpointer=saver), config, messages)
+    return saver, config, await saver.aget_tuple(config)
+
+
+async def thread_left(thread_key: str) -> ThreadLeft:
+    """What the thread's latest step holds marked, for a call that holds the thread and ends those pauses itself."""
+    _saver, _config, held = await _latest(thread_key)
+    return ThreadLeft() if held is None else await _left_on_thread(thread_key, held, ())
+
+
+async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> ThreadLeft:
+    """Write each member's place in the step's thread: its buffered answer, else ``withdrawn: <cause>``.
+
+    The thread is held from the read to the write, the step's own lease held before it. A thread whose store holds no
+    checkpoint is written nothing; a member whose place the thread no longer holds as a pause is passed over. Returns
+    what the thread held marked beyond the members, for :func:`end_left`.
+    """
+    provider, stored_name = split_thread_key(thread_key)
+    async with held_for_takedown(CallThread(provider=provider, stored_name=stored_name, given=stored_name)):
+        saver, config, held = await _latest(thread_key)
+        if held is None:
+            logger.info("model call: thread %s no longer holds its paused step; nothing is written", thread_key)
+            return ThreadLeft()
+        left = await _left_on_thread(thread_key, held, barrier.expected)
+        slots = paused_slots(held.checkpoint["channel_values"].get("messages", []))
+        messages: list[ToolMessage] = [
+            answered_message(slots[member], barrier.outputs.get(member, f"withdrawn: {cause}"))
+            for member in barrier.expected
+            if member in slots
+        ]
+        if messages:
+            graph = StateGraph(MessagesState)
+            graph.add_node("written", _writes_nothing)
+            graph.add_edge(START, "written")
+            await write_thread_messages(graph.compile(checkpointer=saver), config, messages)
     return left
 
 
 async def _withdraw(questions: Iterable[str]) -> None:
-    """Withdraw each question; a failed withdrawal is logged as an error.
+    """Withdraw each question; a failed withdrawal is logged as an error and the end it follows stands.
 
-    A question already answered stays answered; one the store no longer holds is passed over.
+    That end is landed before, so no step waits on the question any more, which stays asked until its own deadline. A
+    question already answered stays answered; one the store no longer holds is passed over.
     """
     for interaction_id in questions:
         try:
@@ -130,13 +147,19 @@ async def _withdraw(questions: Iterable[str]) -> None:
 
 
 async def _end_left_step(paused: PausedStep) -> None:
-    """End the step a drive indexed and left; one never indexed is passed over, and a failure is logged as an error."""
+    """End the step a drive indexed and left; one never indexed, ended or held by another is passed over.
+
+    The step's lease holder ends a step held by another. Any other failure is logged as an error and the end it follows
+    stands: that end is landed before, and the step stays indexed for the next call on its thread, which ends it.
+    """
     index = pause_index()
     try:
         if await index.read_barrier(paused.thread_key, paused.step) is None:
             return
         async with index.claim(paused.thread_key, paused.step) as lease:
             await end_step(lease, LEFT_STEP_CAUSE, entry=None)
+    except (DriveInProgressError, PauseBarrierNotFoundError):
+        return
     except Exception:
         logger.error(
             "model call: step %s of %s its drive indexed and left could not be ended",
@@ -191,5 +214,6 @@ __all__ = [
     "end_left",
     "end_step",
     "finish_minted_thread",
+    "thread_left",
     "write_member_ends",
 ]
