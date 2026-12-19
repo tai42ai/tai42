@@ -26,6 +26,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
 from .._deployment_settings import set_public_base_url
+from .._fakes.memory_storage import InMemoryBytesStorage
 from ..conversations.conftest import media_meta_on_fakeredis
 
 _PNG = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 24
@@ -33,18 +34,16 @@ _DATA_PNG = f"data:image/png;base64,{base64.b64encode(_PNG).decode()}"
 _NOT_FOUND = "stored media not found"
 
 
-class _CountingStorage:
-    """A blob provider recording every ``load_bytes`` call."""
+class _CountingStorage(InMemoryBytesStorage):
+    """Records every ``load_bytes`` call."""
 
     def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
+        super().__init__()
         self.loads: list[str] = []
 
     async def load_bytes(self, path: str) -> bytes:
         self.loads.append(path)
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
+        return await super().load_bytes(path)
 
 
 @pytest.fixture
@@ -90,7 +89,7 @@ async def _seed_inbound(inbound, media_id: str, *, blob: bytes = _PNG, pending: 
         bound_record_id=None if pending else "msg-1",
         expiry_at=time.time() + 1000,
     )
-    inbound.provider.blobs[f"inbound-media/{media_id}"] = blob
+    inbound.provider.items[f"inbound-media/{media_id}"] = blob
 
 
 async def test_an_outbound_hit_is_its_mime_and_bytes(outbound):
@@ -138,7 +137,7 @@ async def test_a_pending_inbound_item_is_not_found_and_its_bytes_are_never_loade
 async def test_an_inbound_record_whose_blob_is_absent_is_not_found(inbound):
     media_id = "b" * 43
     await _seed_inbound(inbound, media_id)
-    inbound.provider.blobs.clear()
+    inbound.provider.items.clear()
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media(media_id, max_bytes=None)
     assert str(caught.value) == _NOT_FOUND

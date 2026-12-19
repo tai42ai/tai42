@@ -7,14 +7,13 @@ with the resource ids SORTED (a deterministic order). The mutating ops project w
 
 from __future__ import annotations
 
-import mimetypes
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.errors import OperationError
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.ownership import RecordOutOfReachError
-from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.storage import Storage
 from tai42_contract.template import TemplateEviction
 
 from tai42_skeleton.app import instance
@@ -53,7 +52,7 @@ from .._fakes.content_fixtures import (
     locked_pdf,
     png,
 )
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.projected_tools import ProjectedToolsRecorder
@@ -78,51 +77,14 @@ from .._fakes.template_holders import (
 )
 
 
-class _FakeStorage(Storage):
-    def __init__(self) -> None:
-        self.objects: dict[str, tuple[bytes, str | None]] = {}
-
-    async def load(self, path: str) -> str:
-        return self.objects[path][0].decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(list(self.objects), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        content_type, _ = mimetypes.guess_type(path)
-        self.objects[path] = (content.encode("utf-8"), content_type)
-
-    async def delete(self, path: str) -> None:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        del self.objects[path]
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        return self.objects[path][0]
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.objects[path] = (data, content_type)
-
-    async def stat(self, path: str) -> ObjectStat:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        data, content_type = self.objects[path]
-        return ObjectStat(content_type=content_type, size=len(data))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
     return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
-def _stage(provider: _FakeStorage, files: MemoryStoredFileOwnership, objects: dict) -> None:
+def _stage(provider: InMemoryBytesStorage, files: MemoryStoredFileOwnership, objects: dict) -> None:
     """Stage each of ``objects`` as a stored file of the deployment: its object and its record."""
-    provider.objects = dict(objects)
+    provider.items = dict(objects)
     for resource_id in objects:
         files.own(resource_id)
 
@@ -155,8 +117,8 @@ def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
 
 
 async def test_list_resources_returns_sorted_resources_object(install, files) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"b.j2": (b"", None), "a.j2": (b"", None)})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"b.j2": b"", "a.j2": b""})
     # Returns ``{"resources": [...]}`` with the rows sorted by id, each carrying its ownership fields.
     assert await list_resources() == {
         "resources": [
@@ -201,11 +163,11 @@ async def test_storage_info_absent(install, monkeypatch: pytest.MonkeyPatch) -> 
 async def test_storage_info_surfaces_follow_the_effective_router_list(
     install, monkeypatch: pytest.MonkeyPatch, modules: list[str], surfaces: list[str]
 ) -> None:
-    provider = install(_FakeStorage())
+    provider = install(InMemoryBytesStorage())
     monkeypatch.setattr(instance.app, "effective_router_modules", lambda: modules)
     assert await storage_info() == {
         "present": True,
-        "provider": "_FakeStorage",
+        "provider": "InMemoryBytesStorage",
         "module": type(provider).__module__,
         "surfaces": surfaces,
     }
@@ -219,7 +181,7 @@ async def test_storage_info_before_start_raises(install, monkeypatch: pytest.Mon
 
 
 async def test_stat_resource_of_a_stored_file_whose_object_is_missing_is_not_found(install, files) -> None:
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     files.own("x")
     with pytest.raises(NotFoundError) as caught:
         await stat_resource("x")
@@ -227,7 +189,7 @@ async def test_stat_resource_of_a_stored_file_whose_object_is_missing_is_not_fou
 
 
 async def test_upload_resource_requires_exactly_one_content(install) -> None:
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     from tai42_skeleton.operations import BadRequestError
 
     with pytest.raises(BadRequestError, match="exactly one"):
@@ -249,9 +211,9 @@ def _non_canonical(key: str, clause: str) -> str:
 async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(
     install, files, key: str, clause: str
 ) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"x": (b"kept", None), "a/b": (b"kept", None)})
-    before = dict(provider.objects)
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"x": b"kept", "a/b": b"kept"})
+    before = dict(provider.items)
     for call in (
         lambda: upload_resource(key, content_text="t"),
         lambda: stat_resource(key),
@@ -262,24 +224,24 @@ async def test_every_key_taking_storage_operation_refuses_a_non_canonical_key(
         with pytest.raises(BadRequestError) as caught:
             await call()
         assert caught.value.message == _non_canonical(key, clause)
-    assert provider.objects == before
+    assert provider.items == before
 
 
 async def test_list_resources_lists_only_the_stored_files_and_reaches_no_other_object(install) -> None:
-    provider = install(_FakeStorage())
+    provider = install(InMemoryBytesStorage())
     await upload_resource("notes/b.txt", content_text="n")
-    provider.objects["inbound-media/x"] = (png(), "image/png")
+    provider.items["inbound-media/x"] = png()
     assert [row["id"] for row in (await list_resources())["resources"]] == ["notes/b.txt"]
     for act in (stat_resource, read_resource, delete_resource):
         with pytest.raises(RecordOutOfReachError, match=r"^file inbound-media/x is not yours or does not exist$"):
             await act("inbound-media/x")
-    assert "inbound-media/x" in provider.objects
+    assert "inbound-media/x" in provider.items
 
 
 async def test_upload_resource_rejects_non_string_content(install) -> None:
     # The HTTP extractor passes the raw body through; the op guards non-string
     # content that the MCP tool schema (str | None) would already reject.
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     from tai42_skeleton.operations import BadRequestError
 
     with pytest.raises(BadRequestError, match="'content_text' must be a string"):
@@ -289,7 +251,7 @@ async def test_upload_resource_rejects_non_string_content(install) -> None:
 
 
 async def test_delete_resource_of_no_stored_file_is_out_of_reach(install) -> None:
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     with pytest.raises(RecordOutOfReachError, match=r"^file nope.txt is not yours or does not exist$"):
         await delete_resource("nope.txt")
 
@@ -467,7 +429,7 @@ async def test_each_storage_door_broadcasts_its_eviction_after_the_owner_share_i
 async def test_a_failed_store_write_holds_and_releases_the_share_and_broadcasts_nothing(
     install, files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    provider = install(_FakeStorage())
+    provider = install(InMemoryBytesStorage())
 
     async def refuse(path: str, content: str) -> None:
         raise ValueError("the provider refuses this content")
@@ -523,7 +485,7 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
 @pytest.fixture
 def fork_child(install, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The storage doors run in a forked job child: a provider, its records, a non-member's bus."""
-    provider = install(_FakeStorage())
+    provider = install(InMemoryBytesStorage())
     bus = fork_child_bus()
     monkeypatch.setattr(instance.app, "_bus", bus)
     return SimpleNamespace(provider=provider, bus=bus)
@@ -534,7 +496,7 @@ async def test_a_forked_job_child_s_upload_creates_the_object_and_its_record(
 ) -> None:
     assert await upload_resource("notes/a", content_text="x") == {"id": "notes/a", "stored": True}
 
-    assert fork_child.provider.objects["notes/a"][0] == b"x"
+    assert fork_child.provider.items["notes/a"] == b"x"
     assert list(files.records) == ["notes/a"]
     assert fork_child.bus.publish_calls == [({"op": "evict_template", "path": "notes/a"}, None, None)]
 
@@ -542,11 +504,11 @@ async def test_a_forked_job_child_s_upload_creates_the_object_and_its_record(
 async def test_a_forked_job_child_s_upload_over_a_stored_file_writes_the_owner_s_edit(
     fork_child: SimpleNamespace, files: MemoryStoredFileOwnership
 ) -> None:
-    _stage(fork_child.provider, files, {"notes/a": (b"x", None)})
+    _stage(fork_child.provider, files, {"notes/a": b"x"})
 
     await upload_resource("notes/a", content_text="edited")
 
-    assert fork_child.provider.objects["notes/a"][0] == b"edited"
+    assert fork_child.provider.items["notes/a"] == b"edited"
 
 
 @pytest.mark.parametrize(
@@ -560,11 +522,11 @@ async def test_a_forked_job_child_s_delete_removes_the_object_and_its_record(
     fork_child: SimpleNamespace, files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, delete
 ) -> None:
     fresh_referees(monkeypatch)
-    _stage(fork_child.provider, files, {"notes/a": (b"x", None)})
+    _stage(fork_child.provider, files, {"notes/a": b"x"})
 
     await delete()
 
-    assert fork_child.provider.objects == {}
+    assert fork_child.provider.items == {}
     assert files.records == {}
     assert [local for _, _, local in fork_child.bus.publish_calls] == [None]
 
@@ -594,7 +556,7 @@ async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
 
     from tai42_skeleton.operations import ConflictError
 
-    class _ConflictingStorage(_FakeStorage):
+    class _ConflictingStorage(InMemoryBytesStorage):
         async def upload(self, path: str, content: str) -> None:
             raise StoragePathConflictError(path, ["a/b/c.j2"])
 
@@ -609,8 +571,8 @@ async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
 
 
 async def test_read_resource_answers_a_text_entry(install, files) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"notes/todo.txt": (b"buy milk\n", "text/plain")})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"notes/todo.txt": b"buy milk\n"})
     assert await read_resource("notes/todo.txt") == {
         "kind": "text",
         "id": "notes/todo.txt",
@@ -621,8 +583,8 @@ async def test_read_resource_answers_a_text_entry(install, files) -> None:
 
 
 async def test_read_resource_answers_a_document_entry_with_the_extracted_text(install, files) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"docs/notes.pdf": (NOTES_PDF, "application/pdf")})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"docs/notes.pdf": NOTES_PDF})
     entry = await read_resource("docs/notes.pdf")
     assert entry["kind"] == "document"
     assert "Quarterly notes" in entry["content"]
@@ -630,9 +592,9 @@ async def test_read_resource_answers_a_document_entry_with_the_extracted_text(in
 
 
 async def test_read_resource_answers_a_binary_entry_with_no_schema(install, files) -> None:
-    provider = install(_FakeStorage())
+    provider = install(InMemoryBytesStorage())
     image = png()
-    _stage(provider, files, {"img/a.png": (image, "image/png")})
+    _stage(provider, files, {"img/a.png": image})
     assert await read_resource("img/a.png") == {
         "kind": "binary",
         "id": "img/a.png",
@@ -642,7 +604,7 @@ async def test_read_resource_answers_a_binary_entry_with_no_schema(install, file
 
 
 async def test_read_resource_of_a_stored_file_whose_object_is_missing_is_not_found(install, files) -> None:
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     files.own("nope.txt")
     with pytest.raises(NotFoundError, match=r"^resource 'nope\.txt' not found$"):
         await read_resource("nope.txt")
@@ -655,8 +617,8 @@ async def test_read_resource_without_a_provider_is_the_501(install) -> None:
 
 
 async def test_read_resource_refuses_an_extractors_failure_with_its_text(install, files) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"docs/locked.pdf": (locked_pdf(), None), "data/scores.csv": (RAGGED_CSV, None)})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"docs/locked.pdf": locked_pdf(), "data/scores.csv": RAGGED_CSV})
     with pytest.raises(BadRequestError) as locked:
         await read_resource("docs/locked.pdf")
     assert locked.value.message == f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"
@@ -667,8 +629,8 @@ async def test_read_resource_refuses_an_extractors_failure_with_its_text(install
 
 @pytest.mark.usefixtures("files_extra_missing")
 async def test_read_resource_without_the_files_extra_is_the_501(install, files) -> None:
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"a.txt": (b"hello", None)})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"a.txt": b"hello"})
     with pytest.raises(NotSupportedError) as caught:
         await read_resource("a.txt")
     assert caught.value.message == FILES_INSTALL_LINE
@@ -681,8 +643,8 @@ async def test_the_projected_read_resource_tool_raises_the_install_line(install,
 
     from tai42_skeleton.operations.projection import _make_tool
 
-    provider = install(_FakeStorage())
-    _stage(provider, files, {"a.txt": (b"hello", None)})
+    provider = install(InMemoryBytesStorage())
+    _stage(provider, files, {"a.txt": b"hello"})
     tool = _make_tool(operation_metadata_of(read_resource))
     with pytest.raises(ToolError) as caught:
         await tool(resource_id="a.txt")

@@ -22,6 +22,7 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 
+from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._interactions_store import await_add_event
 from ._harness import _DATA_PNG, _PNG_BYTES, _store_media, make_request
 
@@ -58,18 +59,6 @@ async def test_media_route_off_store_is_uniform_404(wired, monkeypatch):
     assert resp.status_code == 404
 
 
-class _FakeStorage:
-    """A blob provider standing in for the stored-media reader's ``load_bytes``."""
-
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
-
-
 @pytest.fixture
 async def inbound(wired):
     # The inbound blob store: a real ``fakeredis[lua]`` metadata store (so ``put``'s atomic
@@ -80,7 +69,7 @@ async def inbound(wired):
     r = aioredis.FakeRedis(decode_responses=True)
 
     monkeypatch.setattr(meta_module, "client_ctx", client_ctx_yielding(r))
-    provider = _FakeStorage()
+    provider = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     store = InboundMediaMetaStore(ConversationsSettings())
     try:
@@ -105,7 +94,7 @@ async def _seed_inbound(inbound, media_id, *, kind, mime, filename, pending=Fals
         bound_record_id=None if pending else "msg-1",
         expiry_at=now + 1000,
     )
-    inbound.provider.blobs[f"inbound-media/{media_id}"] = blob
+    inbound.provider.items[f"inbound-media/{media_id}"] = blob
 
 
 async def test_serves_inbound_blob_by_capability_id(inbound):
@@ -164,7 +153,7 @@ async def test_inbound_missing_blob_is_404(inbound):
     # The record is present but the blob never landed (or was reaped) — a uniform 404.
     media_id = "b" * 43
     await _seed_inbound(inbound, media_id, kind=MediaKind.IMAGE, mime="image/png", filename="pic.png")
-    inbound.provider.blobs.clear()
+    inbound.provider.items.clear()
     resp = await router.media(make_request("GET", path_params={"media_id": media_id}))
     assert resp.status_code == 404
 

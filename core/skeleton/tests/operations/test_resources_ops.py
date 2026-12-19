@@ -10,7 +10,6 @@ projects normally.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import ClassVar
 
 import pytest
 from fastmcp.utilities.types import Image
@@ -35,8 +34,7 @@ from .._fakes.content_fixtures import (
     RAGGED_CSV_MESSAGE,
     locked_pdf,
 )
-from .._fakes.listing import keys_under
-from .._fakes.memory_storage import PathTypedStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.recording_storage import RecordingStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
@@ -136,36 +134,22 @@ async def test_broken_jinja_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> N
     assert str(caught.value) == "resource 't.j2' is not a renderable template: unexpected end of template"
 
 
-class _BytesStorage(PathTypedStorage):
-    """A binary-native store: ``load_bytes`` serves the raw stored bytes."""
+_NOT_UTF8: dict[str, bytes] = {
+    # Latin-1 text: detected as text, but its bytes are not UTF-8.
+    "notes.txt": "Caf\u00e9 cr\u00e8me, na\u00efve r\u00e9sum\u00e9 d\u00e9j\u00e0 vu.\nSecond line.\n".encode(
+        "latin-1"
+    ),
+    "doc.rtf": "{\\rtf1\\ansi caf\u00e9}".encode("latin-1"),
+    # Bytes no loader handles.
+    "blob.bin": bytes(range(256)) * 4,
+}
 
-    items: ClassVar[dict[str, bytes]] = {
-        # Latin-1 text: detected as text, but its bytes are not UTF-8.
-        "notes.txt": "Caf\u00e9 cr\u00e8me, na\u00efve r\u00e9sum\u00e9 d\u00e9j\u00e0 vu.\nSecond line.\n".encode(
-            "latin-1"
-        ),
-        "doc.rtf": "{\\rtf1\\ansi caf\u00e9}".encode("latin-1"),
-        # Bytes no loader handles.
-        "blob.bin": bytes(range(256)) * 4,
-    }
 
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
+class _BytesStorage(InMemoryBytesStorage):
+    """Stored bytes that are not UTF-8 text."""
 
-    async def load(self, path: str) -> str:
-        return (await self.load_bytes(path)).decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        raise NotImplementedError
-
-    async def delete(self, path: str) -> None:
-        raise NotImplementedError
+    def __init__(self) -> None:
+        super().__init__(_NOT_UTF8)
 
 
 def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:

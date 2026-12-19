@@ -11,46 +11,14 @@ absent case sets it to ``None``.
 from __future__ import annotations
 
 import pytest
-from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.storage import Storage
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.routers import storage_presence as router
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._http_requests import path_params_request
 from .._http_responses import response_data, response_json
-
-
-class _FakeStorage(Storage):
-    """A minimal in-memory content store — enough for the presence read to report
-    identity."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-
-    async def load(self, path: str) -> str:
-        return self.objects[path].decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(list(self.objects), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.objects[path] = content.encode("utf-8")
-
-    async def delete(self, path: str) -> None:
-        del self.objects[path]
-
-    async def stat(self, path: str) -> ObjectStat:
-        return ObjectStat(content_type=None, size=len(self._get(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return self._get(path)[start : start + length]
-
-    def _get(self, path: str) -> bytes:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        return self.objects[path]
-
 
 _MOUNTED = ["tai42_skeleton.routers.storage_presence", "tai42_skeleton.routers.storage"]
 
@@ -67,12 +35,12 @@ def install(monkeypatch):
 
 
 async def test_info_present(install):
-    fake = install(_FakeStorage())
+    fake = install(InMemoryTextStorage())
     resp = await router.storage_info(path_params_request())
     assert resp.status_code == 200
     data = response_data(resp)
     assert data["present"] is True
-    assert data["provider"] == "_FakeStorage"
+    assert data["provider"] == "InMemoryTextStorage"
     assert data["module"] == type(fake).__module__
     assert data["surfaces"] == ["storage"]
 
