@@ -24,22 +24,21 @@ from tai42_skeleton.conversations.thread_ids import (
     parse_thread_id,
     person_thread_id,
     route_thread_id,
-    thread_address,
 )
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
-from tai42_skeleton.operations.sessions.session_acts import close_reached, close_refusal, close_refused
-from tai42_skeleton.operations.sessions.session_map import map_entry
-from tai42_skeleton.operations.sessions.session_views import reached_session
-from tai42_skeleton.operations.sessions.turn_wait import until_messages_answered
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
-from tai42_skeleton.sessions.queue import unanswered_input_messages
+from tai42_skeleton.operations.sessions.session_acts import close_refusal, close_refused
 from tai42_skeleton.states import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
+from .thread_sessions import (
+    closable_thread_sessions,
+    close_thread_sessions,
+    close_thread_sessions_and_await_owed_replies,
+)
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -82,117 +81,6 @@ async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:
     if route_name not in routes:
         raise _thread_not_found(thread_id)
     return sorted(routes)
-
-
-async def _route_sessions(route_names: list[str], thread_id: str) -> list[tuple[str, str]]:
-    """The session the thread's messages go to on each route, with the route's target kind.
-
-    An ``agent`` target's is the one the session map gives the thread's address; a ``session`` target's is its own.
-    """
-    manager = _require_backend()
-    address = thread_address(thread_id)
-    sessions: list[tuple[str, str]] = []
-    for name in route_names:
-        route = await manager.get_route(name)
-        if route is None:
-            continue
-        if route.target_kind == "session":
-            sessions.append((route.target_kind, route.target_name))
-        elif route.target_kind == "agent":
-            session_id = await map_entry("route", name, address)
-            if session_id is not None:
-                sessions.append((route.target_kind, session_id))
-    return sessions
-
-
-async def _thread_sessions(route_names: list[str], thread_id: str) -> list[SessionRecord]:
-    """The session of each agent-targeted route of ``route_names``, as the caller reads it: the close's.
-
-    A session the caller does not reach is the close's ``404``.
-    """
-    return [
-        await reached_session(session_id)
-        for kind, session_id in await _route_sessions(route_names, thread_id)
-        if kind == "agent"
-    ]
-
-
-async def _closable_thread_sessions(
-    route_names: list[str], thread_id: str, refusal: Callable[[SessionRecord], ConflictError | None]
-) -> list[SessionRecord]:
-    """The thread's sessions, each reached and checked: the first one ``refusal`` refuses raises its ``409``."""
-    sessions = await _thread_sessions(route_names, thread_id)
-    for session in sessions:
-        refused = refusal(session)
-        if refused is not None:
-            raise refused
-    return sessions
-
-
-async def _close_thread_sessions(
-    route_names: list[str],
-    thread_id: str,
-    *,
-    force: bool,
-    refusal: Callable[[SessionRecord], ConflictError | None],
-) -> None:
-    """Close the session the thread's address goes to on each agent-targeted route of ``route_names``.
-
-    Every session is reached and, without ``force``, checked before any is closed, so a refusal closes none. Each is
-    then closed through the one close operation.
-    """
-    if force:
-        sessions = await _thread_sessions(route_names, thread_id)
-    else:
-        sessions = await _closable_thread_sessions(route_names, thread_id, refusal)
-    for session in sessions:
-        await close_reached(session, force)
-
-
-def _thread_owed_reply(thread_id: str, session_id: str, seconds: float) -> UnavailableError:
-    """The 503 for a reply a session still owes the thread's address past the sync door's wait."""
-    return UnavailableError(
-        f"conversation thread {thread_id!r} is busy: session {session_id} still owes its address a reply; "
-        f"the sync door's {seconds}s wait for it elapsed; retry once it is sent"
-    )
-
-
-async def _until_thread_answered(route_names: list[str], thread_id: str) -> None:
-    """Under the thread's hold, return once no session the thread's messages go to still owes one of them a reply.
-
-    The holder sends what a stopped or failed turn, or a dropped input, owes its address after the end that released
-    the thread's order, so the teardown waits for it; past ``sync_door_wait_seconds`` the wait is the retriable 503.
-    """
-    from tai42_skeleton.conversations.caps import get_turn_caps
-
-    store = _require_backend().records
-    seconds = get_turn_caps().settings.sync_door_wait_seconds
-    for _kind, session_id in await _route_sessions(route_names, thread_id):
-        owed = frozenset(
-            [
-                message_id
-                for message_id in await unanswered_input_messages(session_id)
-                if (record := await store.get_record(message_id)) is not None and record.thread_id == thread_id
-            ]
-        )
-        if not owed:
-            continue
-        try:
-            await until_messages_answered(session_id, owed, bound_seconds=seconds)
-        except WaitBoundPassedError as exc:
-            raise _thread_owed_reply(thread_id, session_id, seconds) from exc
-
-
-async def _close_thread_sessions_under_hold(
-    route_names: list[str],
-    thread_id: str,
-    *,
-    force: bool,
-    refusal: Callable[[SessionRecord], ConflictError | None],
-) -> None:
-    """The close under the thread's hold: ``_close_thread_sessions``, then the wait for what its sessions owe."""
-    await _close_thread_sessions(route_names, thread_id, force=force, refusal=refusal)
-    await _until_thread_answered(route_names, thread_id)
 
 
 def _erase_close_refusal(person_id: str) -> Callable[[SessionRecord], ConflictError | None]:
@@ -438,9 +326,9 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     if await store.thread_has_live_intake(thread_id):
         raise ConflictError(in_flight_409)
     if force:
-        await _close_thread_sessions(route_names, thread_id, force=True, refusal=close_refused)
+        await close_thread_sessions(route_names, thread_id, force=True, refusal=close_refused)
     else:
-        await _closable_thread_sessions(route_names, thread_id, close_refused)
+        await closable_thread_sessions(route_names, thread_id, close_refused)
     route = await _require_backend().get_route(route_name)
     session_kind = route is not None and route.target_kind != "tool"
     caps = get_turn_caps()
@@ -451,7 +339,7 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
         # before any teardown, never left to run after the delete and re-create the checkpoint.
         if await store.thread_has_live_intake(thread_id):
             raise ConflictError(in_flight_409)
-        await _close_thread_sessions_under_hold(route_names, thread_id, force=force, refusal=close_refused)
+        await close_thread_sessions_and_await_owed_replies(route_names, thread_id, force=force, refusal=close_refused)
         # The thread's own declared-state memory goes last (``thread``-subject only; state a binding
         # scopes to the ``person`` is cross-thread memory that an "Erase person" clears).
         removed, states_erased = await _tear_down_thread(
@@ -520,7 +408,7 @@ async def _check_erase(person_id: str, read: PersonEraseRead) -> None:
                 raise ConflictError(_own_in_flight(person_id))
             raise _thread_in_flight(person_id, thread)
     for thread, routes in threads:
-        await _closable_thread_sessions(routes, thread, _erase_close_refusal(person_id))
+        await closable_thread_sessions(routes, thread, _erase_close_refusal(person_id))
 
 
 async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[str], caps: Any) -> int:
@@ -535,7 +423,9 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
     async with caps.hold_thread(thread, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person_id, thread)
-        await _close_thread_sessions_under_hold(routes, thread, force=False, refusal=_erase_close_refusal(person_id))
+        await close_thread_sessions_and_await_owed_replies(
+            routes, thread, force=False, refusal=_erase_close_refusal(person_id)
+        )
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
         await _delete_thread_checkpoint(thread)
         for name in routes:
@@ -562,7 +452,7 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
             return None
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person.person_id, thread)
-        await _close_thread_sessions_under_hold(
+        await close_thread_sessions_and_await_owed_replies(
             [_route_of(thread)], thread, force=False, refusal=_erase_close_refusal(person.person_id)
         )
         return await _tear_down_thread(
@@ -607,7 +497,7 @@ async def _clear_before_teardown(
     thread_id = person_thread_id(person_id)
     if await _require_backend().records.thread_has_live_intake(thread_id):
         raise ConflictError(_own_in_flight(person_id))
-    await _close_thread_sessions_under_hold(
+    await close_thread_sessions_and_await_owed_replies(
         read.thread_routes[person_id], thread_id, force=False, refusal=_erase_close_refusal(person_id)
     )
     removed = 0

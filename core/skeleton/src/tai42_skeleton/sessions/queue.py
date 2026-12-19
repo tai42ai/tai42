@@ -144,12 +144,17 @@ async def pending_commands(session_id: str) -> list[Command]:
     return [_command(session_id, row) for row in rows]
 
 
-async def queued_input_messages(session_id: str) -> frozenset[str]:
-    """The ids of the route's records of the messages whose inputs wait on the session's queue, not yet taken."""
+async def _input_messages(session_id: str, sql: LiteralString) -> frozenset[str]:
+    """The ids of the route's records of the messages ``sql`` selects on the session's queue."""
     async with sessions_read() as conn:
-        cursor = await conn.execute(_QUEUED_INPUT_MESSAGES_SQL, (session_id,))
+        cursor = await conn.execute(sql, (session_id,))
         rows = await cursor.fetchall()
     return frozenset(str(row[0]) for row in rows)
+
+
+async def queued_input_messages(session_id: str) -> frozenset[str]:
+    """The ids of the route's records of the messages whose inputs wait on the session's queue, not yet taken."""
+    return await _input_messages(session_id, _QUEUED_INPUT_MESSAGES_SQL)
 
 
 async def unanswered_input_messages(session_id: str) -> frozenset[str]:
@@ -157,10 +162,7 @@ async def unanswered_input_messages(session_id: str) -> frozenset[str]:
 
     Each is queued, running, or ended and still owed a reply.
     """
-    async with sessions_read() as conn:
-        cursor = await conn.execute(_INPUT_MESSAGES_SQL, (session_id,))
-        rows = await cursor.fetchall()
-    return frozenset(str(row[0]) for row in rows)
+    return await _input_messages(session_id, _INPUT_MESSAGES_SQL)
 
 
 async def _first_command(

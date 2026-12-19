@@ -508,11 +508,11 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
     async def unanswered_input_messages(session_id: str) -> frozenset[str]:
         return frozenset()
 
-    threads_delete = importlib.import_module("tai42_skeleton.operations.conversations.threads_delete")
-    monkeypatch.setattr(threads_delete, "map_entry", map_entry)
-    monkeypatch.setattr(threads_delete, "reached_session", reached_session)
-    monkeypatch.setattr(threads_delete, "close_reached", close_reached)
-    monkeypatch.setattr(threads_delete, "unanswered_input_messages", unanswered_input_messages)
+    thread_sessions = importlib.import_module("tai42_skeleton.operations.conversations.thread_sessions")
+    monkeypatch.setattr(thread_sessions, "map_entry", map_entry)
+    monkeypatch.setattr(thread_sessions, "reached_session", reached_session)
+    monkeypatch.setattr(thread_sessions, "close_reached", close_reached)
+    monkeypatch.setattr(thread_sessions, "unanswered_input_messages", unanswered_input_messages)
 
     resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
 

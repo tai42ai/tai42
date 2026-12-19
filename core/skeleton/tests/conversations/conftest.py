@@ -82,6 +82,7 @@ from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
+from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
@@ -542,7 +543,7 @@ AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
 def _templates_and_no_record_key_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     """The template store holds :data:`AGENT_TEMPLATES`, and no agent route's address has opened a session."""
     monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
-    monkeypatch.setattr(threads_delete_module, "map_entry", _areturn(None))
+    monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
 
 
 @pytest.fixture

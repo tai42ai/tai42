@@ -16,7 +16,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
+from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
 
@@ -618,10 +618,10 @@ def _closes(
     async def unanswered_input_messages(session_id: str) -> frozenset[str]:
         return frozenset()
 
-    monkeypatch.setattr(threads_delete_module, "map_entry", map_entry)
-    monkeypatch.setattr(threads_delete_module, "reached_session", reached_session)
-    monkeypatch.setattr(threads_delete_module, "close_reached", close_reached)
-    monkeypatch.setattr(threads_delete_module, "unanswered_input_messages", unanswered_input_messages)
+    monkeypatch.setattr(thread_sessions_module, "map_entry", map_entry)
+    monkeypatch.setattr(thread_sessions_module, "reached_session", reached_session)
+    monkeypatch.setattr(thread_sessions_module, "close_reached", close_reached)
+    monkeypatch.setattr(thread_sessions_module, "unanswered_input_messages", unanswered_input_messages)
     return closed
 
 

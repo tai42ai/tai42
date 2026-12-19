@@ -24,7 +24,7 @@ from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
+from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.sessions.address_reply import SessionReply
@@ -176,7 +176,7 @@ def sessions(world, monkeypatch) -> _Sessions:
         "unanswered_input_messages",
         "until_messages_answered",
     ):
-        monkeypatch.setattr(threads_delete_module, name, getattr(fake, name))
+        monkeypatch.setattr(thread_sessions_module, name, getattr(fake, name))
 
     async def line_delivered(reply_id: str) -> None:
         fake.line_sent.append(reply_id)
