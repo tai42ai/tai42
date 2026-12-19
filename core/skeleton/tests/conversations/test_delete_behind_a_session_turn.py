@@ -1,7 +1,7 @@
-"""A thread delete that meets a session's turn holding the thread's order while an ask waits.
+"""A thread delete and a person erase that meet a session's turn holding the thread's order while an ask waits.
 
 The message is accepted at the real door and its turn scheduled for real, so the thread's order is held to the end of
-the session's turn; the delete is the real operation. The sessions are faked at the hand-over and at
+the session's turn; the delete and the erase are the real operations. The sessions are faked at the hand-over and at
 the close: a forced close ends the turn.
 """
 
@@ -11,12 +11,14 @@ import asyncio
 from typing import Any
 
 import pytest
+from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
@@ -30,7 +32,10 @@ from .linked_erase import (
     LINE_IDENTITY,
     P1,
     P2,
+    Q1,
+    Q2,
     P,
+    Q,
     channel_address,
     person,
     person_thread_id,
@@ -220,3 +225,54 @@ async def test_a_session_route_s_delete_waits_for_the_turn_and_closes_nothing(wo
     assert result["removed"] == 1
     assert sessions.closed == []
     await _settle()
+
+
+async def _own_thread_waiting(world) -> str:
+    """P's own thread, the turn on it waiting."""
+    await _waiting_message(P1)
+    return person_thread_id(P)
+
+
+async def _absorbed_thread_waiting(world) -> str:
+    """The thread of Q, whom P absorbed while the turn on it waited."""
+    await world.seed(person(Q, channel_address(LINE, Q1), channel_address(LINE, Q2)), state=False)
+    await _waiting_message(Q1)
+    assert (await world.link(Q, P)).person_id == P
+    return person_thread_id(Q)
+
+
+async def _route_thread_waiting(world) -> str:
+    """A route thread only P wrote in, its message accepted while the target kept a thread per route."""
+    await world.lua_env.manager.target_configs.upsert(
+        TargetConversationConfig(target_kind=LINE.target_kind, target_name=LINE.target_name, multichannel=False)
+    )
+    await _waiting_message(P1)
+    return route_thread_id(LINE.route_name, P1)
+
+
+@pytest.mark.parametrize("waiting", [_own_thread_waiting, _absorbed_thread_waiting, _route_thread_waiting])
+@in_virtual_time
+async def test_an_erase_over_a_waiting_turn_s_thread_is_its_409_naming_the_session_at_once(world, sessions, waiting):
+    await world.routes(LINE)
+    await world.seed(person(P, channel_address(LINE, P1), channel_address(LINE, P2), age_days=1), state=False)
+    thread = await waiting(world)
+    assert sessions.entries == {(LINE.route_name, thread_address(thread)): "s-1"}
+    began = _now()
+
+    with pytest.raises(ConflictError) as refused:
+        await ops.delete_conversation_person(P)
+
+    assert str(refused.value) == (
+        f"conversation person {P!r} is not erased while its session s-1 cannot be closed: a turn is running; stop the "
+        "session's turn or close it with force, then retry the erase"
+    )
+    assert _now() - began < 1
+    assert sessions.closed == []
+    sessions.end_turns()
+    await _settle()
+    sessions.states["s-1"] = "idle"
+
+    result = await ops.delete_conversation_person(P)
+
+    assert (result["removed"], result["erased"]) == (1, True)
+    assert sessions.closed == [("s-1", False)]

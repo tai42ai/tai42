@@ -421,22 +421,38 @@ def _route_of(thread_id: str) -> str:
     raise RuntimeError(f"conversations: a writer's threads name {thread_id!r}, which is not route-keyed")
 
 
-async def _check_erase_intake(store: Any, person_id: str, read: PersonEraseRead) -> None:
-    """Raise the 409 of the first thread the erase clears that has a turn in flight, in order.
+async def _erased_threads(person_id: str, read: PersonEraseRead) -> list[tuple[str, list[str]]]:
+    """Each thread the erase clears, with its routes, in order.
 
     The person's own thread, then each absorbed person's thread, then each route thread no writer
     outside the person and the ids it absorbed keeps standing (:meth:`outside_writer`).
     """
-    if await store.thread_has_live_intake(person_thread_id(person_id)):
-        raise ConflictError(_own_in_flight(person_id))
-    for absorbed_id in read.absorbed_ids:
-        if await store.thread_has_live_intake(person_thread_id(absorbed_id)):
-            raise _thread_in_flight(person_id, person_thread_id(absorbed_id))
+    own_threads = [(person_thread_id(each), read.thread_routes[each]) for each in (person_id, *read.absorbed_ids)]
     erased = {person_id, *read.absorbed_ids}
     persons = _require_backend().persons
-    for thread in read.route_threads:
-        if await persons.outside_writer(thread, erased) is None and await store.thread_has_live_intake(thread):
+    route_threads = [
+        (thread, [_route_of(thread)])
+        for thread in read.route_threads
+        if await persons.outside_writer(thread, erased) is None
+    ]
+    return [*own_threads, *route_threads]
+
+
+async def _check_erase(person_id: str, read: PersonEraseRead) -> None:
+    """Raise the first refusal of the erase that its threads show before any of them is held.
+
+    The 409 of the first thread with a turn in flight, then the refusal of the first session the close refuses: a
+    session's turn on a thread's message holds that thread, so under the hold its refusal would be a 503.
+    """
+    store = _require_backend().records
+    threads = await _erased_threads(person_id, read)
+    for thread, _routes in threads:
+        if await store.thread_has_live_intake(thread):
+            if thread == person_thread_id(person_id):
+                raise ConflictError(_own_in_flight(person_id))
             raise _thread_in_flight(person_id, thread)
+    for thread, routes in threads:
+        await _closable_thread_sessions(routes, thread, _erase_close_refusal(person_id))
 
 
 async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[str], caps: Any) -> int:
@@ -617,7 +633,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
       session per address, and on each route of every thread below, closed first through the one close
       operation, each thread's sessions all checked before any closes — ``404 session <id> is not yours or does
       not exist`` where the caller does not own one, and a ``409`` naming the session while a turn runs or waits
-      or work is open: stop its turn or close it with force at the session's own doors, then retry;
+      or work is open: stop its turn or close it with force at the session's own doors, then retry. The refusal is
+      answered before any thread is waited for, since a session's turn holds its thread;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
       and across EVERY route the person wrote under (its addresses' routes and the routes its
       thread's writes recorded) its answer records, per-thread transcript indexes, route-thread
@@ -686,7 +703,7 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     if early.person is None and early.absorbed_into is not None:
         raise _absorbed_into_conflict(person_id, early.absorbed_into)
     if early.person is not None:
-        await _check_erase_intake(manager.records, person_id, early)
+        await _check_erase(person_id, early)
     thread_id = person_thread_id(person_id)
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)
