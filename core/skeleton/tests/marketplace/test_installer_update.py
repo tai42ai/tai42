@@ -192,12 +192,41 @@ async def test_update_unknown_ref_is_not_installed() -> None:
 
 
 async def test_update_bad_ref_raises_malformed_ref_error() -> None:
-    # A malformed ref is parsed BEFORE the store read, so it is the caller's typed
-    # MalformedRefError (a 400) — matching install — never a phantom 404 from a
-    # not-installed lookup on an unparseable ref.
+    # A malformed ref that names no install is the caller's typed MalformedRefError
+    # (a 400) — matching install — never a phantom 404 from a not-installed lookup.
     h = Harness()
     with pytest.raises(MalformedRefError, match="namespace/name"):
         await h.installer().update("noslash")
+
+
+def _preload_address_install(h: Harness) -> None:
+    h.store.rows["srv"] = InstallRecord(
+        ref="srv", version="0", source=ADDRESS_SOURCE, spec={}, installed_at=datetime.now(UTC)
+    )
+
+
+async def test_update_of_an_address_install_is_refused_as_having_no_registry_listing() -> None:
+    h = Harness()
+    _preload_address_install(h)
+
+    with pytest.raises(InstallStateError) as exc:
+        await h.installer().update("srv")
+
+    assert str(exc.value) == "srv was installed from an address and has no registry listing"
+    assert exc.value.not_installed is False
+    assert h.registry.resolve_calls == []
+
+
+async def test_preview_of_an_address_install_is_refused_as_having_no_registry_listing() -> None:
+    h = Harness()
+    _preload_address_install(h)
+
+    with pytest.raises(InstallStateError) as exc:
+        await h.installer().preview("srv")
+
+    assert str(exc.value) == "srv was installed from an address and has no registry listing"
+    assert exc.value.not_installed is False
+    assert h.registry.resolve_calls == []
 
 
 async def test_update_pipless_fails_after_resolve_for_packaged_spec(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -410,9 +439,7 @@ async def test_upgrade_all_reports_an_address_install_up_to_date_asking_no_regis
     # An install from an address has no registry listing to upgrade from; the batch goes on past it.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    h.store.rows["srv"] = InstallRecord(
-        ref="srv", version="0", source=ADDRESS_SOURCE, spec={}, installed_at=datetime.now(UTC)
-    )
+    _preload_address_install(h)
     current = make_spec(name="current", package="pkg-current", provides=tool_provides("pkg.current"))
     h.store.preload(current, version="1.0.0")
     h.registry.versions_map = {"tai42/current": [_published_row("1.0.0")]}

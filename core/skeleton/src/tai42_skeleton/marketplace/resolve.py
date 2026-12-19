@@ -18,6 +18,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.marketplace.compat import registry_range_admits, running_contract_version
 from tai42_skeleton.marketplace.errors import (
     ContractIncompatibleError,
+    InstallStateError,
     LocalStateError,
     MalformedRefError,
     RegistryResponseError,
@@ -122,6 +123,22 @@ def registry_listing(row: InstallRecord) -> tuple[str, str] | None:
         return parse_ref(row.ref)
     except MalformedRefError as exc:
         raise LocalStateError(f"the stored ref {row.ref!r} is corrupt") from exc
+
+
+def no_registry_listing(ref: str) -> str:
+    """The words saying ``ref``, an install from an address, has no registry listing."""
+    return f"{ref} was installed from an address and has no registry listing"
+
+
+def listing_for_resolve(ref: str, row: InstallRecord | None) -> tuple[str, str]:
+    """The ``(namespace, name)`` a registry resolve of ``ref`` names; ``row`` is ``ref``'s install, if any.
+
+    An install from an address has none (:class:`InstallStateError`, a 409); any other ``ref``
+    is parsed as :func:`parse_ref` does.
+    """
+    if row is not None and row.source == ADDRESS_SOURCE:
+        raise InstallStateError(no_registry_listing(ref))
+    return parse_ref(ref)
 
 
 def spec_from_row(row: InstallRecord) -> PluginSpec:

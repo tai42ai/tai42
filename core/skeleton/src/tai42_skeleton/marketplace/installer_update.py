@@ -94,10 +94,12 @@ class _UpdateFlow(_InstallerBase):
         An install of the new version with the same pre-flights, in one manifest
         read-modify-write.
 
-        Order: parse the ref (before the store read, so an unparseable ref is never a
-        phantom 404); pip pre-flight; read the stored record for the old spec and pin;
-        resolve the target (target == installed → state error, a ``skill`` item on a deployment
-        that keeps no stored files refused, a delivery-form switch refused); collision pre-flight
+        Order: read the stored record, refusing an install from an address (no registry
+        listing) and parsing any other ref before the not-installed check, so an unparseable
+        ref is never a phantom 404; take the old spec and pin from the record; resolve the
+        target (target == installed → state error, a ``skill`` item on a deployment that keeps
+        no stored files refused, a delivery-form switch refused); pip pre-flight for a packaged
+        target; collision pre-flight
         for the NEW spec against the manifest with the OLD entries removed in memory (a rename
         must not self-collide); ``route_mounts``
         remap keeping surviving items' stored bases; delete every installed version's folder of
@@ -148,8 +150,8 @@ class _UpdateFlow(_InstallerBase):
         release errors in write order (see :meth:`_commit_update`); a success returns them on
         ``reload``.
         """
-        ns, name = resolve.parse_ref(ref)
         row = await self._store.get(ref)
+        ns, name = resolve.listing_for_resolve(ref, row)
         if row is None:
             raise InstallStateError(f"{ref} is not installed", not_installed=True)
         old_spec = resolve.spec_from_row(row)
@@ -388,9 +390,7 @@ class _UpdateFlow(_InstallerBase):
         """
         listing = resolve.registry_listing(row)
         if listing is None:
-            return _upgrade_row(
-                row.ref, "up-to-date", f"{row.ref} was installed from an address and has no registry listing"
-            )
+            return _upgrade_row(row.ref, "up-to-date", resolve.no_registry_listing(row.ref))
         landed_release_errors: list[str | None] = []
         try:
             versions = await self._registry.versions(*listing)

@@ -64,8 +64,8 @@ class _InstallFlow(_InstallerBase):
         unknown-item override, a ``skill`` item on a deployment that keeps no stored files, or a
         registry/contract fault raises loudly, exactly as the install would.
         """
-        ns, name = resolve.parse_ref(ref)
         existing = await self._store.get(ref)
+        ns, name = resolve.listing_for_resolve(ref, existing)
         resolved = await self._registry.resolve(ns, name, version)
         spec, _source = resolve.prepare_resolved(resolved)
         require_skill_store(spec)
