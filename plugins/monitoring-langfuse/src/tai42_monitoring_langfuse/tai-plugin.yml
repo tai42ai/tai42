@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: monitoring-langfuse
 package: tai42-monitoring-langfuse
-version: 8.1.18
+version: 8.1.19
 description: >-
   Langfuse monitoring backend for the TAI ecosystem — trace/span emission plus
   the observability read surface over Langfuse.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/monitoring-langfuse
-contract: '>=37.0,<38'
+contract: '>=38.0,<39'
 categories:
   - monitoring
 tags:
