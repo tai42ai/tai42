@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import HumanMessage
+from langchain_core.messages.content import create_image_block
 from pydantic import ValidationError
 from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
 from tai42_contract.template import TemplatedText
@@ -43,6 +44,8 @@ def test_a_minted_name_is_the_principals_and_named_to_no_caller() -> None:
     [
         ({"input": {}}, "empty input"),
         ({"input": {"unseen": [{"role": "user", "content": "x"}]}, "thread": "t"}, "empty input"),
+        ({"input": {"text": ""}, "thread": "t"}, "empty input"),
+        ({"input": {"text": {"content": "{% if false %}hi{% endif %}"}}, "thread": "t"}, "empty input"),
         ({"input": {"text": "hi", "unseen": [{"role": "user", "content": "x"}]}}, "unseen needs a thread"),
         ({"input": {"text": "hi"}, "checkpoint": "c1"}, "checkpoint needs a thread"),
         ({"input": {"text": "hi"}, "checkpoint_provider": "memory"}, "checkpoint_provider needs a thread"),
@@ -66,11 +69,23 @@ def test_a_minted_name_is_the_principals_and_named_to_no_caller() -> None:
         ),
         (
             {"input": {"text": "hi"}, "instructions": {"id": "missing"}, "thread": "t"},
-            "references stored id 'missing', which could not be fetched: Template 'missing' not found.",
+            "instructions references stored id 'missing', which could not be fetched: Template 'missing' not found.",
         ),
         (
             {"input": {"text": {"id": "missing"}}, "thread": "t"},
-            "references stored id 'missing', which could not be fetched: Template 'missing' not found.",
+            "input.text references stored id 'missing', which could not be fetched: Template 'missing' not found.",
+        ),
+        (
+            {"input": {"text": "hi"}, "instructions": {"content": "{{ nope.x }}"}, "thread": "t"},
+            "instructions is not a renderable template: 'nope' is undefined",
+        ),
+        (
+            {"input": {"text": {"content": "{{ nope.x }}"}}, "thread": "t"},
+            "input.text is not a renderable template: 'nope' is undefined",
+        ),
+        (
+            {"input": {"text": "hi"}, "response_format": {"content": "{{ nope.x }}"}, "thread": "t"},
+            "response_format is not a renderable template: 'nope' is undefined",
         ),
     ],
 )
@@ -151,6 +166,26 @@ def test_a_response_format_naming_a_stored_schema_is_read_as_one_and_any_other_d
     assert stored == TemplatedText(id="colour")
     schema = {"title": "Colour", "type": "object"}
     assert ModelCallArguments.model_validate({"response_format": schema}).response_format == schema
+
+
+@pytest.mark.parametrize(
+    ("given", "content"),
+    [
+        ({"text": "  "}, [{"type": "text", "text": "  "}]),
+        (
+            {"text": "", "attachments": [{"url": "https://example.com/cat.png"}]},
+            [create_image_block(url="https://example.com/cat.png")],
+        ),
+    ],
+    ids=["a text of spaces", "an empty text beside an attachment"],
+)
+async def test_an_input_that_is_not_empty_is_sent_as_given(rig: Rig, given: Any, content: list[Any]) -> None:
+    model = rig.script(answer("ok"))
+    await rig.call(input=given)
+    [sent] = [m for m in model.sent[0] if isinstance(m, HumanMessage)]
+    assert [{k: v for k, v in block.items() if k != "id"} for block in sent.content if isinstance(block, dict)] == [
+        {k: v for k, v in block.items() if k != "id"} for block in content
+    ]
 
 
 async def test_an_image_url_is_handed_to_the_model_as_given(rig: Rig) -> None:

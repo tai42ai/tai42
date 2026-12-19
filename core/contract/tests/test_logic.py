@@ -121,6 +121,11 @@ def test_preset_spec_refuses_a_name_outside_the_preset_name_law(name: str):
         PresetSpec(name=name, base_tool="example_tool")
 
 
+def test_preset_spec_refuses_an_unknown_key():
+    with pytest.raises(pydantic.ValidationError, match="Extra inputs are not permitted"):
+        PresetSpec.model_validate({"name": "p", "base_tool": "example_tool", "fixed_kwarg": {"to": "me"}})
+
+
 def test_preset_spec_accepts_a_name_at_the_tool_name_bound():
     assert PresetSpec(name="x" * TOOL_NAME_MAX_LEN, base_tool="example_tool").name == "x" * TOOL_NAME_MAX_LEN
 

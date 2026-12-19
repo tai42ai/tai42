@@ -7,6 +7,7 @@ finished when the run ends.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,6 +27,8 @@ from tai42_kit.llm.settings import llm_provider_settings
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, pause_thread_key, stored_thread_name
 from tai42_skeleton.presets.baked import baked_closest_to_base
+
+logger = logging.getLogger(__name__)
 
 
 async def thread_saver(provider: str) -> BaseCheckpointSaver[Any]:
@@ -83,8 +86,21 @@ async def mark_thread_active(thread: CallThread) -> None:
 
 
 async def mark_minted_thread_finished(provider: str, stored_name: str) -> None:
-    """Mark a thread minted for one run finished, its run having ended: the retention sweep may take it."""
-    await mark_threads_finished([stored_name], provider=provider)
+    """Mark a thread minted for one run finished, its run having ended: the retention sweep may take it.
+
+    A failed mark is logged and the run's end stands: no caller can name the thread again, and unmarked it is kept as
+    any thread is, its waiting retention after its last write in place of the shorter finished one.
+    """
+    try:
+        await mark_threads_finished([stored_name], provider=provider)
+    except Exception:
+        logger.error(
+            "model call: thread %s on %s, its run ended, could not be marked finished; it is kept its waiting "
+            "retention",
+            stored_name,
+            provider,
+            exc_info=True,
+        )
 
 
 async def target_thread(target_name: str, principal: str, thread: str) -> CallThread:

@@ -138,7 +138,10 @@ async def test_a_provider_the_platform_does_not_build_is_refused(rig: Rig, monke
 @pytest.mark.parametrize(
     ("stored_id", "refusal"),
     [
-        ("missing", "references stored id 'missing', which could not be fetched: Template 'missing' not found."),
+        (
+            "missing",
+            "response_format references stored id 'missing', which could not be fetched: Template 'missing' not found.",
+        ),
         ("list", "response_format: its stored id 'list' rendered to a list, not a JSON object (a JSON Schema)"),
     ],
 )

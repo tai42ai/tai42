@@ -32,11 +32,17 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
     words = text_input("hello")
     return [
         ({"input": {"text": None, "attachments": []}}, (400, "empty input")),
+        ({"input": {"text": ""}}, (400, "empty input")),
         (
             {"input": {"unseen": [{"role": "user", "content": "earlier"}]}, "thread": thread},
             (400, "empty input"),
         ),
         ({"input": words, "surprise": True}, (400, "unknown field surprise")),
+        ({"input": {**words, "surprise": True}}, (400, "unknown field input.surprise")),
+        (
+            {"input": words, "presets": [{"name": "p", "base_tool": "e2e_echo", "fixed_kwarg": {}}]},
+            (400, "unknown field presets.0.fixed_kwarg"),
+        ),
         ({"input": words, "tools": [missing_tool]}, (400, f"unknown tool {missing_tool}")),
         (
             {
@@ -64,11 +70,11 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
         ),
         (
             {"input": words, "instructions": {"id": missing_template}},
-            (400, no_template),
+            (400, f"instructions {no_template}"),
         ),
         (
             {"input": {"text": {"id": missing_template}}},
-            (400, no_template),
+            (400, f"input.text {no_template}"),
         ),
         (
             {"input": words, "llm_provider": "no-such-provider"},

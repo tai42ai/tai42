@@ -14,7 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
 from tai42_contract.presets import PresetSpec
-from tai42_contract.template import TemplateNotFoundError, TemplateRenderError
+from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError, checkpoint_provider
 from tai42_kit.llm.models import get_llm_async
 from tai42_kit.llm.platform_tools import check_unique_tool_names
@@ -92,11 +92,8 @@ async def build_loop_parts(fields: LoopFields) -> LoopParts:
     return LoopParts(fields=fields, llm=llm, tools=tools, rail=rail)
 
 
-def _refuse_empty_and_threadless(arguments: ModelCallArguments) -> ModelCallInputBody:
-    """The call's input, once it is not empty and names no thread-bound field without a thread."""
-    given = arguments.input
-    if given is None or (given.text is None and not given.attachments):
-        raise BadRequestError("empty input")
+def _refuse_threadless(arguments: ModelCallArguments, given: ModelCallInputBody) -> None:
+    """Refuse a thread-bound field given without a thread, and an unseen line that cannot be written into one."""
     if arguments.thread is None:
         for name, value in (
             ("unseen", given.unseen),
@@ -107,22 +104,27 @@ def _refuse_empty_and_threadless(arguments: ModelCallArguments) -> ModelCallInpu
                 raise BadRequestError(f"{name} needs a thread")
     for index, line in enumerate(given.unseen):
         refuse_unseen_line(index, line)
-    return given
 
 
-async def _rendered(text: Any) -> str:
+async def _rendered(field: str, text: TemplatedText) -> str:
     try:
         return await render_templated_text(text)
     except TemplateRenderError as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(f"{field} {exc}") from exc
+
+
+async def _input_text(given: ModelCallInputBody) -> str | None:
+    """The input's text, rendered; an input left with neither a text nor an attachment is refused."""
+    text = await _rendered("input.text", given.text) if isinstance(given.text, TemplatedText) else given.text
+    if not text and not given.attachments:
+        raise BadRequestError("empty input")
+    return text
 
 
 async def _resolved_response_format(arguments: ModelCallArguments) -> dict[str, Any] | None:
     try:
         body = await resolve_schema_body("response_format", arguments.response_format)
     except SchemaBodyError as exc:
-        if isinstance(exc.__cause__, TemplateNotFoundError):
-            raise BadRequestError(str(exc.__cause__)) from exc
         raise BadRequestError(str(exc)) from exc
     if body is None:
         return None
@@ -167,11 +169,15 @@ def refuse_caller_ask_without_landing(tools: ToolsReach | None) -> None:
 
 async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     """Check and read ``arguments``; every refusal of the call's input is raised before anything is written."""
-    given = _refuse_empty_and_threadless(arguments)
+    given = arguments.input or ModelCallInputBody()
+    text = await _input_text(given)
+    _refuse_threadless(arguments, given)
     fields = LoopFields(
         llm_provider=arguments.llm_provider or llm_provider_settings().llm,
         llm_kwargs=dict(arguments.llm_kwargs or {}),
-        instructions=await _rendered(arguments.instructions) if arguments.instructions is not None else "",
+        instructions=await _rendered("instructions", arguments.instructions)
+        if arguments.instructions is not None
+        else "",
         response_format=await _resolved_response_format(arguments),
         tools=arguments.tools,
         presets=list(arguments.presets or []),
@@ -185,7 +191,6 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     except (ValueError, StructuredOutputUnsupportedError) as exc:
         raise BadRequestError(str(exc)) from exc
     thread = _call_thread(arguments, parts.tools.pausable)
-    text = given.text if isinstance(given.text, str) or given.text is None else await _rendered(given.text)
     refuse_caller_ask_without_landing(arguments.tools)
     if thread is not None:
         await refuse_foreign_checkpoint(thread)

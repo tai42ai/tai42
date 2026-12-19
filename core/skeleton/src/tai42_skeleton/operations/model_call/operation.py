@@ -32,6 +32,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.content import input_messages
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
@@ -150,25 +151,22 @@ async def model_call(
     user_content_kwargs: dict[str, Any] | None = None,
 ) -> Any:
     """Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers; returns the answer."""  # noqa: E501 - the tool's description, one line
-    try:
-        arguments = ModelCallArguments(
-            input=input,
-            instructions=instructions,
-            tools=tools,
-            presets=presets,
-            response_format=response_format,
-            llm_provider=llm_provider,
-            llm_kwargs=llm_kwargs,
-            max_steps=max_steps,
-            thread=thread,
-            checkpoint=checkpoint,
-            checkpoint_provider=checkpoint_provider,
-            system_content_kwargs=system_content_kwargs,
-            user_content_kwargs=user_content_kwargs,
-        )
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
-    return await run_model_call(arguments)
+    given = {
+        "input": input,
+        "instructions": instructions,
+        "tools": tools,
+        "presets": presets,
+        "response_format": response_format,
+        "llm_provider": llm_provider,
+        "llm_kwargs": llm_kwargs,
+        "max_steps": max_steps,
+        "thread": thread,
+        "checkpoint": checkpoint,
+        "checkpoint_provider": checkpoint_provider,
+        "system_content_kwargs": system_content_kwargs,
+        "user_content_kwargs": user_content_kwargs,
+    }
+    return await run_model_call(read_arguments(ModelCallArguments, given))
 
 
 __all__ = ["API_MODEL_CALL_DOOR", "CallReport", "model_call", "reporting_call", "run_model_call"]

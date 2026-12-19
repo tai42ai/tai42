@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.tools.name_limit import TOOL_NAME_MAX_LEN
 
@@ -18,6 +18,8 @@ class PresetSpec(BaseModel):
     ``name`` follows :data:`PRESET_NAME_PATTERN`. A base tool that interprets its fixed kwargs as a
     nested document carries that document opaquely here.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=PRESET_NAME_PATTERN)
     description: str = ""

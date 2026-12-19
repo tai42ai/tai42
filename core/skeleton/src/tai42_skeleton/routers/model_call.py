@@ -26,8 +26,9 @@ from tai42_kit.llm.stream_projection import LoopEvent
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
-from tai42_skeleton.operations.adapter import parse_json_object, validate_body
-from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.adapter import parse_json_object
+from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.errors import BudgetSpentError, ModelCallEndError
 from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
@@ -38,14 +39,6 @@ from tai42_skeleton.states import api_context
 _STREAM = "text/event-stream"
 _STREAM_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
 _LEAVE_READ_SECONDS = 1.0
-
-
-def _read_request(raw: bytes) -> ModelCallRequest:
-    body = parse_json_object(raw)
-    unknown = sorted(set(body) - set(ModelCallRequest.model_fields))
-    if unknown:
-        raise BadRequestError(f"unknown field {unknown[0]}")
-    return validate_body(ModelCallRequest, body, "model call")
 
 
 def _ended_by(exc: BaseException) -> OperationError:
@@ -173,7 +166,7 @@ async def _streamed(request: Request, call: ModelCallRequest) -> Response:
 async def call_model(request: Request) -> Response:
     """Call a model; the answer in JSON, or the run's events as a stream where the caller accepts one."""
     try:
-        call = _read_request(await request.body())
+        call = read_arguments(ModelCallRequest, parse_json_object(await request.body()))
         if _STREAM in request.headers.get("accept", ""):
             return await _streamed(request, call)
         report = CallReport()

@@ -120,6 +120,14 @@ async def test_an_unknown_field_is_refused_by_name(dispatch: _Dispatch) -> None:
     assert dispatch.arguments is None
 
 
+async def test_an_unknown_field_inside_the_body_is_refused_by_its_place(dispatch: _Dispatch) -> None:
+    preset = {"name": "p", "base_tool": "send", "fixed_kwarg": {"to": "me"}}
+    response = await router.call_model(_call({"input": {"text": "hi"}, "presets": [preset]}))
+    assert response.status_code == 400
+    assert _body(response) == {"error": "unknown field presets.0.fixed_kwarg"}
+    assert dispatch.arguments is None
+
+
 async def test_the_stream_carries_the_events_then_usage_and_result(dispatch: _Dispatch) -> None:
     dispatch.events = [
         LoopEvent(name="message.delta", data={"text": "hel"}, message_id="m1"),

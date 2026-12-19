@@ -15175,6 +15175,7 @@
         "type": "object"
       },
       "PresetSpec": {
+        "additionalProperties": false,
         "description": "A base tool bound to fixed kwargs, bound as one more tool of the run that carries it.\n\n``name`` follows :data:`PRESET_NAME_PATTERN`. A base tool that interprets its fixed kwargs as a\nnested document carries that document opaquely here.",
         "properties": {
           "base_tool": {

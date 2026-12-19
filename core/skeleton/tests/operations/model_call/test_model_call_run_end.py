@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,8 +16,8 @@ from tai42_contract.interactions import RunFailed, RunTerminalFailed, SuspendedI
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
 
-from tai42_skeleton.operations.model_call import prepare
-from tai42_skeleton.operations.model_call.errors import UsageMissingError
+from tai42_skeleton.operations.model_call import prepare, thread_store
+from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
 from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
 from tai42_skeleton.operations.model_call.pause import drive
 from tai42_skeleton.operations.model_call.pause.index import pause_index
@@ -24,7 +25,7 @@ from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
 
 from ..._fakes.scripted_chat import answer, call
-from ._rig import DURABLE, Rig, asking_tool, rig_bound
+from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
 
 
 @pytest.fixture
@@ -146,6 +147,148 @@ async def test_a_minted_thread_is_not_finished_while_its_resumed_run_pauses_agai
     assert isinstance(await resume_model_call("q1", "blue"), SuspendedInteraction)
 
     assert rig.finished == []
+
+
+@pytest.fixture
+def mark_fails(monkeypatch: pytest.MonkeyPatch, rig: Rig) -> None:
+    async def _down(names: list[str], *, provider: str) -> None:
+        raise ConnectionError("ledger down")
+
+    monkeypatch.setattr(thread_store, "mark_threads_finished", _down)
+
+
+@pytest.mark.usefixtures("mark_fails")
+async def test_an_answer_stands_where_its_minted_thread_cannot_be_marked(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig.tools.add(asking_tool("q1"))
+    rig.script(answer("no need to ask"))
+
+    assert await rig.call(input={"text": "ask me"}, tools=["ask"]) == "no need to ask"
+
+    assert "could not be marked finished" in caplog.text
+    assert "ledger down" in caplog.text
+
+
+@pytest.mark.usefixtures("mark_fails")
+async def test_a_refusal_stands_where_its_minted_thread_cannot_be_marked(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig.tools.add(asking_tool("q1"))
+    rig.script(RuntimeError("quota spent"))
+
+    with pytest.raises(ProviderRefusalError, match="quota spent"):
+        await rig.call(input={"text": "ask me"}, tools=["ask"])
+
+    assert "could not be marked finished" in caplog.text
+
+
+@pytest.mark.usefixtures("mark_fails")
+async def test_a_cancel_stands_where_its_minted_thread_cannot_be_marked(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    asking = asyncio.Event()
+
+    async def _asks() -> None:
+        asking.set()
+        await asyncio.Event().wait()
+
+    rig.tools.add(RigTool(name="ask", run=_asks, pauses=True))
+    rig.script(call("ask"))
+    running = asyncio.create_task(rig.call(input={"text": "ask me"}, tools=["ask"]))
+    await asking.wait()
+    running.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+    assert "could not be marked finished" in caplog.text
+
+
+@pytest.mark.usefixtures("mark_fails")
+async def test_a_resumed_answer_stands_where_its_minted_thread_cannot_be_marked(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _paused_on_a_minted_thread(rig)
+    rig.script(answer("blue it is"))
+
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert "could not be marked finished" in caplog.text
+
+
+async def test_a_cancel_while_the_minted_thread_is_marked_ends_the_call(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig
+) -> None:
+    marking = asyncio.Event()
+
+    async def _held(names: list[str], *, provider: str) -> None:
+        marking.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(thread_store, "mark_threads_finished", _held)
+    rig.tools.add(asking_tool("q1"))
+    rig.script(answer("no need to ask"))
+    running = asyncio.create_task(rig.call(input={"text": "ask me"}, tools=["ask"]))
+    await marking.wait()
+    running.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+
+async def test_a_question_that_cannot_be_withdrawn_leaves_the_calls_own_end(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    tried: list[str] = []
+
+    async def _down(interaction_id: str) -> str:
+        tried.append(interaction_id)
+        raise ConnectionError("questions down")
+
+    monkeypatch.setattr(drive, "withdraw_left_question", _down)
+    rig.tools.add(asking_tool("q1"))
+    rig.tools.add(replace(asking_tool("q2"), name="ask_again"))
+    rig.script(
+        answer(
+            tool_calls=[{"id": "c1", "name": "ask", "args": {}}, {"id": "c2", "name": "ask_again", "args": {}}],
+            usage=None,
+        )
+    )
+
+    with pytest.raises(UsageMissingError):
+        await rig.call(input={"text": "ask me"}, tools=["ask", "ask_again"])
+
+    assert sorted(tried) == ["q1", "q2"]
+    for question in tried:
+        assert f"question {question} its drive stored and did not pause on could not be withdrawn" in caplog.text
+    assert "questions down" in caplog.text
+
+
+@pytest.mark.usefixtures("withdrawn")
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, ValueError])
+async def test_a_step_that_cannot_be_ended_leaves_the_calls_own_end(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, caplog: pytest.LogCaptureFixture, failure: type[BaseException]
+) -> None:
+    persist = ParkIndex.persist
+
+    async def _ended_once_written(self: ParkIndex, **step: Any) -> None:
+        await persist(self, **step)
+        raise failure
+
+    async def _down(*_arguments: Any, **_fields: Any) -> None:
+        raise ConnectionError("index down")
+
+    monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
+    monkeypatch.setattr(drive, "end_step", _down)
+    rig.tools.add(asking_tool("q1"))
+    rig.script(call("ask"))
+
+    with pytest.raises(failure):
+        await rig.call(input={"text": "ask me"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+
+    assert "its drive indexed and left could not be ended" in caplog.text
+    assert "index down" in caplog.text
 
 
 async def test_a_minted_thread_is_finished_once_the_platform_gives_its_run_up(rig: Rig) -> None:
