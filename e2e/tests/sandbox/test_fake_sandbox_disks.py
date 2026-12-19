@@ -1,4 +1,4 @@
-"""The fake provider's durable disks, driven through its own primitives, which need no ledger."""
+"""The fake provider's durable disks, made and removed through the kit's disk pair, which needs no ledger."""
 
 from __future__ import annotations
 

@@ -58,6 +58,23 @@ async def test_a_single_failure_carries_no_note() -> None:
     assert not hasattr(raised.value, "__notes__")
 
 
+async def test_one_failure_two_acts_raise_is_noted_once() -> None:
+    shared = _FirstError("shared down")
+    other = ValueError("other down")
+
+    async def fail_shared() -> None:
+        raise shared
+
+    async def fail_other() -> None:
+        raise other
+
+    with pytest.raises(_FirstError) as raised:
+        await attempt_each((fail_shared, fail_other, fail_shared, fail_other))
+
+    assert raised.value is shared
+    assert raised.value.__notes__ == [f"also failed: {other!r}"]
+
+
 async def test_a_cancellation_ends_the_run_at_once() -> None:
     ran: list[str] = []
 

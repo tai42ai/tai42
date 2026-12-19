@@ -9,14 +9,15 @@ async def attempt_each(attempts: Iterable[Callable[[], Awaitable[object]]]) -> N
     """Await each of ``attempts`` in order whatever the others' outcome; the first failure raises, the rest noted on it.
 
     The first failure keeps its own type, so a caller reads it as it would read that act alone.
-    A cancellation is no failure: it ends the run at once.
+    One failure object several acts raise counts once. A cancellation is no failure: it ends the run at once.
     """
     failures: list[Exception] = []
     for attempt in attempts:
         try:
             await attempt()
         except Exception as failed:
-            failures.append(failed)
+            if not any(failed is seen for seen in failures):
+                failures.append(failed)
     if failures:
         first, *others = failures
         for other in others:

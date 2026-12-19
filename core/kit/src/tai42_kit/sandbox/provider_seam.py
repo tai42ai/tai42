@@ -70,11 +70,11 @@ class ReadyEnvironment:
 
 
 class SandboxDiskGoneError(SandboxError):
-    """A durable disk a compute was to come up over does not stand; nothing was made."""
+    """A durable disk a compute was to come up over does not stand, or its removal is under way; nothing was made."""
 
-    def __init__(self, disk: SandboxDisk) -> None:
-        """Build the failure for ``disk``."""
-        super().__init__(f"the {disk} disk does not stand")
+    def __init__(self, disk: SandboxDisk, *, removing: bool = False) -> None:
+        """Build the failure for ``disk``; ``removing`` where its removal is under way."""
+        super().__init__(f"the {disk} disk is being removed" if removing else f"the {disk} disk does not stand")
         self.disk: SandboxDisk = disk
 
 

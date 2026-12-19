@@ -90,6 +90,15 @@ def test_a_disk_gone_is_a_failure_naming_the_disk(disk: str) -> None:
     assert error_kind(gone) is ErrorKind.UPSTREAM_ERROR
 
 
+@pytest.mark.parametrize("disk", ["workspace", "home"])
+def test_a_disk_whose_removal_is_under_way_is_a_failure_naming_the_removal(disk: str) -> None:
+    gone = SandboxDiskGoneError(disk, removing=True)  # pyright: ignore[reportArgumentType]
+
+    assert gone.disk == disk
+    assert str(gone) == f"the {disk} disk is being removed"
+    assert error_kind(gone) is ErrorKind.UPSTREAM_ERROR
+
+
 # -- the facets a create reads ------------------------------------------------------------------
 
 

@@ -374,7 +374,7 @@ async def test_a_destroy_of_a_gone_session_does_nothing() -> None:
     assert sandbox.acts == []
 
 
-@pytest.mark.parametrize("failing", ["_destroy_compute", "_remove_disks"])
+@pytest.mark.parametrize("failing", ["_destroy_compute", "_remove_disk"])
 async def test_a_destroy_that_fails_keeps_the_session_and_can_be_run_again(failing: str) -> None:
     sandbox, session = await _up()
 
@@ -444,7 +444,7 @@ async def test_a_destroy_overtaken_by_one_that_keeps_the_disks_leaves_no_removed
         await sandbox.sleep_session(session.id)
     keep = followed_by(lambda: _peer(sandbox).destroy_session(session.id, remove_workspace=False))
 
-    with wrapped_primitive(sandbox, "_remove_disks", keep):
+    with wrapped_primitive(sandbox, "_remove_disk", keep):
         await sandbox.destroy_session(session.id)
 
     assert await row_of(sandbox) is None
@@ -464,7 +464,7 @@ async def test_a_destroy_whose_disks_went_under_a_wake_fails_and_can_be_run_agai
 
     with (
         wrapped_primitive(peer, "_create_compute", held(taken, go_on)),
-        wrapped_primitive(sandbox, "_remove_disks", preceded_by(_wake)),
+        wrapped_primitive(sandbox, "_remove_disk", preceded_by(_wake)),
     ):
         with pytest.raises(SandboxError) as failed:
             await sandbox.destroy_session(row.id)
@@ -594,7 +594,7 @@ async def test_an_end_whose_compute_end_raises_once_done_leaves_the_session_to_a
 @pytest.mark.parametrize(
     ("durability", "verb", "failing"),
     [
-        ("persistent", "destroy-removing", "_remove_disks"),
+        ("persistent", "destroy-removing", "_remove_disk"),
         ("persistent", "sleep", "write_asleep"),
         ("persistent", "reap", "write_asleep"),
         ("persistent", "destroy", "remove_ended"),
@@ -606,7 +606,7 @@ async def test_an_end_whose_act_after_the_compute_end_raises_leaves_the_session_
     durability: SandboxDurability, verb: str, failing: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sandbox, session = await _up(durability, ttl_seconds=10)
-    owner = sandbox if failing == "_remove_disks" else sandbox.session_ledger
+    owner = sandbox if failing == "_remove_disk" else sandbox.session_ledger
     replace_method(monkeypatch, owner, failing, raising(OSError("no answer")))
 
     await _end_failing(sandbox, session.id, verb)
@@ -859,7 +859,7 @@ async def test_a_destroy_of_a_lapsed_create_that_fails_leaves_the_row_and_the_di
 ) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
 
-    with wrapped_primitive(sandbox, "_remove_disks", raising(failure)), pytest.raises(raised):
+    with wrapped_primitive(sandbox, "_remove_disk", raising(failure)), pytest.raises(raised):
         await sandbox.destroy_session(row.id)
 
     left = await row_of(sandbox)
@@ -868,7 +868,7 @@ async def test_a_destroy_of_a_lapsed_create_that_fails_leaves_the_row_and_the_di
     assert await kept_disks_recorded(sandbox)
 
 
-@pytest.mark.parametrize("failing", ["_list_objects", "_destroy_compute", "_remove_disks"])
+@pytest.mark.parametrize("failing", ["_list_objects", "_destroy_compute", "_remove_disk"])
 async def test_a_destroy_of_a_lapsed_create_that_failed_can_be_run_again_at_once(failing: str) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
 
@@ -956,7 +956,7 @@ async def test_a_destroy_of_a_lapsed_create_slower_than_its_claim_keeps_it() -> 
     assert await row_of(sandbox) is None
 
 
-@pytest.mark.parametrize("primitive", ["_list_objects", "_remove_disks"])
+@pytest.mark.parametrize("primitive", ["_list_objects", "_remove_disk"])
 async def test_a_destroy_of_a_lapsed_create_cancelled_by_its_caller_leaves_the_row(primitive: str) -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     reached = asyncio.Event()
@@ -1049,7 +1049,7 @@ async def test_a_removal_that_fails_keeps_the_record_of_the_disks() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     await arrange(sandbox, CreateOutcome.ADOPTION)
 
-    with wrapped_primitive(sandbox, "_remove_disks", raising(OSError("in use"))), pytest.raises(SandboxError):
+    with wrapped_primitive(sandbox, "_remove_disk", raising(OSError("in use"))), pytest.raises(SandboxError):
         await sandbox.remove_workspace(KEY)
 
     assert await kept_disks_recorded(sandbox)
@@ -1063,7 +1063,7 @@ async def test_a_removal_a_create_overtakes_names_the_session_that_holds_the_wor
         await sandbox.session_ledger.take_for_create(row, Claim.new(60))
 
     with (
-        wrapped_primitive(sandbox, "_remove_disks", preceded_by(_create)),
+        wrapped_primitive(sandbox, "_remove_disk", preceded_by(_create)),
         pytest.raises(SandboxWorkspaceHeldBySessionError) as refused,
     ):
         await sandbox.remove_workspace(KEY)
