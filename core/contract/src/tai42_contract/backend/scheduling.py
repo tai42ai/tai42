@@ -65,7 +65,7 @@ class IntervalCadence(BaseModel):
 
 
 class CrontabCadence(BaseModel):
-    """Fire on a five-field crontab (minute, hour, day of month, month, day of week)."""
+    """Fire on a five-field crontab (minute, hour, day of month, month, day of week), its fields matched in UTC."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
