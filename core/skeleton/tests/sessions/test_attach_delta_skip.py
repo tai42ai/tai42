@@ -1,17 +1,21 @@
 """The attach's skip of a live delta whose ``message.final`` it sent: matched by ``turn`` and ``work_id`` alike.
 
+A delta carries the ``seq`` of the newest logged event when it was sent, so its message's final has a greater one.
 A delta of the reasoning is skipped as a delta of the message is, and neither's frame carries an ``id`` line.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
+from tai42_skeleton.sessions import attach as attach_module
 from tai42_skeleton.sessions.attach import _Attach
+from tai42_skeleton.sessions.log import LoggedEvent
 
 DELTAS = pytest.mark.parametrize("delta", ["message.delta", "reasoning.delta"])
 
@@ -28,14 +32,19 @@ async def _live_delta(attach: _Attach, delta: str, seq: int, turn: int, work_id:
     return [sent async for sent in attach.entry(fields)]
 
 
+async def _live_event(attach: _Attach, seq: int, turn: int, event: str, work_id: str | None = None) -> list[str]:
+    fields = {"frame": json.dumps(_frame(seq, turn, event, work_id)), "seq": str(seq)}
+    return [sent async for sent in attach.entry(fields)]
+
+
 @DELTAS
 async def test_a_work_s_final_ends_none_of_the_turn_s_own_deltas_nor_another_work_s(delta: str) -> None:
     attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
     assert await attach.send(_frame(1, 1, "message.final", "w1")) is not None
 
-    assert len(await _live_delta(attach, delta, 1, 1)) == 1
-    assert len(await _live_delta(attach, delta, 1, 1, "w2")) == 1
-    assert await _live_delta(attach, delta, 1, 1, "w1") == []
+    assert len(await _live_delta(attach, delta, 0, 1)) == 1
+    assert len(await _live_delta(attach, delta, 0, 1, "w2")) == 1
+    assert await _live_delta(attach, delta, 0, 1, "w1") == []
 
 
 @DELTAS
@@ -43,9 +52,54 @@ async def test_the_turn_s_own_final_ends_its_own_deltas_and_none_of_a_work_s(del
     attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
     assert await attach.send(_frame(1, 1, "message.final")) is not None
 
-    assert await _live_delta(attach, delta, 1, 1) == []
+    assert await _live_delta(attach, delta, 0, 1) == []
+    assert len(await _live_delta(attach, delta, 0, 1, "w1")) == 1
+    assert len(await _live_delta(attach, delta, 0, 2)) == 1
+
+
+@DELTAS
+@pytest.mark.parametrize("work_id", [None, "w1"])
+async def test_each_message_of_a_turn_streams_its_deltas_live(delta: str, work_id: str | None) -> None:
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+
+    for seq in (0, 1, 2):
+        assert len(await _live_delta(attach, delta, seq, 1, work_id)) == 1
+        assert len(await _live_event(attach, seq + 1, 1, "message.final", work_id)) == 1
+
+
+@DELTAS
+async def test_a_turn_s_later_message_streams_live_beside_a_work_s(delta: str) -> None:
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert len(await _live_event(attach, 1, 1, "message.final")) == 1
+
+    assert len(await _live_delta(attach, delta, 1, 1)) == 1
     assert len(await _live_delta(attach, delta, 1, 1, "w1")) == 1
-    assert len(await _live_delta(attach, delta, 1, 2)) == 1
+    assert len(await _live_event(attach, 2, 1, "message.final", "w1")) == 1
+    # Sent before the work's final was logged, and added to the stream after it.
+    assert len(await _live_delta(attach, delta, 1, 1)) == 1
+    assert len(await _live_delta(attach, delta, 2, 1)) == 1
+    assert len(await _live_delta(attach, delta, 2, 1, "w1")) == 1
+
+
+@DELTAS
+async def test_a_delta_met_after_the_replay_sent_its_final_is_skipped_and_the_next_message_s_is_sent(
+    monkeypatch: pytest.MonkeyPatch, delta: str
+) -> None:
+    log = [
+        LoggedEvent("s1", seq, 1, datetime.now(UTC), event, {})
+        for seq, event in enumerate(("turn.started", "message.final", "message.final", "usage"), start=1)
+    ]
+
+    async def read_events_after(session_id: str, after: int) -> list[LoggedEvent]:
+        return log[after:]
+
+    monkeypatch.setattr(attach_module, "read_events_after", read_events_after)
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert len([sent async for sent in attach.replay()]) == 4
+
+    assert await _live_delta(attach, delta, 1, 1) == []
+    assert await _live_delta(attach, delta, 2, 1) == []
+    assert len(await _live_delta(attach, delta, 3, 1)) == 1
 
 
 @DELTAS

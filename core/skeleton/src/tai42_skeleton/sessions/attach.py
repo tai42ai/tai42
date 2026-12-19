@@ -1,10 +1,11 @@
 """The attach: the session's log replayed, then the live stream joined, nothing lost and nothing sent twice.
 
 The stream's position is taken first, then the log replayed from the start or after
-``Last-Event-ID``; the stream is read from the position, each entry sent where its ``seq`` is above
-the last one sent. Every read blocks for at most ``TAI_SESSIONS_STREAM_BLOCK_SECONDS``; one that
-brought nothing reads the log after the last ``seq`` sent and sends the ``: keepalive`` comment. A
-position the trim passed replays the log again. An attach to a ``closed`` session replays and ends.
+``Last-Event-ID``; the stream is read from the position, each event sent where its ``seq`` is above
+the last one sent, each delta unless its ``message.final`` was sent. Every read blocks for at most
+``TAI_SESSIONS_STREAM_BLOCK_SECONDS``; one that brought nothing reads the log after the last ``seq``
+sent and sends the ``: keepalive`` comment. A position the trim passed replays the log again. An
+attach to a ``closed`` session replays and ends.
 A restricted key reads the events of the turns whose row's ``key`` it is, its inputs' echoes and the
 session's own events.
 """
@@ -107,7 +108,7 @@ class _KeyReach:
 
 
 def _final_key(frame: dict[str, Any]) -> tuple[int, str | None]:
-    """What a delta and the ``message.final`` it builds share: their turn and their open work."""
+    """What a message's deltas and its ``message.final`` share: their turn and their open work."""
     return int(frame["turn"]), frame.get("work_id")
 
 
@@ -122,7 +123,8 @@ class _Attach:
         self.stream = events_key(record.id)
         self.position = ""
         self.last_sent = after
-        self.finals: set[tuple[int, str | None]] = set()
+        #: The ``seq`` of the newest ``message.final`` sent, by what its deltas share with it.
+        self.finals: dict[tuple[int, str | None], int] = {}
 
     async def send(self, frame: dict[str, Any]) -> str | None:
         """The frame the reader receives for ``frame``, or ``None`` where it reads none of it."""
@@ -134,7 +136,7 @@ class _Attach:
         if seq is not None:
             self.last_sent = int(seq)
         if frame["event"] == "message.final":
-            self.finals.add(_final_key(frame))
+            self.finals[_final_key(frame)] = self.last_sent
         return _frame(frame)
 
     async def replay(self) -> AsyncIterator[str]:
@@ -152,12 +154,13 @@ class _Attach:
         """The frames one stream entry gives: a delta whose final was not sent, or an event not yet sent.
 
         A delta and a final are matched by ``turn`` and ``work_id`` alike: a work's final ends none of the turn's own
-        deltas nor another work's.
+        deltas nor another work's. A delta's ``seq`` is the newest logged event's when it was sent, so its own final
+        has a greater one, and a final at or below it is an earlier message's.
         """
         frame = json.loads(fields["frame"])
         seq = int(fields["seq"])
         if fields.get("delta"):
-            if seq >= self.last_sent and _final_key(frame) not in self.finals:
+            if self.finals.get(_final_key(frame), 0) <= seq:
                 sent = await self.send(frame)
                 if sent is not None:
                     yield sent
