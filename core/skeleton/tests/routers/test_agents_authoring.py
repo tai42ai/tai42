@@ -26,6 +26,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.routers import presets as presets_router
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._http_requests import json_request
@@ -122,9 +123,9 @@ def test_author_over_locked_agent_bakes_declared_field(versioning_pg, emit):
             agent = instance.app.agents.get_agent("locked_agent")
             assert cast(Any, agent).received_kwargs["secret_config"] == {"key": "v"}
 
-            # A caller that passes the baked field at run is rejected by the transform's
-            # own schema validation (the baked constant is hidden and not overridable).
-            with pytest.raises(TypeError, match="unexpected keyword"):
+            # A caller that passes the baked field at run is refused by name: the baked constant is
+            # hidden from the schema and not overridable.
+            with pytest.raises(ToolArgumentsRefusedError, match="unknown field secret_config"):
                 await instance.app.tools.run_tool("locked", {"user_message": "hi", "secret_config": {"x": 1}})
 
     asyncio.run(run())
