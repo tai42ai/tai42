@@ -28,8 +28,6 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final
 
-from tai42_kit.process_existence import process_group_exists
-
 from .codec import ProtocolFault, read_down_frame, read_up_frame, write_down_frame
 from .engine_log import direct_output, with_last_lines
 from .engine_socket import SOCKET_NAME, EngineSocket
@@ -244,12 +242,21 @@ def _guard(daemon: int, ending: set[int]) -> None:
     _signal_group(daemon, signal.SIGTERM)
     os.waitpid(daemon, 0)
     deadline = time.monotonic() + _LEFT_GRACE_SECONDS
-    while process_group_exists(daemon):
+    while _group_exists(daemon):
         # One that ended and that nobody reaps is here until the deadline as well.
         if time.monotonic() > deadline:
             _signal_group(daemon, signal.SIGKILL)
             return
         time.sleep(_LEFT_POLL_SECONDS)
+
+
+def _group_exists(group: int) -> bool:
+    """Whether a process of the group is left, asked of the kernel with the null signal."""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _signal_group(group: int, number: int) -> None:
