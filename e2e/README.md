@@ -207,14 +207,18 @@ The fleet e2e runs from the monorepo root workflow, `.github/workflows/ci.yml`,
 in two jobs gated by the `changes` filter (any member carrying an e2e trigger, or
 a change to a shared root, sets `run_e2e`):
 
-- `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), under
+- `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
+  into suite shards; with no e2e target set, the arq leg adds two entries of its
+  own, `variant-axes` (the fixture identity/storage axis and the s3 and github
+  storage axes) and `sandbox-engine` (the docker sandbox and the real Claude Code
+  legs). Every entry runs under
   `TAI_E2E_FLEET=1` with `redis` identity and `local` storage. Services:
   `redis:7-alpine` (shared), `postgres:16-alpine`, and `redis:8` — the
   module-capable checkpoint Redis the arq leg points
   `TAI_E2E_CHECKPOINT_REDIS_URL` at. The celery leg brings its RabbitMQ up from
   the compose `celery` profile; non-arq legs deselect `-m "not backendless"`. The
   tests marked `claude_code_real` run turns on the real Claude Code engine: the suite
-  deselects them, and a step of the arq leg's first shard runs them through
+  deselects them, and the arq leg's `sandbox-engine` entry runs them through
   `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. The
   langfuse monitoring profile runs on the arq leg only when the `run_monitoring`
   gate is on (a change under `plugins/monitoring-langfuse`, `core`, or `e2e`, or a
