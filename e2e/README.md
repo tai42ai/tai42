@@ -212,7 +212,9 @@ a change to a shared root, sets `run_e2e`):
   own, `variant-axes` (the fixture identity/storage axis and the s3 and github
   storage axes) and `sandbox-engine` (the docker sandbox and the real Claude Code
   legs). Every entry runs under
-  `TAI_E2E_FLEET=1` with `redis` identity and `local` storage. Services:
+  `TAI_E2E_FLEET=1` with `redis` identity and `local` storage, but for the
+  `variant-axes` steps, which run under `fixture` identity and storage, then `s3`,
+  then `github` storage. Services:
   `redis:7-alpine` (shared), `postgres:16-alpine`, and `redis:8` — the
   module-capable checkpoint Redis the arq leg points
   `TAI_E2E_CHECKPOINT_REDIS_URL` at. The celery leg brings its RabbitMQ up from
