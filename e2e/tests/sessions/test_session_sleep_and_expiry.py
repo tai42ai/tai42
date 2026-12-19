@@ -13,18 +13,10 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import (
-    close,
-    event,
-    event_names,
-    input_reply,
-    listed_row,
-    opened,
-    person,
-    session_file,
-    state,
-    template,
-)
+from tai42_e2e.session_files import session_file
+from tai42_e2e.session_log import event, event_names, input_reply
+from tai42_e2e.session_rows import listed_row, state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

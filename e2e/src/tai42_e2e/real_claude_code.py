@@ -15,7 +15,7 @@ import pytest
 from tai42_e2e.engine_code import protocol
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE
-from tai42_e2e.session_driving import opened, template
+from tai42_e2e.session_setup import opened, template
 from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings, real_llm_model
 
 #: How long a real turn is waited for, its engine's start included.

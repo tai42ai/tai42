@@ -17,19 +17,12 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.api_routes import api_route, api_route_body, route_message, route_opened_session
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    api_route,
-    api_route_body,
-    events_named,
-    opened,
-    route_message,
-    route_opened_session,
-    state,
-    template,
-)
+from tai42_e2e.session_log import SESSION_DEADLINE, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
 

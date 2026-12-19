@@ -19,7 +19,9 @@ from tai42_e2e.engine_code import conversation_files, copy_store
 from tai42_e2e.engine_home_files import conversation_transcript, kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, file_put, input_reply, opened, person, template
+from tai42_e2e.session_files import file_put
+from tai42_e2e.session_log import input_reply
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import SAID, asked, conversing, forked, long_reply, reply, said

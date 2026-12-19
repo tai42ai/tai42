@@ -18,7 +18,9 @@ from tai42_e2e.engine_code import credentials
 from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import close, event, event_names, events, opened, person, state, template
+from tai42_e2e.session_log import event, event_names, events
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (

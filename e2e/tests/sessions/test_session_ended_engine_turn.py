@@ -10,7 +10,8 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import close, event, events, opened, person, template
+from tai42_e2e.session_log import event, events
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENDED_TURN_ACTS_FILE

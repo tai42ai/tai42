@@ -1,4 +1,5 @@
-"""Reading and raising asks as a given caller: the paged pending list, the live stream and the ``ask`` tool.
+"""Reading and raising asks as a given caller: the paged pending list and an ask leaving it, the live stream and the
+``ask`` tool.
 
 The pending list is read as a ``token``'s caller, or through an :class:`ApiClient`. A ``token`` of ``None`` reads it
 with no credential, as the stack's open caller.
@@ -14,6 +15,7 @@ import httpx
 
 from tai42_e2e.asks import ask_over
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.session_log import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -37,6 +39,15 @@ async def pending_items(api: ApiClient) -> list[dict]:
 async def pending_ids(api: ApiClient) -> set[str]:
     """The id of every item of the paged pending list ``api``'s caller reads."""
     return {item["interaction_id"] for item in await pending_items(api)}
+
+
+async def left_the_inbox(api: ApiClient, ask_id: str, *, deadline: float = SESSION_DEADLINE) -> None:
+    """Wait up to ``deadline`` seconds for the ask ``ask_id`` to leave the pending list: the machinery closed it."""
+
+    async def gone() -> bool:
+        return ask_id not in await pending_ids(api)
+
+    await wait_for_async(gone, deadline=deadline, message=f"ask {ask_id} never left the pending list")
 
 
 async def find_pending(stack: TaiStack, port: int, token: str | None, question: str, *, deadline: float = 8.0) -> dict:
@@ -94,4 +105,13 @@ async def ask_as(
     return await ask_over(stack.mcp(port=stack.port_a, auth=token), kwargs)
 
 
-__all__ = ["ask_as", "find_pending", "is_pending", "pending_ids", "pending_items", "streamed_ask", "visible_pending"]
+__all__ = [
+    "ask_as",
+    "find_pending",
+    "is_pending",
+    "left_the_inbox",
+    "pending_ids",
+    "pending_items",
+    "streamed_ask",
+    "visible_pending",
+]

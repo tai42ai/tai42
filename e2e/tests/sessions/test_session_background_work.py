@@ -12,19 +12,10 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_EVENT_RESULT_MAX_BYTES
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    close,
-    event,
-    event_names,
-    events,
-    opened,
-    person,
-    session_compute,
-    session_file,
-    state,
-    template,
-)
+from tai42_e2e.session_files import session_file
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events
+from tai42_e2e.session_rows import session_compute, state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENGINE_TOOL

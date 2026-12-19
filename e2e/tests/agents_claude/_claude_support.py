@@ -1,10 +1,10 @@
 """Shared helpers of the ``claude_code`` sets: a person signed in, a session of the kind, what its model was asked
 and told, its turns and its holder's loss, its processes, and what the engine left on the session's home.
 
-A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_driving``). A
-session runs the engine and Claude Code as they ship, their model calls answered by the stack's ``llm_stub``, which
-a case scripts with the model's replies. The kind's settings are the deployment's: a case changes one with
-``tai42_e2e.restarts.deployment_settings``.
+A set drives the ``claude_agent_stack`` fixture through the sessions' doors (``tai42_e2e.session_setup``,
+``tai42_e2e.session_log``). A session runs the engine and Claude Code as they ship, their model calls answered by
+the stack's ``llm_stub``, which a case scripts with the model's replies. The kind's settings are the deployment's:
+a case changes one with ``tai42_e2e.restarts.deployment_settings``.
 """
 
 from __future__ import annotations
@@ -23,21 +23,13 @@ from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import bridge_names, protocol
 from tai42_e2e.engine_home_files import engine_home_in
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, holding_process
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.pending_asks import pending_ids
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    TAKE_OVER_DEADLINE,
-    events,
-    events_named,
-    holding_process,
-    input_turn,
-    opened,
-    person,
-    template,
-)
+from tai42_e2e.session_log import SESSION_DEADLINE, events, events_named, input_turn
+from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk

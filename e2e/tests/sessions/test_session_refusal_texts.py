@@ -10,7 +10,9 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_MEDIA_DOCUMENT_MAX_BYTES, SESSIONS_PUT_FILE_MAX_BYTES
-from tai42_e2e.session_driving import close, event, media_upload, opened, person, template
+from tai42_e2e.media_uploads import media_upload
+from tai42_e2e.session_log import event
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

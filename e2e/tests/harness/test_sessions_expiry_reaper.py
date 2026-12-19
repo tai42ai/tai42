@@ -10,7 +10,7 @@ import pytest
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
 from tai42_e2e.manifests import build_sessions_stack
-from tai42_e2e.session_driving import SESSION_DEADLINE
+from tai42_e2e.session_log import SESSION_DEADLINE
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import resolve_variants
 

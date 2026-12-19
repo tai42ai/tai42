@@ -26,22 +26,10 @@ from tai42_kit.sandbox.settings import SandboxSettings
 
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
 from tai42_e2e.notifications_feed import messages_naming
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    account,
-    close,
-    event,
-    event_names,
-    events,
-    file_put,
-    logged_until,
-    opened,
-    person,
-    session_compute,
-    state,
-    switch_image,
-    template,
-)
+from tai42_e2e.session_files import file_put
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events, logged_until
+from tai42_e2e.session_rows import session_compute, state
+from tai42_e2e.session_setup import account, close, opened, person, switch_image, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 

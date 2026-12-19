@@ -13,15 +13,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.keys import mint_owned
-from tai42_e2e.session_driving import (
-    account,
-    close,
-    event,
-    event_names,
-    opened,
-    state,
-    template,
-)
+from tai42_e2e.session_log import event, event_names
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import account, close, opened, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "kind:accounts", "setting:agent-kind:e2e-fake-kind")

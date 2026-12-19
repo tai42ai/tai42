@@ -13,21 +13,11 @@ import pytest
 from tai42_contract.sandbox import SESSION_MARKER_NAME
 
 from tai42_e2e.httpapi import refusal_of
-from tai42_e2e.session_driving import (
-    WORKSPACE_ROOT,
-    close,
-    event,
-    event_names,
-    events,
-    file_put,
-    final_text,
-    media_upload,
-    opened,
-    person,
-    session_file,
-    state,
-    template,
-)
+from tai42_e2e.media_uploads import media_upload
+from tai42_e2e.session_files import WORKSPACE_ROOT, file_put, session_file
+from tai42_e2e.session_log import event, event_names, events, final_text
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 from tai42_e2e_kinds.names import FAKE_KIND

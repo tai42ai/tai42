@@ -15,25 +15,18 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.api_routes import api_route, route_message
 from tai42_e2e.claude_code_transcript import transcript_entries
 from tai42_e2e.engine_home_files import kept_conversation, transcripts
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    api_route,
-    close,
-    event_names,
-    events,
-    file_put,
-    frames,
-    route_message,
-    state,
-    turn_row,
-    uploaded_media,
-)
+from tai42_e2e.session_files import file_put
+from tai42_e2e.session_log import SESSION_DEADLINE, event_names, events, frames
 from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
+from tai42_e2e.session_rows import state, turn_row
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import conversing, rewound, said

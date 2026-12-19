@@ -21,7 +21,9 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for
 from tai42_e2e.notifications_feed import identity_feed
-from tai42_e2e.session_driving import close, final_text, opened, state, template
+from tai42_e2e.session_log import final_text
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 
 from ._ownership_support import notifications_with_message, sign_in_person, two_principals_of_a_member

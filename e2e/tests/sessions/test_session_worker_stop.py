@@ -18,29 +18,22 @@ from typing import Any
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.manifests.sessions import SESSIONS_SHORT_STOP_SECONDS
-from tai42_e2e.session_driving import (
+from tai42_e2e.holding_worker import (
     TAKE_OVER_DEADLINE,
-    attach_acknowledged,
     begin_the_worker_s_stop,
-    close,
-    event,
-    events,
-    opened,
-    pending_commands,
-    person,
     respawn_the_worker,
     send_abandoned,
-    stored_events,
-    template,
-    turn_reply,
     wait_for_the_app_s_stop,
     worker_log_since,
     worker_log_size,
-    written_commands,
 )
+from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.manifests.sessions import SESSIONS_SHORT_STOP_SECONDS
+from tai42_e2e.session_files import attach_acknowledged
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
+from tai42_e2e.session_log import event, events, turn_reply
+from tai42_e2e.session_setup import close, opened, person, template
+from tai42_e2e.session_store import pending_commands, stored_events, written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 from tai42_e2e_kinds.host_signals import read_after_hold

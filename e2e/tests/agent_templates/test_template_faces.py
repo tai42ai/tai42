@@ -13,16 +13,8 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_EXCLUDED_FACE
-from tai42_e2e.session_driving import (
-    calling_session,
-    close,
-    opened,
-    person,
-    person_key,
-    template,
-    turn_reply,
-    turn_tool_call,
-)
+from tai42_e2e.session_log import turn_reply, turn_tool_call
+from tai42_e2e.session_setup import calling_session, close, opened, person, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_now
 from tai42_e2e_kinds.names import FAKE_KIND

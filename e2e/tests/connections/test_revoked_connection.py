@@ -21,7 +21,9 @@ from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import disable_principal, enable_principal
-from tai42_e2e.session_driving import close, event, event_names, opened, person_key, state, template
+from tai42_e2e.session_log import event, event_names
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND

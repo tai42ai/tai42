@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.api_routes import route_message
 from tai42_e2e.channel_recordings import (
     channel_acts,
     post_channel_message,
@@ -35,20 +36,12 @@ from tai42_e2e.channel_recordings import (
     wait_channel_acts,
 )
 from tai42_e2e.channel_stubs import TINY_PNG
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, respawn_after_the_engine_ended_it
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    TAKE_OVER_DEADLINE,
-    event,
-    events_named,
-    input_reply,
-    respawn_after_the_engine_ended_it,
-    route_message,
-    turn_reply,
-    uploaded_media,
-)
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
+from tai42_e2e.session_log import SESSION_DEADLINE, event, events_named, input_reply, turn_reply
 from tai42_e2e.session_route_targets import (
     route_owner,
     route_session,

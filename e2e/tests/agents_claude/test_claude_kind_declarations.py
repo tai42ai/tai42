@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from tai42_e2e.index_pages import listed_rows
-from tai42_e2e.session_driving import close, state
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk

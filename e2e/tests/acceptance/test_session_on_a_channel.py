@@ -21,7 +21,8 @@ from tai42_e2e.channel_recordings import post_channel_message, recording_route, 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import CHANNEL_CONNECTOR
-from tai42_e2e.session_driving import close, event, opened, person_key, template, turn_reply
+from tai42_e2e.session_log import event, turn_reply
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 from tai42_e2e_kinds.engine import READ_FILE_PREFIX

@@ -21,8 +21,8 @@ from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem
 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.session_driving import uploaded_media
 from tai42_e2e.session_route_targets import SESSION_TARGET_KINDS, route_owner, routed_session_target, served_attachment
 
 from ._bridge_support import BridgeHarness, get_served_media

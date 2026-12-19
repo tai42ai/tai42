@@ -24,18 +24,9 @@ import pytest
 from tai42_e2e.connections import connect_oauth, set_vendor_app, start_connect, vendor_app_path
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import (
-    REPORT_CREDENTIALS,
-    close,
-    credentials_handed,
-    event,
-    event_names,
-    opened,
-    person,
-    state,
-    template,
-    turn_row_connections,
-)
+from tai42_e2e.session_log import event, event_names
+from tai42_e2e.session_rows import state, turn_row_connections
+from tai42_e2e.session_setup import REPORT_CREDENTIALS, close, credentials_handed, opened, person, template
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import (

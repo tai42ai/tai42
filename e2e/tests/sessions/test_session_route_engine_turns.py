@@ -12,20 +12,11 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.api_routes import route_opened_session
 from tai42_e2e.channel_recordings import post_channel_message, recording_route, wait_channel_acts
 from tai42_e2e.probe_records import decoded_records
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    close,
-    engine_turns,
-    event,
-    events,
-    events_named,
-    opened,
-    person_key,
-    route_opened_session,
-    template,
-)
+from tai42_e2e.session_log import SESSION_DEADLINE, engine_turns, event, events, events_named
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL

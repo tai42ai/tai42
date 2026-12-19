@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.api_routes import route_message
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.session_driving import event, events_named, route_message, turn_reply
+from tai42_e2e.session_log import event, events_named, turn_reply
 from tai42_e2e.session_route_targets import route_owner, route_session, routed_session_target
 from tai42_e2e.stack import TaiStack
 

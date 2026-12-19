@@ -11,7 +11,9 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import close, event, events, final_text, opened, person, state, template, turn_row
+from tai42_e2e.session_log import event, events, final_text
+from tai42_e2e.session_rows import state, turn_row
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "probe-tools")

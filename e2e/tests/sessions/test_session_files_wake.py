@@ -20,24 +20,12 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS
-from tai42_e2e.session_driving import (
-    close,
-    engine_acts,
-    event,
-    event_names,
-    file_put,
-    final_text,
-    logged_until,
-    opened,
-    person,
-    session_compute,
-    session_file,
-    switch_image,
-    template,
-    wakes_written,
-    written_commands,
-)
+from tai42_e2e.session_files import engine_acts, file_put, session_file
 from tai42_e2e.session_holds import held_create_image, release_held_act, wait_for_held_act
+from tai42_e2e.session_log import event, event_names, final_text, logged_until
+from tai42_e2e.session_rows import session_compute
+from tai42_e2e.session_setup import close, opened, person, switch_image, template
+from tai42_e2e.session_store import wakes_written, written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_switches import HELD_TRANSFER_FILE, HELD_TRANSFER_SECONDS

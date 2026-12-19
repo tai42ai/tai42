@@ -15,18 +15,10 @@ import pytest
 
 from tai42_e2e.manifests.sessions import SESSIONS_MEDIA_DOCUMENT_MAX_BYTES
 from tai42_e2e.session_cli import person_cli, table_rows
-from tai42_e2e.session_driving import (
-    close,
-    event,
-    event_names,
-    file_put,
-    input_reply,
-    opened,
-    session_file,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.session_files import file_put, session_file
+from tai42_e2e.session_log import event, event_names, input_reply, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
 

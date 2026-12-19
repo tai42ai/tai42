@@ -12,7 +12,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.real_claude_code import ANTHROPIC_LEG, REAL_TURN_DEADLINE, anthropic_session
-from tai42_e2e.session_driving import close, events, file_put, input_reply, person
+from tai42_e2e.session_files import file_put
+from tai42_e2e.session_log import events, input_reply
+from tai42_e2e.session_setup import close, person
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [

@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.session_driving import reap_until, sandbox_probe_on
+from tai42_e2e.sandbox_probe_ops import reap_until, sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [

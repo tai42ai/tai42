@@ -27,7 +27,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     BRIDGE_WHATSAPP_PHONE_ID_B,
 )
-from tai42_e2e.session_driving import SESSION_DEADLINE
+from tai42_e2e.session_log import SESSION_DEADLINE
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (

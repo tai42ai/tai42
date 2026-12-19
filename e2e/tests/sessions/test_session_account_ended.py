@@ -12,7 +12,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.principals import disable_principal
-from tai42_e2e.session_driving import event, opened, person_key, stored_events, stored_expiry, template
+from tai42_e2e.session_log import event
+from tai42_e2e.session_setup import opened, person_key, template
+from tai42_e2e.session_store import stored_events, stored_expiry
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs(

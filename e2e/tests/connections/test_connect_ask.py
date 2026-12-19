@@ -24,7 +24,8 @@ from tai42_e2e.connections import (
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.pending_asks import pending_ids
 from tai42_e2e.seeding import ROOT_OWNER_ID
-from tai42_e2e.session_driving import close, event, opened, template, turn_reply
+from tai42_e2e.session_log import event, turn_reply
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.connect_ask_markers import FAULTING_TOKEN, HOLD_TEXT, HOLDING_TOKEN, WITHDRAWING_TOKEN

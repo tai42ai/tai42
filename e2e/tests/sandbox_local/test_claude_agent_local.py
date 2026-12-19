@@ -18,7 +18,8 @@ from tai42_e2e.real_claude_code import (
     anthropic_session,
     assert_the_pinned_engine_answered,
 )
-from tai42_e2e.session_driving import close, events, input_reply, person
+from tai42_e2e.session_log import events, input_reply
+from tai42_e2e.session_setup import close, person
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [

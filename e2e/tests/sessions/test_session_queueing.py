@@ -10,7 +10,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_driving import close, event, events, events_named, opened, person, state, template
+from tai42_e2e.session_log import event, events, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

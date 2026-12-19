@@ -11,7 +11,7 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, template
+from tai42_e2e.session_setup import close, template
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_computes import created_hosts

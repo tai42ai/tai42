@@ -57,16 +57,10 @@ from tai42_e2e.principals import (
     remove_principal,
 )
 from tai42_e2e.seeding import SeededKey
-from tai42_e2e.session_driving import (
-    REPORT_CREDENTIALS,
-    credentials_handed,
-    event,
-    opened,
-    person,
-    stored_expiry,
-    template,
-    turn_row_connections,
-)
+from tai42_e2e.session_log import event
+from tai42_e2e.session_rows import turn_row_connections
+from tai42_e2e.session_setup import REPORT_CREDENTIALS, credentials_handed, opened, person, template
+from tai42_e2e.session_store import stored_expiry
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.team_things import team_things_rows

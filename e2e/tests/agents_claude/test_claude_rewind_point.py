@@ -15,7 +15,7 @@ import pytest
 
 from tai42_e2e.engine_home_files import conversation_transcript, engine_down, kept_conversation, leave_half_cut
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import close
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import (

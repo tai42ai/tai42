@@ -17,7 +17,8 @@ from tai42_e2e.engine_code import conversation_files
 from tai42_e2e.engine_home_files import kept_conversation, leave_half_cut
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import close, event
+from tai42_e2e.session_log import event
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 
 from ._claude_conversation import (

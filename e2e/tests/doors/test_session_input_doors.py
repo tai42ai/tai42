@@ -15,18 +15,9 @@ import pytest
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.seeding import write_principal_disabled
-from tai42_e2e.session_driving import (
-    ACCOUNT_PASSWORD,
-    SESSION_DEADLINE,
-    close,
-    event,
-    event_names,
-    events,
-    opened,
-    person,
-    stored_state,
-    template,
-)
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events
+from tai42_e2e.session_setup import ACCOUNT_PASSWORD, close, opened, person, template
+from tai42_e2e.session_store import stored_state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.undeclared_door_names import UNDECLARED_DOOR, UNDECLARED_DOOR_INPUT_PATH

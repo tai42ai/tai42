@@ -21,23 +21,12 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import (
-    close,
-    engine_acts,
-    engine_turn_refused,
-    engine_turns,
-    event,
-    event_names,
-    events,
-    input_reply,
-    opened,
-    person,
-    sandbox_probe,
-    state,
-    template,
-    wakes_written,
-    written_commands,
-)
+from tai42_e2e.sandbox_probe_ops import sandbox_probe
+from tai42_e2e.session_files import engine_acts
+from tai42_e2e.session_log import engine_turn_refused, engine_turns, event, event_names, events, input_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
+from tai42_e2e.session_store import wakes_written, written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_kinds.host_signals import ASKED_FILE, HOLDING_FILE, OPEN_FILE, RELEASE_FILE, read_opened

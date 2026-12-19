@@ -19,7 +19,8 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS
-from tai42_e2e.session_driving import event, event_names, input_reply, opened, person, template
+from tai42_e2e.session_log import event, event_names, input_reply
+from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
 

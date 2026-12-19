@@ -16,7 +16,9 @@ import pytest
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import LIMITS_NEUTRAL_MEMBERS
 from tai42_e2e.principals import ensure_human
-from tai42_e2e.session_driving import close, event, events, opened, state, template
+from tai42_e2e.session_log import event, events
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 
 from ._limits_support import key_of

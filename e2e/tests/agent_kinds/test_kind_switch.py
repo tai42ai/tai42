@@ -16,7 +16,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import agent_kind_row
-from tai42_e2e.session_driving import person, person_key, template
+from tai42_e2e.session_setup import person, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_kinds.names import FAKE_KIND, FAKE_KIND_MODULE

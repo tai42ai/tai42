@@ -13,18 +13,10 @@ import pytest
 from tai42_skeleton.sessions.actor.asks import OPEN_WORK_KILL_REFUSAL
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.pending_asks import pending_ids
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    close,
-    event,
-    events_named,
-    left_the_inbox,
-    opened,
-    person,
-    state,
-    template,
-)
+from tai42_e2e.pending_asks import left_the_inbox, pending_ids
+from tai42_e2e.session_log import SESSION_DEADLINE, event, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import work_acts_path

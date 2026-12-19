@@ -15,7 +15,7 @@ import pytest
 
 from tai42_e2e.manifests import build_sandbox_stack
 from tai42_e2e.mcp import McpClient
-from tai42_e2e.session_driving import sandbox_probe_on
+from tai42_e2e.sandbox_probe_ops import sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_computes import compute_records
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING

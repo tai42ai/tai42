@@ -13,7 +13,7 @@ import pytest
 
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import HAND_LISTED_SKILL
-from tai42_e2e.session_driving import person
+from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
 

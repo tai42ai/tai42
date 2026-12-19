@@ -26,21 +26,11 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import NON_TOOL_TARGET_NOUNS
 
+from tai42_e2e.api_routes import api_route, route_message, route_opened_session, route_reply
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
-from tai42_e2e.session_driving import (
-    api_route,
-    engine_turn_final,
-    event,
-    events_named,
-    input_ids,
-    route_message,
-    route_opened_session,
-    route_reply,
-    template,
-    turn_reply,
-    uploaded_media,
-)
+from tai42_e2e.session_log import engine_turn_final, event, events_named, input_ids, turn_reply
 from tai42_e2e.session_route_targets import (
     operator_sends,
     route_owner,
@@ -49,6 +39,7 @@ from tai42_e2e.session_route_targets import (
     served_attachment,
     session_target,
 )
+from tai42_e2e.session_setup import template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.state_records import declare_state
 

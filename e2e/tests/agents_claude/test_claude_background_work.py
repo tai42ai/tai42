@@ -13,7 +13,9 @@ import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, event, events_named, state
+from tai42_e2e.session_log import event, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (

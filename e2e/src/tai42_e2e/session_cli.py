@@ -11,7 +11,7 @@ from pathlib import Path
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.seeding import SeededKey
-from tai42_e2e.session_driving import person_key
+from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import RunningTai, run_tai, running_tai
 

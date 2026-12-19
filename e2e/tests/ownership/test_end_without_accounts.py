@@ -23,7 +23,8 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.principals import disable_principal, principal_row, remove_principal
 from tai42_e2e.seeding import ROOT_OWNER_ID
-from tai42_e2e.session_driving import opened, stored_events_named, stored_state, template
+from tai42_e2e.session_setup import opened, template
+from tai42_e2e.session_store import stored_events_named, stored_state
 from tai42_e2e.stack import TaiStack
 
 from ._end_support import end_records, end_rows

@@ -13,7 +13,7 @@ import pytest
 
 from tai42_e2e.connections import connections_of, connector_directory, start_connect
 from tai42_e2e.httpapi import refusal_of
-from tai42_e2e.session_driving import close, person, person_key
+from tai42_e2e.session_setup import close, person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_computes import created_hosts

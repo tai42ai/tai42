@@ -21,34 +21,15 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.api_routes import api_route, route_message, route_opened_session, route_reply
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, lose_the_holder
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    TAKE_OVER_DEADLINE,
-    api_route,
-    close,
-    engine_acts,
-    event,
-    event_names,
-    events_named,
-    frames,
-    input_reply,
-    lose_the_holder,
-    opened,
-    pending_commands,
-    person,
-    person_key,
-    route_message,
-    route_opened_session,
-    route_reply,
-    state,
-    stored_writes,
-    template,
-    turn_reply,
-    turn_row,
-    written_commands,
-)
+from tai42_e2e.session_files import engine_acts
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events_named, frames, input_reply, turn_reply
+from tai42_e2e.session_rows import state, turn_row
+from tai42_e2e.session_setup import close, opened, person, person_key, template
+from tai42_e2e.session_store import pending_commands, stored_writes, written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import ENGINE_GONE_TEXT

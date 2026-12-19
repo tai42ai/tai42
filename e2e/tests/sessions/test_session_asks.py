@@ -14,26 +14,15 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, lose_the_holder, respawn_after_the_engine_ended_it
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.interaction_records import stored_address
 from tai42_e2e.keys import create_service_owner, mint_admin_key, mint_key_for, provision_operator, provision_owner
-from tai42_e2e.pending_asks import find_pending, pending_items, streamed_ask, visible_pending
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    attach_acknowledged,
-    close,
-    engine_acts,
-    event,
-    events_named,
-    left_the_inbox,
-    lose_the_holder,
-    opened,
-    person,
-    respawn_after_the_engine_ended_it,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.pending_asks import find_pending, left_the_inbox, pending_items, streamed_ask, visible_pending
+from tai42_e2e.session_files import attach_acknowledged, engine_acts
+from tai42_e2e.session_log import event, events_named, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 

@@ -14,7 +14,9 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import SESSION_DEADLINE, close, event, event_names, events_named, state
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 

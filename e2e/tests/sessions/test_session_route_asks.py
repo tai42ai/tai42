@@ -28,20 +28,14 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import pytest
 
+from tai42_e2e.api_routes import route_opened_session
 from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route, wait_channel_acts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_owned
-from tai42_e2e.session_driving import (
-    account,
-    close,
-    event,
-    left_the_inbox,
-    person_key,
-    route_opened_session,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.pending_asks import left_the_inbox
+from tai42_e2e.session_log import event, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import account, close, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import (
     RECORDING_CHANNEL,

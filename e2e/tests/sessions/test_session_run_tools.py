@@ -15,23 +15,14 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, lose_the_holder
 from tai42_e2e.keys import mint_owned, provision_operator
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL
 from tai42_e2e.manifests.sessions import SESSIONS_INPUT_WAIT_MAX_SECONDS
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    account,
-    close,
-    event,
-    events_named,
-    left_the_inbox,
-    lose_the_holder,
-    opened,
-    person_key,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.pending_asks import left_the_inbox
+from tai42_e2e.session_log import event, events_named, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import account, close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_result, await_terminal, run_now, run_refused, submit
 from tai42_e2e_kinds.engine import WORK_WORDS

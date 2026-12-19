@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import opened, person, template
+from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING

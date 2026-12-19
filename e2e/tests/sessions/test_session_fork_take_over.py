@@ -20,27 +20,19 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.holding_worker import (
+    TAKE_OVER_DEADLINE,
+    holding_process,
+    lose_the_holder,
+    respawn_after_the_engine_ended_it,
+)
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    attach_acknowledged,
-    close,
-    engine_acts,
-    event,
-    event_names,
-    holding_process,
-    input_reply,
-    lose_the_holder,
-    opened,
-    person,
-    respawn_after_the_engine_ended_it,
-    session_file,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.session_files import attach_acknowledged, engine_acts, session_file
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
+from tai42_e2e.session_log import event, event_names, input_reply, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 

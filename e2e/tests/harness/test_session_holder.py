@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from tai42_e2e import StackResources, port_ownership, ports, readiness, spawning
+from tai42_e2e.holding_worker import holding_process, worker_log_since, worker_log_size
 from tai42_e2e.manifests import build_sessions_takeover_stack
 from tai42_e2e.procs import ProcessHandle
-from tai42_e2e.session_driving import holding_process, worker_log_since, worker_log_size
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Topology

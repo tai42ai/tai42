@@ -42,7 +42,8 @@ from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
-from tai42_e2e.session_driving import close, opened, person_key, session_file
+from tai42_e2e.session_files import session_file
+from tai42_e2e.session_setup import close, opened, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async

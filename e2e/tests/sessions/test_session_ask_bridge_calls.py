@@ -14,22 +14,13 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, lose_the_holder
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.pending_asks import pending_items
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    attach_acknowledged,
-    close,
-    event,
-    events_named,
-    left_the_inbox,
-    lose_the_holder,
-    opened,
-    person_key,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.pending_asks import left_the_inbox, pending_items
+from tai42_e2e.session_files import attach_acknowledged
+from tai42_e2e.session_log import event, events_named, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 

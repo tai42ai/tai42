@@ -24,7 +24,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_minimal_stack, with_laid_plugin
 from tai42_e2e.plugin_layer import LaidPlugin, lay_fixture_plugin
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import close, opened, person, template
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants

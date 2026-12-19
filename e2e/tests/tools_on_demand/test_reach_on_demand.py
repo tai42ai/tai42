@@ -16,7 +16,9 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_driving import close, event, events, events_named, final_text, opened, person, state, template
+from tai42_e2e.session_log import event, events, events_named, final_text
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.engine import UNLISTED_EVENT

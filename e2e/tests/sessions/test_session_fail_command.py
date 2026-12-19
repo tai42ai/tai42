@@ -16,20 +16,10 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    close,
-    engine_turn_refused,
-    event,
-    event_names,
-    opened,
-    person,
-    respawn_after_the_engine_ended_it,
-    send_abandoned,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, respawn_after_the_engine_ended_it, send_abandoned
+from tai42_e2e.session_log import engine_turn_refused, event, event_names, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.engine import ENGINE_TASK_FAILED_CODE
 

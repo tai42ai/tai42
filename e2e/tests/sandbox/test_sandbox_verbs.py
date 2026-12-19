@@ -17,7 +17,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
-from tai42_e2e.session_driving import sandbox_probe_on
+from tai42_e2e.sandbox_probe_ops import sandbox_probe_on
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [

@@ -15,7 +15,8 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import refusal_of
-from tai42_e2e.session_driving import close, opened, template, turn_reply
+from tai42_e2e.session_log import turn_reply
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_now, run_refused
 

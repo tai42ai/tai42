@@ -20,20 +20,13 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS, SESSIONS_SHORT_RETENTION_SECONDS
-from tai42_e2e.session_driving import (
-    event,
-    event_names,
-    file_put,
-    media_upload,
-    opened,
-    person,
-    session_file,
-    state,
-    switch_image,
-    template,
-    written_commands,
-)
+from tai42_e2e.media_uploads import media_upload
+from tai42_e2e.session_files import file_put, session_file
 from tai42_e2e.session_holds import held_create_image, release_held_act, wait_for_held_act
+from tai42_e2e.session_log import event, event_names
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import opened, person, switch_image, template
+from tai42_e2e.session_store import written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_switches import HELD_TRANSFER_FILE

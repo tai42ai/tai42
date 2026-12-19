@@ -12,7 +12,9 @@ import pytest
 from tai42_e2e.connections import disconnect_all
 from tai42_e2e.engine_home_files import engine_lives
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import SESSION_DEADLINE, close, event_names, events_named, state
+from tai42_e2e.session_log import SESSION_DEADLINE, event_names, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 

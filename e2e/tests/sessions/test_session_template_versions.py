@@ -10,19 +10,12 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, lose_the_holder
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    close,
-    event,
-    input_reply,
-    lose_the_holder,
-    opened,
-    person,
-    session_file,
-    state,
-    template,
-)
+from tai42_e2e.session_files import session_file
+from tai42_e2e.session_log import event, input_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

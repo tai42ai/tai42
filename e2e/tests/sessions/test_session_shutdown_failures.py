@@ -14,24 +14,14 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, respawn_after_the_engine_ended_it
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
 from tai42_e2e.notifications_feed import messages_naming
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    account,
-    close,
-    event,
-    event_names,
-    events,
-    input_reply,
-    opened,
-    person,
-    respawn_after_the_engine_ended_it,
-    session_file,
-    state,
-    template,
-)
+from tai42_e2e.session_files import session_file
+from tai42_e2e.session_log import event, event_names, events, input_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import account, close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import REMOVING_KIND
 

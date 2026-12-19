@@ -25,7 +25,8 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.session_driving import opened_by, template
+from tai42_e2e.session_rows import opened_by
+from tai42_e2e.session_setup import template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient

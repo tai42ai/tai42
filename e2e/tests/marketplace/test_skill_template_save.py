@@ -17,7 +17,7 @@ from tai42_e2e.fixture_catalog import RHO_REF, RHO_SKILL, RHO_SKILL_FILES, RHO_V
 from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.pkgsource import FixturePackageIndex
-from tai42_e2e.session_driving import account, person
+from tai42_e2e.session_setup import account, person
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
 

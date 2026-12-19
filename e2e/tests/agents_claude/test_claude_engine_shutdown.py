@@ -30,18 +30,10 @@ from tai42_e2e.manifests.sessions import (
 )
 from tai42_e2e.notifications_feed import messages_naming
 from tai42_e2e.restarts import deployment_settings
-from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
-    account,
-    close,
-    event,
-    event_names,
-    events,
-    file_put,
-    opened,
-    state,
-    template,
-)
+from tai42_e2e.session_files import file_put
+from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import account, close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 

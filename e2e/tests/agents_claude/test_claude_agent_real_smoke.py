@@ -33,20 +33,9 @@ from tai42_e2e.real_claude_code import (
     anthropic_session,
     assert_the_pinned_engine_answered,
 )
-from tai42_e2e.session_driving import (
-    close,
-    engine_turns,
-    event,
-    event_names,
-    events,
-    file_put,
-    input_reply,
-    person,
-    person_key,
-    session_file,
-    template,
-    turn_reply,
-)
+from tai42_e2e.session_files import file_put, session_file
+from tai42_e2e.session_log import engine_turns, event, event_names, events, input_reply, turn_reply
+from tai42_e2e.session_setup import close, person, person_key, template
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async

@@ -16,20 +16,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS, SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import (
-    close,
-    engine_acts,
-    event,
-    event_names,
-    file_put,
-    listed_row,
-    opened,
-    person,
-    state,
-    switch_image,
-    template,
-    wakes_written,
-)
+from tai42_e2e.session_files import engine_acts, file_put
 from tai42_e2e.session_holds import (
     held_create_image,
     held_read_image,
@@ -37,6 +24,10 @@ from tai42_e2e.session_holds import (
     release_held_act,
     wait_for_held_act,
 )
+from tai42_e2e.session_log import event, event_names
+from tai42_e2e.session_rows import listed_row, state
+from tai42_e2e.session_setup import close, opened, person, switch_image, template
+from tai42_e2e.session_store import wakes_written
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_switches import HELD_TRANSFER_FILE
 

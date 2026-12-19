@@ -14,7 +14,8 @@ import pytest
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.manifests import CLAUDE_CODE
-from tai42_e2e.session_driving import close, event, person, template
+from tai42_e2e.session_log import event
+from tai42_e2e.session_setup import close, person, template
 from tai42_e2e.stack import TaiStack
 
 #: How long the open is waited for: the install from the package index and the engine's start among it.

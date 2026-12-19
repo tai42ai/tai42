@@ -13,17 +13,11 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.api_routes import route_opened_session
 from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route
-from tai42_e2e.session_driving import (
-    TAKE_OVER_DEADLINE,
-    close,
-    event,
-    events_named,
-    person_key,
-    respawn_after_the_engine_ended_it,
-    route_opened_session,
-    template,
-)
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, respawn_after_the_engine_ended_it
+from tai42_e2e.session_log import event, events_named
+from tai42_e2e.session_setup import close, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 

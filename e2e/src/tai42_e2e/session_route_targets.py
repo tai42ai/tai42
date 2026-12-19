@@ -10,8 +10,9 @@ from typing import Any
 
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
+from tai42_e2e.api_routes import api_route, route_opened_session
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_driving import api_route, opened, person_key, route_opened_session, template
+from tai42_e2e.session_setup import opened, person_key, template
 from tai42_e2e.stack import TaiStack
 
 #: The target kinds a route delivers to a session through: every session-target case holds on both.

@@ -11,7 +11,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import refusal_of
-from tai42_e2e.session_driving import frames, person, state, template
+from tai42_e2e.session_log import frames
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import person, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")

@@ -14,16 +14,9 @@ from typing import Any
 import pytest
 
 from tai42_e2e.session_cli import SessionCli, person_cli
-from tai42_e2e.session_driving import (
-    close,
-    event,
-    events,
-    input_reply,
-    opened,
-    state,
-    template,
-    turn_reply,
-)
+from tai42_e2e.session_log import event, events, input_reply, turn_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.tcprelay import TcpRelay

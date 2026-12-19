@@ -11,7 +11,9 @@ import pytest
 
 from tai42_e2e.connections import start_connect
 from tai42_e2e.pending_asks import find_pending
-from tai42_e2e.session_driving import close, event, opened, person_key, template, turn_row
+from tai42_e2e.session_log import event
+from tai42_e2e.session_rows import turn_row
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_text, run_tai, table_rows
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND

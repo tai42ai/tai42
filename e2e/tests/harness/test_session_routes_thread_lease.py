@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE
 from tai42_e2e.manifests import build_session_routes_stack
-from tai42_e2e.session_driving import TAKE_OVER_DEADLINE
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import resolve_variants
 

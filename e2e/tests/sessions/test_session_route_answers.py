@@ -14,26 +14,15 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.api_routes import api_route, route_message, route_opened_session, route_reply
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT, UNSUPPORTED_TEXT
-from tai42_e2e.session_driving import (
-    api_route,
-    close,
-    engine_turn_final,
-    event,
-    events_named,
-    input_ids,
-    opened,
-    person_key,
-    route_message,
-    route_opened_session,
-    route_reply,
-    state,
-    template,
-    uploaded_media,
-)
+from tai42_e2e.session_log import engine_turn_final, event, events_named, input_ids
 from tai42_e2e.session_route_targets import served_attachment
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs(

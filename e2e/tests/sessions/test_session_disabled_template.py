@@ -15,8 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e.session_driving import event, input_reply, opened, person, state, template
 from tai42_e2e.session_holds import move_written_behind_a_held_input, release_held_call
+from tai42_e2e.session_log import event, input_reply
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing
 

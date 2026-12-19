@@ -17,8 +17,10 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, event_after_close, event_names, state
 from tai42_e2e.session_holds import move_written_behind_a_held_input, release_held_call
+from tai42_e2e.session_log import event, event_after_close, event_names
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
