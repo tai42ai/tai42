@@ -11,6 +11,7 @@ a fault there propagates as itself.
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 
 from tai42_contract.errors import OperationError
 from tai42_contract.storage import Storage, assert_not_root
@@ -29,9 +30,36 @@ logger = logging.getLogger(__name__)
 #: A write's judgment, read from the store against the holder records read before it: the holders that refuse.
 type WriteJudgment = Callable[[], Awaitable[list[ReferenceHolder]]]
 
+#: The holders that hold each of a set of stored ids through the store, keyed by id; an id none holds is left out.
+type HeldThroughStore = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
+
 
 def _file_delete_head(path: str) -> str:
     return f"file {path} cannot be deleted"
+
+
+@dataclass(frozen=True)
+class _Holds:
+    """One read of what holds a set of stored ids, judged for any part of the set.
+
+    ``held`` is every held stored id with its holders; ``reaching`` the held ids reaching each id of
+    the set; ``through_store`` the holders through the store of each id of the set.
+    """
+
+    held: dict[str, list[ReferenceHolder]]
+    reaching: dict[str, frozenset[str]]
+    through_store: dict[str, list[ReferenceHolder]]
+
+    def of(self, ids: frozenset[str]) -> list[ReferenceHolder]:
+        """Each holder a delete of one of ``ids``, a part of the set read, breaks.
+
+        The holders in ``held`` of one of them or of a held text reaching one, each once and in
+        ``held``'s order; then each id's holders through the store, in id order.
+        """
+        reaching = frozenset().union(*(self.reaching.get(id_, frozenset()) for id_ in ids))
+        return [
+            holder for root, holders in self.held.items() if root in ids or root in reaching for holder in holders
+        ] + [holder for id_ in sorted(ids) for holder in self.through_store.get(id_, [])]
 
 
 class StoreWrites:
@@ -39,13 +67,13 @@ class StoreWrites:
 
     ``storage`` returns the active Storage provider, raising when none is registered;
     ``held_templates`` answers every held stored id with its holders (the composition layer's
-    referee gather); ``roots_reaching`` answers which of a set of stored texts include, extend or
-    import one of a set of ids at any depth; ``held_through_store`` answers the holders that hold
-    one of a set of ids through the store; ``write_referee`` reads the records of the holders of a
+    referee gather); ``roots_reaching_each`` answers, for each of a set of ids, which of a set of
+    stored texts include, extend or import it at any depth; ``held_through_store`` answers the
+    holders that hold each of a set of ids through the store; ``write_referee`` reads the records of the holders of a
     stored id and answers the :data:`WriteJudgment` of a new content for it (the composition
     layer's write referee); ``evict_id`` drops the render state of one id and ``evict_dir`` of
     everything under a directory. ``held_templates`` and ``write_referee`` read the holders' stored
-    records and run under the holder fault mapping; ``roots_reaching``, ``held_through_store`` and
+    records and run under the holder fault mapping; ``roots_reaching_each``, ``held_through_store`` and
     the judgment run outside it.
     """
 
@@ -54,8 +82,8 @@ class StoreWrites:
         storage: Callable[[], Storage],
         *,
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        roots_reaching: Callable[[frozenset[str], frozenset[str]], Awaitable[frozenset[str]]],
-        held_through_store: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]],
+        roots_reaching_each: Callable[[frozenset[str], frozenset[str]], Awaitable[dict[str, frozenset[str]]]],
+        held_through_store: HeldThroughStore,
         write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         evict_id: Callable[[str], None],
         evict_dir: Callable[[str], None],
@@ -63,11 +91,11 @@ class StoreWrites:
         """Write through the provider ``storage`` returns.
 
         A write is checked against ``write_referee``'s judgment; a delete against ``held_templates``,
-        walked forward from the held ids through ``roots_reaching``, and against ``held_through_store``.
+        walked forward from the held ids through ``roots_reaching_each``, and against ``held_through_store``.
         """
         self._storage = storage
         self._held_templates = held_templates
-        self._roots_reaching = roots_reaching
+        self._roots_reaching_each = roots_reaching_each
         self._held_through_store = held_through_store
         self._write_referee = write_referee
         self._evict_id = evict_id
@@ -94,26 +122,20 @@ class StoreWrites:
         if holders:
             raise refusal(head, holders)
 
-    async def _holders_of(self, held: dict[str, list[ReferenceHolder]], ids: frozenset[str]) -> list[ReferenceHolder]:
-        """The holders deleting one of ``ids`` breaks: those ``held`` names for one of them or a text reaching one.
+    async def _holds(self, ids: frozenset[str], head: str) -> _Holds:
+        """What holds ``ids``, read once.
 
-        Then the holders ``held_through_store`` answers for ``ids``. ``held`` is what ``held_templates`` answered. The
-        held texts, what they include and the holders through the store are read outside the holder fault mapping, so
-        a store fault propagates as itself.
+        The holders' records are read under their fault mapping, ``head`` naming the refused change;
+        the held texts, what they include and the holders through the store are read after them and
+        outside it, so a store fault propagates as itself.
         """
-        reaching = await self._roots_reaching(frozenset(held) - ids, ids)
-        through_store = await self._held_through_store(ids)
-        return [
-            holder for root, holders in held.items() if root in ids or root in reaching for holder in holders
-        ] + through_store
-
-    async def _held(self, head: str) -> dict[str, list[ReferenceHolder]]:
-        """What ``held_templates`` answers, its holders' records read under their fault mapping."""
-        return await self._gathered(self._held_templates(), head)
+        held = await self._gathered(self._held_templates(), head)
+        reaching = await self._roots_reaching_each(frozenset(held) - ids, ids)
+        return _Holds(held, reaching, await self._held_through_store(ids))
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
         """Raise :class:`StoredObjectHeldError` under ``head`` naming every holder of ``ids``; nothing held passes."""
-        self._refuse(await self._holders_of(await self._held(head), ids), head, StoredObjectHeldError)
+        self._refuse((await self._holds(ids, head)).of(ids), head, StoredObjectHeldError)
 
     async def _refuse_write(self, path: str, content: str | bytes) -> None:
         """Raise :class:`StoredTextRefusedError` naming every holder of ``path`` that refuses ``content``.
@@ -163,25 +185,19 @@ class StoreWrites:
         finally:
             evict()
 
-    async def _refuse_held_object(self, path: str) -> None:
-        await self._refuse_held(frozenset({path}), head=_file_delete_head(path))
-
     async def refuse_held_objects(self, paths: list[str]) -> None:
         """Raise what :meth:`delete_object` raises for the first held path of ``paths``; delete nothing.
 
         The holder check a delete of the set runs, for a caller that must know every delete of a set
-        may proceed before it writes any of the set. The holders' records are read once and the set
-        is checked against them once; only a held set is checked path by path, to name its first
-        held path. A holder record that cannot be read raises :class:`HolderUnreadableError` naming
-        the first path.
+        may proceed before it writes any of the set. What holds the set is read once and every path
+        is judged on that one read. A holder record that cannot be read raises
+        :class:`HolderUnreadableError` naming the first path.
         """
         if not paths:
             return
-        held = await self._held(_file_delete_head(paths[0]))
-        if await self._holders_of(held, frozenset(paths)):
-            for path in paths:
-                head = _file_delete_head(path)
-                self._refuse(await self._holders_of(held, frozenset({path})), head, StoredObjectHeldError)
+        holds = await self._holds(frozenset(paths), _file_delete_head(paths[0]))
+        for path in paths:
+            self._refuse(holds.of(frozenset({path})), _file_delete_head(path), StoredObjectHeldError)
 
     async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored object at ``path`` unless a holder names it, directly or through a held text.
@@ -193,7 +209,7 @@ class StoreWrites:
         are locked and a configuration's write naming the object has committed or waits.
         """
         async with standing:
-            await self._refuse_held_object(path)
+            await self._refuse_held(frozenset({path}), _file_delete_head(path))
             await self._storage().delete(path)
 
     async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
@@ -233,7 +249,7 @@ class StoreWrites:
         than in each backend.
         """
         async with standing:
-            await self._refuse_held_object(path)
+            await self._refuse_held(frozenset({path}), _file_delete_head(path))
             try:
                 await self._storage().delete(path)
             except FileNotFoundError:

@@ -37,7 +37,7 @@ from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching
+from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching_each
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
 from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read, template_reads
@@ -51,7 +51,7 @@ from tai42_skeleton.template.render_cache import (
 from tai42_skeleton.template.render_locale import compiled_for_locale, list_format, locale_variant_ids, with_locale
 from tai42_skeleton.template.settings import template_cache_settings
 from tai42_skeleton.template.sources import SourceLoader
-from tai42_skeleton.template.store_writes import StoreWrites, WriteJudgment
+from tai42_skeleton.template.store_writes import HeldThroughStore, StoreWrites, WriteJudgment
 from tai42_skeleton.template.stored_uses import StoredUses
 
 #: The process-wide source of :attr:`ResourceManager.epoch`: never reset, so every manager built in
@@ -124,7 +124,7 @@ class ResourceManager:
         *,
         on_evicted: Callable[[TemplateEviction], None],
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        held_through_store: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]],
+        held_through_store: HeldThroughStore,
         write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
         stored_uses: Callable[[], StoredUses],
     ):
@@ -133,7 +133,7 @@ class ResourceManager:
         ``provider`` is the Storage backend, or ``None`` when none is registered; ``on_evicted``
         receives every eviction this manager applies; ``held_templates`` answers every held stored
         id with its holders, the check every delete reads first, walked forward from the held ids
-        (:meth:`roots_reaching`), with the holders ``held_through_store`` answers for the deleted ids;
+        (:meth:`roots_reaching_each`), with the holders ``held_through_store`` answers for each deleted id;
         ``write_referee`` reads the records of the holders of a stored id and answers the judgment of
         a new content for it, the check every write reads first (:class:`StoreWrites`);
         ``stored_uses`` starts the use check of one render or one read of a stored id as a source.
@@ -171,7 +171,7 @@ class ResourceManager:
         self._store_writes = StoreWrites(
             lambda: self.provider,
             held_templates=self._held_templates,
-            roots_reaching=self.roots_reaching,
+            roots_reaching_each=self.roots_reaching_each,
             held_through_store=self._held_through_store,
             write_referee=self._write_referee,
             evict_id=self.evict_compiled,
@@ -584,12 +584,12 @@ class ResourceManager:
             await self.render_standing_in(text, standing_in)
         return path in reads
 
-    async def roots_reaching(self, roots: frozenset[str], targets: frozenset[str]) -> frozenset[str]:
-        """Every text of ``roots`` that includes, extends or imports one of ``targets`` by a literal name, at any depth.
+    async def roots_reaching_each(self, roots: frozenset[str], targets: frozenset[str]) -> dict[str, frozenset[str]]:
+        """The texts of ``roots`` that include, extend or import each of ``targets`` by a literal name, keyed by target.
 
-        Reads only the texts ``roots`` reach, never a listing of the store.
+        At any depth. Reads only the texts ``roots`` reach, never a listing of the store.
         """
-        return await roots_reaching(roots, targets, lambda template_id: self._references_of(template_id, {}))
+        return await roots_reaching_each(roots, targets, lambda template_id: self._references_of(template_id, {}))
 
     async def reached_from(self, roots: Mapping[str, str]) -> frozenset[str]:
         """Every id the texts ``roots`` give by id include, extend or import by a literal name, at any depth.

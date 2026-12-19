@@ -60,8 +60,8 @@ def app_held_templates() -> Awaitable[dict[str, list[ReferenceHolder]]]:
     return instance.app._template_delete_referee_registry.held_templates()
 
 
-def app_held_through_store(ids: frozenset[str]) -> Awaitable[list[ReferenceHolder]]:
-    """Every holder of one of ``ids`` through the store, as the app's own manager reads it."""
+def app_held_through_store(ids: frozenset[str]) -> Awaitable[dict[str, list[ReferenceHolder]]]:
+    """The holders of each of ``ids`` through the store, keyed by id, as the app's own manager reads it."""
     return library_holders_of(ids)
 
 

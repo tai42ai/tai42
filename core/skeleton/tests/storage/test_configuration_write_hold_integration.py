@@ -296,12 +296,12 @@ async def _configuration_holders() -> dict[str, list[ReferenceHolder]]:
     return held
 
 
-async def _reaching_none(_roots: frozenset[str], _ids: frozenset[str]) -> frozenset[str]:
-    return frozenset()
+async def _reaching_none(_roots: frozenset[str], ids: frozenset[str]) -> dict[str, frozenset[str]]:
+    return dict.fromkeys(ids, frozenset())
 
 
-async def _held_through_no_store(_ids: frozenset[str]) -> list[ReferenceHolder]:
-    return []
+async def _held_through_no_store(_ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return {}
 
 
 async def _refusing_no_write() -> list[ReferenceHolder]:
@@ -317,7 +317,7 @@ def _store_writes(objects: RecordingStorage, held_templates) -> StoreWrites:
     return StoreWrites(
         lambda: objects,
         held_templates=held_templates,
-        roots_reaching=_reaching_none,
+        roots_reaching_each=_reaching_none,
         held_through_store=_held_through_no_store,
         write_referee=_no_write_referee,
         evict_id=lambda _path: None,

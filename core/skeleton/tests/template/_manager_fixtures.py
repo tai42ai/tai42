@@ -16,7 +16,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
-from tai42_skeleton.template.store_writes import WriteJudgment
+from tai42_skeleton.template.store_writes import HeldThroughStore, WriteJudgment
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -81,8 +81,8 @@ async def _no_holders() -> dict[str, list[ReferenceHolder]]:
     return {}
 
 
-async def _held_through_no_store(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return []
+async def _held_through_no_store(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return {}
 
 
 async def _no_write_refusals(template_id: str, content: str | bytes) -> list[ReferenceHolder]:
@@ -111,7 +111,7 @@ def _manager(
     held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]] = _no_holders,
     write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]] = _no_write_referee,
     *,
-    held_through_store: Callable[[frozenset[str]], Awaitable[list[ReferenceHolder]]] = _held_through_no_store,
+    held_through_store: HeldThroughStore = _held_through_no_store,
     on_evicted: Callable[[TemplateEviction], None] = lambda _eviction: None,
 ) -> tuple[ResourceManager, _InMemoryStorage]:
     registry = StorageRegistry()

@@ -267,9 +267,9 @@ async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_delete
 async def test_a_set_no_holder_holds_is_held_checked_once_as_one_set(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[frozenset[str]] = []
 
-    async def held_through_store(ids: frozenset[str]) -> list[ReferenceHolder]:
+    async def held_through_store(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(ids)
-        return []
+        return {}
 
     manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_through_store=held_through_store)
     events: list[str] = []
@@ -280,6 +280,23 @@ async def test_a_set_no_holder_holds_is_held_checked_once_as_one_set(monkeypatch
     assert events == ["holders"]
     assert asked == [frozenset({"dir/a.j2", "dir/b.j2", "dir/gone.j2"})]
     assert store.set_deletes == [["dir/b.j2", "dir/a.j2", "dir/gone.j2"]]
+
+
+async def test_a_set_whose_held_check_finds_a_holder_is_refused_whatever_a_later_read_answers() -> None:
+    asks: list[frozenset[str]] = []
+
+    async def held_through_store(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+        asks.append(ids)
+        return {"dir/a.j2": [_LIBRARY_HOLDER]} if len(asks) == 1 else {}
+
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_through_store=held_through_store)
+    with pytest.raises(StoredObjectHeldError) as caught:
+        await manager.delete_objects(["dir/b.j2", "dir/a.j2"], standing=nullcontext())
+    assert caught.value.head == "file dir/a.j2 cannot be deleted"
+    assert caught.value.holders == [_LIBRARY_HOLDER]
+    assert asks == [frozenset({"dir/a.j2", "dir/b.j2"})]
+    assert store.set_deletes == []
+    assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
 
 
 async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:
@@ -544,11 +561,11 @@ _LIBRARY_HOLDER = ReferenceHolder(
 )
 
 
-async def _library_holds_dir_a(ids: frozenset[str]) -> list[ReferenceHolder]:
-    return [_LIBRARY_HOLDER] if "dir/a.j2" in ids else []
+async def _library_holds_dir_a(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return {"dir/a.j2": [_LIBRARY_HOLDER]} if "dir/a.j2" in ids else {}
 
 
-async def _store_fault_through_store(ids: frozenset[str]) -> list[ReferenceHolder]:
+async def _store_fault_through_store(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
     raise _StoreFaultError("the store is not configured")
 
 

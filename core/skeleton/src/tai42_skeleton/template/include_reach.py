@@ -83,25 +83,30 @@ async def reached_from(roots: frozenset[str], references_of: ReferencesOf) -> fr
     return frozenset().union(*(await _literal_names_read(roots, frozenset(), references_of)).values())
 
 
-async def roots_reaching(roots: frozenset[str], targets: frozenset[str], references_of: ReferencesOf) -> frozenset[str]:
-    """Every id of ``roots`` that reaches one of ``targets`` by literal names at any depth.
+async def roots_reaching_each(
+    roots: frozenset[str], targets: frozenset[str], references_of: ReferencesOf
+) -> dict[str, frozenset[str]]:
+    """The ids of ``roots`` that reach each of ``targets`` by literal names at any depth, keyed by target.
 
-    Reads each text reachable from ``roots`` once, then follows the names read back from
-    ``targets``. No id of ``targets`` is read or answered: a root among them is the caller's
+    Reads each text reachable from ``roots`` once, then follows the names read back from each
+    target. No id of ``targets`` is read or answered: a root among them is the caller's
     already. A template a text names by an expression is known only at render and links nothing
     here, where :func:`reaches` answers ``None`` for it instead: a delete has no arguments to
-    render with.
+    render with. Every target is a key, mapped to nothing where no root reaches it.
     """
     included_by: dict[str, set[str]] = {}
     for template_id, names in (await _literal_names_read(roots, targets, references_of)).items():
         for name in names:
             included_by.setdefault(name, set()).add(template_id)
-    reaching: set[str] = set()
-    level = set(targets)
-    while level:
-        level = {text for name in level for text in included_by.get(name, ())} - reaching
-        reaching |= level
-    return frozenset(reaching & roots)
+    reaching_each: dict[str, frozenset[str]] = {}
+    for target in targets:
+        reaching: set[str] = set()
+        level = {target}
+        while level:
+            level = {text for name in level for text in included_by.get(name, ())} - reaching
+            reaching |= level
+        reaching_each[target] = frozenset(reaching & roots)
+    return reaching_each
 
 
-__all__ = ["ReferencesOf", "reached_from", "reaches", "roots_reaching"]
+__all__ = ["ReferencesOf", "reached_from", "reaches", "roots_reaching_each"]

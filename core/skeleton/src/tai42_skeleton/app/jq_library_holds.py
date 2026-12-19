@@ -73,8 +73,8 @@ async def library_write_verdict(template_id: str, text: str | None, standing_in:
     return LibraryVerdict(None, library)
 
 
-async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
-    """A holder for each of ``ids`` a held library file reaches by a literal name, at any depth, in id order.
+async def library_holders_of(ids: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    """The holder of each of ``ids`` a held library file reaches by a literal name, at any depth, keyed by id.
 
     One walk of the files' literal names answers every id. Nothing for an id under the library's directory, or with
     no storage provider. The error refusing the held texts' read, and a store fault, raise.
@@ -84,18 +84,20 @@ async def library_holders_of(ids: frozenset[str]) -> list[ReferenceHolder]:
     targets = sorted(template_id for template_id in ids if not in_library_place(template_id))
     manager = instance.app.storage.resource_manager
     if not targets or not manager.has_provider:
-        return []
+        return {}
     reached = await manager.reached_from(await instance.app._jq_library.texts())
     kind = holder_kinds.JQ_LIBRARY
-    return [
-        kind.holder(
-            name=LIBRARY_DIR_ID,
-            locator={"template": template_id},
-            summary=f"{kind.kind} {LIBRARY_DIR_ID!r} reads {template_id!r}",
-        )
+    return {
+        template_id: [
+            kind.holder(
+                name=LIBRARY_DIR_ID,
+                locator={"template": template_id},
+                summary=f"{kind.kind} {LIBRARY_DIR_ID!r} reads {template_id!r}",
+            )
+        ]
         for template_id in targets
         if template_id in reached
-    ]
+    }
 
 
 def _write_holder(template_id: str, reason: str) -> ReferenceHolder:
