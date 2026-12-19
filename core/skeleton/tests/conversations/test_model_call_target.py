@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import (
+    AnswerPart,
     ChannelConversationRoute,
     OverlapPolicy,
     current_conversation_turn,
@@ -39,6 +40,8 @@ from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
 from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.model_call.content import refuse_unseen_line
+from tai42_skeleton.operations.model_call.input import UnseenLine
 from tai42_skeleton.tools import door_run as door_run_module
 
 from .conftest import (
@@ -54,6 +57,7 @@ from .conftest import (
     record_is,
     serve_tool,
 )
+from .thread_records import THREAD_BASE_EPOCH, client_record, seed
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -230,7 +234,7 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_the_model_call
             await _turn("second", "P2")
 
     assert tools.calls[1]["input"]["unseen"][0] == {"role": "user", "content": "first", "attachments": [_DOC_ID]}
-    assert f"a file of record {first} is no longer held; its line is handed without it" in caplog.text
+    assert f"a file of record {first} is no longer held; it is left out of its line" in caplog.text
 
 
 async def test_an_operator_s_file_sent_in_a_manual_period_reaches_the_next_model_call_with_its_line(
@@ -262,6 +266,65 @@ async def test_an_operator_s_file_sent_in_a_manual_period_reaches_the_next_model
     assert tools.calls[0]["input"]["unseen"] == [
         {"role": "assistant", "content": "here is the file", "attachments": [_DOC_ID]}
     ]
+
+
+def _file_alone_by_another_target() -> ConversationRecord:
+    """The message another target answered on the thread with :data:`_PHOTO` and no text."""
+    return client_record(
+        "c1",
+        THREAD_BASE_EPOCH,
+        status="answered",
+        target=("tool", "other"),
+        target_action="started",
+        route_name="model-line",
+        thread_id=_THREAD,
+        answer="",
+        answer_parts=[AnswerPart(media=[_PHOTO])],
+    )
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "gone"])
+async def test_another_target_s_answer_of_a_file_alone_is_a_line_of_the_next_model_call_while_it_is_held(
+    conversations_env, monkeypatch, caplog, held
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        if held:
+            store = InboundMediaMetaStore(ConversationsSettings())
+            await put_media_meta(store, _PHOTO_ID, pending=False, bound_record_id="c1", expiry_at=time.time() + 1000)
+        await seed(_file_alone_by_another_target())
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            answered = await _turn("what was it?", "P1")
+            await _turn("and now?", "P2")
+
+    said = {"role": "user", "content": "text c1", "attachments": []}
+    file_line = {"role": "assistant", "content": "", "attachments": [_PHOTO_ID]}
+    assert [call["input"]["unseen"] for call in tools.calls] == [[said, file_line] if held else [said], []]
+    for index, line in enumerate(tools.calls[0]["input"]["unseen"]):
+        refuse_unseen_line(index, UnseenLine.model_validate(line))
+    assert answered.answer == "answered"
+    assert caplog.text.count("the assistant line of record c1 has no text and no file left") == (0 if held else 1)
+
+
+async def test_a_line_left_with_nothing_is_not_met_again_after_a_turn_that_failed_once_handed(
+    conversations_env, monkeypatch, caplog
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_marks_then_fails, _answers)
+    _serve(monkeypatch, tools)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        await seed(_file_alone_by_another_target())
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            await _turn("what was it?", "P1")
+            await _turn("and now?", "P2")
+
+    assert _lines(tools.calls[0]) == [("user", "text c1")]
+    assert ("user", "text c1") not in _lines(tools.calls[1])
+    assert caplog.text.count("the assistant line of record c1 has no text and no file left") == 1
 
 
 @pytest.mark.parametrize("ending", [_fails_before_its_write, _refused_before_its_write], ids=["a failure", "a refusal"])

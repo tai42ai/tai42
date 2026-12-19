@@ -50,13 +50,13 @@ class _TurnInbox:
             media = await load_served_media(media_id, max_bytes=None)
         except MediaNotFoundError:
             logger.warning(
-                "sessions: media %s of a thread line is no longer held; the line is handed without it", media_id
+                "sessions: media %s of a thread line is no longer held; it is left out of the line", media_id
             )
             return None
         if media.kind is MediaKind.IMAGE and not reads_images:
             logger.warning(
-                "sessions: media %s of a thread line is an image the session's kind reads not; the line is handed "
-                "without it",
+                "sessions: media %s of a thread line is an image the session's kind reads not; it is left out of "
+                "the line",
                 media_id,
             )
             return None
@@ -71,12 +71,15 @@ class _TurnInbox:
         return ResolvedAttachment(path=path, media_type=mime, kind=kind)
 
 
-async def _placed_line(inbox: _TurnInbox, line: ShapedLine, *, reads_images: bool) -> UnseenLine:
+async def _placed_line(inbox: _TurnInbox, line: ShapedLine, *, reads_images: bool) -> UnseenLine | None:
+    """The line with its files placed; ``None`` where it is left with neither text nor file."""
     attachments = [
         placed
         for media_id in line.attachments
         if (placed := await inbox.place_line_file(media_id, reads_images=reads_images)) is not None
     ]
+    if not line.content and not attachments:
+        return None
     return UnseenLine(role=line.role, content=line.content, attachments=attachments)
 
 
@@ -84,12 +87,24 @@ async def resolve_attachments(held: HeldSession, turn: int, shaped: ShapedInput)
     """The input as ``turn`` receives it: its files and its lines' files written into the inbox, each with its kind.
 
     An input's file the platform does not hold raises. A line's file it no longer holds, and a line's image for a kind
-    that reads none, is left out with a log line, the line's text standing.
+    that reads none, is left out with a log line, the line's text standing; a line left with neither text nor file
+    is not handed, logged.
     """
     inbox = _TurnInbox(held, turn)
     attachments = [await inbox.place(media_id) for media_id in shaped.attachments]
     reads_images = kind_reads_images(held.record.kind)
-    unseen = [await _placed_line(inbox, line, reads_images=reads_images) for line in shaped.unseen]
+    unseen: list[UnseenLine] = []
+    for line in shaped.unseen:
+        placed = await _placed_line(inbox, line, reads_images=reads_images)
+        if placed is None:
+            logger.warning(
+                "sessions: the %s line of session %s's turn %s has no text and no file left; it is not handed",
+                line.role,
+                held.session_id,
+                turn,
+            )
+        else:
+            unseen.append(placed)
     return ResolvedInput(turn=turn, text=shaped.text, attachments=attachments, unseen=unseen)
 
 

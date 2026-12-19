@@ -975,6 +975,32 @@ async def test_an_operator_s_file_reaches_the_session_s_next_turn_with_its_line(
     assert opened.input.unseen == [ShapedLine(role="assistant", content="sent o1", attachments=[_HELD_FILES[0]])]
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["held", "gone"])
+async def test_an_answer_of_a_file_alone_is_a_line_of_the_session_s_next_turn_while_it_is_held(
+    route, monkeypatch, caplog, held
+):
+    file = _HELD_FILES[0]
+    async with media_meta_on_fakeredis(monkeypatch):
+        if held:
+            media = InboundMediaMetaStore(ConversationsSettings())
+            await put_media_meta(media, file, pending=False, bound_record_id="n1", expiry_at=time.time() + 1000)
+        part = AnswerPart(media=[MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{file}")])
+        await seed(
+            started_message("m0", THREAD_BASE_EPOCH),
+            send_record("n1", THREAD_BASE_EPOCH + 1).model_copy(update={"answer": "", "answer_parts": [part]}),
+            delivered_message("m1", THREAD_BASE_EPOCH + 2),
+        )
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            first = await opened_route_turn(turn_opening("m1"))
+            await first.hand()
+            await seed(delivered_message("m2", THREAD_BASE_EPOCH + 3))
+            second = await opened_route_turn(turn_opening("m2"))
+
+    assert first.input.unseen == ([ShapedLine(role="assistant", content="", attachments=[file])] if held else [])
+    assert second.input.unseen == []
+    assert caplog.text.count("the assistant line of record n1 has no text and no file left") == (0 if held else 1)
+
+
 async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writes_once_more(route, monkeypatch):
     await seed(
         started_message("m0", THREAD_BASE_EPOCH),

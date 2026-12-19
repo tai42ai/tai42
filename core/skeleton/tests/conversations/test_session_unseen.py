@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import AnswerPart, Person, PersonAddress
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, LocationElement, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
@@ -524,7 +524,7 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_every_target_s
         {"role": "user", "content": "text c1", "attachments": [_DOC_ID]},
     ]
     left_out = [r.getMessage() for r in caplog.records if "is no longer held" in r.getMessage()]
-    assert left_out == ["conversations: a file of record c1 is no longer held; its line is handed without it"] * 2
+    assert left_out == ["conversations: a file of record c1 is no longer held; it is left out of its line"] * 2
 
 
 async def test_a_sent_message_s_files_are_its_assistant_line_s_attachments_on_every_target(thread, hold):
@@ -573,7 +573,85 @@ async def test_a_sent_file_not_served_or_no_longer_held_is_left_out_of_its_line_
         assert _lines(await _read()) == [("op1", "assistant", "three files", (_DOC_ID,))]
 
     assert "an attachment of record op1 is no medium the platform serves" in caplog.text
-    assert "a file of record op1 is no longer held; its line is handed without it" in caplog.text
+    assert "a file of record op1 is no longer held; it is left out of its line" in caplog.text
+
+
+def _other_s_answer(message_id: str, at: float, *parts: AnswerPart) -> ConversationRecord:
+    """Another target's turn answering with ``parts``, none of them holding a text."""
+    return _client(message_id, at, status="answered", target=("tool", "other"), answer="", answer_parts=list(parts))
+
+
+async def test_an_answer_of_files_alone_is_a_line_with_no_text_on_every_target(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, _sent("", _PHOTO), _sent("", _DOC)),
+        send_record("n2", THREAD_BASE_EPOCH + 2).model_copy(update={"answer": "", "answer_parts": [_sent("", _PHOTO)]}),
+    )
+
+    session = await _read()
+    tool = await _read_for_tool()
+
+    assert _lines(session) == [
+        ("c1", "user", "text c1", ()),
+        ("c1", "assistant", "", (_PHOTO_ID, _DOC_ID)),
+        ("n2", "assistant", "", (_PHOTO_ID,)),
+    ]
+    assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_an_answer_of_files_alone_is_no_line_to_the_target_that_gave_it(thread, hold):
+    await hold(_PHOTO_ID)
+    own = _client(OWN, _OWN_AT, target=("tool", "echo"))
+    await seed(
+        _client(
+            "c1",
+            THREAD_BASE_EPOCH + 1,
+            status="answered",
+            target=("tool", "echo"),
+            target_action="taken",
+            answer="",
+            answer_parts=[_sent("", _PHOTO)],
+        ),
+        own,
+    )
+
+    assert [(line["role"], line["content"]) for line in (await _read_for_tool()).lines_block()] == [("user", "text c1")]
+
+
+async def test_a_line_with_no_text_and_no_file_held_is_not_handed_logged_and_stays_projected(thread, hold, caplog):
+    await hold(_DOC_ID)
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, _sent("", _PHOTO)),
+        _other_s_answer("c2", THREAD_BASE_EPOCH + 2, _sent("", elsewhere)),
+        _other_s_answer("c3", THREAD_BASE_EPOCH + 3, _sent("", _PHOTO, _DOC)),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        unseen = await _read()
+
+    assert [line for line in _lines(unseen) if line[1] == "assistant"] == [("c3", "assistant", "", (_DOC_ID,))]
+    assert [entry for entry in unseen.projected if entry[1] == "assistant"] == [
+        ("c1", "assistant"),
+        ("c2", "assistant"),
+        ("c3", "assistant"),
+    ]
+    not_handed = [r.getMessage() for r in caplog.records if "is not handed" in r.getMessage()]
+    assert not_handed == [
+        f"conversations: the assistant line of record {message_id} has no text and no file left; it is not handed"
+        for message_id in ("c1", "c2")
+    ]
+
+
+async def test_an_answer_of_a_location_alone_is_no_line(thread):
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, AnswerPart(location=LocationElement(latitude=1.0, longitude=2.0)))
+    )
+
+    unseen = await _read()
+
+    assert _lines(unseen) == [("c1", "user", "text c1", ())]
+    assert unseen.projected == (("c1", "user"),)
 
 
 async def test_a_line_handed_already_has_its_files_neither_asked_after_nor_logged(thread, hold, monkeypatch, caplog):

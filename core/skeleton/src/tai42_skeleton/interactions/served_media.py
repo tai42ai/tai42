@@ -3,15 +3,16 @@
 The inbound blob-backed store (the metadata record on the conversations Redis, then the bytes via
 the storage provider) is consulted first, else the outbound Redis media store. The served-media
 HTTP route and ``app.media.read_media`` both read through :func:`load_served_media`, so the two
-apply the same rules; :func:`held_media_ids` answers which ids the two stores hold. The id is a
-capability secret: the errors this module raises never carry it; the operator's warning log names it.
+apply the same rules; :func:`held_media_ids` answers which ids the two stores hold, and
+:func:`outbound_media_ids` which the outbound one does. The id is a capability secret: the errors
+this module raises never carry it; the operator's warning log names it.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from tai42_contract.interactions import (
@@ -90,12 +91,16 @@ async def held_media_ids(media_ids: Collection[str]) -> frozenset[str]:
     stored = await manager.media_meta.pending_states(candidates) if manager.durable else {}
     inbound = {media_id for media_id, pending in stored.items() if not pending or await _settled(media_id)}
     rest = [media_id for media_id in candidates if media_id not in stored]
-    if not rest or not interactions_store_configured():
-        return frozenset(inbound)
+    return frozenset(inbound) | await outbound_media_ids(rest)
+
+
+async def outbound_media_ids(media_ids: Sequence[str]) -> frozenset[str]:
+    """The ids among ``media_ids`` the outbound store holds, read in one round trip; an unconfigured one holds none."""
+    if not media_ids or not interactions_store_configured():
+        return frozenset()
     settings = interactions_settings()
     async with client_ctx(RedisClient, settings.redis) as r:
-        outbound = await stored_media_ids(InteractionStore(settings.key_prefix), r, rest)
-    return frozenset(inbound) | outbound
+        return await stored_media_ids(InteractionStore(settings.key_prefix), r, media_ids)
 
 
 async def _settled(media_id: str) -> bool:
