@@ -75,7 +75,7 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
                 "tag": "presets",
                 "name": composer,
                 "locator": {},
-                "summary": f"preset {composer!r}",
+                "summary": f"preset {composer!r} composes {base!r}",
                 "owned_kind": "presets",
             }
         ],

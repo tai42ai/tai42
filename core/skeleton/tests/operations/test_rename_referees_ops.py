@@ -221,7 +221,7 @@ def test_preview_door_returns_union_of_presets_and_referees(versioning_pg) -> No
             # The full union: the referencing preset (preset-body leg) PLUS the registered
             # referee's holder.
             assert holders == [
-                holder_kinds.PRESET.holder(name="composer", summary="preset 'composer'").model_dump(),
+                holder_kinds.PRESET.holder(name="composer", summary="preset 'composer' composes 'leaf'").model_dump(),
                 _SCHEDULE_HOLDER.model_dump(),
             ]
 

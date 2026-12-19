@@ -160,8 +160,10 @@ async def rename_holders_by_tool(
     by_tool: dict[str, list[ReferenceHolder]] = {}
     for tool, branches in tools.items():
         composers = [
-            holder_kinds.PRESET.holder(name=composer, summary=f"preset {composer!r}")
-            for composer in await config.presets.composers_of(tool)
+            holder_kinds.PRESET.holder(
+                name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
+            )
+            for composer, composed in (await config.presets.compositions_of(tool)).items()
         ]
         by_tool[tool] = [*composers, *_in_order(answers, [tool, *branches])]
     return by_tool

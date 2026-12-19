@@ -493,7 +493,7 @@ _HOLDERS_PREVIEW = {
             "tag": "presets",
             "name": "f",
             "locator": {},
-            "summary": "preset 'f'",
+            "summary": "preset 'f' composes 'p'",
             "owned_kind": "presets",
         },
         {
@@ -501,7 +501,7 @@ _HOLDERS_PREVIEW = {
             "tag": "schedules",
             "name": "nightly",
             "locator": {"id": "nightly"},
-            "summary": "schedule 'nightly'",
+            "summary": "schedule 'nightly' fires 'p'",
             "owned_kind": "schedules",
         },
     ],
@@ -520,7 +520,7 @@ def test_presets_list_prints_an_unreadable_stored_row(monkeypatch: pytest.Monkey
 
 
 def test_presets_rename_prints_every_holder_of_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    message = "preset 'p' cannot be renamed — held by:\n- preset 'f'\nupdate those references first"
+    message = "preset 'p' cannot be renamed — held by:\n- preset 'f' composes 'p'\nupdate those references first"
 
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response(message, 409)
@@ -529,7 +529,7 @@ def test_presets_rename_prints_every_holder_of_a_refusal(monkeypatch: pytest.Mon
     assert result.exit_code == 1
     assert result.output.splitlines() == [
         "Error (HTTP 409): preset 'p' cannot be renamed — held by:",
-        "- preset 'f'",
+        "- preset 'f' composes 'p'",
         "update those references first",
     ]
 
@@ -543,10 +543,10 @@ def test_presets_referees_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPa
     result = run_cli(monkeypatch, handler, ["presets", "referees", "p", "--action", "rename"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [
-        "kind      tag        name     locator            summary             owned_kind",
-        "--------  ---------  -------  -----------------  ------------------  ----------",
-        "preset    presets    f        {}                 preset 'f'          presets   ",
-        'schedule  schedules  nightly  {"id": "nightly"}  schedule \'nightly\'  schedules ',
+        "kind      tag        name     locator            summary                       owned_kind",
+        "--------  ---------  -------  -----------------  ----------------------------  ----------",
+        "preset    presets    f        {}                 preset 'f' composes 'p'       presets   ",
+        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules ",
     ]
 
 

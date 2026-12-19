@@ -1609,7 +1609,9 @@ def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(versioning_p
                 json_request("POST", "/api/presets/target/rename", name="target", body={"new_name": "renamed"})
             )
             assert resp.status_code == 409
-            assert "held by:\n- preset 'a_ref'\n- preset 'z_ref'\n" in response_error(resp)  # every referee, sorted
+            assert (
+                "held by:\n- preset 'a_ref' composes 'target'\n- preset 'z_ref' composes 'target'\n"
+            ) in response_error(resp)  # every referee, sorted
             # Nothing moved, nothing emitted: the preset still runs as it did, probed as the
             # platform itself so the probe needs no caller's grants.
             from tai42_skeleton.authz.execution import bind_internal_identity
@@ -2223,14 +2225,16 @@ def test_conflicted_reason_null_when_healthy(versioning_pg, emit):
 
 # -- referees door -----------------------------------------------------------
 
-_COMPOSER_HOLDER = {
-    "kind": "preset",
-    "tag": "presets",
-    "name": "composer",
-    "locator": {},
-    "summary": "preset 'composer'",
-    "owned_kind": "presets",
-}
+
+def _composer_holder(composed: str) -> dict[str, object]:
+    return {
+        "kind": "preset",
+        "tag": "presets",
+        "name": "composer",
+        "locator": {},
+        "summary": f"preset 'composer' composes {composed!r}",
+        "owned_kind": "presets",
+    }
 
 
 def _referees_request(name: str, action: str) -> Request:
@@ -2263,7 +2267,7 @@ def test_referees_lists_referencing_presets(versioning_pg, emit):
                 "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )
             data = response_data(await router.preset_referees(_referees_request("leaf", "rename")))
-            assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
+            assert data == {"action": "rename", "holders": [_composer_holder("leaf")]}
 
     asyncio.run(run())
 
@@ -2282,7 +2286,7 @@ def test_referees_lists_presets_composing_a_branch_of_the_preset(versioning_pg, 
                 "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )
             data = response_data(await router.preset_referees(_referees_request("leaf", "rename")))
-            assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
+            assert data == {"action": "rename", "holders": [_composer_holder("leaf_exta")]}
 
             rows = {r["name"]: r for r in response_data(await router.list_presets(json_request("GET", "/api/presets")))}
             assert rows["leaf"]["used_by"] == ["composer"]
@@ -2293,7 +2297,7 @@ def test_referees_lists_presets_composing_a_branch_of_the_preset(versioning_pg, 
                 json_request("POST", "/api/presets/leaf/rename", name="leaf", body={"new_name": "renamed"})
             )
             assert resp.status_code == 409
-            assert "- preset 'composer'" in response_error(resp)
+            assert "- preset 'composer' composes 'leaf_exta'\n" in response_error(resp)
             assert "leaf_exta" in await instance.app.tools.get_tools()
             assert emit == []
 

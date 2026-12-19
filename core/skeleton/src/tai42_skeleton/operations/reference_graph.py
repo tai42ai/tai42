@@ -444,36 +444,45 @@ async def _reference_maps(bodies: dict[str, PresetBody]) -> tuple[dict[str, list
 
 
 class StoredPresets:
-    """The stored presets' active bodies, read once, each body's composed origins walked at most once.
+    """The stored presets' active bodies, read once, each body's composed tools walked at most once.
 
     One holder check builds one and asks it about every name it judges. Only active bodies are
     walked: a historical version may still name a tool, judged when it is rolled back. A body
-    whose walk raises keeps no origins, so every later ask that walks it raises again.
+    whose walk raises keeps nothing, so every later ask that walks it raises again.
     """
 
     def __init__(self, bodies: Mapping[str, PresetBody]) -> None:
         """Over ``bodies``, the stored active bodies keyed by preset name."""
         self.bodies = bodies
-        self._origins: dict[str, set[str]] = {}
+        self._composed: dict[str, set[str]] = {}
 
     @classmethod
     async def read(cls) -> StoredPresets:
         """Over the stored presets' active bodies, read now."""
         return cls(await instance.app.presets.list_active_bodies())
 
-    async def _origins_of(self, name: str) -> set[str]:
-        origins = self._origins.get(name)
-        if origins is None:
-            origins = self._origins[name] = await _composed_origins(name, self.bodies[name])
-        return origins
+    async def _composed_of(self, name: str) -> set[str]:
+        composed = self._composed.get(name)
+        if composed is None:
+            composed = self._composed[name] = await _preset_references(name, self.bodies[name])
+        return composed
 
-    async def composers_of(self, tool: str) -> list[str]:
-        """Every OTHER stored preset whose active body composes ``tool`` as a tool, sorted.
+    async def compositions_of(self, tool: str) -> dict[str, list[str]]:
+        """Every OTHER stored preset whose active body composes ``tool``, with the names it composes it by, sorted.
 
-        A reference to one of ``tool``'s extension branch tools counts (:func:`_composed_origins`:
-        a rename renames them with it). The preset named ``tool`` is never walked for it.
+        A reference to one of ``tool``'s extension branch tools counts, named as the branch (a rename
+        renames it with ``tool``; its origin is the tool registry's, as :func:`_composed_origins`
+        reads it). The preset named ``tool`` is never walked for it.
         """
-        return sorted([name for name in self.bodies if name != tool and tool in await self._origins_of(name)])
+        base_of = instance.app.tools.base_of
+        compositions: dict[str, list[str]] = {}
+        for name in sorted(self.bodies):
+            if name == tool:
+                continue
+            names = sorted(composed for composed in await self._composed_of(name) if base_of(composed) == tool)
+            if names:
+                compositions[name] = names
+        return compositions
 
 
 async def routes_bound_to(names: set[str]) -> dict[str, Any]:

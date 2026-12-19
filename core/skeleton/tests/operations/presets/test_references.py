@@ -152,7 +152,9 @@ def test_declared_referee_blocks_rename_and_lists_in_referees(versioning_pg) -> 
             )
 
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
-            assert holders == [holder_kinds.PRESET.holder(name="comp", summary="preset 'comp'").model_dump()]
+            assert holders == [
+                holder_kinds.PRESET.holder(name="comp", summary="preset 'comp' composes 'leaf'").model_dump()
+            ]
             # The rename guard now sees the declared reference too.
             with pytest.raises(ConflictError, match="cannot be renamed"):
                 await preset_ops.rename_preset(name="leaf", new_name="leaf2")

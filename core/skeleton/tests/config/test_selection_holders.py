@@ -794,7 +794,7 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
     reads: list[None] = []
     walks: list[str] = []
     list_active_bodies = type(instance.app.presets).list_active_bodies
-    composed_origins = reference_graph._composed_origins
+    preset_references = reference_graph._preset_references
 
     async def counted_read(facet: Any) -> dict[str, PresetBody]:
         reads.append(None)
@@ -802,10 +802,10 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
 
     async def counted_walk(name: str, body: PresetBody) -> set[str]:
         walks.append(name)
-        return await composed_origins(name, body)
+        return await preset_references(name, body)
 
     monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", counted_read)
-    monkeypatch.setattr(reference_graph, "_composed_origins", counted_walk)
+    monkeypatch.setattr(reference_graph, "_preset_references", counted_walk)
     before = Manifest.model_validate({"mcp": [_entry()]})
     after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
 
