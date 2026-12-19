@@ -631,7 +631,7 @@ def main() -> None:
     infra = connect_infra(settings)
     ancillary = _start_ancillary(runner)
     # Root the stack dir inside the repo so a CI failure run (TAI_E2E_KEEP_STACKS)
-    # keeps the per-process logs where the ``tai-e2e/**/tai-e2e-studio-*/`` upload
+    # keeps the per-process logs where the ``e2e/**/tai-e2e-studio-*/`` upload
     # glob can find them; a system-tmp dir would fall outside the workspace.
     root = Path(tempfile.mkdtemp(prefix="tai-e2e-studio-", dir=Path(__file__).resolve().parents[2]))
     # Only booted under the opt-in gate; when off, this stays None and the studio
