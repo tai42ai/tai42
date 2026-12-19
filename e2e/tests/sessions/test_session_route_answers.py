@@ -128,4 +128,4 @@ async def test_an_engine_turn_of_a_route_opened_session_answers_to_its_origin(
     final = await engine_turn_final(api, session_id)
     reply = await route_reply(api, route, f"session-{session_id}-{final['seq']}")
     origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
-    assert (reply["answer"], reply["client_address"]) == ("engine: scheduled-wakeup", origin["address"])
+    assert (reply["answer"], reply["client_address"]) == ("engine: scheduled-wakeup", origin["key"])
