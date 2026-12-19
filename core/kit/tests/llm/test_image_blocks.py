@@ -172,7 +172,8 @@ class _Vendor(BaseChatModel):
     async def _agenerate(
         self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **_: Any
     ) -> ChatResult:
-        return self._generate(messages)
+        self.seen.append(messages)
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
 
     def _stream(
         self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **_: Any
@@ -183,8 +184,8 @@ class _Vendor(BaseChatModel):
     async def _astream(
         self, messages: list[BaseMessage], stop: Any = None, run_manager: Any = None, **_: Any
     ) -> AsyncIterator[ChatGenerationChunk]:
-        for chunk in self._stream(messages):
-            yield chunk
+        self.seen.append(messages)
+        yield ChatGenerationChunk(message=AIMessageChunk(content="ok"))
 
 
 async def test_every_call_of_a_model_hands_its_images_in_the_providers_form() -> None:
