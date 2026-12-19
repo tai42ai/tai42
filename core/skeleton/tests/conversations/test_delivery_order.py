@@ -154,7 +154,7 @@ def _parts(*messages: str) -> list[AnswerPart]:
     return [AnswerPart(message=message) for message in messages]
 
 
-async def _start_delivery(lua_env: LuaEnv, record: ConversationRecord) -> asyncio.Task[None]:
+async def _start_delivery(lua_env: LuaEnv, record: ConversationRecord) -> asyncio.Task[bool]:
     """Create and claim ``record``, then drive its channel send in the background."""
     store = lua_env.store
     await create_record(store, record)
