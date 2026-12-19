@@ -72,7 +72,7 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import resume_lineage, resume_origin
 from tai42_skeleton.states.context import current_state_context, state_context
-from tai42_skeleton.tools.run_value import tool_run_value
+from tai42_skeleton.tools.run_value import tool_return_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
 #: The door a parked or deferred run resumes through, under the identity it captured.
@@ -365,13 +365,13 @@ def giveup_drive_value(tool: str, handled: ParkGiveUpOutcome) -> Any:
     """A give-up handler's outcome as the value a drive of the park through its continuation ``tool`` returns.
 
     A drive's value is what ``run_tool`` returns for ``tool``; a handler's return never passes
-    ``run_tool``, so it takes the same :func:`tool_run_value` here, and a value a drive would refuse
+    ``run_tool``, so it takes the same :func:`tool_return_value` here, and a value a drive would refuse
     raises the same :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError`. A ``RunFailed``
     is the run's failure, read by type, and passes as it is.
     """
     if isinstance(handled.result, RunFailed):
         return handled.result
-    return tool_run_value(tool, handled.result)
+    return tool_return_value(tool, handled.result)
 
 
 async def apply_terminal_stages(stages: PresetParkStages | None, result: Any) -> Any:

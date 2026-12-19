@@ -18,6 +18,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp.utilities.types import Image
+from pydantic_core import to_jsonable_python
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
@@ -299,6 +301,20 @@ async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == "the caller's on_error answer"
+
+
+async def test_a_handled_list_of_an_image_is_delivered_as_the_list_of_its_blocks_json(
+    wired, monkeypatch, binds
+) -> None:
+    image = Image(data=b"image-bytes", format="png")
+    _driver, wiring = _probe([image])
+    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request()))
+
+    (fire,) = _door_fires(tools)
+    assert fire["status"] == PARK_COMPLETION_SUCCEEDED
+    assert fire["result"] == [to_jsonable_python(image.to_image_content())]
 
 
 async def test_the_handler_and_the_runs_delivery_run_as_the_parks_run(wired, monkeypatch, binds) -> None:

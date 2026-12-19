@@ -25,7 +25,7 @@ from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
 from tai42_skeleton.tools.retry import dispatch_with_retry
-from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_run_value
+from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_return_value
 
 
 class _DispatchMixin(_ResolutionMixin):
@@ -167,7 +167,7 @@ class _DispatchMixin(_ResolutionMixin):
         the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
         re-fires the same resolved target.
 
-        Returns the run's value: a callable's return reduced and checked by :func:`tool_run_value`,
+        Returns the run's value: a callable's return reduced and checked by :func:`tool_return_value`,
         a transformed tool's value (reduced by its own run) checked by :func:`refuse_unencodable`.
         """
         retry_policy = self._retry_policy_for(key, mcp_tool)
@@ -223,6 +223,6 @@ class _DispatchMixin(_ResolutionMixin):
             with bridge_context(self._app.fastmcp):
                 return await run_validated_adapter(arguments)
 
-        return tool_run_value(
+        return tool_return_value(
             key, await dispatch_with_retry(key, retry_policy, run_function_attempt, on_attempt=scope.note_attempt)
         )

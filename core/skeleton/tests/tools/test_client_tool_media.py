@@ -4,7 +4,8 @@ One tool, ``media_probe``, is called through its own handle (the function branch
 registered preset over it (the transformed branch). A result holding a media block and no error is
 handed as its MCP content on both; an error result as its whole envelope with its ``isError``; any
 other result as the value ``run_tool`` makes of it. On the function branch a media content block
-nested inside a value is refused, naming its place in the whole return.
+nested inside a value is refused, naming its place in the whole return. ``run_tool`` reads each
+media item of a returned list or tuple as its block's JSON and refuses a media nested deeper.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 from fastmcp import Client
 from mcp.types import ContentBlock, TextContent
 from pydantic_core import to_jsonable_python
+from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import ClientTool, ClientToolError
 from tests.tools._client_media_fixtures import (
     CASES,
@@ -31,6 +33,7 @@ from tests.tools._client_media_fixtures import (
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.mcp_surface import clean_server
 
@@ -65,6 +68,13 @@ def _handed_on_both_branches(case: str) -> tuple[Any, Any]:
 def _run_tool_values(case: str) -> tuple[Any, Any]:
     async def body(_handles: dict[str, ClientTool]) -> tuple[Any, Any]:
         return await app.tools.run_tool(_TOOL, {"case": case}), await app.tools.run_tool(_PRESET, {"case": case})
+
+    return _within_handles(body)
+
+
+def _function_run_value(case: str) -> Any:
+    async def body(_handles: dict[str, ClientTool]) -> Any:
+        return await app.tools.run_tool(_TOOL, {"case": case})
 
     return _within_handles(body)
 
@@ -131,6 +141,43 @@ def test_a_returned_image_is_read_by_run_tool_as_its_json(preset_manager_restore
     assert _run_tool_values("result_image") == (to_jsonable_python(image_block()),) * 2
 
 
+_IMAGE_JSON = to_jsonable_python(_IMAGE)
+
+
+@pytest.mark.parametrize(
+    ("case", "value"),
+    [
+        ("image_list", [_IMAGE_JSON]),
+        ("two_images", [_IMAGE_JSON, _IMAGE_JSON]),
+        ("text_beside_image", ["hello", _IMAGE_JSON]),
+        ("image_tuple", [_IMAGE_JSON, "a caption"]),
+        ("audio_list", [to_jsonable_python(CASES["audio"]().to_audio_content())]),
+        ("file_list", [to_jsonable_python(CASES["file"]().to_resource_content())]),
+    ],
+)
+def test_run_tool_reads_each_media_item_of_a_returned_list_as_its_blocks_json(
+    case: str, value: Any, preset_manager_restored
+):
+    assert _function_run_value(case) == value
+
+
+def test_run_tool_keeps_a_secret_beside_an_image_wrapped(preset_manager_restored):
+    image_json, mapping = _function_run_value("secret_beside_image")
+    assert image_json == _IMAGE_JSON
+    assert isinstance(mapping["token"], SecretValue)
+    assert mapping["token"].reveal() == "tok-4242-xyzzy"
+
+
+@pytest.mark.parametrize(
+    ("case", "path"),
+    [("image_beside_list_image", "$[1][0]"), ("image_beside_mapping_image", "$[1].img")],
+)
+def test_run_tool_refuses_a_media_nested_in_an_item_naming_its_place(case: str, path: str, preset_manager_restored):
+    with pytest.raises(ToolResultEncodingError) as caught:
+        _function_run_value(case)
+    assert str(caught.value) == f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at {path}"
+
+
 def test_the_mcp_edge_carries_the_lead_text_beside_the_structured_content():
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate(_MANIFEST)), Client(app._fast_mcp) as client:
@@ -166,7 +213,11 @@ def test_an_error_result_is_handed_as_its_whole_envelope_on_both_branches(case: 
 
 @pytest.mark.parametrize(
     ("case", "path"),
-    [("mapping_image", "$.img"), ("image_beside_mapping_image", "$[1].img")],
+    [
+        ("mapping_image", "$.img"),
+        ("image_beside_mapping_image", "$[1].img"),
+        ("image_beside_list_image", "$[1][0]"),
+    ],
 )
 def test_a_media_nested_in_a_value_cannot_be_json_encoded_on_the_function_branch(
     case: str, path: str, preset_manager_restored

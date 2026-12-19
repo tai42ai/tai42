@@ -14,6 +14,7 @@ from mcp.types import TextContent
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
+from tai42_kit.media import MediaBlock
 
 # The half-open UTF-16 surrogate range. A Python ``str`` may hold a code point here
 # (e.g. ``"\ud83d"``); ``to_jsonable_python`` passes it through, but the final wire
@@ -217,6 +218,17 @@ def _jsonable_or_keep_walkable(value: Any, path: str = "$") -> Any:
         return _jsonable_keeping_secrets(value, path)
 
 
+def _media_as_content(value: Any) -> Any:
+    """``value``'s MCP content block where it is a fastmcp media object, else ``value`` itself."""
+    if isinstance(value, Image):
+        return value.to_image_content()
+    if isinstance(value, Audio):
+        return value.to_audio_content()
+    if isinstance(value, File):
+        return value.to_resource_content()
+    return value
+
+
 def serialize_tool_result(result: Any, path: str = "$") -> Any:
     """Reduce a direct tool-run return to a JSON-native value.
 
@@ -249,13 +261,7 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
         return result
     if isinstance(result, ToolResult):
         return _tool_result_value(result)
-    if isinstance(result, Image):
-        result = result.to_image_content()
-    elif isinstance(result, Audio):
-        result = result.to_audio_content()
-    elif isinstance(result, File):
-        result = result.to_resource_content()
-    return _jsonable_or_keep_walkable(result, path)
+    return _jsonable_or_keep_walkable(_media_as_content(result), path)
 
 
 @contextmanager
@@ -282,7 +288,7 @@ def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
 
 
 def tool_run_value(tool_name: str, result: Any, path: str = "$") -> Any:
-    """The value a run of ``tool_name`` returns when its callable body returned ``result``.
+    """The run value of ``result``, what ``tool_name``'s callable body returned or a part of it.
 
     ``result`` reduced by :func:`serialize_tool_result`, refused with the
     :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
@@ -292,4 +298,30 @@ def tool_run_value(tool_name: str, result: Any, path: str = "$") -> Any:
     with naming_unencodable_leaf(tool_name):
         value = serialize_tool_result(result, path)
     refuse_unencodable(tool_name, value, path)
+    return value
+
+
+def _holds_media_item(result: Any) -> bool:
+    """Whether ``result`` is a list or tuple with a fastmcp media object as an item.
+
+    Each distinct item type is tested once, so a long list of plain items costs one pass in C.
+    """
+    return isinstance(result, (list, tuple)) and any(issubclass(kind, MediaBlock) for kind in set(map(type, result)))
+
+
+def tool_return_value(tool_name: str, result: Any) -> Any:
+    """The value ``run_tool`` returns for ``tool_name`` when its callable body's whole return is ``result``.
+
+    A list or tuple holding a fastmcp media object as an item is the list of its items' values: each
+    media item its MCP content block's JSON, each other item reduced as within the list, its
+    ``SecretValue`` kept wrapped. Any other return is :func:`tool_run_value`'s. A media object nested
+    deeper is refused with the :class:`ToolResultEncodingError` naming its path.
+    """
+    if not _holds_media_item(result):
+        return tool_run_value(tool_name, result)
+    with naming_unencodable_leaf(tool_name):
+        value = [
+            _jsonable_or_keep_walkable(_media_as_content(item), f"$[{index}]") for index, item in enumerate(result)
+        ]
+    refuse_unencodable(tool_name, value)
     return value
