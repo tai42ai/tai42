@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tests.presets._run_index_fixtures import react_as_a_parked_run
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -22,7 +23,6 @@ from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from ..versioning.conftest import FakeVersioningPg
-from ._run_index_fixtures import react_as_a_parked_run
 from .conftest import register_deployment_preset
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
