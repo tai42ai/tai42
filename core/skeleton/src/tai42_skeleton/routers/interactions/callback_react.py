@@ -19,7 +19,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
-from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import react
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore

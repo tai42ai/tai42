@@ -50,7 +50,7 @@ from tai42_kit.interactions.park_kill import ParkKillNotReadyError, fire_park_ki
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.interactions.continuation import continuation_frame
+from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured

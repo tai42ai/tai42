@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any, Final, cast
+from datetime import datetime
+from typing import Any, Final, NamedTuple, cast
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AnyMessage, BaseMessage, ToolMessage
@@ -22,6 +23,7 @@ from tai42_kit.interactions.park_adoption import assert_park_adoptable
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 from tai42_kit.llm.platform_tools import plain_result_content
 
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
 from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
 from tai42_skeleton.runs.recorded_values import error_text
 
@@ -181,6 +183,34 @@ def paused_slots(messages: list[AnyMessage]) -> dict[str, dict[str, Any]]:
     """The step's paused tool messages by the interaction id their marker names, each as its slot."""
     parks, _malformed = _scan_parks(messages)
     return {park["interaction_id"]: park for park in parks}
+
+
+class RunMarker(NamedTuple):
+    """A pause a model call's run took, as its marker names it: its key, the questions it stands for, its deadline."""
+
+    key: str
+    questions: list[str]
+    deadline: datetime | None
+
+
+def run_markers(messages: Sequence[BaseMessage]) -> list[RunMarker]:
+    """The pauses a model call's run took in the current super-step.
+
+    A malformed marker, and one that names another resume owner or none, is passed over.
+    """
+    markers: list[RunMarker] = []
+    for message in _trailing_tool_messages(messages):
+        try:
+            marker = read_suspended_interaction_marker(message.content)
+            if marker is None or marker.get("resume_owner") != MODEL_CALL_RESUME_TOOL:
+                continue
+            expiry_at = marker.get("expiry_at")
+            deadline = datetime.fromisoformat(expiry_at) if expiry_at is not None else None
+        except (MalformedParkMarkerError, TypeError, ValueError):
+            logger.info("model call: the malformed marker on tool call %s names no pause", message.tool_call_id)
+            continue
+        markers.append(RunMarker(marker["interaction_id"], marker["interaction_ids"], deadline))
+    return markers
 
 
 def left_pause_ends(messages: Sequence[BaseMessage]) -> list[ToolMessage]:

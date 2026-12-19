@@ -47,9 +47,8 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_frame, giveup_delivery
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
-from tai42_skeleton.interactions import giveup_delivery
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue
@@ -74,7 +73,7 @@ _CAPTURED = StateContext(
     thread=None,
     actor="alice",
 )
-_GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+_GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
 
 
 pytestmark = pytest.mark.usefixtures("park_giveup_handlers_isolated")
@@ -135,7 +134,7 @@ def binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         finally:
             reset_execution_identity(token)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
     return calls
 
 
@@ -356,7 +355,7 @@ async def test_a_handled_answers_deferred_binding_writes_through_the_states_chok
     await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
 
     assert [(origin["door"], origin["actor"]) for origin in completed_origins(states_pg)] == [
-        (continuation_module.CONTINUATION_DOOR.name, "alice")
+        (continuation_frame.CONTINUATION_DOOR.name, "alice")
     ]
 
 
@@ -608,7 +607,7 @@ async def test_the_identity_refusal_at_the_give_up_clears_the_record_and_the_mem
         raise IdentityBindError(door="continuation", cause="the key is disabled")
         yield
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _refuse)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refuse)
     due = await owe_continuation(wired, _request())
 
     await giveup_delivery.deliver_park_giveup(wired.store, due)

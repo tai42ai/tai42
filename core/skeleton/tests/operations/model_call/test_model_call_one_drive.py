@@ -9,10 +9,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.interactions.park_index import LeaseLostError
-from tai42_kit.time_testing import poll_until, wait_reached
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
@@ -24,6 +23,7 @@ from tai42_skeleton.utils import redis_lease
 
 from ..._fakes.scripted_chat import ScriptedChatModel, answer, call
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._lost_drive import answered, lost_while_a_tool_runs, refresh_at_once
 from ._rig import DURABLE, HeldTool, Rig, asking_tool, drive_key, rig_bound
 
 
@@ -94,8 +94,7 @@ async def test_a_call_that_pauses_after_the_drive_before_it_resumes_with_its_own
 @pytest.fixture
 def refreshed_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refresh a held thread's lease every few milliseconds."""
-    settings = SimpleNamespace(thread_lease_seconds=60, thread_lease_refresh_seconds=0.005)
-    monkeypatch.setattr(thread_lease, "model_call_settings", lambda: settings)
+    refresh_at_once(monkeypatch)
 
 
 _LOST = (
@@ -230,44 +229,12 @@ async def platform(
         yield started
 
 
-async def _lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task[Any], held: HeldTool) -> None:
-    """Take thread ``t``'s hold from the drive ``running`` while its ``slow`` tool runs, the step's other call back."""
-    await wait_reached(held.running, "the drive's slow tool")
-    assert DURABLE in platform.stores.savers
-    thread: Any = {"configurable": {"thread_id": stored_thread_name("alice", "t")}}
-
-    async def other_call_back() -> bool:
-        latest = platform.stores.savers[DURABLE].get_tuple(thread)
-        return latest is not None and any(
-            channel == "messages" and isinstance(value, list) and isinstance(value[-1], ToolMessage)
-            for _task, channel, value in latest.pending_writes or []
-        )
-
-    await poll_until(other_call_back)
-    await platform.stores.redis.delete(drive_key("t"))
-    with pytest.raises(Exception, match="lost its hold on thread"):
-        await running
-    held.released.set()
-
-
-async def _answered(platform: AskingPlatform, tool: str, *steps: Any) -> tuple[str, asyncio.Task[Any], HeldTool]:
-    """A call on thread ``t`` paused on a question and answered, its resumed model answering ``steps``: the question,
-    the resume running and the ``slow`` tool it holds at."""
-    held = HeldTool()
-    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
-    platform.stores.script(step(ask_call("c1")))
-    await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=list({"ask", "slow", tool}))
-    [question] = await platform.questions()
-    platform.stores.script(*steps)
-    return question, asyncio.create_task(platform.answer(question, "blue")), held
-
-
 @pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
 async def test_a_resume_that_loses_its_thread_leaves_its_question_for_the_redelivery_to_pause_on(
     platform: AskingPlatform,
 ) -> None:
-    first, resumed, held = await _answered(platform, "ask", step(ask_call("c2"), tool_call("slow", "c3")))
-    await _lost_while_a_tool_runs(platform, resumed, held)
+    first, resumed, held = await answered(platform, "ask", step(ask_call("c2"), tool_call("slow", "c3")))
+    await lost_while_a_tool_runs(platform, resumed, held)
     [second] = await platform.standing()
 
     platform.stores.script()
@@ -290,9 +257,9 @@ async def test_a_resume_that_loses_its_thread_leaves_its_chained_call_for_the_re
     await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
     nested_call = tool_call("nested", "c2", input={"text": "ask"})
     platform.stores.models.clear()
-    first, resumed, held = await _answered(platform, "nested", step(nested_call, tool_call("slow", "c3")))
+    first, resumed, held = await answered(platform, "nested", step(nested_call, tool_call("slow", "c3")))
     platform.stores.script(step(ask_call("n1")))
-    await _lost_while_a_tool_runs(platform, resumed, held)
+    await lost_while_a_tool_runs(platform, resumed, held)
     [question] = await platform.standing()
 
     platform.stores.script(answer("nested done"))
@@ -324,7 +291,7 @@ async def test_a_first_call_that_loses_its_thread_withdraws_its_question_and_the
     platform.stores.script(step(ask_call("c1"), tool_call("slow", "c2")))
     on_t: dict[str, Any] = {"thread": "t", "checkpoint_provider": DURABLE}
     running = asyncio.create_task(platform.run(input={"text": "go"}, tools=["ask", "slow"], **on_t))
-    await _lost_while_a_tool_runs(platform, running, held)
+    await lost_while_a_tool_runs(platform, running, held)
 
     assert len(await platform.questions()) == 1
     assert await platform.standing() == []
@@ -348,7 +315,7 @@ async def test_a_failed_resume_that_lost_its_step_leaves_its_question_for_the_re
         return "seized"
 
     without_figures = answer(tool_calls=[ask_call("c2"), tool_call("seize", "c3")], usage=None)
-    first, resumed, _held = await _answered(platform, "seize", without_figures)
+    first, resumed, _held = await answered(platform, "seize", without_figures)
     with pytest.raises(LeaseLostError):
         await resumed
     [second] = await platform.standing()

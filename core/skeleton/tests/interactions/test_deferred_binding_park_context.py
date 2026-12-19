@@ -42,7 +42,7 @@ from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
-from tai42_skeleton.interactions import giveup_delivery
+from tai42_skeleton.interactions import continuation_frame, giveup_delivery
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
 
@@ -125,7 +125,7 @@ def _bind_identity(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             reset_execution_identity(token)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
 
 
 def _parked_request(subject_expr: TemplatedText | None) -> InteractionRequest:

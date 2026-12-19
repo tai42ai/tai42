@@ -37,8 +37,8 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import continuation_frame, park_turn_writes
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
-from tai42_skeleton.interactions import park_turn_writes
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -104,7 +104,7 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return settings
 
 
@@ -270,7 +270,7 @@ async def test_an_inline_resume_runs_as_the_parks_run_under_the_continuation_doo
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
     resumed = visit_state_context().model_copy(
-        update={"door": continuation_module.CONTINUATION_DOOR.name, "turn_id": "t-2"}
+        update={"door": continuation_frame.CONTINUATION_DOOR.name, "turn_id": "t-2"}
     )
     assert outcome.result["state_context_received"] == resumed.model_dump(mode="json")
 
@@ -668,8 +668,8 @@ async def test_a_hook_resume_drives_under_the_parks_own_context(store, fake_redi
     assert unmade == []
     (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == continuation_module.CONTINUATION_DOOR.name
-    resumed = visit_state_context().model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
+    resumed = visit_state_context().model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
     assert finished["result"]["repark_context"] == resumed.model_dump(mode="json")
 
 
@@ -737,7 +737,7 @@ async def test_a_live_resume_whose_due_clear_fails_leaves_the_park_turns_writes_
 
     (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == continuation_module.CONTINUATION_DOOR.name
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
     assert rekeys == []
     assert unmade == []
     assert not await _due_present(store, fake_redis, "i1")

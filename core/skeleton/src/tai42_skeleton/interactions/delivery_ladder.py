@@ -122,7 +122,7 @@ async def deliver_terminal(
     due record for the reaper.
 
     It enters no frame of its own: it runs inside the continuation frame its caller holds
-    (:func:`~tai42_skeleton.interactions.continuation.continuation_frame`), so the address rung's
+    (:func:`~tai42_skeleton.interactions.continuation_frame.continuation_frame`), so the address rung's
     dispatch and every write it reaches carry the ``continuation`` door.
 
     ``reply`` is the participant-facing text a target's failure carries

@@ -23,6 +23,7 @@ from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.interactions import continuation_frame
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import tools as tools_ops
@@ -261,7 +262,7 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
     from tai42_skeleton.interactions import continuation, reaction
 
     spy = spy_on_drains(monkeypatch)
-    _stub_identity_binds(monkeypatch, continuation)
+    _stub_identity_binds(monkeypatch, continuation_frame)
     ctx = StateContext(
         door="api:tools",
         candidates=SubjectCandidates(target_kind="tool", target_name="probe_door", by_kind={"thread": "t-1"}),
@@ -284,7 +285,9 @@ def test_a_detached_continuation_and_a_form_reaction_drain_at_dispatch_scope(mon
                 seen.append("react")
                 return {}
 
-            async with continuation.continuation_scope("svc-key", "fp", "i-1", ctx, None, (), mark_detached=True):
+            async with continuation_frame.continuation_scope(
+                "svc-key", "fp", "i-1", ctx, None, (), receives_outcome=False
+            ):
                 await continuation._run_continuation(
                     "probe_resume", "i-1", "yes", answered_by="alice", reply_to_medium_message_id=None, params=None
                 )

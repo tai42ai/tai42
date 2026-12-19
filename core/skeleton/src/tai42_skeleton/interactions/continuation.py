@@ -22,12 +22,11 @@ outcome writes once, and re-driving is harmless.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import AbstractContextManager, AsyncExitStack, asynccontextmanager, nullcontext
+from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
@@ -40,7 +39,6 @@ from tai42_contract.interactions import (
     ParkRunTakenDownError,
     RunFailed,
     RunTerminalFailed,
-    declare_caller_ask_landing,
 )
 from tai42_contract.presets import PresetParkStages, preset_output_failed_outcome
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
@@ -49,11 +47,11 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, fire_park_giveup
 from tai42_kit.presets import PresetOutputError, run_output_stages
-from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
+from tai42_skeleton.interactions.continuation_frame import continuation_scope
 from tai42_skeleton.interactions.delivery_ladder import (
     deliver_run_outcome,
     deliver_terminal,
@@ -70,20 +68,9 @@ from tai42_skeleton.interactions.park_turn_writes import (
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.runs.chokepoint import resume_lineage, resume_origin
-from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.run_value import tool_return_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
-
-#: The door a parked or deferred run resumes through, under the identity it captured.
-CONTINUATION_DOOR = DoorDeclaration(
-    name="continuation",
-    identity="continuation",
-    thread="one-shot",
-    may_start=("tool-run", "model-call"),
-    studio_page="interactions",
-    owner=__name__,
-)
 
 # The out-of-band delivery address the platform captured on a resumed interaction: the door that
 # started the run, or ``None`` for a receiver-less run.
@@ -199,79 +186,6 @@ async def _state_resumed(
         )
         return
     working_signal.resumed(run_id, interaction_id, pending=pending)
-
-
-def continuation_state(park_context: StateContext | None) -> StateContext:
-    """The context a park's continuation work runs under: the park's captured context under the ``continuation`` door.
-
-    The park's candidates, thread, actor, turn and inbound are kept; a park that captured no
-    context resumes with no subject, no thread and no actor. ``run`` is the ambient context's, never
-    the park's: only an outermost dispatch deposits it, so work done inside an open dispatch names
-    that dispatch's row.
-    """
-    ambient = current_state_context()
-    run = ambient.run if ambient is not None else None
-    if park_context is None:
-        return StateContext(door=CONTINUATION_DOOR.name, candidates=None, thread=None, run=run)
-    return park_context.model_copy(update={"door": CONTINUATION_DOOR.name, "run": run})
-
-
-@asynccontextmanager
-async def continuation_frame(
-    identity: str, fingerprint: str | None, park_context: StateContext | None
-) -> AsyncIterator[None]:
-    """The ``continuation`` door's deposit: the park's identity rebound, its context under ``continuation``.
-
-    Every act that runs as the park's run enters it once, at its root — a resume's drive and a
-    give-up through :func:`continuation_scope`, a kill's delivery of an addressed run's terminal
-    and a form's reaction handler directly.
-    """
-    async with bind_execution_identity(
-        identity, bound_fingerprint=fingerprint or "", door=CONTINUATION_DOOR.name, owner=None
-    ):
-        with state_context(continuation_state(park_context)):
-            yield
-
-
-@asynccontextmanager
-async def continuation_scope(
-    identity: str,
-    fingerprint: str | None,
-    interaction_id: str,
-    park_context: StateContext | None,
-    caller_ask_landing: CallerAskLanding | None,
-    chain_keys: Sequence[str],
-    *,
-    mark_detached: bool,
-) -> AsyncIterator[None]:
-    """Bind the frame a park's continuation work runs in: its identity, door, origin, lineage and landing.
-
-    Each resume path to a park's continuation work enters this frame once, at its root. It enters
-    the ``continuation`` door's deposit (:func:`continuation_frame`: the park's stored execution
-    ``identity`` rebound, never the answerer's, and its captured ``StateContext`` re-deposited under
-    the ``continuation`` door, so the resumed run's writes land on the park's subject, its actor
-    kept), names ``resume_origin(interaction_id)``, deposits ``resume_lineage(chain_keys)`` — the
-    chained calls the park recorded it is nested under, whose chain-delivery fires the resume
-    authorization admits inside this frame — and RE-ESTABLISHES the park's caller-ask landing, the
-    door's declaration the park stored. A caller-ask landing is declared by a door, or by a run that
-    takes the questions of a run it holds; the declaration in force is that of whoever waits for the
-    outcome, so a resumer that waits declares its own over this one, and a resume with nobody waiting
-    goes on under the door's. ``mark_detached`` flags the
-    work detached so a set synchronous turn budget never cancels a legitimately long out-of-band
-    resume.
-    """
-    detached_token = mark_detached_run() if mark_detached else None
-    try:
-        async with continuation_frame(identity, fingerprint, park_context):
-            with (
-                resume_origin(interaction_id),
-                resume_lineage(chain_keys),
-                declare_caller_ask_landing(caller_ask_landing),
-            ):
-                yield
-    finally:
-        if detached_token is not None:
-            reset_detached_run(detached_token)
 
 
 async def _run_continuation(
@@ -611,7 +525,7 @@ async def drive_and_deliver(
                     drive_context,
                     caller_ask_landing,
                     chain_keys,
-                    mark_detached=not receives_outcome,
+                    receives_outcome=receives_outcome,
                 )
             )
         except IdentityBindError as refusal:

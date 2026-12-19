@@ -3,7 +3,7 @@
 Past the continuation-due record's deadline the reaper attempts :func:`deliver_park_giveup` off the
 record alone. The driver that parked is asked first, through the registered give-up handlers, in the
 same frame a receiver-less drive of the park runs in
-(:func:`~tai42_skeleton.interactions.continuation.continuation_scope`); when no driver owns a record
+(:func:`~tai42_skeleton.interactions.continuation_frame.continuation_scope`); when no driver owns a record
 of the park, the platform delivers the run's single FAILED through the same delivery ladder a drive's
 terminal takes. At the give-up's bound :func:`fire_and_deliver_resume_at_bound` fires the park's keys
 through the kill seam and delivers the run's FAILED itself.
@@ -24,10 +24,10 @@ from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions.continuation import (
     apply_terminal_stages,
     clear_due,
-    continuation_scope,
     giveup_drive_value,
     ticket_stands,
 )
+from tai42_skeleton.interactions.continuation_frame import continuation_scope
 from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome, deliver_terminal, end_unbound_park
 from tai42_skeleton.interactions.kill import fire_park_lineage
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
@@ -74,7 +74,7 @@ def _park_scope(due: ContinuationDue) -> AbstractAsyncContextManager[None]:
         due.state_context,
         due.caller_ask_landing,
         due.chain_keys,
-        mark_detached=True,
+        receives_outcome=False,
     )
 
 

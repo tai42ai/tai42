@@ -37,8 +37,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.interactions import authorization, giveup_delivery, park_turn_writes
-from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import authorization, continuation_frame, giveup_delivery, park_turn_writes
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
@@ -66,7 +65,7 @@ _CAPTURED = StateContext(
     actor="alice",
     turn_id="turn-1",
 )
-_RESUMED = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+_RESUMED = _CAPTURED.model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +113,7 @@ class _Tools:
 def _wire_tools(monkeypatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools(handlers)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools))
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return tools
 
 
@@ -172,7 +171,7 @@ async def test_the_deferred_binding_writes_through_the_states_chokepoint_as_the_
         deferred_binding=door_binding(),
     )
     assert [(origin["door"], origin["actor"]) for origin in completed_origins(states_pg)] == [
-        (continuation_module.CONTINUATION_DOOR.name, "alice")
+        (continuation_frame.CONTINUATION_DOOR.name, "alice")
     ]
 
 

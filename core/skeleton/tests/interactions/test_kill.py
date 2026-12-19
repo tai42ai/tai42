@@ -30,11 +30,11 @@ from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.interactions import authorization
+from tai42_skeleton.interactions import authorization, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
@@ -900,7 +900,7 @@ async def test_a_kill_held_off_by_a_live_drive_keeps_its_run_refused_until_the_d
         return SuspendedInteraction(interaction_id="hd")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _drive_ends)
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     await drive_resumed_run(
         wired, tool="resume_tool", interaction_id="hd", delivery=_ADDRESS, run_delivery_id="rd-hd", ticket=False
     )
@@ -2011,7 +2011,7 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
         raise RunTerminalFailed({"status": "aborted", "reason": "cancelled"})
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None, "resume_tool": _aborted_replay})
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     observed: dict[str, Any] = {}
 
     async def _handler(key: str, reason: str) -> bool:

@@ -32,6 +32,7 @@ from tai42_kit.interactions.park_index import DriveInProgressError
 
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_frame
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing
@@ -63,7 +64,7 @@ _CAPTURED = StateContext(
     thread=None,
     actor="alice",
 )
-_RESUMED = _CAPTURED.model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+_RESUMED = _CAPTURED.model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
 
 
 @pytest.fixture(autouse=True)
@@ -293,7 +294,7 @@ def seams(monkeypatch) -> SimpleNamespace:
     """Isolated give-up and kill seams; the frame binds no identity."""
     monkeypatch.setattr(park_giveup, "_park_giveup_handlers", [])
     monkeypatch.setattr(park_kill, "_park_kill_handlers", [])
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return SimpleNamespace(giveup=park_giveup.register_park_giveup_handler, kill=park_kill.register_park_kill_handler)
 
 

@@ -24,8 +24,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import authorization, parked_runs, reaper
-from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import authorization, continuation_frame, parked_runs, reaper
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
@@ -200,7 +199,7 @@ def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> Simp
         with execution_identity_scope(ALICE):
             yield ALICE
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bound)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bound)
     return wired
 
 

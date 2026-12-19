@@ -29,7 +29,7 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome
-from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_frame
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .._fakes.caller_identity import bound_caller_identity, caller_identity
@@ -154,8 +154,8 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
 
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     monkeypatch.setattr(route_reply_module, "tai42_app", instance.app)
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _binding)
-    async with continuation_module.continuation_frame(runs_as, fingerprint, None):
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _binding)
+    async with continuation_frame.continuation_frame(runs_as, fingerprint, None):
         with delivery_fire("late-1"):
             await turn_module.deliver_tool_completion(
                 thread_id=f"bridge:{route.route_name}:+15550002222",

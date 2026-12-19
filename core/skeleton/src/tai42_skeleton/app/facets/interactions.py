@@ -268,7 +268,7 @@ async def _continuation_job_frame(
 ) -> AsyncIterator[None]:
     """The ``continuation`` door's bind around a worker job, its carried context deposited when it carries one."""
     from tai42_skeleton.authz.execution import bind_job_identity
-    from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR, continuation_state
+    from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, continuation_state
     from tai42_skeleton.states.context import state_context
 
     async with bind_job_identity(runs_as, bound_fingerprint=fingerprint, door=CONTINUATION_DOOR.name):

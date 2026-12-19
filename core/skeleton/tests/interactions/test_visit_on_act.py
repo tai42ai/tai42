@@ -27,6 +27,7 @@ from tai42_contract.interactions import (
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_frame
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import visit as visit_module
@@ -77,7 +78,7 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return settings
 
 

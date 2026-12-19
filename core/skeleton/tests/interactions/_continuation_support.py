@@ -30,7 +30,7 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
@@ -95,7 +95,7 @@ def bind_identity_without_authentication(monkeypatch) -> None:
         finally:
             reset_execution_identity(token)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
 
 
 def record_frame_binds(monkeypatch) -> list[tuple[str, str]]:
@@ -110,7 +110,7 @@ def record_frame_binds(monkeypatch) -> list[tuple[str, str]]:
         bound.append((identity, bound_fingerprint))
         yield
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
     return bound
 
 

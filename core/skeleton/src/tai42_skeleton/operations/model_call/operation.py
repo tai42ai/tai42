@@ -37,7 +37,8 @@ from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.content import bind_uploads
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, NonBlank, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
-from tai42_skeleton.operations.model_call.pause.drive import DrivePause, end_left
+from tai42_skeleton.operations.model_call.pause.drive import DrivePause
+from tai42_skeleton.operations.model_call.pause.takedown import ThreadLeft, end_left
 from tai42_skeleton.operations.model_call.pause.thread_wait import thread_held_for_call
 from tai42_skeleton.operations.model_call.prepare import PreparedCall, prepare_call
 from tai42_skeleton.operations.model_call.run import CallEnd, EventSink, drive_call
@@ -116,7 +117,7 @@ async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: An
         )
         pause_stands = end.pause is not None
     except BaseException:
-        await asyncio.shield(end_left(prepared.parts.tools.questions, pause))
+        await asyncio.shield(end_left(prepared.parts.tools.questions, pause, ThreadLeft()))
         raise
     finally:
         if thread is not None and thread.minted and not pause_stands:

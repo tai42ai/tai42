@@ -26,7 +26,7 @@ from tai42_kit.time_testing import poll_until, wait_reached
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.errors import UsageMissingError
 from tai42_skeleton.operations.model_call.names import stored_thread_name
-from tai42_skeleton.operations.model_call.pause import drive
+from tai42_skeleton.operations.model_call.pause import takedown
 from tai42_skeleton.operations.model_call.pause.errors import PauseExpiryExceedsRetentionError
 from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
@@ -44,7 +44,7 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     async def _withdraw(_interaction_id: str) -> str:
         return "pruned"
 
-    monkeypatch.setattr(drive, "withdraw_left_question", _withdraw)
+    monkeypatch.setattr(takedown, "withdraw_left_question", _withdraw)
     with rig_bound(monkeypatch) as bound:
         bound.tools.add(asking_tool("q1"))
         yield bound

@@ -6,4 +6,8 @@ step. A takedown ends one step of one run. A later call on a thread ends another
 which it refuses. A drive's raise takes down what the drive left (its questions, the chained calls it claimed, the step
 it indexed) only where that raise is or records the run's end; a raise the platform redelivers leaves it standing for
 the next drive.
+
+What a drive left is read back from its thread (the markers of the thread's latest step, committed or pending) by
+whoever ends the step with the run's failed or aborted end, after that end is recorded. The platform declares to the
+drive whether it redelivers its end, and a drive whose end nobody redelivers ends the run on every raise.
 """

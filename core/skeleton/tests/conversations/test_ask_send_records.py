@@ -33,7 +33,7 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import completion_delivery
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -836,7 +836,7 @@ async def test_a_caller_resume_writes_nothing_to_any_send_record(lua_env, intera
     async def _no_identity(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _no_identity)
     now = datetime.now(UTC)
     await interactions.store.add(
         interactions.fake,

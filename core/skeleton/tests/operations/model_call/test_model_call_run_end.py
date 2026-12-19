@@ -21,7 +21,7 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
-from tai42_skeleton.operations.model_call.pause import drive
+from tai42_skeleton.operations.model_call.pause import takedown
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
@@ -46,7 +46,7 @@ def withdrawn(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ids.append(interaction_id)
         return "pruned"
 
-    monkeypatch.setattr(drive, "withdraw_left_question", _withdraw)
+    monkeypatch.setattr(takedown, "withdraw_left_question", _withdraw)
     return ids
 
 
@@ -102,9 +102,9 @@ async def test_a_call_that_ends_as_its_pause_is_indexed_leaves_no_question_and_n
     latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": stored_name}})
     assert latest is not None
     [place] = [m for m in latest.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]
-    assert place.content == f"withdrawn: {drive.LEFT_STEP_CAUSE}"
+    assert place.content == f"withdrawn: {takedown.LEFT_STEP_CAUSE}"
     late = await resume_model_call("q1", "blue")
-    assert late == RunFailed(outcome={"status": "aborted", "reason": drive.LEFT_STEP_CAUSE})
+    assert late == RunFailed(outcome={"status": "aborted", "reason": takedown.LEFT_STEP_CAUSE})
 
 
 async def test_a_resumed_run_that_asks_again_without_usage_figures_leaves_no_question_and_no_pause(
@@ -162,7 +162,7 @@ async def test_a_resumed_run_that_ends_as_its_pause_is_indexed_leaves_no_questio
     assert withdrawn == ["q2"]
     assert await pause_index().live_steps(thread_key(*minted)) == []
     late = await resume_model_call("q2", "red")
-    assert late == RunFailed(outcome={"status": "aborted", "reason": drive.LEFT_STEP_CAUSE})
+    assert late == RunFailed(outcome={"status": "aborted", "reason": takedown.LEFT_STEP_CAUSE})
 
 
 @dataclass
@@ -183,7 +183,7 @@ class _HeldWithdrawal:
 @pytest.fixture
 def withdrawal(monkeypatch: pytest.MonkeyPatch) -> _HeldWithdrawal:
     held = _HeldWithdrawal()
-    monkeypatch.setattr(drive, "withdraw_left_question", held.withdraw)
+    monkeypatch.setattr(takedown, "withdraw_left_question", held.withdraw)
     return held
 
 
@@ -213,7 +213,7 @@ async def test_a_resumed_run_whose_question_cannot_be_withdrawn_has_its_end_reco
     async def _down(_interaction_id: str) -> str:
         raise ConnectionError("questions down")
 
-    monkeypatch.setattr(drive, "withdraw_left_question", _down)
+    monkeypatch.setattr(takedown, "withdraw_left_question", _down)
     rig.tools.add(asking_tool("q2"))
     rig.script(_asking_without_figures())
 
@@ -368,7 +368,7 @@ async def test_a_question_that_cannot_be_withdrawn_leaves_the_calls_own_end(
         tried.append(interaction_id)
         raise ConnectionError("questions down")
 
-    monkeypatch.setattr(drive, "withdraw_left_question", _down)
+    monkeypatch.setattr(takedown, "withdraw_left_question", _down)
     rig.tools.add(asking_tool("q1"))
     rig.tools.add(replace(asking_tool("q2"), name="ask_again"))
     rig.script(
@@ -402,7 +402,7 @@ async def test_a_step_that_cannot_be_ended_leaves_the_calls_own_end(
         raise ConnectionError("index down")
 
     monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
-    monkeypatch.setattr(drive, "end_step", _down)
+    monkeypatch.setattr(takedown, "end_step", _down)
     rig.tools.add(asking_tool("q1"))
     rig.script(call("ask"))
 

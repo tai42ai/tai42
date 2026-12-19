@@ -4,27 +4,52 @@ Before a step is ended, each member's tool call place in the thread is written w
 it, as the resume would have put it, else ``withdrawn: <cause>``; so no thread keeps a pause marker after a takedown.
 A thread that no longer holds the step is written nothing, and the step is ended all the same. The kill handler, the
 give-up handler, a later call on the thread and a drive that left its own step end a step through this one module.
+
+What the thread's latest step holds marked beyond the members is what a lost drive of the run left: it is read with the
+members' places and taken down once the step's end is recorded, beside what a drive that raised kept of its own.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Final
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import BaseMessage, ToolMessage
+from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.graph import START, MessagesState, StateGraph
 from tai42_contract.interactions import RunFailed
+from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.interactions.park_index import Barrier, DriveLease
 from tai42_kit.llm.thread_write import write_thread_messages
 
+from tai42_skeleton.interactions.parked_runs import withdraw_left_question
 from tai42_skeleton.operations.model_call.names import split_thread_key
+from tai42_skeleton.operations.model_call.pause.drive import DrivePause, PausedStep, detach_claims
 from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
-from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots
+from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots, run_markers
 from tai42_skeleton.operations.model_call.thread_store import mark_minted_thread_finished, thread_saver
 
 logger = logging.getLogger(__name__)
+
+#: The cause a step is ended with where its drive indexed it and ended without handing its pause over.
+LEFT_STEP_CAUSE: Final = "the model call ended before its pause was handed over"
+
+
+@dataclass(frozen=True)
+class ThreadLeft:
+    """What a thread's latest step holds marked beyond the members of the step being ended.
+
+    ``questions`` are the questions asked, ``claims`` each chained call no step waits on with the nested run's deadline,
+    and ``steps`` the thread's other steps the pause index still holds live.
+    """
+
+    questions: list[str] = field(default_factory=list)
+    claims: dict[str, datetime | None] = field(default_factory=dict)
+    steps: list[PausedStep] = field(default_factory=list)
 
 
 def aborted_outcome(cause: str) -> RunFailed:
@@ -36,30 +61,101 @@ def _writes_nothing(state: MessagesState) -> dict[str, Any]:
     return {}
 
 
-async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> None:
+async def _left_on_thread(thread_key: str, held: CheckpointTuple, members: Iterable[str]) -> ThreadLeft:
+    """What the latest step of ``held``, committed or pending, marks beyond ``members``.
+
+    A marker naming a question another thread's step waits on is that run's, and is passed over.
+    """
+    index = pause_index()
+    written: list[Sequence[BaseMessage]] = [held.checkpoint["channel_values"].get("messages", [])]
+    written += [value for _task, channel, value in held.pending_writes or [] if channel == "messages"]
+    left = ThreadLeft()
+    for marker in [marker for messages in written for marker in run_markers(messages)]:
+        if marker.key in members:
+            continue
+        entry = await index.read_entry(marker.key)
+        if entry is not None and index.tombstone_kind(entry) == "live":
+            if entry["thread_key"] != thread_key:
+                continue
+            left.steps.append(PausedStep(thread_key, entry["superstep_id"]))
+        if not is_chained_park_key(marker.key):
+            left.questions.extend(marker.questions)
+        elif entry is None:
+            left.claims[marker.key] = marker.deadline
+    return left
+
+
+async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> ThreadLeft:
     """Write each member's place in the step's thread: its buffered answer, else ``withdrawn: <cause>``.
 
     A thread whose store holds no checkpoint is written nothing; a member whose place the thread no longer holds as a
-    pause is passed over.
+    pause is passed over. Returns what the thread held marked beyond the members, for :func:`end_left`.
     """
     provider, stored_name = split_thread_key(thread_key)
-    graph = StateGraph(MessagesState)
-    graph.add_node("written", _writes_nothing)
-    graph.add_edge(START, "written")
-    writer = graph.compile(checkpointer=await thread_saver(provider))
+    saver = await thread_saver(provider)
     config: Any = {"configurable": {"thread_id": stored_name}}
-    snapshot = await writer.aget_state(config)
-    if snapshot.created_at is None:
+    held = await saver.aget_tuple(config)
+    if held is None:
         logger.info("model call: thread %s no longer holds its paused step; nothing is written", thread_key)
-        return
-    slots = paused_slots(snapshot.values.get("messages", []))
+        return ThreadLeft()
+    left = await _left_on_thread(thread_key, held, barrier.expected)
+    slots = paused_slots(held.checkpoint["channel_values"].get("messages", []))
     messages: list[ToolMessage] = [
         answered_message(slots[member], barrier.outputs.get(member, f"withdrawn: {cause}"))
         for member in barrier.expected
         if member in slots
     ]
     if messages:
-        await write_thread_messages(writer, config, messages)
+        graph = StateGraph(MessagesState)
+        graph.add_node("written", _writes_nothing)
+        graph.add_edge(START, "written")
+        await write_thread_messages(graph.compile(checkpointer=saver), config, messages)
+    return left
+
+
+async def _withdraw(questions: Iterable[str]) -> None:
+    """Withdraw each question; a failed withdrawal is logged as an error.
+
+    A question already answered stays answered; one the store no longer holds is passed over.
+    """
+    for interaction_id in questions:
+        try:
+            await withdraw_left_question(interaction_id)
+        except Exception:
+            logger.error(
+                "model call: question %s its drive stored and did not pause on could not be withdrawn",
+                interaction_id,
+                exc_info=True,
+            )
+
+
+async def _end_left_step(paused: PausedStep) -> None:
+    """End the step a drive indexed and left; one never indexed is passed over, and a failure is logged as an error."""
+    index = pause_index()
+    try:
+        if await index.read_barrier(paused.thread_key, paused.step) is None:
+            return
+        async with index.claim(paused.thread_key, paused.step) as lease:
+            await end_step(lease, LEFT_STEP_CAUSE, entry=None)
+    except Exception:
+        logger.error(
+            "model call: step %s of %s its drive indexed and left could not be ended",
+            paused.step,
+            paused.thread_key,
+            exc_info=True,
+        )
+
+
+async def end_left(questions: Iterable[str], pause: DrivePause, thread: ThreadLeft) -> None:
+    """Take down what the drives of a run that ended left: what the last one kept, and what its thread holds marked.
+
+    The chained calls claimed are detached, the questions stored withdrawn and the steps indexed ended.
+    """
+    await detach_claims({**thread.claims, **pause.claims})
+    await _withdraw(dict.fromkeys([*questions, *thread.questions]))
+    indexed = [pause.step] if pause.step is not None else []
+    for paused in dict.fromkeys([*indexed, *thread.steps]):
+        await _end_left_step(paused)
 
 
 async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
@@ -71,19 +167,29 @@ async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
 async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> RunFailed:
     """End the one step ``lease`` holds as a takedown: its thread written, the step aborted.
 
-    ``entry`` is an entry of the step, by which a thread minted for the run is marked finished; ``None`` where none is
-    left, or where the run's own end marks the thread. Returns the step's end.
+    What its thread held marked beyond the step is taken down after. ``entry`` is an entry of the step, by which a
+    thread minted for the run is marked finished; ``None`` where none is left, or where the run's own end marks the
+    thread. Returns the step's end.
     """
     index = pause_index()
     barrier = await index.read_barrier(lease.thread_id, lease.step)
     if barrier is None:
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
-    await write_member_ends(lease.thread_id, barrier, cause)
+    left = await write_member_ends(lease.thread_id, barrier, cause)
     ended = aborted_outcome(cause)
     await index.finalize(lease, member_ids=list(barrier.expected), resolution="aborted", value=ended)
     if entry is not None:
         await finish_minted_thread(entry)
+    await end_left((), DrivePause(), left)
     return ended
 
 
-__all__ = ["aborted_outcome", "end_step", "finish_minted_thread", "write_member_ends"]
+__all__ = [
+    "LEFT_STEP_CAUSE",
+    "ThreadLeft",
+    "aborted_outcome",
+    "end_left",
+    "end_step",
+    "finish_minted_thread",
+    "write_member_ends",
+]
