@@ -48,6 +48,7 @@ from tai42_skeleton.operations.model_call.pause.takedown import aborted_outcome,
 from tai42_skeleton.operations.model_call.prepare import LoopFields, build_loop_parts
 from tai42_skeleton.operations.model_call.run import drive_call
 from tai42_skeleton.operations.model_call.thread_store import CallThread
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +148,7 @@ async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, 
     except Exception as exc:
         logger.error("model call: the resumed run of %s raised; it ends failed", entry["thread_key"], exc_info=True)
         return _Resumed(
-            failed=RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": str(exc)})
+            failed=RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": error_text(exc)})
         )
     finally:
         reset_chained_resume(token)

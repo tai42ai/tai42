@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunFailed, RunTerminalFailed, SuspendedInteraction
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError
 from tai42_kit.time_testing import park_until, wait_reached
 
@@ -19,6 +19,7 @@ from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 
 from ..._fakes.scripted_chat import answer, call
+from ..._textless_errors import textless_errors
 from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
 
 _STORED_NAME = stored_thread_name("alice", "t")
@@ -175,3 +176,22 @@ async def test_a_drive_that_lost_its_lease_records_no_end(rig: Rig) -> None:
     assert await pause_index().read_resolution(_THREAD_KEY, step) is None
     assert await pause_index().live_steps(_THREAD_KEY) == [step]
     assert await rig.redis.get(pause_index().lease_key(_THREAD_KEY, step)) == "another worker"
+
+
+@textless_errors
+async def test_a_resumed_run_that_raises_an_error_that_gives_no_text_ends_failed(rig: Rig, error: Exception) -> None:
+    def fails() -> None:
+        raise error
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="fails", run=fails))
+    rig.script(call("fails", "c9"))
+    name = type(error).__name__
+    outcome = {"status": "error", "error_type": name, "error": name}
+
+    with pytest.raises(RunTerminalFailed) as raised:
+        await resume_model_call("q1", "blue")
+
+    assert raised.value.outcome == outcome
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("terminal", RunFailed(outcome=outcome))

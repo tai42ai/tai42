@@ -65,14 +65,24 @@ def failure_text(text: str) -> str:
     return _REFUSED_CHARACTER.sub("\ufffd", text)
 
 
+def _own_text(error: BaseException) -> str:
+    """``error``'s own text; empty, and logged, where its text method raises or returns none."""
+    try:
+        return str(error)
+    except Exception:
+        # The record must never replace the error it records.
+        logger.warning("the text of a %s cannot be read", type(error).__name__, exc_info=True)
+        return ""
+
+
 def error_text(error: BaseException) -> str:
-    """The text ``error`` is recorded by: its own, its type's name where it has none, as a failure's text is stored."""
-    return failure_text(str(error) or type(error).__name__)
+    """The text ``error`` is recorded by: its own, or its type's name where it gives none, as it is stored."""
+    return failure_text(_own_text(error) or type(error).__name__)
 
 
 def named_error_text(error: BaseException) -> str:
-    """The name of ``error``'s type and its text, the name alone where it has none, as a failure's text is stored."""
-    name, text = type(error).__name__, str(error)
+    """The name of ``error``'s type and its text, the name alone where it gives none, as a failure's text is stored."""
+    name, text = type(error).__name__, _own_text(error)
     return failure_text(f"{name}: {text}" if text else name)
 
 

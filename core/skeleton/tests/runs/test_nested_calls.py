@@ -34,6 +34,7 @@ from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.scripted_chat import answer, call
+from .._textless_errors import textless_errors
 from ..operations.model_call._rig import RigStores, bind_rig_stores, on_the_platform
 from ..sessions.conftest import resolved_connection
 
@@ -203,6 +204,24 @@ async def test_a_tool_that_raises_leaves_its_error_s_text_on_the_run_s_row(platf
     with pytest.raises(RuntimeError, match="it broke"):
         await platform.app.tools.run_tool("broken", {})
     assert (platform.terminal["outcome"], platform.terminal["error"]) == ("error", "it broke")
+
+
+@textless_errors
+async def test_an_error_that_gives_no_text_reaches_its_caller_and_ends_the_row(
+    platform: _Platform, error: Exception
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def textless() -> str:
+        """Fail with an error that gives no text."""
+        raise error
+
+    with pytest.raises(type(error)):
+        await platform.app.tools.run_tool("relay", {"tool": "textless"})
+
+    name = type(error).__name__
+    assert (platform.terminal["outcome"], platform.terminal["error"]) == ("error", name)
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("textless", False, name)
 
 
 async def test_a_run_whose_tool_calls_none_records_no_call(platform: _Platform) -> None:

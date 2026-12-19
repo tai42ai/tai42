@@ -83,12 +83,21 @@ def claimed_message_media(
 
 
 async def record_names_media(message_id: str, media_id: str) -> bool:
-    """Whether the written route record ``message_id`` names ``media_id``: an attachment, or a media of its answer."""
+    """Whether the written route record ``message_id`` names ``media_id``.
+
+    It names its message's attachments, its answer's media and, for the send of an ask, the media of the question it
+    carries out: a form sent as a link to its question card leaves its pictures to the stored question alone.
+    """
+    from tai42_skeleton.interactions.ask.question_media import stored_question_media
+
     record = await cache.get_conversations_manager().records.get_record(message_id)
     if record is None:
         return False
-    items = [*record_media(record, "user"), *record_media(record, "assistant")]
-    return any(deployment_media_id(item.url) == media_id for item in items)
+    if media_id in named_media_ids([*record_media(record, "user"), *record_media(record, "assistant")]):
+        return True
+    return record.ask is not None and media_id in named_media_ids(
+        await stored_question_media(record.ask.interaction_id)
+    )
 
 
 __all__ = [

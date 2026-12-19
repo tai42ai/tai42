@@ -160,9 +160,39 @@ async def test_a_run_with_no_thread_has_no_saver_and_writes_nothing() -> None:
 
     await loop.run([HumanMessage("hi")])
 
-    assert loop.graph.checkpointer is None
     with pytest.raises(ValueError, match="No checkpointer set"):
         await loop.graph.aget_state({"configurable": {"thread_id": "t-1"}})
+
+
+async def test_a_run_with_no_thread_made_by_a_tool_of_another_run_leaves_nothing_in_that_run_s_thread() -> None:
+    inner = await _loop(_model(answer("inner answer")))
+
+    async def nested(name: str, arguments: dict[str, Any]) -> str:
+        state = await inner.run([HumanMessage("private")])
+        return state["messages"][-1].text
+
+    saver = InMemorySaver()
+    outer = await build_model_loop(
+        _model(answer(tool_calls=[_call("nested", {}, "c1")]), answer("done")),
+        _PROVIDER,
+        tools=[platform_tool_handle("nested", "The nested tool.", nested)],
+        instructions="Be brief.",
+        max_steps=5,
+        thread=LoopThread(saver, "t-1"),
+    )
+
+    await outer.run([HumanMessage("go")])
+
+    stored = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+    assert stored is not None
+    assert _contents(stored.checkpoint["channel_values"]["messages"]) == [
+        ("HumanMessage", "go"),
+        ("AIMessage", ""),
+        ("ToolMessage", "inner answer"),
+        ("AIMessage", "done"),
+    ]
+    assert list(saver.storage) == ["t-1"]
+    assert list(saver.storage["t-1"]) == [""]
 
 
 # --- the stack -----------------------------------------------------------------------------------

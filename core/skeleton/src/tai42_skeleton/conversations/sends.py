@@ -349,7 +349,7 @@ async def recorded_send(
     """
     _check_ask(ask, attempts)
     if claim is None:
-        claim = await open_send_claim(_parts_media(parts), channel=channel, address=address)
+        claim = await open_send_claim(_parts_media(parts), channel=channel, resolve_address=lambda: address)
     try:
         if conversations_settings().in_memory:
             logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)

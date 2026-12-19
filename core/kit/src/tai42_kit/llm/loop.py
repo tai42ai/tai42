@@ -7,7 +7,8 @@ handler; the structured rail, innermost. The system prompt is the instructions, 
 demand's block, each run's and never entering the thread; the context overflow counts the
 instructions alone, neither the block nor the loaded definitions. On a thread, each tool call of
 the thread's last model answer that has no tool message is answered as interrupted before messages
-are written, and a run given no messages goes on from the thread as it stands.
+are written, and a run given no messages goes on from the thread as it stands. A run with no thread
+stores nothing, neither of its own nor in the thread of a run whose tool made it.
 """
 
 from __future__ import annotations
@@ -219,7 +220,8 @@ async def build_model_loop(
         system_prompt=system_prompt,
         middleware=stack,
         response_format=rail.strategy if rail is not None else None,
-        checkpointer=thread.checkpointer if thread is not None else None,
+        # ``None`` would take the saver and the thread of a graph this one runs inside.
+        checkpointer=thread.checkpointer if thread is not None else False,
     )
     usage = RunUsageCallbackHandler()
     request_errors = ModelRequestErrorsHandler()

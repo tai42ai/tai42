@@ -43,6 +43,7 @@ from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
 from .._refused_characters import refused_characters
+from .._textless_errors import textless_errors
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
@@ -561,6 +562,20 @@ async def test_a_failed_run_is_recorded_with_the_characters_a_store_refuses_repl
         await _drain()
         record = await wired.store.get_run(redis, out["run_id"])
     assert (record["status"], record["error"]) == ("failed", held)
+
+
+@textless_errors
+async def test_a_run_that_failed_with_an_error_that_gives_no_text_ends_failed(wired, error):
+    tools = wired.install()
+
+    async def _fails(*args, **kwargs):
+        raise error
+
+    tools.run_tool = _fails
+    out = await ops.submit_run("alpha", {})
+    await _drain()
+    record = await wired.store.get_run(wired.fake, out["run_id"])
+    assert (record["status"], record["error"]) == ("failed", type(error).__name__)
 
 
 async def test_background_submit_of_an_unencodable_result_records_failed_read_at_the_poll(wired):

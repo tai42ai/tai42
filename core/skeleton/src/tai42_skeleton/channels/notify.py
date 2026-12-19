@@ -24,6 +24,7 @@ entry REGARDLESS of whether a channel also delivers it, so a notification sent w
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any
 
 from tai42_contract.channels import (
@@ -59,7 +60,7 @@ from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.channels.send_receipts import index_send
 from tai42_skeleton.channels.send_span import active_trace_id, send_span
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
-from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, pre_send_address
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
 from tai42_skeleton.conversations.sends import notification_media, notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.media import substitute_media
@@ -342,7 +343,7 @@ async def notify_user(
         # key carries no TTL, so an inline image can never outlive a served-media key the way a
         # bounded interaction record's substituted reference is kept alive by its group horizon.
         address = await clamp_write_audience(audience)
-        await open_send_claim(notification_media(notification), channel=None, address=None)
+        await open_send_claim(notification_media(notification), channel=None, resolve_address=None)
         await _record_feed(notification, address)
         return []
     channel_obj = resolve_channel(channel)
@@ -385,8 +386,8 @@ async def notify_user(
     claim = await open_send_claim(
         notification_media(notification),
         channel=channel,
-        address=pre_send_address(
-            channel_obj, recipient=notification.recipient, sender_identity=channel_notification.sender_identity
+        resolve_address=partial(
+            channel_obj.resolve_address, notification.recipient, channel_notification.sender_identity
         ),
     )
     try:

@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -18,11 +19,12 @@ from tai42_contract.channels import Channel, ChannelAddress, ChannelDelivery
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchPolicy, MediaItem
 from tai42_kit.settings import require
 
-from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, pre_send_address
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
 from tai42_skeleton.interactions.ask import delivery, persist, timing
 from tai42_skeleton.interactions.ask import payload as payload_shaping
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
+from tai42_skeleton.interactions.ask.question_media import question_media
 from tai42_skeleton.interactions.ask.validate import AskValidation
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -151,12 +153,10 @@ class AskDraft:
         send: a pending upload of the acting principal is claimed, and refused on a question no such record is written
         for (one for the inbox or a caller, or on an address with no conversation route).
         """
-        from tai42_skeleton.conversations.turn.message_media import form_pictures
-
         shape = self.shape
         media = None if shape.media is None else [MediaItem.model_validate(item) for item in shape.media]
-        named = [*(media or []), *form_pictures(delivery.form_pages(self.validation.fmt, self.format_payload))]
-        claim = await open_send_claim(named, channel=self.channel, address=self._send_address())
+        named = question_media(media, self.validation.fmt, self.format_payload)
+        claim = await open_send_claim(named, channel=self.channel, resolve_address=self._address_resolver())
         try:
             stored_media = await self._persist_question(media)
         except BaseException:
@@ -184,12 +184,11 @@ class AskDraft:
             media_claim=claim,
         )
 
-    def _send_address(self) -> ChannelAddress | None:
-        if self.validation.channel_obj is None or self.to == "caller":
+    def _address_resolver(self) -> Callable[[], ChannelAddress] | None:
+        channel_obj = self.validation.channel_obj
+        if channel_obj is None or self.to == "caller":
             return None
-        return pre_send_address(
-            self.validation.channel_obj, recipient=self.recipient, sender_identity=self.sender_identity
-        )
+        return partial(channel_obj.resolve_address, self.recipient, self.sender_identity)
 
     async def _persist_question(self, media: list[MediaItem] | None) -> list[MediaItem] | None:
         shape = self.shape

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -30,7 +30,15 @@ from tai42_skeleton.conversations.sends import send_recorded
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media
+from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.helper import ask
+from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.interactions.session_ask import (
+    AnsweredAddress,
+    SessionAskPlace,
+    deliver_session_ask,
+    draft_session_ask,
+)
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError
@@ -180,6 +188,26 @@ async def _recorded(content: dict[str, Any]) -> None:
     )
 
 
+async def _session_form_ask(picture: MediaItem) -> None:
+    place = SessionAskPlace(
+        session_id="s-1",
+        owner=_ACTING,
+        identity="alice-key",
+        fingerprint="",
+        state_context=None,
+        address=AnsweredAddress(_CHANNEL, _ADDRESS, _IDENTITY),
+    )
+    draft = await draft_session_ask(
+        place,
+        AskShape(question="proceed?", pages=picture_pages(picture.url)),
+        answer_format="form",
+        schema=FORM_SCHEMA,
+        verifier=None,
+        expiry_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    await deliver_session_ask(await draft.persist(), "s-1")
+
+
 type _Sending = Callable[[Sequence[MediaItem]], Awaitable[None]]
 
 _FORM_SENDS = [
@@ -322,13 +350,9 @@ async def test_an_ask_s_record_carries_the_form_its_channel_was_sent(world: _Wor
     assert record.answer_parts == [AnswerPart(message="proceed?", schema=FORM_SCHEMA, data=data, pages=pages)]
 
 
-@pytest.mark.parametrize("sending", _CHANNEL_SENDS)
-async def test_a_claim_its_settle_missed_is_settled_by_the_channel_s_fetch(
-    world: _World, monkeypatch: pytest.MonkeyPatch, sending: _Sending
-) -> None:
-    await world.routed()
-    picture = media_id("p")
-    await world.uploads.upload(picture, _ACTING)
+@pytest.fixture
+def missed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The media whose settle is missed: the first one settled."""
     settle = InboundMediaMetaStore.settle
     missed: list[str] = []
 
@@ -339,11 +363,39 @@ async def test_a_claim_its_settle_missed_is_settled_by_the_channel_s_fetch(
         return await settle(self, named, **claim)
 
     monkeypatch.setattr(InboundMediaMetaStore, "settle", missing_the_first)
+    return missed
+
+
+@pytest.mark.parametrize("sending", _CHANNEL_SENDS)
+async def test_a_claim_its_settle_missed_is_settled_by_the_channel_s_fetch(
+    world: _World, missed: list[str], sending: _Sending
+) -> None:
+    await world.routed()
+    picture = media_id("p")
+    await world.uploads.upload(picture, _ACTING)
 
     await sending([served(picture)])
 
     assert missed == [picture]
     assert world.channel.fetched == [PICTURE]
+    [record] = await send_records(world.lua)
+    assert await world.uploads.owner(picture) == (False, ROUTE_RECORD_MEDIA_KIND, record.message_id)
+
+
+async def test_a_session_s_form_sent_as_a_link_keeps_its_picture_where_the_claim_s_settle_was_missed(
+    world: _World, monkeypatch: pytest.MonkeyPatch, missed: list[str]
+) -> None:
+    await world.routed()
+    monkeypatch.setattr(world.channel, "supports_form_delivery", False)
+    picture = media_id("p")
+    await world.uploads.upload(picture, _ACTING)
+
+    await _session_form_ask(served(picture))
+
+    assert missed == [picture]
+    [sent] = world.channel.delivered
+    assert (sent.answer_format, sent.pages) == ("external", None)
+    assert (await load_served_media(picture, max_bytes=None)).data == PICTURE
     [record] = await send_records(world.lua)
     assert await world.uploads.owner(picture) == (False, ROUTE_RECORD_MEDIA_KIND, record.message_id)
 
@@ -399,3 +451,29 @@ async def test_a_notification_to_an_address_its_channel_refuses_raises_the_chann
         await notify_user(ChannelNotification(message="hello"), channel="nowhere")
 
     assert channel.sends == []
+
+
+@pytest.mark.parametrize("case", ["the principal's own", "another's"])
+@pytest.mark.parametrize(
+    "sending",
+    [
+        pytest.param(_notify, id="a notification"),
+        pytest.param(_ask, id="an ask"),
+        pytest.param(_form_notification, id="a notification's form"),
+        pytest.param(_form_ask, id="an ask's form"),
+    ],
+)
+async def test_a_send_of_an_upload_to_a_target_its_channel_refuses_raises_the_channel_s_refusal(
+    world: _World, monkeypatch: pytest.MonkeyPatch, sending: _Sending, case: str
+) -> None:
+    await world.routed()
+    monkeypatch.setattr(world.channel, "resolve_address", _NoTargetChannel().resolve_address)
+    owner = _ACTING if case == "the principal's own" else "somebody-else"
+    picture = media_id("p")
+    await world.uploads.upload(picture, owner)
+
+    with pytest.raises(ChannelAddressError, match=r"^no target$"):
+        await sending([served(picture)])
+
+    assert await world.nothing_written()
+    assert await world.uploads.left_as_uploaded(picture, owner)
