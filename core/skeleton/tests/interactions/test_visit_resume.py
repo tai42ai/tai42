@@ -18,12 +18,17 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
+    CallerAskLanding,
     InteractionRequest,
     ParkRunTakenDownError,
     ResumeItem,
     RunTerminalFailed,
     UndeclaredExtrasKeyError,
     VisitRequestError,
+    current_caller_ask_landing,
+    declare_caller_ask_landing,
+    declare_holder_caller_ask_landing,
+    door_caller_ask_landing,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.time_testing import poll_until
@@ -63,6 +68,7 @@ def _caller_park(
     format_payload: dict | None = None,
     run_delivery_id: str | None = None,
     expiry_at: datetime | None = None,
+    caller_ask_landing: CallerAskLanding | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     expiry = expiry_at or now + timedelta(minutes=60)
@@ -82,6 +88,7 @@ def _caller_park(
         continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         run_delivery_id=run_delivery_id,
+        caller_ask_landing=caller_ask_landing,
     )
 
 
@@ -131,6 +138,82 @@ async def _agent_app():
 async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
     raw = await fake_redis.hgetall(store.continuation_due_key(iid))
     return bool(raw)
+
+
+# --- the caller-ask landing a resumed run is judged under ------------------------------
+
+_STORED_CANNOT_LAND = CallerAskLanding(can_land=False, label="chat")
+_RESUMER_DOOR_LANDS = CallerAskLanding(can_land=True, label="resumer")
+
+
+@pytest.fixture
+def landings_seen(monkeypatch) -> list[tuple[CallerAskLanding | None, CallerAskLanding | None]]:
+    """Each resumed run's caller-ask landings as its continuation runs: ``(in force, the door's)``."""
+    seen: list[tuple[CallerAskLanding | None, CallerAskLanding | None]] = []
+    run = continuation_module._run_continuation
+
+    async def _run(*args, **kwargs):
+        seen.append((current_caller_ask_landing(), door_caller_ask_landing()))
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _run)
+    return seen
+
+
+async def _resume_for_landing(store, fake_redis, *, receives_outcome: bool) -> None:
+    await store.add(
+        fake_redis,
+        _caller_park(store, "i1", run_delivery_id="rid-1", caller_ask_landing=_STORED_CANNOT_LAND),
+        idle_ttl=86400,
+        to="caller",
+    )
+    await visit_module.visit(
+        target_name="t",
+        cancel=[],
+        resume=[ResumeItem(id="i1", payload={"value": 1})],
+        start=None,
+        extras={},
+        receives_outcome=receives_outcome,
+    )
+
+
+async def test_a_resumer_that_waits_judges_the_resumed_run_by_its_doors_declaration(store, fake_redis, landings_seen):
+    async with resume_tool_app():
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    # Judged by the resumer's declaration; the stored door's stays the run's own, for what it parks.
+    assert landings_seen == [(_RESUMER_DOOR_LANDS, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_a_holder_judges_the_resumed_run_by_the_holders(
+    store, fake_redis, landings_seen
+):
+    holder = CallerAskLanding(can_land=True, label="holder")
+    async with resume_tool_app():
+        with (
+            declare_caller_ask_landing(CallerAskLanding(can_land=False, label="resumer")),
+            declare_holder_caller_ask_landing(holder),
+        ):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(holder, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_no_declaration_makes_no_claim_over_the_stored(
+    store, fake_redis, landings_seen
+):
+    async with resume_tool_app():
+        await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(None, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resume_nobody_waits_for_is_judged_by_the_stored_declaration(
+    store, fake_redis, rekeys, unmade, landings_seen
+):
+    no_turn = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
+    async with resume_tool_app(no_turn):
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=False)
+    assert landings_seen == [(_STORED_CANNOT_LAND, _STORED_CANNOT_LAND)]
 
 
 # --- the resume return shapes (receives_outcome=True, a live inline receiver) -----------

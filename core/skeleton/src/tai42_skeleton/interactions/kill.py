@@ -54,7 +54,14 @@ from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.delivery_ladder import deliver_terminal, leave_running_membership
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import KILL_ACT_ON_ANY, InteractionStore, KillDue, PruneResult, ttl
+from tai42_skeleton.interactions.store import (
+    KILL_ACT_ON_ANY,
+    KILL_ACT_ON_PENDING,
+    InteractionStore,
+    KillDue,
+    PruneResult,
+    ttl,
+)
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -428,3 +435,25 @@ async def kill_parks_for_subject(
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         return await kill_members(r, store, await store.subject_members(r, kind, key), reason=reason, terminal=terminal)
+
+
+async def kill_run_if_pending(run_delivery_id: str, *, reason: str, terminal: str = PARK_COMPLETION_FAILED) -> bool:
+    """Take the run ``run_delivery_id`` down where a question of it is still pending; return whether it was.
+
+    Each of the run's pending parks is claimed in turn through :func:`kill_park` on the
+    :data:`KILL_ACT_ON_PENDING` precondition: one answered in the claim window is passed over, its
+    answer's continuation owning it, and the first still pending takes the whole run down with the
+    door's ``terminal``. ``False`` when no park of the run is pending, every one was answered before
+    its claim, or the interactions store is unconfigured.
+    """
+    if not interactions_store_configured():
+        return False
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        for member in await store.pending_run_members(r, run_delivery_id, excluding=""):
+            result = await kill_park(
+                r, store, member, None, reason=reason, act_on=KILL_ACT_ON_PENDING, terminal=terminal
+            )
+            if result == "pruned":
+                return True
+    return False

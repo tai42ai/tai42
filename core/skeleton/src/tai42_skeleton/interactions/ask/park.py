@@ -15,11 +15,11 @@ from typing import Any, Literal
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CallerAskLanding,
+    CallerAskNoLanding,
     DeliveryAddress,
-    RunTerminalFailed,
-    caller_ask_no_landing_outcome,
     chained_lineage,
     current_caller_ask_landing,
+    door_caller_ask_landing,
     get_chained_resume,
     get_resume_continuation_tool,
 )
@@ -57,8 +57,8 @@ class AsyncParkBinding:
     # is ``None`` for a receiver-less run. Both are stored verbatim on the request.
     run_delivery_id: str | None = None
     delivery: DeliveryAddress | None = None
-    # The caller-ask landing the door declared around the run, captured so the resume re-establishes
-    # it. ``None`` when no door declared one.
+    # The caller-ask landing the DOOR declared around the run, never a holder's, captured so the resume
+    # re-establishes it. ``None`` when no door declared one.
     caller_ask_landing: CallerAskLanding | None = None
     # The door's MERGED state binding, the run input it saw, and the door id — captured from the
     # outermost dispatch so the deferred binding UPDATES apply once at the run's real terminal
@@ -83,14 +83,16 @@ def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncP
     driver, no identity to rebind it as, or (a platform bug) no ambient run-delivery
     identity is a failure that must fail loudly, never persist a question no answer/expiry
     could resume or deliver. A ``caller`` ask additionally requires an ambient state context
-    (its outcome is subject-tracked back through the parking run's subject) AND a door that
-    declares a landing for it: a caller ask about to park where the door declared NO landing
-    (no reply/resume path) would park nowhere, so the run FAILS loudly (:class:`RunTerminalFailed`)
-    before any state is written — it is never a tool-level error the model could route around.
+    (its outcome is subject-tracked back through the parking run's subject) AND a landing for it
+    in force (the holder's where one stands, else the door's): a caller ask about to park where
+    the declaration in force says NO landing (no reply/resume path) would park nowhere, so the run
+    FAILS loudly (:class:`~tai42_contract.interactions.CallerAskNoLanding`) before any state is
+    written — it is never a tool-level error the model could route around. The binding stores the
+    door's declaration alone: a holder stands only while it waits around the run.
     """
-    landing = current_caller_ask_landing()
-    if to == "caller" and landing is not None and not landing.can_land:
-        raise RunTerminalFailed(caller_ask_no_landing_outcome(landing.label))
+    in_force = current_caller_ask_landing()
+    if to == "caller" and in_force is not None and not in_force.can_land:
+        raise CallerAskNoLanding(in_force.label)
     continuation_tool = get_resume_continuation_tool()
     if continuation_tool is None:
         raise RuntimeError("async ask requires a resuming driver (no resume_continuation_tool is bound)")
@@ -134,7 +136,7 @@ def resolve_async_continuation(to: Literal["user", "caller"] = "user") -> AsyncP
         park_thread_id=park_thread_id,
         run_delivery_id=run_delivery_id,
         delivery=delivery,
-        caller_ask_landing=landing,
+        caller_ask_landing=door_caller_ask_landing(),
         deferred_binding=deferred.binding if deferred is not None else None,
         run_input=dict(deferred.run_input) if deferred is not None else None,
         door_id=deferred.door_id if deferred is not None else None,
