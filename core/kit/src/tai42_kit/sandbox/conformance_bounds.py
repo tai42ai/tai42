@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     SandboxError,
@@ -44,7 +45,6 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.session import ManagedSandboxSession
-from tai42_kit.utils.byte_text import byte_count_text
 
 _BOUND = 16
 _OUTPUT = b"x" * 64

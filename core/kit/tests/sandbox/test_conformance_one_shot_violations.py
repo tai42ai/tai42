@@ -101,8 +101,8 @@ async def test_the_fake_passes_the_timeout_count_check() -> None:
 @pytest.mark.parametrize(
     ("session_cls", "match"),
     [
-        (_CountFrozenAtTimeoutSession, "counted stdout 4096 and stderr 0 bytes of the 8192 to 12288"),
-        (_CountsStderrSession, "counted stdout 8192 and stderr 1 bytes"),
+        (_CountFrozenAtTimeoutSession, "counted stdout 4096 bytes and stderr 0 bytes of the 8192 to 12288"),
+        (_CountsStderrSession, "counted stdout 8192 bytes and stderr 1 byte"),
         (_WriterNotKilledSession, "writing past its timeout was not killed"),
     ],
     ids=["count-frozen-at-timeout", "counts-stderr", "not-killed"],

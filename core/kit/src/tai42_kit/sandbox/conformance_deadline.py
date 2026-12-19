@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxExecHandle,
@@ -450,7 +451,8 @@ async def check_interactive_timeout_counts_output(sandbox: ManagedSandbox, confi
             counted = (timeout.stdout_len, timeout.stderr_len)
             if counted != (len(_COUNTED_OUTPUT), 0):
                 raise AssertionError(
-                    f"an interactive exec's timeout counted stdout {counted[0]} and stderr {counted[1]} bytes"
+                    f"an interactive exec's timeout counted stdout {byte_count_text(counted[0])} and stderr"
+                    f" {byte_count_text(counted[1])}"
                     f" of the {len(_COUNTED_OUTPUT)} stdout bytes it produced before its kill"
                 ) from timeout
 
@@ -499,8 +501,8 @@ def _assert_counted_within_a_chunk(timeout: SandboxExecTimeoutError, written: in
     counted = (timeout.stdout_len, timeout.stderr_len)
     if not (written <= counted[0] <= written + _WRITTEN_CHUNK_LEN and counted[1] == 0):
         raise AssertionError(
-            f"an exec's timeout counted stdout {counted[0]} and stderr {counted[1]} bytes of the"
-            f" {written} to {written + _WRITTEN_CHUNK_LEN} stdout bytes it produced before its kill"
+            f"an exec's timeout counted stdout {byte_count_text(counted[0])} and stderr {byte_count_text(counted[1])}"
+            f" of the {written} to {written + _WRITTEN_CHUNK_LEN} stdout bytes it produced before its kill"
         ) from timeout
 
 

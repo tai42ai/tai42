@@ -557,7 +557,7 @@ async def test_an_unread_exec_marker_probe_that_fails_is_caught(monkeypatch: pyt
 
 async def test_a_timeout_that_counts_only_the_output_read_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
-    with pytest.raises(AssertionError, match="timeout counted stdout 0 and stderr 0 bytes"):
+    with pytest.raises(AssertionError, match="timeout counted stdout 0 bytes and stderr 0 bytes"):
         await check_interactive_timeout_counts_output(
             with_permissive_policy(_CountsReadOutputSandbox()), FAKE_CONFORMANCE_CONFIG
         )
@@ -568,7 +568,7 @@ async def test_a_timeout_that_misses_the_output_its_transport_did_not_take_is_ca
 ) -> None:
     monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(
-        AssertionError, match="timeout counted stdout 131072 and stderr 0 bytes of the 135168 to 139264"
+        AssertionError, match="timeout counted stdout 131072 bytes and stderr 0 bytes of the 135168 to 139264"
     ):
         await check_interactive_timeout_counts_large_output(
             with_permissive_policy(_TransportBoundSandbox()), FAKE_CONFORMANCE_CONFIG

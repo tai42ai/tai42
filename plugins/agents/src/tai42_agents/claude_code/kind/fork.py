@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Final
 
 from tai42_contract.agent_kinds import SessionRuntime
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import SessionSandbox
-from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.commands import EXIT_FAILED, WHOLE_CONVERSATION, Command

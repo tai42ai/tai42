@@ -1,6 +1,6 @@
 import pytest
 
-from tai42_kit.utils.byte_text import byte_count_text
+from tai42_contract.byte_text import byte_count_text
 
 
 @pytest.mark.parametrize(("count", "text"), [(0, "0 bytes"), (1, "1 byte"), (2, "2 bytes"), (1024, "1024 bytes")])

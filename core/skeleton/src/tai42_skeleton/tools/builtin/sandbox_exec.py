@@ -33,9 +33,9 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 from tai42_contract.app import tai42_app
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
-from tai42_kit.utils.byte_text import byte_count_text
 
 # The base-tool argument a preset's validated structured input is delivered under.
 _PAYLOAD_ARG = "payload"

@@ -24,9 +24,9 @@ from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
+from tai42_contract.byte_text import byte_count_text
 
 from tai42_kit.settings import TaiBaseSettings, settings_cache
-from tai42_kit.utils.byte_text import byte_count_text
 
 
 class UrlGuardError(Exception):

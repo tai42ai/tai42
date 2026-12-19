@@ -31,10 +31,10 @@ import termios
 from collections.abc import Iterator, Sequence
 from typing import Any, cast
 
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 
 from tai42_kit.sandbox.anchored_exec import PipeFeed, bootstrap_argv, encode_env, read_to_eof, spawn_failure
-from tai42_kit.utils.byte_text import byte_count_text
 
 logger = logging.getLogger(__name__)
 

@@ -31,11 +31,12 @@ import socket
 import struct
 from collections.abc import Callable
 
+from tai42_contract.byte_text import byte_count_text
+
 from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerLostError
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack
 from tai42_kit.compute.pool import ComputePool
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
-from tai42_kit.utils.byte_text import byte_count_text
 
 logger = logging.getLogger(__name__)
 

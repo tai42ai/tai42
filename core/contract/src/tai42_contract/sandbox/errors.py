@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal, cast
 
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.errors import ErrorKind
 from tai42_contract.sandbox.models import SandboxSessionState
 
@@ -100,7 +101,7 @@ class SandboxExecTimeoutError(SandboxError):
         """Build the timeout error from the budget and the partial-output byte lengths."""
         super().__init__(
             f"sandbox exec exceeded its {timeout_seconds}s timeout "
-            f"(stdout {stdout_len} bytes, stderr {stderr_len} bytes)"
+            f"(stdout {byte_count_text(stdout_len)}, stderr {byte_count_text(stderr_len)})"
         )
         self.timeout_seconds = timeout_seconds
         self.stdout_len = stdout_len

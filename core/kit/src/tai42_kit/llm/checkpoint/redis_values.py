@@ -18,6 +18,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast
 
 import orjson
+from tai42_contract.byte_text import byte_count_text
 
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef, ValueChunker
@@ -31,7 +32,6 @@ from tai42_kit.llm.checkpoint.envelope import (
 )
 from tai42_kit.llm.checkpoint.reads import decode_failures, open_failures, raise_failures
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
-from tai42_kit.utils.byte_text import byte_count_text
 from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_MIN, find_oversized_int
 
 if TYPE_CHECKING:

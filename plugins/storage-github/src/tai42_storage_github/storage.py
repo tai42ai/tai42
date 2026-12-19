@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 import httpx
 from tai42_contract.app import tai42_app
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.storage import (
     ObjectStat,
     Storage,
@@ -28,7 +29,6 @@ from tai42_contract.storage import (
     directory_prefix,
 )
 from tai42_kit.settings import NotConfiguredError
-from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_storage_github.client import GithubHttpxClient
 from tai42_storage_github.settings import GithubStorageSettings, github_storage_settings

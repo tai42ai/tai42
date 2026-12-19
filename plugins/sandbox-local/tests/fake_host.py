@@ -169,7 +169,11 @@ import os, sys
 def session_groups():
     own = str(os.getpgrp())
     for entered in (BIN / "entered").iterdir():
-        groups = entered.read_text().split()
+        try:
+            groups = entered.read_text().split()
+        except FileNotFoundError:
+            # Its session ended since the listing, and ``unshare`` dropped its record.
+            continue
         if own in groups:
             return int(entered.name), {int(group) for group in groups}
     raise SystemExit(f"cat: no session entered process group {own}")

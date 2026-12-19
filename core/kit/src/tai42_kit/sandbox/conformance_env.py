@@ -21,6 +21,7 @@ from datetime import timedelta
 from typing import Any
 
 from pydantic import SecretStr
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     PreparedEnvironmentRef,
@@ -50,7 +51,6 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import drop_key
-from tai42_kit.utils.byte_text import byte_count_text
 
 _SHORT_TIMEOUT_SECONDS = 0.6
 _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")

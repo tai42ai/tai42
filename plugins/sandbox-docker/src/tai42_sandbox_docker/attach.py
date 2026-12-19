@@ -26,8 +26,8 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
-from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_sandbox_docker.attach_carrier import AttachCarrier, PlainCarrier
 from tai42_sandbox_docker.attach_tls import TlsCarrier

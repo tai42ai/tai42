@@ -611,6 +611,13 @@ def test_exec_timeout_carries_lengths_never_content():
     assert "4 bytes" in str(err)
 
 
+def test_exec_timeout_names_one_byte_as_one():
+    from tai42_contract.sandbox import SandboxExecTimeoutError
+
+    err = SandboxExecTimeoutError(timeout_seconds=2.0, stdout_len=1, stderr_len=1)
+    assert str(err) == "sandbox exec exceeded its 2.0s timeout (stdout 1 byte, stderr 1 byte)"
+
+
 # -- Capabilities --------------------------------------------------------------
 
 
