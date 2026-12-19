@@ -1,8 +1,9 @@
 """A thread delete and a person erase that meet a session's turn holding the thread's order while an ask waits.
 
 The message is accepted at the real door and its turn scheduled for real, so the thread's order is held to the end of
-the session's turn; the delete and the erase are the real operations. The sessions are faked at the hand-over and at
-the close: a forced close ends the turn.
+the session's turn; the delete and the erase are the real operations. The sessions are faked at the hand-over, at the
+close and at the read of what they owe: a forced close ends the turn, and the line an ended turn owes its address is the
+real reply, its record written into the thread and its send recorded.
 """
 
 from __future__ import annotations
@@ -12,9 +13,11 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.errors import UnavailableError
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
 
+from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -24,6 +27,8 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
+from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
 
 from .conftest import _fake_bind, _settle, admit_every_use, hold_thread_turn, record_is
 from .linked_erase import (
@@ -53,7 +58,11 @@ _THREAD = route_thread_id(LINE.route_name, _STRANGER)
 
 
 class _Sessions(FakeSessions):
-    """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded."""
+    """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded.
+
+    An ended turn owes its address a line where the test says so: ``line_delay`` seconds after the end it is sent, or
+    with ``None`` only by the test's own ``send_line``.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -61,7 +70,14 @@ class _Sessions(FakeSessions):
         self.states: dict[str, str] = {}
         self.closed: list[tuple[str, bool]] = []
         self.state_after_close = "closed"
+        self.stopped_turn_owes_a_line = False
+        self.line_delay: float | None = 0
+        self.line_sent: list[str] = []
+        self.line_tasks: list[asyncio.Task[None]] = []
+        self.owed: dict[str, set[str]] = {}
         self._ended: dict[str, asyncio.Event] = {}
+        self._answered: dict[str, asyncio.Event] = {}
+        self._taken: dict[str, tuple[str, dict[str, Any]]] = {}
 
     def entry(self, route_name: str, key: str) -> str:
         """The session the key of ``route_name`` goes to, opened idle where it had none."""
@@ -74,7 +90,9 @@ class _Sessions(FakeSessions):
 
     async def deliver_input(self, session_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         self.states[session_id] = "waiting"
-        return await super().deliver_input(session_id, *args, **kwargs)
+        taken = await super().deliver_input(session_id, *args, **kwargs)
+        self._taken[session_id] = (taken["input_id"], kwargs["reply_to"])
+        return taken
 
     async def until_input_ended(self, session_id: str, input_id: str) -> None:
         await park_until(self._ended.setdefault(session_id, asyncio.Event()))
@@ -94,9 +112,55 @@ class _Sessions(FakeSessions):
 
     async def close_reached(self, record: SessionRecord, force: bool) -> dict[str, Any]:
         self.closed.append((record.id, force))
+        if force and self.stopped_turn_owes_a_line and self.states[record.id] == "waiting":
+            self.owe_line(record.id)
         self.states[record.id] = self.state_after_close
         self.end(record.id)
         return {}
+
+    async def unanswered_input_messages(self, session_id: str) -> frozenset[str]:
+        return frozenset(self.owed.get(session_id, ()))
+
+    async def until_messages_answered(
+        self, session_id: str, message_ids: frozenset[str], *, bound_seconds: float
+    ) -> None:
+        try:
+            async with asyncio.timeout(bound_seconds):
+                await park_until(self._answered[session_id])
+        except TimeoutError as exc:
+            raise WaitBoundPassedError(f"the wait on session {session_id} passed its bound") from exc
+
+    def line_id(self, session_id: str) -> str:
+        """The id of the record of the line the session owes its message."""
+        input_id, _reply_to = self._taken[session_id]
+        return f"session-{session_id}-input-{input_id}"
+
+    def owe_line(self, session_id: str) -> None:
+        """The session's message is owed the ``error`` line from now until it is sent."""
+        _input_id, reply_to = self._taken[session_id]
+        self.owed[session_id] = {reply_to["message_id"]}
+        self._answered[session_id] = asyncio.Event()
+        if self.line_delay is not None:
+            self.line_tasks.append(asyncio.create_task(self._send_line_after(self.line_delay, session_id)))
+
+    async def _send_line_after(self, delay: float, session_id: str) -> None:
+        await asyncio.sleep(delay)
+        await self.send_line(session_id)
+
+    async def send_line(self, session_id: str) -> None:
+        _input_id, reply_to = self._taken[session_id]
+        await session_replies_module.send_session_reply(
+            SessionReply(
+                reply_id=self.line_id(session_id),
+                route_name=reply_to["route"],
+                address=reply_to["address"],
+                text=None,
+                line="error",
+                turn_message_id=reply_to["message_id"],
+            )
+        )
+        self.owed[session_id].clear()
+        self._answered[session_id].set()
 
 
 @pytest.fixture
@@ -105,9 +169,26 @@ def sessions(world, monkeypatch) -> _Sessions:
     serve_sessions(monkeypatch, fake)
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
-    for name in ("map_entry", "reached_session", "close_reached"):
+    for name in (
+        "map_entry",
+        "reached_session",
+        "close_reached",
+        "unanswered_input_messages",
+        "until_messages_answered",
+    ):
         monkeypatch.setattr(threads_delete_module, name, getattr(fake, name))
+
+    async def line_delivered(reply_id: str) -> None:
+        fake.line_sent.append(reply_id)
+
+    monkeypatch.setattr(session_replies_module, "deliver", line_delivered)
     return fake
+
+
+async def _all_settled(sessions: _Sessions) -> None:
+    """The spawned turns ended and every line task done, a failed one raised."""
+    await asyncio.gather(*sessions.line_tasks)
+    await _settle()
 
 
 async def _waiting_message(address: str) -> str:
@@ -209,10 +290,74 @@ async def test_a_forced_delete_whose_order_another_takes_is_the_503_and_a_retry_
     await _settle()
 
 
+@pytest.mark.parametrize("delay", [0, 0.01, 0.05])
+@in_virtual_time
+async def test_a_forced_delete_waits_for_the_line_the_stopped_turn_owes_and_forgets_it_with_the_thread(
+    world, sessions, delay
+):
+    sessions.stopped_turn_owes_a_line = True
+    sessions.line_delay = delay
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    line_id = sessions.line_id("s-1")
+    assert sessions.line_sent == [line_id]
+    await _all_settled(sessions)
+    assert await standing_records(world, [message_id, line_id]) == []
+    assert result["removed"] == 2
+    assert {session_id for session_id, _force in sessions.closed} == {"s-1"}
+    again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+    assert again["removed"] == 0
+
+
+@in_virtual_time
+async def test_a_forced_delete_whose_session_never_answers_is_the_503_naming_it_and_a_retry_finishes_it(
+    world, sessions
+):
+    sessions.stopped_turn_owes_a_line = True
+    sessions.line_delay = None
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+
+    with pytest.raises(UnavailableError, match="session s-1 still owes its address a reply"):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert await standing_records(world, [message_id]) == [message_id]
+    assert sessions.closed == [("s-1", True), ("s-1", True)]
+    await sessions.send_line("s-1")
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+
+    assert result["removed"] == 2
+    assert await standing_records(world, [message_id, sessions.line_id("s-1")]) == []
+    await _all_settled(sessions)
+
+
+_SESSION_LINE = LINE.model_copy(update={"target_kind": "session", "target_name": "s-own"})
+
+
+@in_virtual_time
+async def test_a_session_route_s_delete_waits_for_the_line_the_ended_turn_owes(world, sessions):
+    sessions.line_delay = 0.05
+    await world.routes(_SESSION_LINE)
+    message_id = await _waiting_message(_STRANGER)
+    sessions.owe_line("s-own")
+    sessions.end_turns()
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+
+    await _all_settled(sessions)
+    assert result["removed"] == 2
+    assert await standing_records(world, [message_id, sessions.line_id("s-own")]) == []
+    assert sessions.closed == []
+
+
 @pytest.mark.parametrize("force", [False, True])
 @in_virtual_time
 async def test_a_session_route_s_delete_waits_for_the_turn_and_closes_nothing(world, sessions, force):
-    await world.routes(LINE.model_copy(update={"target_kind": "session", "target_name": "s-own"}))
+    await world.routes(_SESSION_LINE)
     message_id = await _waiting_message(_STRANGER)
 
     with pytest.raises(ThreadBusyError):
@@ -276,3 +421,37 @@ async def test_an_erase_over_a_waiting_turn_s_thread_is_its_409_naming_the_sessi
 
     assert (result["removed"], result["erased"]) == (1, True)
     assert sessions.closed == [("s-1", False)]
+
+
+@in_virtual_time
+async def test_an_erase_waits_for_the_line_a_thread_s_session_owes(world, sessions):
+    sessions.line_delay = 0.05
+    await world.routes(LINE)
+    await world.seed(person(P, channel_address(LINE, P1), channel_address(LINE, P2), age_days=1), state=False)
+    await _own_thread_waiting(world)
+    sessions.owe_line("s-1")
+    sessions.end_turns()
+    sessions.states["s-1"] = "idle"
+
+    result = await ops.delete_conversation_person(P)
+
+    await _all_settled(sessions)
+    assert (result["removed"], result["erased"]) == (2, True)
+    message_id = sessions.inputs[0][2]["message_id"]
+    assert await standing_records(world, [message_id, sessions.line_id("s-1")]) == []
+
+
+@in_virtual_time
+async def test_an_erase_over_a_session_route_s_waiting_turn_waits_for_the_order(world, sessions):
+    await world.routes(_SESSION_LINE)
+    holder = person(P, channel_address(LINE, P1), channel_address(LINE, P2), age_days=1)
+    await world.seed(holder.model_copy(update={"target_kind": "session", "target_name": "s-own"}), state=False)
+    message_id = await _waiting_message(P1)
+
+    with pytest.raises(ThreadBusyError):
+        await ops.delete_conversation_person(P)
+
+    assert sessions.closed == []
+    assert await standing_records(world, [message_id]) == [message_id]
+    sessions.end_turns()
+    await _settle()

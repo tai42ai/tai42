@@ -597,8 +597,8 @@ def _closes(
     not_owned: frozenset[str] = frozenset(),
 ) -> list[tuple]:
     """Every address's session is ``entry``, or a route's address's its own in ``entry`` by ``(route, address)``; a
-    session in ``running`` has a turn running, one in ``not_owned`` the caller does not reach; its closes are
-    recorded."""
+    session in ``running`` has a turn running, one in ``not_owned`` the caller does not reach; none owes a reply; its
+    closes are recorded."""
     closed: list[tuple] = []
 
     async def map_entry(kind: str, name: str, key: str) -> str | None:
@@ -615,9 +615,13 @@ def _closes(
         closed.append((record.id, force))
         return {}
 
+    async def unanswered_input_messages(session_id: str) -> frozenset[str]:
+        return frozenset()
+
     monkeypatch.setattr(threads_delete_module, "map_entry", map_entry)
     monkeypatch.setattr(threads_delete_module, "reached_session", reached_session)
     monkeypatch.setattr(threads_delete_module, "close_reached", close_reached)
+    monkeypatch.setattr(threads_delete_module, "unanswered_input_messages", unanswered_input_messages)
     return closed
 
 

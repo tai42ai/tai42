@@ -32,6 +32,9 @@ from tai42_skeleton.operations.response_models.conversations import PersonDelete
 from tai42_skeleton.operations.sessions.session_acts import close_reached, close_refusal, close_refused
 from tai42_skeleton.operations.sessions.session_map import map_entry
 from tai42_skeleton.operations.sessions.session_views import reached_session
+from tai42_skeleton.operations.sessions.turn_wait import until_messages_answered
+from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
+from tai42_skeleton.sessions.queue import unanswered_input_messages
 from tai42_skeleton.states import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
@@ -81,22 +84,37 @@ async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:
     return sorted(routes)
 
 
-async def _thread_sessions(route_names: list[str], thread_id: str) -> list[SessionRecord]:
-    """The session the thread's address goes to on each agent-targeted route of ``route_names``, as the caller reads it.
+async def _route_sessions(route_names: list[str], thread_id: str) -> list[tuple[str, str]]:
+    """The session the thread's messages go to on each route, with the route's target kind.
 
-    A session the caller does not reach is the close's ``404``.
+    An ``agent`` target's is the one the session map gives the thread's address; a ``session`` target's is its own.
     """
     manager = _require_backend()
     address = thread_address(thread_id)
-    sessions: list[SessionRecord] = []
+    sessions: list[tuple[str, str]] = []
     for name in route_names:
         route = await manager.get_route(name)
-        if route is None or route.target_kind != "agent":
+        if route is None:
             continue
-        session_id = await map_entry("route", name, address)
-        if session_id is not None:
-            sessions.append(await reached_session(session_id))
+        if route.target_kind == "session":
+            sessions.append((route.target_kind, route.target_name))
+        elif route.target_kind == "agent":
+            session_id = await map_entry("route", name, address)
+            if session_id is not None:
+                sessions.append((route.target_kind, session_id))
     return sessions
+
+
+async def _thread_sessions(route_names: list[str], thread_id: str) -> list[SessionRecord]:
+    """The session of each agent-targeted route of ``route_names``, as the caller reads it: the close's.
+
+    A session the caller does not reach is the close's ``404``.
+    """
+    return [
+        await reached_session(session_id)
+        for kind, session_id in await _route_sessions(route_names, thread_id)
+        if kind == "agent"
+    ]
 
 
 async def _closable_thread_sessions(
@@ -129,6 +147,52 @@ async def _close_thread_sessions(
         sessions = await _closable_thread_sessions(route_names, thread_id, refusal)
     for session in sessions:
         await close_reached(session, force)
+
+
+def _thread_owed_reply(thread_id: str, session_id: str, seconds: float) -> UnavailableError:
+    """The 503 for a reply a session still owes the thread's address past the sync door's wait."""
+    return UnavailableError(
+        f"conversation thread {thread_id!r} is busy: session {session_id} still owes its address a reply; "
+        f"the sync door's {seconds}s wait for it elapsed; retry once it is sent"
+    )
+
+
+async def _until_thread_answered(route_names: list[str], thread_id: str) -> None:
+    """Under the thread's hold, return once no session the thread's messages go to still owes one of them a reply.
+
+    The holder sends what a stopped or failed turn, or a dropped input, owes its address after the end that released
+    the thread's order, so the teardown waits for it; past ``sync_door_wait_seconds`` the wait is the retriable 503.
+    """
+    from tai42_skeleton.conversations.caps import get_turn_caps
+
+    store = _require_backend().records
+    seconds = get_turn_caps().settings.sync_door_wait_seconds
+    for _kind, session_id in await _route_sessions(route_names, thread_id):
+        owed = frozenset(
+            [
+                message_id
+                for message_id in await unanswered_input_messages(session_id)
+                if (record := await store.get_record(message_id)) is not None and record.thread_id == thread_id
+            ]
+        )
+        if not owed:
+            continue
+        try:
+            await until_messages_answered(session_id, owed, bound_seconds=seconds)
+        except WaitBoundPassedError as exc:
+            raise _thread_owed_reply(thread_id, session_id, seconds) from exc
+
+
+async def _close_thread_sessions_under_hold(
+    route_names: list[str],
+    thread_id: str,
+    *,
+    force: bool,
+    refusal: Callable[[SessionRecord], ConflictError | None],
+) -> None:
+    """The close under the thread's hold: ``_close_thread_sessions``, then the wait for what its sessions owe."""
+    await _close_thread_sessions(route_names, thread_id, force=force, refusal=refusal)
+    await _until_thread_answered(route_names, thread_id)
 
 
 def _erase_close_refusal(person_id: str) -> Callable[[SessionRecord], ConflictError | None]:
@@ -310,7 +374,7 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     waited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are
     reached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that
     thread's memory, so no checkpoint is deleted for it. A route whose target is an existing session closes
-    nothing: the delete waits for that session's turn on the thread's message.
+    nothing: the delete waits for that session's turn on the thread's message and for the reply it owes.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -343,7 +407,11 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     an in-flight turn take, and a session's turn on the thread's message holds), so an operator
     send already in flight on the thread within this worker drains BEFORE the delete rather than
     half-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is
-    torn down. As a live-caller sync door the
+    torn down. What a session still owes the thread's address after the turn's end that released the
+    FIFO — the line of a turn ``force`` stopped or that failed, a dropped input's — is waited for under
+    it before the teardown, so the forgotten thread takes no late reply; one not sent within
+    ``sync_door_wait_seconds`` is the retriable 503 naming the session, and a retry finishes the delete.
+    As a live-caller sync door the
     acquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly
     HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a
     block past the proxy timeout. A session ``force`` closed stays closed where the delete is then
@@ -383,7 +451,7 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
         # before any teardown, never left to run after the delete and re-create the checkpoint.
         if await store.thread_has_live_intake(thread_id):
             raise ConflictError(in_flight_409)
-        await _close_thread_sessions(route_names, thread_id, force=force, refusal=close_refused)
+        await _close_thread_sessions_under_hold(route_names, thread_id, force=force, refusal=close_refused)
         # The thread's own declared-state memory goes last (``thread``-subject only; state a binding
         # scopes to the ``person`` is cross-thread memory that an "Erase person" clears).
         removed, states_erased = await _tear_down_thread(
@@ -467,7 +535,7 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
     async with caps.hold_thread(thread, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person_id, thread)
-        await _close_thread_sessions(routes, thread, force=False, refusal=_erase_close_refusal(person_id))
+        await _close_thread_sessions_under_hold(routes, thread, force=False, refusal=_erase_close_refusal(person_id))
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
         await _delete_thread_checkpoint(thread)
         for name in routes:
@@ -494,7 +562,7 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
             return None
         if await store.thread_has_live_intake(thread):
             raise _thread_in_flight(person.person_id, thread)
-        await _close_thread_sessions(
+        await _close_thread_sessions_under_hold(
             [_route_of(thread)], thread, force=False, refusal=_erase_close_refusal(person.person_id)
         )
         return await _tear_down_thread(
@@ -539,7 +607,7 @@ async def _clear_before_teardown(
     thread_id = person_thread_id(person_id)
     if await _require_backend().records.thread_has_live_intake(thread_id):
         raise ConflictError(_own_in_flight(person_id))
-    await _close_thread_sessions(
+    await _close_thread_sessions_under_hold(
         read.thread_routes[person_id], thread_id, force=False, refusal=_erase_close_refusal(person_id)
     )
     removed = 0
@@ -634,7 +702,9 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
       operation, each thread's sessions all checked before any closes — ``404 session <id> is not yours or does
       not exist`` where the caller does not own one, and a ``409`` naming the session while a turn runs or waits
       or work is open: stop its turn or close it with force at the session's own doors, then retry. The refusal is
-      answered before any thread is waited for, since a session's turn holds its thread;
+      answered before any thread is waited for, since a session's turn holds its thread. A route whose target is
+      an existing session closes nothing: the erase waits for that session's turn on the thread's message and the
+      reply it owes;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
       and across EVERY route the person wrote under (its addresses' routes and the routes its
       thread's writes recorded) its answer records, per-thread transcript indexes, route-thread
@@ -679,7 +749,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     — behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's
     thread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of
     an absorbed id — is the loud, retriable 503 ``ThreadBusyError`` rather than a block past the
-    proxy timeout. A blank ``person_id`` is a 400; no backend is a loud 501.
+    proxy timeout, and a wait past it behind a reply a thread's session still owes its address is the
+    retriable 503 naming the session. A blank ``person_id`` is a 400; no backend is a loud 501.
 
     Returns ``{"person_id", "removed", "erased", "states_erased", "absorbed_person_ids"}``, where
     ``removed`` counts the answer records this call deleted across the person's routes, in every

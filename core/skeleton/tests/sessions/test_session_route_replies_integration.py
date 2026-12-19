@@ -33,8 +33,10 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.operations.sessions.turn_wait import until_messages_answered
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.address_reply import SessionReply
+from tai42_skeleton.sessions.queue import unanswered_input_messages
 from tai42_skeleton.sessions.store import read_record
 
 from .conftest import (
@@ -168,6 +170,26 @@ async def test_a_route_delivered_turn_that_ends_with_no_final_is_answered_error(
     assert error.data == {"code": "turn_failed", "message": "engine broke"}
     assert replies.sent == [_line(session_id, sent["input_id"], "error")]
     assert replies.command_states == [[(True, False)]]
+    await world.released(session_id)
+
+
+async def test_a_message_is_unanswered_until_the_line_its_force_stopped_turn_owes_is_sent(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    session_id = await world.opened()
+    replies.session_id = session_id
+    world.kind.hold_turn.clear()
+    sent = await _delivered(session_id, "hi")
+    await world.until_turn_running(session_id, 1)
+    assert await unanswered_input_messages(session_id) == frozenset({_MESSAGE})
+
+    await close_session(session_id, force=True)
+    await until_messages_answered(session_id, frozenset({_MESSAGE}), bound_seconds=WAIT_TIMEOUT_S)
+
+    assert replies.sent == [_line(session_id, sent["input_id"], "error")]
+    assert await unanswered_input_messages(session_id) == frozenset()
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert ended.data["stopped"] is True
     await world.released(session_id)
 
 

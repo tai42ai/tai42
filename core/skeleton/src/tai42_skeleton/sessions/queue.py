@@ -61,12 +61,14 @@ _PENDING_SQL: Final = (
     "WHERE session_id = %s AND done_at IS NULL ORDER BY id"
 )
 
-_QUEUED_INPUT_MESSAGES_SQL: Final = (
+_INPUT_MESSAGES_SQL: Final = (
     "SELECT i.reply_to ->> 'message_id' FROM session_commands c "
     "JOIN session_inputs i ON i.input_id = c.payload ->> 'input_id' "
-    "WHERE c.session_id = %s AND c.kind = 'input' AND c.done_at IS NULL AND c.taken_at IS NULL "
+    "WHERE c.session_id = %s AND c.kind = 'input' AND c.done_at IS NULL "
     "AND i.reply_to ->> 'message_id' IS NOT NULL"
 )
+
+_QUEUED_INPUT_MESSAGES_SQL: Final = _INPUT_MESSAGES_SQL + " AND c.taken_at IS NULL"
 
 _ANSWER_WRITTEN_SQL: Final = (
     "SELECT 1 FROM session_commands WHERE session_id = %s AND kind = 'answer' AND payload ->> 'ask_id' = %s"
@@ -150,6 +152,17 @@ async def queued_input_messages(session_id: str) -> frozenset[str]:
     return frozenset(str(row[0]) for row in rows)
 
 
+async def unanswered_input_messages(session_id: str) -> frozenset[str]:
+    """The ids of the route's records of the messages whose inputs' commands are not done.
+
+    Each is queued, running, or ended and still owed a reply.
+    """
+    async with sessions_read() as conn:
+        cursor = await conn.execute(_INPUT_MESSAGES_SQL, (session_id,))
+        rows = await cursor.fetchall()
+    return frozenset(str(row[0]) for row in rows)
+
+
 async def _first_command(
     session_id: str, sql: LiteralString, params: tuple[Any, ...], write: SessionWrite | None
 ) -> Command | None:
@@ -203,4 +216,5 @@ __all__ = [
     "release_hold",
     "take_forked_hold",
     "take_hold",
+    "unanswered_input_messages",
 ]

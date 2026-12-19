@@ -155,6 +155,7 @@ async def test_a_thread_delete_closes_the_address_s_session(
     query = urlencode({"thread_id": sent["thread_id"], "force": "true"})
     await api.delete(f"/api/conversations/{route}/thread?{query}")
 
+    assert (await api.get(f"/api/conversations/{route}/threads"))["items"] == []
     await event(api, opened["id"], "session.closed")
 
 
@@ -180,6 +181,7 @@ async def test_the_cli_s_thread_delete_is_refused_while_a_turn_waits_and_closes_
 
     deleted = cli_json(run_tai(origin, key.token, tmp_path, *delete, "--force"))
     assert (deleted["route_name"], deleted["thread_id"]) == (route, sent["thread_id"])
+    assert (await api.get(f"/api/conversations/{route}/threads"))["items"] == []
     await event(api, opened["id"], "session.closed")
 
 
