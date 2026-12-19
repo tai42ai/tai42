@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import tomllib
 from pathlib import Path
 
 import yaml
-from tai42_contract.plugins import PluginSpec
+from tai42_contract.app import tai42_app
+from tai42_contract.plugins import PluginItemKind, PluginSpec
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _ROOT_SPEC = _REPO_ROOT / "tai-plugin.yml"
@@ -26,6 +28,29 @@ def test_plugin_spec_validates_and_names_this_listing():
             assert importlib.util.find_spec(item.module) is not None, (
                 f"provides item {item.kind.value}/{item.name} names module {item.module!r}, which does not resolve"
             )
+
+
+def test_the_plugin_provides_one_agent_kind():
+    assert [(item.kind, item.name, item.module) for item in _spec().provides] == [
+        (PluginItemKind.AGENT_KIND, "claude_code", "tai42_agents.claude_code")
+    ]
+
+
+def test_the_kinds_module_imports_and_registers_the_kind():
+    (item,) = _spec().provides
+    assert item.module is not None
+    importlib.import_module(item.module)
+    kind = tai42_app.agent_kinds.get(item.name)
+    assert kind is not None
+    assert kind.name == item.name
+
+
+def test_the_kind_lists_with_its_description():
+    (item,) = _spec().provides
+    assert item.description == (
+        "Run Claude Code inside a session: the real claude binary over the Agent SDK, "
+        "with the platform's tools, your skills, commands and subagents."
+    )
 
 
 def test_plugin_spec_matches_the_project_metadata():
