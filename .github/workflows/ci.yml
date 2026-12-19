@@ -1009,10 +1009,10 @@ jobs:
       - name: Point the checkpoint Redis at the module-capable service (default leg)
         if: matrix.backend == 'arq'
         run: echo "TAI_E2E_CHECKPOINT_REDIS_URL=redis://localhost:6380" >> "$GITHUB_ENV"
-      - name: Bring up the monitoring profile (default leg only)
-        # The langfuse observability suite is backendless, so it runs only on the
-        # default leg — and only when its own paths changed or the run is manual
-        # (the `run_monitoring` gate).
+      - name: Bring up the monitoring profile (default leg's suite shards only)
+        # The langfuse observability suite is backendless and collected by the suite,
+        # so it runs only on the default leg's suite shards, and only under the
+        # `run_monitoring` gate.
         if: ${{ env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets == 'suite' && needs.changes.outputs.run_monitoring == 'true' }}
         working-directory: e2e
         # Name only the langfuse services (their infra deps come via depends_on).
