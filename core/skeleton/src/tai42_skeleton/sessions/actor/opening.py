@@ -39,7 +39,7 @@ from tai42_skeleton.sessions.log import (
     unanswered_bridge_calls,
     unhanded_asks,
 )
-from tai42_skeleton.sessions.queue import Command, pending_commands
+from tai42_skeleton.sessions.queue import Command, pending_engine_turns
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
 from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -142,8 +142,8 @@ async def _withdraw_unheld_asks(holder: Holder) -> None:
 
 
 async def _refuse_lost_engine_turns(holder: Holder, write: SessionWrite) -> None:
-    for command in await pending_commands(holder.held.session_id):
-        if command.kind == "engine_turn" and command.taken_at is None:
+    for command in await pending_engine_turns(holder.held.session_id):
+        if command.taken_at is None:
             frame_id = command.payload.get("frame_id")
             await write.append(
                 holder.held.session_id,
