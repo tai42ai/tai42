@@ -21,8 +21,8 @@ from tai42_contract.agent_kinds import (
     AskWithdrawn,
     EngineState,
     ErrorEvent,
-    FailureText,
     KindEvent,
+    KindFailure,
     ResolvedAttachment,
     ResolvedInput,
     RuntimeRefused,
@@ -326,11 +326,11 @@ class Hold:
     # --- The relays' end --------------------------------------------------------------------
 
     async def end_open_turn(self, code: str | None = None, message: str = "") -> bool:
-        """End the open turn at the end of the relays: its ``error`` where ``code`` is given, then its ``usage``.
+        """End the open turn at the end of the relays: the ``error`` it fails by where ``code`` is given, its ``usage``.
 
         Whether a turn was open.
         """
-        error = None if code is None else _error(code, message)
+        error = None if code is None else _error(code, message, fails_turn=True)
         turn = self._input
         if turn is not None:
             self._ended(turn)
@@ -347,10 +347,10 @@ class Hold:
     async def tell_open_turn(self, code: str, message: str) -> bool:
         """Give the open turn the ``error`` of a failure it goes on after; whether a turn was open."""
         if self._input is not None:
-            self._input.hand(_error(code, message))
+            self._input.hand(_error(code, message, fails_turn=False))
             return True
         number = self._engine.open_number()
-        return number is not None and await self._engine.emit(number, _error(code, message))
+        return number is not None and await self._engine.emit(number, _error(code, message, fails_turn=False))
 
 
 async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFrame:
@@ -384,9 +384,9 @@ def _answer_frame(ask_id: str, outcome: AskOutcome) -> AnswerFrame:
     return AnswerFrame(id=uuid4().hex, ask_id=ask_id, outcome="expired")
 
 
-def _error(code: str, message: str) -> ErrorEvent:
+def _error(code: str, message: str, *, fails_turn: bool) -> ErrorEvent:
     """An ``error`` of a failure that came from no frame."""
-    return ErrorEvent(data=FailureText(code=code, message=message))
+    return ErrorEvent(data=KindFailure(code=code, message=message, fails_turn=fails_turn))
 
 
 __all__ = ["Hold", "TurnFrameOfHold"]

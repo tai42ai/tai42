@@ -40,7 +40,7 @@ async def test_a_turn_that_raised_ends_with_one_text_on_its_error_and_its_row(
     await world.until_event(session_id, "turn.ended")
 
     (error,) = await world.events_named(session_id, "error")
-    assert error.data == {"code": "turn_failed", "message": stored}
+    assert error.data == {"code": "turn_failed", "message": stored, "fails_turn": True}
     row = await turn_row(session_id, 1)
     assert (row.outcome, row.error) == ("error", stored)
     await world.released(session_id)

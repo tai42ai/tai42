@@ -191,6 +191,7 @@ async def test_another_s_or_an_expired_upload_the_program_adds_fails_the_turn_wi
         "code": "start_program_failed",
         "message": f"start_expr built an input the session does not take: media {media_id} is unknown, expired or "
         "not yours",
+        "fails_turn": True,
     }
     assert (await _meta(media_store, media_id)).claims == ()
 
@@ -285,4 +286,8 @@ async def test_a_media_lost_between_its_admission_and_its_turn_s_start_fails_the
 
     session_id = await _turn_on(world, replies)
 
-    assert await _failed_with(world, session_id) == {"code": "turn_failed", "message": "stored media not found"}
+    assert await _failed_with(world, session_id) == {
+        "code": "turn_failed",
+        "message": "stored media not found",
+        "fails_turn": True,
+    }

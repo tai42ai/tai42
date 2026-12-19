@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.agent_kinds import (
     BridgeCallResult,
+    ErrorEvent,
     KindEvent,
     ResolvedInput,
     ToolBridge,
@@ -57,6 +58,7 @@ from tai42_skeleton.sessions.actor.engine_gone import ENGINE_ENDED_BEFORE_TURN
 from tai42_skeleton.sessions.actor.engine_step import EngineStep, needing_engine
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
+    append_failure,
     command_done,
     command_unapplied,
     execute_pending_fail,
@@ -80,7 +82,13 @@ from tai42_skeleton.sessions.actor.route_turns import (
 )
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
-from tai42_skeleton.sessions.actor.turn_end import TurnEnd, logged_usage, reported_usage, write_turn_end
+from tai42_skeleton.sessions.actor.turn_end import (
+    TurnEnd,
+    logged_failure,
+    logged_usage,
+    reported_usage,
+    write_turn_end,
+)
 from tai42_skeleton.sessions.actor.turn_stop import (
     ENGINE_GONE_CAUSE,
     engine_end_reported,
@@ -151,13 +159,17 @@ async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping)
 
 async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
     """Write ``failure`` as the turn's ``error``, its code naming the step that failed, and end it failed."""
-    message = await _write_failure(holder, turn, _failure_code(failure), str(failure) or type(failure).__name__)
-    await end_turn(holder, turn, usage=None, failure=message)
+    await write_turn_failure(holder, turn, _failure_code(failure), str(failure) or type(failure).__name__)
+    await end_turn(holder, turn, usage=None)
 
 
-async def _write_failure(holder: Holder, turn: RunningTurn, code: str, message: str) -> str:
-    """Write the turn's failure as its ``error {code, message}``; the text the event holds, which its end carries."""
-    return await write_error(holder.held, turn.number, code, message)
+async def write_turn_failure(holder: Holder, turn: RunningTurn, code: str, message: str) -> None:
+    """Write the platform's ``error`` the turn fails by, and keep the text it holds on the turn in the same write."""
+    held = holder.held
+    async with held.fenced() as write:
+        turn.failed_by = await append_failure(
+            write, held.session_id, turn.number, "error", code, message, fails_turn=True
+        )
 
 
 def _failure_code(failure: Exception) -> str:
@@ -170,7 +182,7 @@ def _failure_code(failure: Exception) -> str:
 
 async def _end_stopped_before_kind(holder: Holder, turn: RunningTurn) -> None:
     """End a turn its stop, or the engine's end the kind reported, reached before ``kind.turn``, as the stop ends it."""
-    await end_turn(holder, turn, usage=await logged_usage(holder.held.session_id, turn.number), failure=None)
+    await end_turn(holder, turn, usage=await logged_usage(holder.held.session_id, turn.number))
 
 
 async def _step_to_turn(
@@ -409,7 +421,6 @@ async def _run_turn(
     reports a newer one.
     """
     held = holder.held
-    failure: str | None = None
     try:
         resolved = await opened()
         if resolved is None:
@@ -419,16 +430,16 @@ async def _run_turn(
             async for event in events:
                 refusal = event_refusal(held.kind.name, event)
                 if refusal is not None:
-                    failure = await _write_failure(holder, turn, "event_refused", refusal)
+                    await write_turn_failure(holder, turn, "event_refused", refusal)
                     break
                 usage = await write_kind_event(holder, turn.number, event, work_id=None) or usage
         except Exception as exc:
-            failure = await _write_failure(holder, turn, "turn_failed", str(exc) or type(exc).__name__)
+            await write_turn_failure(holder, turn, "turn_failed", str(exc) or type(exc).__name__)
         finally:
             aclose = getattr(events, "aclose", None)
             if aclose is not None:
                 await aclose()
-        await end_turn(holder, turn, usage=usage, failure=failure)
+        await end_turn(holder, turn, usage=usage)
     except Exception as exc:
         fail_turn(holder, turn, exc)
 
@@ -439,12 +450,19 @@ def fail_turn(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
     holder.held.end_hold_on(failure)
 
 
+def _keep_failure(held: HeldSession, number: int, event: KindEvent) -> None:
+    """Keep on the running turn ``number`` the text of ``event`` where it is an ``error`` that fails the turn."""
+    turn = held.turn
+    if turn is not None and turn.number == number and isinstance(event, ErrorEvent) and event.data.fails_turn:
+        turn.failed_by = event.data.message
+
+
 async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_id: str | None) -> TokenUsage | None:
     """Write one checked kind event of ``turn``, waking the holder where it ends an open work; its usage, if any.
 
     An event of the open work ``work_id`` is stamped with it, and a work's ``usage`` is added to its turn's row in the
-    same write. A delta is published unlogged, outside the fence, in an act through the hold (``acting``) as a fenced
-    write is.
+    same write; the turn's own ``error`` that fails it is kept on the running turn in its write. A delta is published
+    unlogged, outside the fence, in an act through the hold (``acting``) as a fenced write is.
     """
     held = holder.held
     data = event.data.model_dump(mode="json")
@@ -456,6 +474,8 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
     async with held.fenced() as write:
         record = await held.reread(write)
         logged = await write.append(held.session_id, turn, event.event, data, event.frame_id, work_id=work_id)
+        if work_id is None:
+            _keep_failure(held, turn, event)
         if event.event == "usage" and work_id is not None:
             await get_run_index_store().add_usage_in(
                 write.conn, turn_run_id(held.session_id, turn), reported_usage(data)
@@ -495,10 +515,8 @@ def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
     return data
 
 
-async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None, failure: str | None) -> None:
+async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | None) -> None:
     """End the turn the holder runs (``write_turn_end``) and settle it, then wake the holder.
-
-    ``failure`` is the text of the ``error`` its failure wrote, ``None`` where it has not failed.
 
     From here the turn's events have ended: no stop step runs on it. Its state binding's updates apply first, over its
     value where it ended clean; a failed update writes its ``state_binding_failed`` error and the turn ends failed. A
@@ -511,15 +529,15 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     duration_ms = int((_now() - turn.started_at).total_seconds() * 1000)
 
     def read_end() -> TurnEnd:
-        return _turn_end(held, turn, duration_ms, usage=usage, failure=failure)
+        return _turn_end(held, turn, duration_ms, usage=usage)
 
     try:
         try:
             await end_turn_binding(
-                held, turn, clean=failure is None and not turn.stopped and turn.engine_gone_message is None
+                held, turn, clean=turn.failed_by is None and not turn.stopped and turn.engine_gone_message is None
             )
         except InputBindingError as exc:
-            failure = await _write_failure(holder, turn, "state_binding_failed", str(exc))
+            await write_turn_failure(holder, turn, "state_binding_failed", str(exc))
         await write_turn_end(held, turn, read_end)
         if turn.address is not None:
             await finish_answered(holder, turn.command_id, finals_sent=turn.answered)
@@ -532,16 +550,14 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
     holder.poke()
 
 
-def _turn_end(
-    held: HeldSession, turn: RunningTurn, duration_ms: int, *, usage: TokenUsage | None, failure: str | None
-) -> TurnEnd:
+def _turn_end(held: HeldSession, turn: RunningTurn, duration_ms: int, *, usage: TokenUsage | None) -> TurnEnd:
     """The turn's end as its end write reads it.
 
     A turn the kind reported its engine's end during ends stopped for it, unless a door stopped it.
     """
     if turn.engine_gone_message is not None:
         stopped_at_engine_end(turn)
-    error = None if turn.stopped else failure
+    error = None if turn.stopped else turn.failed_by
     return TurnEnd(
         number=turn.number,
         command_id=turn.command_id,
@@ -562,7 +578,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
     Each final the turn wrote is sent again at the hold, whether the turn then goes on or ends. A turn gone on with is
     handed the input's text as recorded — the shaped one where its door shaped it — and no attachment and no line: its
     files and lines were placed at the turn's start, so nothing is resolved or placed in the inbox. Its end applies the
-    updates of the binding recorded with the input.
+    updates of the binding recorded with the input, unless the log holds the turn failed.
     """
     held = holder.held
     row = await input_of_turn(held.session_id, number)
@@ -580,6 +596,7 @@ async def hold_input_turn(holder: Holder, number: int) -> ResolvedInput:
         started_at=_now(),
         address=input_address(row),
         bound=row.bound,
+        failed_by=await logged_failure(held.session_id, number),
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
@@ -732,4 +749,5 @@ __all__ = [
     "turn_ended_data",
     "turn_run_id",
     "write_kind_event",
+    "write_turn_failure",
 ]

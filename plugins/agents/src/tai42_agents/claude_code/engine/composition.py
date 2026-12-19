@@ -279,7 +279,8 @@ class Engine:
             connected = await self._connect_client(start, in_turn=in_turn)
         except CLIJSONDecodeError as error:
             # Claude Code wrote a line the SDK cannot take; the client is disconnected.
-            self._drive.report_error(ErrorCode.ENGINE_RESULT_ERROR, self._with_log_tail(str(error)))
+            text = self._with_log_tail(str(error))
+            self._drive.report_error(ErrorCode.ENGINE_RESULT_ERROR, text, ends_turn=in_turn)
             return False
         if connected is None:
             return False
@@ -386,7 +387,7 @@ class Engine:
             await sign_in(self._engine_home, binary, self._ask_for_code, *bounds)
         except (LoginReadError, SignInError) as error:
             if in_turn:
-                self._drive.report_error(ErrorCode.LOGIN_FAILED, str(error))
+                self._drive.report_error(ErrorCode.LOGIN_FAILED, str(error), ends_turn=True)
             else:
                 # Nothing is lost: the next turn's connect reads the login again, and says what it finds.
                 _logger.warning("no Claude Code is connected between turns: %s", error)

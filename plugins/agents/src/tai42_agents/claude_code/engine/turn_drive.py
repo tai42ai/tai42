@@ -45,7 +45,16 @@ from .env_prefix import ENV_PREFIX
 from .error_codes import ErrorCode
 from .figures import ConversationCost
 from .input_message import input_message
-from .message_table import MessageTable, Owner, TaskMessage, TurnMessage, error_event, owner_of, result_events
+from .message_table import (
+    MessageTable,
+    Owner,
+    TaskMessage,
+    TurnMessage,
+    error_event,
+    error_failing_its_turn,
+    owner_of,
+    result_events,
+)
 from .protocol import (
     ABSENT,
     Absent,
@@ -348,19 +357,22 @@ class TurnDrive:
         if turn is None:
             return False
         if because is not None:
-            self._send_event(because, turn.number)
+            self._send_event(error_failing_its_turn(because), turn.number)
         if turn.sending is not None:
             turn.sending.cancel()
         self._end_turn(None)
         return True
 
-    def report_error(self, code: ErrorCode, message: str) -> None:
-        """Write an error of the engine's on the turn that runs, or first on the next one where none does."""
+    def report_error(self, code: ErrorCode, message: str, *, ends_turn: bool = False) -> None:
+        """Write an error of the engine's on the turn that runs, or first on the next one where none does.
+
+        ``ends_turn`` says the turn that runs ends by it, which fails that turn; the next one it never fails.
+        """
         event = error_event(code, message)
         if self._turn is None:
             self._held_errors.append(event)
         else:
-            self._send_event(event, self._turn.number)
+            self._send_event(error_failing_its_turn(event) if ends_turn else event, self._turn.number)
 
     # --- The frames that open and stop a turn -----------------------------------------------
 
@@ -545,7 +557,7 @@ class TurnDrive:
                 return
             turn.is_stopped = True
             if because is not None:
-                self._send_event(because, turn.number)
+                self._send_event(error_failing_its_turn(because), turn.number)
             if not turn.is_sent:
                 if turn.sending is not None:
                     turn.sending.cancel()
@@ -689,9 +701,12 @@ class TurnDrive:
 
     async def _write_result(self, read: ReadResult) -> None:
         turn = self._running()
-        for event in result_events(read.message, is_interrupted=turn.is_interrupted, with_log_tail=self._with_log_tail):
-            self._send_event(event, turn.number)
         is_end = self._ends_turn(read)
+        events = result_events(
+            read.message, is_interrupted=turn.is_interrupted, ends_turn=is_end, with_log_tail=self._with_log_tail
+        )
+        for event in events:
+            self._send_event(event, turn.number)
         try:
             if is_end and (client := self._client) is not None:
                 await self._connect_report.ask_again(lambda: self._ask(client.get_mcp_status()))
@@ -704,7 +719,7 @@ class TurnDrive:
     def _write_failure(self, error: EngineEvent) -> None:
         """Write the error a held turn ended with, which ends it, or leaves the platform turn that took it running."""
         turn = self._running()
-        self._send_event(error, turn.number)
+        self._send_event(error_failing_its_turn(error) if turn.is_engines else error, turn.number)
         turn.in_flight = False
         if turn.is_engines:
             self._end_turn(None)

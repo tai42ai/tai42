@@ -291,7 +291,8 @@ async def test_a_turn_ended_at_its_bound_logs_the_bound_then_its_usage(
     api, session_id, number = await ran_turn(claude_agent_stack, uniq, kind_settings=bound)
 
     *_, error, (name, _) = await kind_events(api, session_id, number)
-    assert error == ("error", {"code": "turn_bound", "message": f"the turn ended at its bound: {subtype}"})
+    message = f"the turn ended at its bound: {subtype}"
+    assert error == ("error", {"code": "turn_bound", "message": message, "fails_turn": True})
     assert await error_codes(api, session_id, number) == ["turn_bound"]
     assert name == "usage"
     await close(api, session_id)
@@ -398,7 +399,7 @@ async def test_a_model_service_refusal_is_logged_with_its_text_and_the_turn_ends
     told = "Failed to authenticate. API Error: 403 the key may not do this"
     assert await kind_events(api, session_id, number) == [
         ("message.final", {"text": told, "structured": None}),
-        ("error", {"code": "engine_result_error", "message": told}),
+        ("error", {"code": "engine_result_error", "message": told, "fails_turn": True}),
         ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}),
     ]
     await state(api, session_id, "idle")
@@ -423,7 +424,7 @@ async def test_a_turn_past_its_deadline_is_stopped_and_logged_with_the_deadline_
 
         message = "the turn ran longer than TAI_AGENTS_CLAUDE_TURN_TIMEOUT_SECONDS (3); it was stopped"
         logged = await kind_events(api, session_id, number)
-        assert logged[0] == ("error", {"code": "turn_timeout", "message": message})
+        assert logged[0] == ("error", {"code": "turn_timeout", "message": message, "fails_turn": True})
         assert await error_codes(api, session_id, number) == ["turn_timeout"]
         assert logged[-1] == ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0})
         # The engine stopped it, not a person.

@@ -168,7 +168,7 @@ async def test_a_route_delivered_turn_that_ends_with_no_final_is_answered_error(
     await until_commands_done(world, session_id, "input")
 
     (error,) = await world.events_named(session_id, "error")
-    assert error.data == {"code": "turn_failed", "message": "engine broke"}
+    assert error.data == {"code": "turn_failed", "message": "engine broke", "fails_turn": True}
     assert replies.sent == [_line(session_id, sent["input_id"], "error")]
     assert replies.command_states == [[(True, False)]]
     await world.released(session_id)

@@ -75,7 +75,10 @@ async def test_an_inbox_that_cannot_be_written_ends_the_turn_with_its_error(
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.data["stopped"] is False
     (failed,) = await world.events_named(session_id, "error")
-    assert (failed.turn, failed.data) == (1, {"code": "turn_failed", "message": "stored media not found"})
+    assert (failed.turn, failed.data) == (
+        1,
+        {"code": "turn_failed", "message": "stored media not found", "fails_turn": True},
+    )
     await world.released(session_id)
     assert await world.state(session_id) == "idle"
 

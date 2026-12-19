@@ -14,9 +14,9 @@ import pytest
 from tai42_contract.agent_kinds import (
     EngineOrigin,
     ErrorEvent,
-    FailureText,
     FinalMessage,
     KindEvent,
+    KindFailure,
     MessageFinalEvent,
     ResolvedInput,
     RuntimeRefused,
@@ -80,7 +80,7 @@ async def test_a_bridge_call_whose_id_the_log_refuses_is_refused_and_its_tool_is
         await world.send(session_id, "call")
         await world.until_event(session_id, "turn.ended")
         (error,) = await world.events_named(session_id, "error")
-        assert error.data == {"code": "turn_failed", "message": f"the call's id {_CAUSE}"}
+        assert error.data == {"code": "turn_failed", "message": f"the call's id {_CAUSE}", "fails_turn": True}
         assert (await turn_row(session_id, 1)).outcome == "error"
     else:
         if acting == "engine turn":
@@ -198,7 +198,7 @@ async def test_a_tool_s_ask_the_log_refuses_is_refused_to_the_tool_and_its_call_
     assert (await turn_row(session_id, 1)).outcome == "success"
 
 
-_BAD_CODE = FailureText(code="cut\x00off", message="broken")
+_BAD_CODE = KindFailure(code="cut\x00off", message="broken")
 _HELD_TEXT = "the log cannot hold: a NUL character is not stored"
 
 
@@ -206,6 +206,7 @@ _HELD_TEXT = "the log cannot hold: a NUL character is not stored"
     "event",
     [
         pytest.param(ErrorEvent(data=_BAD_CODE), id="error"),
+        pytest.param(ErrorEvent(data=_BAD_CODE.model_copy(update={"fails_turn": True})), id="error failing its turn"),
         pytest.param(MessageFinalEvent(frame_id="fe1", data=FinalMessage(text="cut\x00off")), id="message.final"),
         pytest.param(MessageFinalEvent(frame_id="cut\x00off", data=FinalMessage(text="done")), id="frame_id"),
     ],
@@ -223,7 +224,7 @@ async def test_a_kind_s_event_the_log_refuses_ends_its_turn_with_the_refusal(
 
     (error,) = await world.events_named(session_id, "error")
     refusal = f"kind {world.kind.name} emitted {event.event} {_HELD_TEXT}"
-    assert error.data == {"code": "event_refused", "message": refusal}
+    assert error.data == {"code": "event_refused", "message": refusal, "fails_turn": True}
     row = await turn_row(session_id, 1)
     assert (row.outcome, row.error) == ("error", refusal)
     await world.released(session_id)
@@ -241,12 +242,14 @@ async def test_an_open_work_s_event_the_log_refuses_is_the_work_s_error_and_leav
 
     (error,) = await world.until_event(session_id, "error")
     assert (error.data["code"], error.turn, error.work_id) == ("event_refused", 1, "w1")
+    assert "fails_turn" not in error.data
+    assert (await turn_row(session_id, 1)).outcome == "success"
     record = await read_record(session_id)
     assert record is not None
     assert list(record.open_work) == ["w1"]
 
 
-async def test_an_engine_turn_s_event_the_log_refuses_is_the_turn_s_error_and_leaves_it_running(
+async def test_an_engine_turn_s_event_the_log_refuses_fails_the_turn_at_its_end_and_leaves_it_running(
     world: SessionWorld,
 ) -> None:
     session_id, turn = await world.opened_with_an_engine_turn()
@@ -254,8 +257,11 @@ async def test_an_engine_turn_s_event_the_log_refuses_is_the_turn_s_error_and_le
 
     (error,) = await world.until_event(session_id, "error")
     assert (error.data["code"], error.turn) == ("event_refused", 1)
+    assert await world.events_named(session_id, "turn.ended") == []
     await turn.end()
     await world.until_event(session_id, "turn.ended")
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("error", error.data["message"])
 
 
 async def test_a_kind_s_failure_whose_code_the_queue_refuses_is_refused_to_it_and_ends_its_turn_with_an_error(
@@ -272,6 +278,6 @@ async def test_a_kind_s_failure_whose_code_the_queue_refuses_is_refused_to_it_an
 
     (error,) = await world.events_named(session_id, "error")
     refusal = "the failure's code cannot be recorded: a NUL character is not stored"
-    assert error.data == {"code": "turn_failed", "message": refusal}
+    assert error.data == {"code": "turn_failed", "message": refusal, "fails_turn": True}
     assert (await turn_row(session_id, 1)).outcome == "error"
     await world.released(session_id)

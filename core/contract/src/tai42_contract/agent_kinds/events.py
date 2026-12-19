@@ -7,6 +7,7 @@ every figure is ``None``.
 
 from __future__ import annotations
 
+from operator import not_
 from typing import Annotated, Any, Final, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -90,6 +91,15 @@ class FailureText(_EventData):
     message: str = Field(min_length=1)
 
 
+class KindFailure(FailureText):
+    """The kind's failure: ``fails_turn`` where it is what ends its turn, whose outcome is then this failure.
+
+    Unmarked, the turn goes on after it and may end well. A work's fails no turn, marked or not.
+    """
+
+    fails_turn: bool = Field(default=False, exclude_if=not_)
+
+
 class _KindEventBase(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -156,7 +166,7 @@ class ErrorEvent(_KindEventBase):
     """A failure inside a turn or a work."""
 
     event: Literal["error"] = "error"
-    data: FailureText
+    data: KindFailure
 
 
 def _event_name(event_type: type[_KindEventBase]) -> str:
@@ -216,6 +226,7 @@ __all__ = [
     "FailureText",
     "FinalMessage",
     "KindEvent",
+    "KindFailure",
     "MessageDeltaEvent",
     "MessageFinalEvent",
     "MessageText",

@@ -83,6 +83,11 @@ def error_event(code: ErrorCode, message: str) -> EngineEvent:
     return EngineEvent(name="error", data={"code": code.value, "message": message})
 
 
+def error_failing_its_turn(error: EngineEvent) -> EngineEvent:
+    """The ``error`` event marked as the one its turn ends by; unmarked, the turn goes on after it."""
+    return EngineEvent(name=error.name, data={**error.data, "fails_turn": True})
+
+
 class MessageTable:
     """The table over the messages of one engine: a tool's result is named by the call it answers."""
 
@@ -126,20 +131,21 @@ def _delta_events(event: Mapping[str, Any]) -> list[EngineEvent]:
 
 
 def result_events(
-    result: ResultMessage, *, is_interrupted: bool, with_log_tail: Callable[[str], str]
+    result: ResultMessage, *, is_interrupted: bool, ends_turn: bool, with_log_tail: Callable[[str], str]
 ) -> list[EngineEvent]:
     """The events of a result, in their order: its answer, then its error.
 
     ``is_interrupted`` says the daemon sent the interrupt for the result's turn: its abort is then no error, the stop or
-    the timeout naming that end. An error that is no bound the template set has the engine's log behind its text, by
-    ``with_log_tail``.
+    the timeout naming that end. ``ends_turn`` says the turn ends at the result, so an error of it fails the turn. An
+    error that is no bound the template set has the engine's log behind its text, by ``with_log_tail``.
     """
     events: list[EngineEvent] = []
     if result.result or result.structured_output is not None:
         data = {"text": result.result or "", "structured": result.structured_output}
         events.append(EngineEvent(name="message.final", data=data))
     if result.is_error and not (is_interrupted and _is_aborted(result)):
-        events.append(_result_error(result, with_log_tail))
+        error = _result_error(result, with_log_tail)
+        events.append(error_failing_its_turn(error) if ends_turn else error)
     return events
 
 

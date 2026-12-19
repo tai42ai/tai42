@@ -23,7 +23,9 @@ import pytest
 from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
+    ErrorEvent,
     FinalMessage,
+    KindFailure,
     MessageFinalEvent,
     ResolvedInput,
     SessionRuntime,
@@ -259,7 +261,7 @@ async def test_an_opening_that_fails_ends_the_turn_before_the_kind_runs(
         "error",
     ]
     (error,) = await world.events_named(session_id, "error")
-    assert error.data == {"code": code, "message": str(raised)}
+    assert error.data == {"code": code, "message": str(raised), "fails_turn": True}
     turn = await turn_row(session_id, 1)
     assert (turn.outcome, turn.error) == ("error", str(raised))
     assert [reply.line for reply in replies.sent] == ["error"]
@@ -303,7 +305,7 @@ async def test_a_handing_that_fails_is_taken_back_and_ends_the_turn_before_the_k
 
     assert world.kind.inputs == []
     (error,) = await world.events_named(session_id, "error")
-    assert error.data == {"code": "turn_failed", "message": "the record is gone"}
+    assert error.data == {"code": "turn_failed", "message": "the record is gone", "fails_turn": True}
     (opened,) = world.route_turns.opened
     assert opened.handed is False
     assert world.route_turns.taken_back == [_MESSAGE]
@@ -328,6 +330,26 @@ async def test_a_turn_that_fails_applies_no_update_and_settles_what_it_held(
     assert world.route_turns.ends == [("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"])]
 
 
+async def test_a_turn_its_kind_fails_after_its_final_sends_it_and_applies_no_update(
+    world: SessionWorld, replies: SentReplies
+) -> None:
+    async def failing_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        yield MessageFinalEvent(frame_id="f1", data=FinalMessage(text="partial"))
+        yield ErrorEvent(data=KindFailure(code="engine_error", message="the engine broke", fails_turn=True))
+
+    world.kind.turn = failing_turn  # type: ignore[method-assign]
+    world.route_turns.binding = _HELD
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await _turn_ended(world, session_id)
+
+    (final,) = await world.events_named(session_id, "message.final")
+    assert [(reply.text, reply.line) for reply in replies.sent] == [("partial", None)]
+    assert world.route_turns.applied == []
+    assert world.route_turns.ends == [("settle", _MESSAGE, [f"session-{session_id}-{final.seq}"])]
+
+
 async def test_a_failed_update_ends_the_turn_failed(world: SessionWorld, replies: SentReplies) -> None:
     world.route_turns.binding = _HELD
     world.route_turns.apply_raises = InputBindingError("state binding update failed: boom")
@@ -337,7 +359,11 @@ async def test_a_failed_update_ends_the_turn_failed(world: SessionWorld, replies
     await _turn_ended(world, session_id)
 
     (error,) = await world.events_named(session_id, "error")
-    assert error.data == {"code": "state_binding_failed", "message": "state binding update failed: boom"}
+    assert error.data == {
+        "code": "state_binding_failed",
+        "message": "state binding update failed: boom",
+        "fails_turn": True,
+    }
     row = await turn_row(session_id, 1)
     assert (row.outcome, row.error) == ("error", "state binding update failed: boom")
     (ended,) = await world.events_named(session_id, "turn.ended")

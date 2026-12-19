@@ -10,8 +10,8 @@ from __future__ import annotations
 from tai42_contract.agent_kinds import (
     EngineOrigin,
     ErrorEvent,
-    FailureText,
     KindEvent,
+    KindFailure,
     RuntimeRefused,
     SessionRuntime,
     TurnRuntime,
@@ -78,7 +78,8 @@ class EngineTurns:
     async def done(self, frame: TurnDoneFrame, usage: UsageEvent) -> bool:
         """End the engine's turn of ``frame`` after its ``usage``, with the origin kind it names; whether it ran.
 
-        Where the runtime refuses that origin kind, the turn ends with none, the refusal its ``error``.
+        Where the runtime refuses that origin kind, the turn ends with none, the refusal an ``error`` that fails
+        nothing: the engine had ended the turn already.
         """
         turn = self._running.pop(frame.turn, None)
         if turn is None:
@@ -87,7 +88,7 @@ class EngineTurns:
         try:
             await turn.end(None if frame.origin_kind is ABSENT else frame.origin_kind)
         except RuntimeRefused as refused:
-            await turn.emit(ErrorEvent(data=FailureText(code=ErrorCode.ENGINE_PROTOCOL, message=str(refused))))
+            await turn.emit(ErrorEvent(data=KindFailure(code=ErrorCode.ENGINE_PROTOCOL, message=str(refused))))
             await turn.end()
         return True
 

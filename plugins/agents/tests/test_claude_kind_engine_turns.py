@@ -17,6 +17,7 @@ from tai42_contract.agent_kinds import (
     ErrorEvent,
     FinalMessage,
     HoldEnded,
+    KindFailure,
     MessageFinalEvent,
     RuntimeRefused,
     TurnRuntime,
@@ -259,7 +260,9 @@ def test_an_engine_turn_whose_origin_kind_is_refused_at_its_end_ends_with_the_re
         [reported, failure] = turn.events
         assert reported == usage("life/2")
         assert isinstance(failure, ErrorEvent)
-        assert failure.data.message == "the turn's origin kind cannot be recorded"
+        assert failure.data == KindFailure(
+            code="engine_protocol", message="the turn's origin kind cannot be recorded", fails_turn=False
+        )
         assert (turn.ended, rt.failures) == ([None], [])
 
     run(scenario)
@@ -293,7 +296,7 @@ def test_what_is_no_frame_ends_the_engine_turn_with_its_error() -> None:
         await until(lambda: turn.ended)
         [failure, end] = turn.events
         assert isinstance(failure, ErrorEvent)
-        assert (failure.data.code, failure.frame_id) == ("engine_protocol", None)
+        assert (failure.data.code, failure.data.fails_turn, failure.frame_id) == ("engine_protocol", True, None)
         assert end == usage(None)
         assert rt.failures == []
 
@@ -309,7 +312,7 @@ def test_a_killed_relay_is_the_engine_turns_error_and_the_turn_goes_on() -> None
         await until(lambda: turn.events)
         [killed] = turn.events
         assert isinstance(killed, ErrorEvent)
-        assert (killed.data.code, killed.data.message) == ("relay_killed", RELAY_KILLED)
+        assert killed.data == KindFailure(code="relay_killed", message=RELAY_KILLED)
         assert (await read(relay))["type"] == "attach"
         send(relay, HELLO, TurnDoneFrame(seq=2, turn=1))
         assert await read(relay) == {"type": "ack", "seq": 2}

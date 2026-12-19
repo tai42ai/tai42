@@ -21,8 +21,8 @@ from tai42_contract.agent_kinds import (
     BridgeCallResult,
     BridgeTool,
     ErrorEvent,
-    FailureText,
     KindEvent,
+    KindFailure,
     ResolvedAttachment,
     ResolvedInput,
     UnseenLine,
@@ -58,7 +58,7 @@ def run(scenario: Callable[[ClaudeCodeKind, FakeSessionRuntime], Coroutine[Any, 
 
 
 def error(code: str, message: str) -> ErrorEvent:
-    return ErrorEvent(data=FailureText(code=code, message=message))
+    return ErrorEvent(data=KindFailure(code=code, message=message, fails_turn=False))
 
 
 async def turn(kind: ClaudeCodeKind, rt: FakeSessionRuntime, relay: FakeExecHandle) -> AsyncIterator[KindEvent]:
@@ -510,7 +510,7 @@ def test_what_is_no_frame_ends_the_turn_with_its_error_and_fails_no_session() ->
         relay.send(b"no frame\n")
         [failure, end] = [event async for event in events]
         assert isinstance(failure, ErrorEvent)
-        assert (failure.data.code, failure.frame_id) == ("engine_protocol", None)
+        assert (failure.data.code, failure.data.fails_turn, failure.frame_id) == ("engine_protocol", True, None)
         assert "no frame" in failure.data.message
         assert end == usage(None)
         assert rt.failures == []

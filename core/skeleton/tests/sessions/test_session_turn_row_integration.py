@@ -15,9 +15,9 @@ import pytest
 from tai42_contract.agent_kinds import (
     BackgroundFinishedEvent,
     ErrorEvent,
-    FailureText,
     FinalMessage,
     HoldEnded,
+    KindFailure,
     MessageFinalEvent,
     ResolvedInput,
     SessionRuntime,
@@ -175,7 +175,7 @@ async def test_a_work_s_usage_before_its_turn_ended_is_kept_on_the_turn_s_row(
 
 
 async def _raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-    yield ErrorEvent(data=FailureText(code="tool_failed", message="a tool failed"))
+    yield ErrorEvent(data=KindFailure(code="tool_failed", message="a tool failed"))
     raise RuntimeError("the engine broke")
 
 
@@ -200,7 +200,7 @@ async def test_a_failed_turn_s_row_carries_the_text_of_its_failure_s_error(
 
 async def test_a_turn_that_wrote_an_error_and_did_not_fail_carries_none_on_its_row(world: SessionWorld) -> None:
     async def recovering(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-        yield ErrorEvent(data=FailureText(code="tool_failed", message="a tool failed"))
+        yield ErrorEvent(data=KindFailure(code="tool_failed", message="a tool failed"))
 
     world.kind.turn = recovering  # type: ignore[method-assign]
     session_id = await world.opened()

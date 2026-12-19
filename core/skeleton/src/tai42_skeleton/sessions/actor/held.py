@@ -93,7 +93,8 @@ class RunningTurn:
     the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
     ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
     ``turn.ended``. ``bound`` is the input bound to the state binding the turn runs under, its updates the turn's
-    end's; ``None`` for a turn under none.
+    end's; ``None`` for a turn under none. ``failed_by`` is the text of the newest ``error`` written under the turn
+    that fails it, the kind's or the platform's, ``None`` for a turn that has not failed.
     """
 
     number: int
@@ -119,6 +120,7 @@ class RunningTurn:
     end_writing: bool = False
     origin_kind_unnamed: bool = False
     ended_origin_kind: str | None = None
+    failed_by: str | None = None
 
     async def until_ended(self) -> None:
         """Return once the turn is settled; raise its ``failure``."""

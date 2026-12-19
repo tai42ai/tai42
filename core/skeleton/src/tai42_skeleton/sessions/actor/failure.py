@@ -1,7 +1,7 @@
 """The session's errors and its failure, each written in the holder's one fenced write, and the kind-call door.
 
-An ``error {code, message}`` stands under one turn, ``0`` the session's own; one ``session.failed``
-marks one failure.
+An ``error {code, message}`` stands under one turn, ``0`` the session's own, and fails that turn where it is marked
+``fails_turn``; one ``session.failed`` marks one failure.
 
 The failure's write ends, beside it, what the failing step served (``ending``): an input's drop, an
 open's command done, a rewind's or an engine turn's command unapplied; and closes the open work as lost.
@@ -95,13 +95,17 @@ async def append_failure(
     message: str,
     *,
     work_id: str | None = None,
+    fails_turn: bool = False,
 ) -> str:
     """Log a failure's ``event {code, message}`` in ``write``: the one door the platform writes such an event by.
 
-    The text the event holds is returned.
+    ``fails_turn`` marks the ``error`` the turn fails by, as a kind marks its own. The text the event holds is returned.
     """
     stored = failure_text(message)
-    await write.append(session_id, turn, event, {"code": code, "message": stored}, work_id=work_id)
+    data: dict[str, Any] = {"code": code, "message": stored}
+    if fails_turn:
+        data["fails_turn"] = True
+    await write.append(session_id, turn, event, data, work_id=work_id)
     return stored
 
 

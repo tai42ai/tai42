@@ -19,7 +19,7 @@ from tai42_skeleton.sessions.actor.ask_ends import withdraw_turn_asks
 from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.failure import Ending
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn
-from tai42_skeleton.sessions.log import newest_event
+from tai42_skeleton.sessions.log import newest_event, newest_turn_failure
 from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 
 
@@ -27,7 +27,7 @@ from tai42_skeleton.sessions.turn_runs import turn_runs_or_waits
 class TurnEnd:
     """How a turn ended: its ``turn.ended`` data, its command, and its row's outcome, error, usage and connections.
 
-    ``error`` is the text of the ``error`` event a failed turn's failure wrote, ``None`` for any other outcome;
+    ``error`` is the text of the ``error`` event a failed turn failed by, ``None`` for any other outcome;
     ``connections`` ``None`` leaves the row's as its start wrote them; ``asks_cause`` is why the asks still pending on
     the turn are withdrawn with it; ``done`` false leaves the command taken for what the turn owes an address.
     """
@@ -53,6 +53,12 @@ async def logged_usage(session_id: str, number: int) -> TokenUsage | None:
     """The turn ``number``'s own usage the kind reported, as the log holds it: a work's is never it."""
     usage = await newest_event(session_id, "usage", turn=number)
     return None if usage is None else reported_usage(usage.data)
+
+
+async def logged_failure(session_id: str, number: int) -> str | None:
+    """The text of the ``error`` the turn ``number`` failed by, as the log holds it; ``None`` where none failed it."""
+    failure = await newest_turn_failure(session_id, number)
+    return None if failure is None else str(failure.data["message"])
 
 
 async def write_turn_end(
@@ -91,4 +97,4 @@ async def write_turn_end(
     await held.reread()
 
 
-__all__ = ["TurnEnd", "logged_usage", "reported_usage", "write_turn_end"]
+__all__ = ["TurnEnd", "logged_failure", "logged_usage", "reported_usage", "write_turn_end"]

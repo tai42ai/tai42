@@ -287,11 +287,11 @@ async def test_an_input_turn_whose_error_write_fails_ends_the_hold_with_its_task
         raise RuntimeError("engine broke")
         yield  # pragma: no cover - makes this a generator
 
-    async def write_error_fails(*_args: Any) -> None:
+    async def append_failure_fails(*_args: Any, **_where: Any) -> None:
         raise RuntimeError("log down")
 
     world.kind.turn = broken_turn  # type: ignore[method-assign]
-    monkeypatch.setattr(turns, "write_error", write_error_fails)
+    monkeypatch.setattr(turns, "append_failure", append_failure_fails)
     caplog.set_level(logging.ERROR)
     session_id = await world.opened()
     await world.send(session_id, "hello")

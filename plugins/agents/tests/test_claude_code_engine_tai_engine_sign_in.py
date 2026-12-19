@@ -148,7 +148,11 @@ async def test_a_sign_in_that_fails_ends_the_turn_and_the_next_one_asks_again(
         holder.send(AskRaisedFrame(seq=asked.seq, ask_id="ask-1"), CODE)
         await holder.next(TurnDoneFrame)
         failed = next(frame for frame in holder.read if isinstance(frame, EventFrame)).event
-        assert failed.data == {"code": "login_failed", "message": "the sign-in process ended (1): Invalid code"}
+        assert failed.data == {
+            "code": "login_failed",
+            "message": "the sign-in process ended (1): Invalid code",
+            "fails_turn": True,
+        }
         holder.send(turn_frame(2))
         assert (await holder.next(AskFrame, 2)).turn == 2
         assert life.claude.acts == []

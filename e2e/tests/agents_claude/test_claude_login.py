@@ -91,7 +91,10 @@ def _sign_in_process(stack: TaiStack, session_id: str) -> int | None:
 async def _login_failed(api: ApiClient, session_id: str, turn: int, message: str, llm_stub: LlmStub) -> None:
     """Turn ``turn`` ended on ``login_failed`` with ``message``, its model never asked, and the session idle."""
     await turn_ended(api, session_id, turn)
-    assert (await kind_events(api, session_id, turn))[0] == ("error", {"code": "login_failed", "message": message})
+    assert (await kind_events(api, session_id, turn))[0] == (
+        "error",
+        {"code": "login_failed", "message": message, "fails_turn": True},
+    )
     assert llm_stub.message_turns == []
     await state(api, session_id, "idle")
 
@@ -206,7 +209,7 @@ async def test_a_model_call_refused_as_authentication_failed_ends_the_turn_with_
     await turn_ended(api, session_id, first)
     assert await kind_events(api, session_id, first) == [
         ("message.final", {"text": _AUTHENTICATION_FAILED, "structured": None}),
-        ("error", {"code": "engine_result_error", "message": _AUTHENTICATION_FAILED}),
+        ("error", {"code": "engine_result_error", "message": _AUTHENTICATION_FAILED, "fails_turn": True}),
         ("usage", {"input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}),
     ]
     assert await events_named(api, session_id, "ask") == []
