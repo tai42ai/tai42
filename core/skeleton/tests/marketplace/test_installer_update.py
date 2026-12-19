@@ -14,6 +14,7 @@ from tai42_skeleton.marketplace import installer_update as installer_update_modu
 from tai42_skeleton.marketplace.errors import (
     InstallStateError,
     InstallUnwindError,
+    LocalStateError,
     MalformedRefError,
     ManifestCollisionError,
     OperationInProgressError,
@@ -205,27 +206,29 @@ def _preload_address_install(h: Harness) -> None:
     )
 
 
-async def test_update_of_an_address_install_is_refused_as_having_no_registry_listing() -> None:
+@pytest.mark.parametrize("step", ["update", "preview", "install"])
+async def test_an_address_install_is_refused_as_having_no_registry_listing(step: str) -> None:
     h = Harness()
     _preload_address_install(h)
 
     with pytest.raises(InstallStateError) as exc:
-        await h.installer().update("srv")
+        await getattr(h.installer(), step)("srv")
 
     assert str(exc.value) == "srv was installed from an address and has no registry listing"
     assert exc.value.not_installed is False
     assert h.registry.resolve_calls == []
 
 
-async def test_preview_of_an_address_install_is_refused_as_having_no_registry_listing() -> None:
+@pytest.mark.parametrize("step", ["update", "preview", "install"])
+async def test_an_installed_registry_row_whose_stored_ref_does_not_parse_is_corrupt_local_state(step: str) -> None:
     h = Harness()
-    _preload_address_install(h)
+    h.store.rows["noslash"] = InstallRecord(
+        ref="noslash", version="1.0.0", source="pypi", spec={}, installed_at=datetime.now(UTC)
+    )
 
-    with pytest.raises(InstallStateError) as exc:
-        await h.installer().preview("srv")
+    with pytest.raises(LocalStateError, match="the stored ref 'noslash' is corrupt"):
+        await getattr(h.installer(), step)("noslash")
 
-    assert str(exc.value) == "srv was installed from an address and has no registry listing"
-    assert exc.value.not_installed is False
     assert h.registry.resolve_calls == []
 
 

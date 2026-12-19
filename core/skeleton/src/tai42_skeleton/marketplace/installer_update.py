@@ -390,7 +390,7 @@ class _UpdateFlow(_InstallerBase):
         """
         listing = resolve.registry_listing(row)
         if listing is None:
-            return _upgrade_row(row.ref, "up-to-date", resolve.no_registry_listing(row.ref))
+            return _upgrade_row(row.ref, "up-to-date", resolve.no_registry_listing_message(row.ref))
         landed_release_errors: list[str | None] = []
         try:
             versions = await self._registry.versions(*listing)

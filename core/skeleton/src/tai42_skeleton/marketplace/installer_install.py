@@ -134,8 +134,8 @@ class _InstallFlow(_InstallerBase):
         Guards, resolve, the stored-file store a ``skill`` item needs, package prep, env
         pre-check, collision + route pre-flight, then the package steps and the commit.
         """
-        ns, name = resolve.parse_ref(ref)
         existing = await self._store.get(ref)
+        ns, name = resolve.listing_for_resolve(ref, existing)
         if existing is not None:
             raise InstallStateError(f"{ref} is already installed (version {existing.version}); use update")
 

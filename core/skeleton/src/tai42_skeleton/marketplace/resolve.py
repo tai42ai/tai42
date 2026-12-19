@@ -125,7 +125,7 @@ def registry_listing(row: InstallRecord) -> tuple[str, str] | None:
         raise LocalStateError(f"the stored ref {row.ref!r} is corrupt") from exc
 
 
-def no_registry_listing(ref: str) -> str:
+def no_registry_listing_message(ref: str) -> str:
     """The words saying ``ref``, an install from an address, has no registry listing."""
     return f"{ref} was installed from an address and has no registry listing"
 
@@ -133,12 +133,15 @@ def no_registry_listing(ref: str) -> str:
 def listing_for_resolve(ref: str, row: InstallRecord | None) -> tuple[str, str]:
     """The ``(namespace, name)`` a registry resolve of ``ref`` names; ``row`` is ``ref``'s install, if any.
 
-    An install from an address has none (:class:`InstallStateError`, a 409); any other ``ref``
-    is parsed as :func:`parse_ref` does.
+    An installed ``ref`` names its :func:`registry_listing`, refused where it has none
+    (:class:`InstallStateError`, a 409); a ``ref`` naming no install is parsed by :func:`parse_ref`.
     """
-    if row is not None and row.source == ADDRESS_SOURCE:
-        raise InstallStateError(no_registry_listing(ref))
-    return parse_ref(ref)
+    if row is None:
+        return parse_ref(ref)
+    listing = registry_listing(row)
+    if listing is None:
+        raise InstallStateError(no_registry_listing_message(ref))
+    return listing
 
 
 def spec_from_row(row: InstallRecord) -> PluginSpec:
