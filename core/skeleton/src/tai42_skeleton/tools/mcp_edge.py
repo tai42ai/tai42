@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.exceptions import ToolError, ValidationError
@@ -28,6 +26,7 @@ from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read
 
 from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
 from tai42_skeleton.tools.binding.transformed_run import refuse_unpresented_arguments
+from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import (
     UnencodableLeafError,
     _jsonable_or_keep_walkable,
@@ -36,8 +35,6 @@ from tai42_skeleton.tools.run_value import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools import Tool
     from tai42_contract.states import StateSubject
@@ -123,26 +120,6 @@ def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
         composed[_FASTMCP_WRAP_RESULT_KEY] = True
         composed["properties"] = {"result": declared["properties"]["result"]}
     return composed
-
-
-# Armed for the span of an in-process tool listing (``ToolBinding.get_tools``). The listing runs
-# the server's whole middleware chain, so every in-process reader sees each tool's schema shaped
-# as the server shapes it for any client (``$ref`` inlined); the park markers are added to a
-# pausing tool's output schema only on a listing that is NOT armed — an MCP ``tools/list``.
-_declared_schema_listing: ContextVar[bool] = ContextVar("tai42_declared_schema_listing", default=False)
-
-
-@contextmanager
-def declared_schema_listing() -> Iterator[None]:
-    """Arm, for its span, a tool listing that keeps every pausing tool's declared output schema.
-
-    :class:`McpToolEdgeMiddleware` adds no park markers to a listing made inside this span.
-    """
-    token = _declared_schema_listing.set(True)
-    try:
-        yield
-    finally:
-        _declared_schema_listing.reset(token)
 
 
 def _park_markers(result: Any) -> tuple[Any, Any]:
@@ -245,7 +222,7 @@ class McpToolEdgeMiddleware(Middleware):
         """
         from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
-        if _declared_schema_listing.get():
+        if in_declared_schema_listing():
             return await call_next(context)
         listed = await call_next(context)
         reached = await tools_in_reach(self._app, [tool.name for tool in listed])

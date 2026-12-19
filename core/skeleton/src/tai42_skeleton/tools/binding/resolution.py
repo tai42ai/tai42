@@ -10,7 +10,7 @@ from tai42_contract.tools import ToolRetryPolicy, ToolRunKind
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import remove_surface_tool, tool_surface_generation
-from tai42_skeleton.tools.mcp_edge import declared_schema_listing
+from tai42_skeleton.tools.declared_listing import declared_schema_listing
 
 if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
