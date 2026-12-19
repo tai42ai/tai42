@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
-from langchain_core.messages import BaseMessage, ToolMessage
+from langchain_core.messages import BaseMessage
 from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import (
     CallerAskNoLanding,
@@ -164,12 +164,6 @@ async def _driven(
     return text, structured
 
 
-async def _left_ends(loop: ModelLoop) -> list[ToolMessage]:
-    """The ends of the pauses left at the point of the thread the call goes on from."""
-    snapshot = await loop.graph.aget_state(loop.config)
-    return left_pause_ends(snapshot.values.get("messages", []))
-
-
 async def drive_call(
     parts: LoopParts,
     thread: CallThread | None,
@@ -191,7 +185,7 @@ async def drive_call(
                 if resume is not None and (stored := await _stored_answer(loop, parts)) is not None:
                     return stored
                 if thread is not None and messages:
-                    await loop.write([*await _left_ends(loop), *messages])
+                    await loop.write([*left_pause_ends(await loop.history()), *messages])
                     if written is not None:
                         written()
                     messages = ()

@@ -468,17 +468,21 @@ async def test_a_tool_call_left_unanswered_is_answered_as_interrupted_before_the
     assert _contents(sent[5:]) == [("HumanMessage", "and now?")]
 
 
-async def test_a_result_of_a_step_cut_off_while_another_tool_ran_stands_beside_the_interrupted_call() -> None:
-    saver = InMemorySaver()
+async def _cut_off_while_a_tool_ran(saver: InMemorySaver) -> str:
+    """Cut off a run on ``t-1`` with one tool of its step finished and one running; the id of the point it stands at."""
 
     async def call(name: str, _arguments: dict[str, Any]) -> Any:
         return "found" if name == "lookup" else await asyncio.Event().wait()
 
     asking = answer(tool_calls=[_call("lookup", {}, "c1"), _call("endless", {}, "c2")])
     tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in ("lookup", "endless")]
-    thread = LoopThread(saver, "t-1")
     loop = await build_model_loop(
-        _model(asking), _PROVIDER, tools=tools, instructions="Be brief.", max_steps=5, thread=thread
+        _model(asking),
+        _PROVIDER,
+        tools=tools,
+        instructions="Be brief.",
+        max_steps=5,
+        thread=LoopThread(saver, "t-1"),
     )
     running = asyncio.create_task(loop.run([HumanMessage("q")]))
 
@@ -490,8 +494,18 @@ async def test_a_result_of_a_step_cut_off_while_another_tool_ran_stands_beside_t
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
+    latest = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+    assert latest is not None
+    return latest.checkpoint["id"]
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_a_finished_result_of_a_cut_off_step_stands_beside_the_interrupted_call(named: bool) -> None:
+    saver = InMemorySaver()
+    latest = await _cut_off_while_a_tool_ran(saver)
     model = _model(answer("sorry, go on"))
 
+    thread = LoopThread(saver, "t-1", latest if named else None)
     await (await _loop(model, thread=thread)).run([HumanMessage("and now?")])
 
     assert _contents(model.sent[0][1:]) == [
@@ -500,6 +514,23 @@ async def test_a_result_of_a_step_cut_off_while_another_tool_ran_stands_beside_t
         ("ToolMessage", "found"),
         ("ToolMessage", INTERRUPTED_TOOL_RESULT),
         ("HumanMessage", "and now?"),
+    ]
+
+
+async def test_an_earlier_checkpoint_of_a_cut_off_step_is_read_as_its_record_holds_it() -> None:
+    saver = InMemorySaver()
+    cut_off = await _cut_off_while_a_tool_ran(saver)
+    await (await _loop(_model(answer("went on")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("two")])
+    model = _model(answer("again"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1", cut_off))).run([HumanMessage("three")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "q"),
+        ("AIMessage", ""),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("HumanMessage", "three"),
     ]
 
 

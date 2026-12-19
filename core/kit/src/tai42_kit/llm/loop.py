@@ -83,6 +83,20 @@ class ModelLoop:
         """The run's config, at the checkpoint its last write made where it wrote, else at the thread's given point."""
         return self._at(None)
 
+    async def history(self) -> list[BaseMessage]:
+        """The thread's messages at the point the run goes on from.
+
+        At the thread's latest checkpoint, named or not, they hold the results of a cut-off step's finished tools; an
+        earlier checkpoint is read as the thread recorded it.
+        """
+        point = self._at(None)
+        configurable = dict(point.get("configurable", {}))
+        named = configurable.pop("checkpoint_id", None)
+        snapshot = await self.graph.aget_state({**point, "configurable": configurable})
+        if named is not None and snapshot.config.get("configurable", {}).get("checkpoint_id") != named:
+            snapshot = await self.graph.aget_state(point)
+        return snapshot.values.get("messages", [])
+
     async def write(self, messages: Sequence[BaseMessage]) -> None:
         """Write ``messages`` into the thread in one write, the run then going on from them.
 
@@ -93,10 +107,9 @@ class ModelLoop:
             raise ValueError("a model loop with no thread has nothing to write into")
         if not messages:
             raise ValueError("a thread write needs at least one message")
-        point = self._at(None)
         answered = {message.tool_call_id for message in messages if isinstance(message, ToolMessage)}
-        results = [result for result in await self._last_step_results(point) if result.tool_call_id not in answered]
-        self._config = self._at(await write_thread_messages(self.graph, point, [*results, *messages]))
+        results = [result for result in await self._last_step_results() if result.tool_call_id not in answered]
+        self._config = self._at(await write_thread_messages(self.graph, self._at(None), [*results, *messages]))
 
     async def run(self, messages: Sequence[BaseMessage] = (), *, resume: Any = None) -> dict[str, Any]:
         """Run the loop to its end and return the graph's final state.
@@ -141,14 +154,13 @@ class ModelLoop:
             configurable.update(written.get("configurable", {}))
         return {**self._config, "configurable": configurable}
 
-    async def _last_step_results(self, config: RunnableConfig) -> list[ToolMessage]:
+    async def _last_step_results(self) -> list[ToolMessage]:
         """A tool message for each tool call of the thread's last model answer: its result, else an interrupted one.
 
         A step cut off while a tool still ran holds its finished tools' results outside its checkpoint, where a write
         into the thread drops them unless it carries them.
         """
-        snapshot = await self.graph.aget_state(config)
-        history: list[BaseMessage] = snapshot.values.get("messages", []) if snapshot.values else []
+        history = await self.history()
         trailing = itertools.takewhile(lambda message: isinstance(message, ToolMessage), reversed(history))
         results = [message for message in trailing if isinstance(message, ToolMessage)][::-1]
         if len(history) == len(results) or not isinstance(answer := history[-len(results) - 1], AIMessage):

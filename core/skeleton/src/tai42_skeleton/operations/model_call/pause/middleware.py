@@ -10,10 +10,11 @@ reads. The scan is pure and the replace is by message id, so the hook is safe to
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any, Final, cast
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, ToolMessage
 from langgraph.prebuilt.tool_node import msg_content_output
 from langgraph.types import interrupt
 from tai42_contract.interactions import MalformedParkMarkerError, NestedParkOwnershipError
@@ -53,7 +54,7 @@ def read_park_error_answer(answer: Any) -> str | None:
     return None
 
 
-def _trailing_tool_messages(messages: list[AnyMessage]) -> list[ToolMessage]:
+def _trailing_tool_messages(messages: Sequence[BaseMessage]) -> list[ToolMessage]:
     """The ToolMessages produced since the last AIMessage — the current super-step's tool results.
 
     An empty list when the last message is not a tool result batch.
@@ -70,7 +71,7 @@ def _trailing_tool_messages(messages: list[AnyMessage]) -> list[ToolMessage]:
     return trailing
 
 
-def _scan_parks(messages: list[AnyMessage]) -> tuple[list[dict[str, Any]], list[ToolMessage]]:
+def _scan_parks(messages: Sequence[BaseMessage]) -> tuple[list[dict[str, Any]], list[ToolMessage]]:
     """Every parked ToolMessage in the current super-step as a marker dict, and refusals of malformed ones.
 
     Each entry is ``{message_id, tool_call_id, name, interaction_id, expiry_at, resume_owner,
@@ -183,7 +184,7 @@ def paused_slots(messages: list[AnyMessage]) -> dict[str, dict[str, Any]]:
     return {park["interaction_id"]: park for park in parks}
 
 
-def left_pause_ends(messages: list[AnyMessage]) -> list[ToolMessage]:
+def left_pause_ends(messages: Sequence[BaseMessage]) -> list[ToolMessage]:
     """The end of each pause the thread's last step holds, for a later call to write before its own messages.
 
     A malformed marker ends as the error the hook answers it with.

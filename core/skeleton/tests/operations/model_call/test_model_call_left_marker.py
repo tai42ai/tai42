@@ -122,7 +122,9 @@ async def test_a_call_stopped_between_its_tools_result_and_its_pause(rig: Rig, m
     assert await _read_by_the_next_call(rig) == {"ask": _ENDED}
 
 
-async def test_a_call_stopped_while_another_tool_of_the_step_still_ran(rig: Rig) -> None:
+async def _stopped_while_another_tool_ran(rig: Rig) -> str:
+    """Stop a call whose step asked while its ``slow`` tool still ran; the checkpoint its thread stands at."""
+
     async def _endless() -> None:
         await asyncio.Event().wait()
 
@@ -141,8 +143,25 @@ async def test_a_call_stopped_while_another_tool_of_the_step_still_ran(rig: Rig)
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
+    latest = rig.savers[DURABLE].get_tuple(_THREAD)
+    assert latest is not None
+    return latest.checkpoint["id"]
 
-    assert await _read_by_the_next_call(rig) == {"ask": _ENDED, "slow": INTERRUPTED_TOOL_RESULT}
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_a_call_stopped_while_another_tool_of_the_step_still_ran(rig: Rig, named: bool) -> None:
+    latest = await _stopped_while_another_tool_ran(rig)
+
+    point = {"checkpoint": latest} if named else {}
+    assert await _read_by_the_next_call(rig, **point) == {"ask": _ENDED, "slow": INTERRUPTED_TOOL_RESULT}
+
+
+async def test_an_earlier_checkpoint_of_a_stopped_call_is_read_as_its_record_holds_it(rig: Rig) -> None:
+    stopped_at = await _stopped_while_another_tool_ran(rig)
+    await _read_by_the_next_call(rig)
+
+    read = await _read_by_the_next_call(rig, checkpoint=stopped_at)
+    assert read == {"ask": INTERRUPTED_TOOL_RESULT, "slow": INTERRUPTED_TOOL_RESULT}
 
 
 @pytest.mark.parametrize("provider", [DURABLE, "memory"])
