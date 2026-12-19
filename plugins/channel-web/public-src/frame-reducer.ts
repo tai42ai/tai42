@@ -94,7 +94,7 @@ function applyMessageFrame(
   // A message's media is absent or non-empty: an empty list carries no attachment,
   // so it folds to null and the message renders text-only rather than an empty
   // media row above no bubble.
-  const media = parsedMedia !== null && parsedMedia.length === 0 ? null : parsedMedia;
+  const media = parsedMedia?.length === 0 ? null : parsedMedia;
   return {
     kind: 'model',
     model: withItem(model, { kind: 'message', id, direction, text, ts, media, clientMessageId }),
