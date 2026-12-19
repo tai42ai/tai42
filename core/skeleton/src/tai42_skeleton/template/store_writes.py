@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 type WriteJudgment = Callable[[], Awaitable[list[ReferenceHolder]]]
 
 
+def _file_delete_head(path: str) -> str:
+    return f"file {path} cannot be deleted"
+
+
 class StoreWrites:
     """Upload and delete stored objects, evicting what each write made stale.
 
@@ -90,23 +94,26 @@ class StoreWrites:
         if holders:
             raise refusal(head, holders)
 
-    async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
-        """Raise :class:`StoredObjectHeldError` naming each holder of one of ``ids`` or of a held text reaching them.
+    async def _holders_of(self, held: dict[str, list[ReferenceHolder]], ids: frozenset[str]) -> list[ReferenceHolder]:
+        """The holders deleting one of ``ids`` breaks: those ``held`` names for one of them or a text reaching one.
 
-        Also names each holder ``held_through_store`` answers for ``ids``. Deleting one of ``ids``
-        breaks every such holder; nothing held passes. The holders' records are read under their
-        fault mapping; the held texts, what they include and the holders through the store are read
-        after them and outside it, so a store fault propagates as itself.
+        Then the holders ``held_through_store`` answers for ``ids``. ``held`` is what ``held_templates`` answered. The
+        held texts, what they include and the holders through the store are read outside the holder fault mapping, so
+        a store fault propagates as itself.
         """
-        held = await self._gathered(self._held_templates(), head)
         reaching = await self._roots_reaching(frozenset(held) - ids, ids)
         through_store = await self._held_through_store(ids)
-        self._refuse(
-            [holder for root, holders in held.items() if root in ids or root in reaching for holder in holders]
-            + through_store,
-            head,
-            StoredObjectHeldError,
-        )
+        return [
+            holder for root, holders in held.items() if root in ids or root in reaching for holder in holders
+        ] + through_store
+
+    async def _held(self, head: str) -> dict[str, list[ReferenceHolder]]:
+        """What ``held_templates`` answers, its holders' records read under their fault mapping."""
+        return await self._gathered(self._held_templates(), head)
+
+    async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
+        """Raise :class:`StoredObjectHeldError` under ``head`` naming every holder of ``ids``; nothing held passes."""
+        self._refuse(await self._holders_of(await self._held(head), ids), head, StoredObjectHeldError)
 
     async def _refuse_write(self, path: str, content: str | bytes) -> None:
         """Raise :class:`StoredTextRefusedError` naming every holder of ``path`` that refuses ``content``.
@@ -156,13 +163,25 @@ class StoreWrites:
         finally:
             evict()
 
-    async def refuse_held_object(self, path: str) -> None:
-        """Raise what :meth:`delete_object` raises for ``path`` while a stored object names it; delete nothing.
+    async def _refuse_held_object(self, path: str) -> None:
+        await self._refuse_held(frozenset({path}), head=_file_delete_head(path))
 
-        The holder check a delete of ``path`` runs, for a caller that must know every delete of a set
-        may proceed before it writes any of the set.
+    async def refuse_held_objects(self, paths: list[str]) -> None:
+        """Raise what :meth:`delete_object` raises for the first held path of ``paths``; delete nothing.
+
+        The holder check a delete of the set runs, for a caller that must know every delete of a set
+        may proceed before it writes any of the set. The holders' records are read once and the set
+        is checked against them once; only a held set is checked path by path, to name its first
+        held path. A holder record that cannot be read raises :class:`HolderUnreadableError` naming
+        the first path.
         """
-        await self._refuse_held(frozenset({path}), head=f"file {path} cannot be deleted")
+        if not paths:
+            return
+        held = await self._held(_file_delete_head(paths[0]))
+        if await self._holders_of(held, frozenset(paths)):
+            for path in paths:
+                head = _file_delete_head(path)
+                self._refuse(await self._holders_of(held, frozenset({path})), head, StoredObjectHeldError)
 
     async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored object at ``path`` unless a holder names it, directly or through a held text.
@@ -174,23 +193,21 @@ class StoreWrites:
         are locked and a configuration's write naming the object has committed or waits.
         """
         async with standing:
-            await self.refuse_held_object(path)
+            await self._refuse_held_object(path)
             await self._storage().delete(path)
 
     async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored objects at ``paths`` unless a stored object still names one of them.
 
-        ``standing`` is entered first and every path's held check runs inside it, as
-        :meth:`delete_object` runs it, before anything is deleted: the first held path raises
-        :class:`StoredObjectHeldError` naming its holders, deleting and evicting nothing. The set
+        ``standing`` is entered first and :meth:`refuse_held_objects` runs inside it before anything
+        is deleted, a refusal deleting and evicting nothing. The set
         is deleted in one provider call (``Storage.delete_objects``), an object already absent
         being deleted already; each path's compiled entry is evicted on every exit of that call,
         before ``standing`` exits. Every path is evicted though an eviction raises; the evictions'
         failures are raised together as one :class:`ExceptionGroup`.
         """
         async with standing:
-            for path in paths:
-                await self.refuse_held_object(path)
+            await self.refuse_held_objects(paths)
 
             def evict_each() -> None:
                 failures: list[Exception] = []
@@ -216,7 +233,7 @@ class StoreWrites:
         than in each backend.
         """
         async with standing:
-            await self.refuse_held_object(path)
+            await self._refuse_held_object(path)
             try:
                 await self._storage().delete(path)
             except FileNotFoundError:

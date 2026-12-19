@@ -700,20 +700,20 @@ class ResourceManager:
     async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored objects at ``paths`` unless a stored object still names one of them.
 
-        Every path is held-checked inside ``standing`` before any is deleted, each refused as
-        :meth:`delete_object` refuses it, deleting and evicting nothing; the set is deleted in one
+        The set is held-checked inside ``standing`` before any is deleted, as
+        :meth:`refuse_held_objects` checks it, a refusal deleting and evicting nothing; the set is deleted in one
         provider call, an object already absent being deleted already, and each path's compiled
         entry evicted on every exit of that call.
         """
         await self._store_writes.delete_objects(paths, standing=standing)
 
-    async def refuse_held_object(self, path: str) -> None:
-        """Raise what :meth:`delete_object` raises for ``path`` while a stored object names it; delete nothing.
+    async def refuse_held_objects(self, paths: list[str]) -> None:
+        """Raise what :meth:`delete_object` raises for the first held path of ``paths``; delete nothing.
 
         :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders, or
         :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read.
         """
-        await self._store_writes.refuse_held_object(path)
+        await self._store_writes.refuse_held_objects(paths)
 
     async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.

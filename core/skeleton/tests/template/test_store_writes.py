@@ -264,6 +264,32 @@ async def test_a_held_object_of_a_set_raises_the_held_error_naming_it_and_delete
     assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
 
 
+async def test_a_set_no_holder_holds_is_held_checked_once_as_one_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[frozenset[str]] = []
+
+    async def held_through_store(ids: frozenset[str]) -> list[ReferenceHolder]:
+        asked.append(ids)
+        return []
+
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_through_store=held_through_store)
+    events: list[str] = []
+    record_held_checks(monkeypatch, manager, events)
+
+    await manager.delete_objects(["dir/b.j2", "dir/a.j2", "dir/gone.j2"], standing=nullcontext())
+
+    assert events == ["holders"]
+    assert asked == [frozenset({"dir/a.j2", "dir/b.j2", "dir/gone.j2"})]
+    assert store.set_deletes == [["dir/b.j2", "dir/a.j2", "dir/gone.j2"]]
+
+
+async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:
+    manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_unreadable)
+    with pytest.raises(HolderUnreadableError) as caught:
+        await manager.delete_objects(["dir/b.j2", "dir/a.j2"], standing=nullcontext())
+    assert str(caught.value) == "file dir/b.j2 cannot be deleted: a holder could not be read (ValueError)"
+    assert store.set_deletes == []
+
+
 async def test_an_unreadable_holder_raises_the_unreadable_error_chained_to_its_fault() -> None:
     manager, store = _manager({"dir/a.j2": "A"}, held_templates=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:

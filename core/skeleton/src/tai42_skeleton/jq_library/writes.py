@@ -135,8 +135,7 @@ async def checked_library_write(
             broken = await instance.app.jq_library_referee_reports(named)
             if broken:
                 raise JqLibraryError("the jq library this write makes breaks stored jq programs: " + "; ".join(broken))
-            for file_id in sorted(file_id for file_id, text in applied.items() if text is None):
-                await manager.refuse_held_object(file_id)
+            await manager.refuse_held_objects(sorted(file_id for file_id, text in applied.items() if text is None))
             yield LibraryWrite(manager, applied)
 
 
