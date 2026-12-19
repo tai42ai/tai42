@@ -1,0 +1,106 @@
+"""The resume of a paused model call: its step driven once, at the last of its answers, by the one worker that holds
+it, and a redelivered answer given the end the run already had."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+
+import pytest
+from langchain_core.messages import ToolMessage
+from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError
+from tai42_kit.time_testing import park_until, wait_reached
+
+from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
+
+from ..._fakes.scripted_chat import answer, call
+from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
+
+_STORED_NAME = stored_thread_name("alice", "t")
+_THREAD_KEY = pause_thread_key(DURABLE, _STORED_NAME)
+
+
+@pytest.fixture
+def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    with rig_bound(monkeypatch) as bound:
+        yield bound
+
+
+async def _paused(rig: Rig, *tools: RigTool) -> str:
+    """A call on thread ``t`` paused on each of ``tools`` that asks; the id of its step."""
+    for tool in tools:
+        rig.tools.add(tool)
+    asks = [tool.name for tool in tools if tool.pauses]
+    rig.script(answer(tool_calls=[{"id": f"c{i}", "name": name, "args": {}} for i, name in enumerate(asks)]))
+    paused = await rig.call(
+        input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=[tool.name for tool in tools]
+    )
+    assert isinstance(paused, SuspendedInteraction)
+    [step] = await pause_index().live_steps(_THREAD_KEY)
+    return step
+
+
+async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("blue it is"))
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert await resume_model_call("q1", "green") == "blue it is"
+
+    assert len(model.sent) == 1
+    latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": _STORED_NAME}})
+    assert latest is not None
+    messages = latest.checkpoint["channel_values"]["messages"]
+    assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
+
+
+async def test_two_answers_of_one_step_drive_it_once_at_the_last(rig: Rig) -> None:
+    second = RigTool(name="ask_again", run=asking_tool("q2").run, pauses=True)
+    await _paused(rig, asking_tool("q1"), second)
+    model = rig.script(answer("blue and round"))
+
+    assert await resume_model_call("q2", "round") == ResumeBuffered(remaining_ids=["q1"])
+    assert model.sent == []
+    assert await resume_model_call("q1", "blue") == "blue and round"
+
+    assert len(model.sent) == 1
+    assert [m.content for m in model.sent[0] if isinstance(m, ToolMessage)] == ["blue", "round"]
+
+
+async def test_an_answer_that_meets_a_drive_of_its_step_raises_and_the_drive_ends_the_run(rig: Rig) -> None:
+    started, released = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> str:
+        started.set()
+        await park_until(released)
+        return "done"
+
+    await _paused(rig, asking_tool("q1"), RigTool(name="slow", run=slow))
+    rig.script(call("slow", "c9"), answer("ended"))
+    driving = asyncio.create_task(resume_model_call("q1", "blue"))
+    await wait_reached(started, "the resumed run's tool call")
+
+    with pytest.raises(DriveInProgressError):
+        await resume_model_call("q1", "blue")
+
+    released.set()
+    assert await driving == "ended"
+
+
+async def test_a_drive_that_lost_its_lease_records_no_end(rig: Rig) -> None:
+    async def taken_over() -> str:
+        await rig.redis.set(pause_index().lease_key(_THREAD_KEY, step), "another worker")
+        return "done"
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="slow", run=taken_over))
+    rig.script(call("slow", "c9"), answer("ended"))
+
+    with pytest.raises(LeaseLostError):
+        await resume_model_call("q1", "blue")
+
+    assert await pause_index().read_resolution(_THREAD_KEY, step) is None
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+    assert await rig.redis.get(pause_index().lease_key(_THREAD_KEY, step)) == "another worker"

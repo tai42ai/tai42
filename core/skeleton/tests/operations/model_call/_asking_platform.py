@@ -1,0 +1,172 @@
+"""The platform's own app with its builtin ``ask`` over one in-process interactions store, and the model call's rig
+stores: a model call run through the one tool path asks, pauses, is answered or resumed and goes on as it does live.
+
+The identity of the paused run is bound on a resume without authenticating its key.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
+from tai42_contract.interactions import ResumeItem, VisitOutcome
+from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import tool_call_frame
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.utils.state_context import state_context
+
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.interactions import authorization, parked_runs
+from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import visit as visit_module
+from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations import interactions as interaction_ops
+from tai42_skeleton.operations.model_call.names import stored_thread_name
+
+from ..._fakes.scripted_chat import answer
+from ..._interactions_store import configure_interactions_store
+from ...interactions._continuation_support import await_continuation_tasks, make_wired
+from ._rig import DURABLE, RigStores, bind_rig_stores, on_the_platform
+
+#: The subject the platform's runs are bound to.
+PERSON = "p-1"
+
+_ASK_TOOL = {"title": "interactions", "module": "tai42_skeleton.tools.builtin.interactions", "include": ["ask"]}
+
+#: Who the platform's runs act as: an administrator, whose questions are the deployment's.
+ALICE = CallerIdentity(user_id="alice", principal="alice", key_fingerprint="", principal_is_admin=True)
+
+
+def ask_call(
+    call_id: str = "c1", *, to: str = "user", expiry_at: datetime | None = None, **over: Any
+) -> dict[str, Any]:
+    """A tool call of the builtin ``ask`` that comes back later, an hour out unless ``expiry_at`` is given."""
+    deadline = expiry_at or datetime.now(UTC) + timedelta(hours=1)
+    arguments = {"question": f"{call_id}?", "mode": "async", "to": to, "expiry_at": deadline.isoformat(), **over}
+    return {"id": call_id, "name": "ask", "args": arguments}
+
+
+def tool_call(name: str, call_id: str = "c1", **arguments: Any) -> dict[str, Any]:
+    """A tool call of ``name`` with ``arguments``."""
+    return {"id": call_id, "name": name, "args": arguments}
+
+
+def step(*tool_calls: dict[str, Any]) -> AIMessage:
+    """One model step that makes ``tool_calls``."""
+    return answer(tool_calls=list(tool_calls))
+
+
+@dataclass
+class AskingPlatform:
+    """The started app, the model call's stores and the interactions store of one test."""
+
+    app: Any
+    stores: RigStores
+    store: InteractionStore
+    redis: Any
+    settings: Any
+
+    async def run(self, tool: str = "model_call", **arguments: Any) -> Any:
+        """Run ``tool`` as ``alice`` on the person's subject, through the one tool path."""
+        with subject_context():
+            return await self.app.tools.run_tool(tool, arguments)
+
+    async def saved_call(self, name: str, **fixed: Any) -> None:
+        """Register a saved model call of ``name`` baking ``fixed``."""
+        await self.app.preset_manager.register(name, "model_call", fixed, [], f"The saved call {name}.")
+
+    async def questions(self) -> list[str]:
+        """The ids of the questions stored so far, in the order asked."""
+        events = await self.redis.xrange(self.store.events_key)
+        return [fields["interaction_id"] for _id, fields in events if fields["type"] == "interaction.add"]
+
+    async def standing(self) -> list[str]:
+        """The ids of the questions the store still holds pending, in the order asked."""
+        return [iid for iid in await self.questions() if await self.store.question_pending(self.redis, iid)]
+
+    async def answer(self, interaction_id: str, value: Any) -> None:
+        """Answer a person's question through the answer door, and let the resume it fires end."""
+        with subject_context():
+            await interaction_ops.answer_interaction(interaction_id, value)
+        await await_continuation_tasks()
+
+    async def resume(self, interaction_id: str, payload: Any) -> VisitOutcome:
+        """Answer a caller's question as a run that resumes it and waits for its outcome."""
+        with subject_context(), tool_call_frame():
+            return await visit_module.visit(
+                target_name="model_call",
+                cancel=[],
+                resume=[ResumeItem(id=interaction_id, payload=payload)],
+                start=None,
+                extras={},
+            )
+
+    def indexes_naming(self, interaction_id: str) -> list[str]:
+        """The store's sets and sorted sets that hold ``interaction_id``: the inbox's, its run's, its subject's."""
+        indexes = {**self.redis._sets, **self.redis._zsets}
+        return sorted(key for key, members in indexes.items() if interaction_id in members)
+
+    async def waiting_outcomes(self) -> list[tuple[str, Any]]:
+        """The ends that wait on the person's subject, each as its status and its result."""
+        with subject_context():
+            entries = await parked_runs.list_parked()
+        return [(entry.status, entry.result) for entry in entries if entry.status in ("finished", "failed")]
+
+    def tool_lines(self, thread: str) -> list[str]:
+        """What stands in the tool calls' places of ``alice``'s thread ``thread``, in order."""
+        saver = self.stores.savers[DURABLE]
+        latest = saver.get_tuple({"configurable": {"thread_id": stored_thread_name("alice", thread)}})
+        assert latest is not None
+        messages = latest.checkpoint["channel_values"]["messages"]
+        return [str(m.content) for m in messages if isinstance(m, ToolMessage)]
+
+
+@contextlib.contextmanager
+def subject_context(**over: Any) -> Iterator[None]:
+    """The tools door's context, bound to the person's subject."""
+    candidates = SubjectCandidates(target_kind="tool", target_name="model_call", by_kind={"person": PERSON})
+    context = StateContext(door="api:tools", candidates=candidates, thread=None, actor="alice")
+    with execution_identity_scope(ALICE), state_context(context.model_copy(update=over)):
+        yield
+
+
+def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> SimpleNamespace:
+    """Serve every reader and writer of the interactions store from ``fake_redis``."""
+    configure_interactions_store(monkeypatch)
+    ctx = client_ctx_yielding(fake_redis)
+    wired = make_wired(monkeypatch, fake_redis, ctx)
+    for module in (authorization, parked_runs, visit_module):
+        monkeypatch.setattr(module, "client_ctx", ctx)
+        monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
+
+    @contextlib.asynccontextmanager
+    async def _bound(identity: str, **_kwargs: Any) -> AsyncIterator[CallerIdentity]:
+        assert identity == ALICE.user_id
+        with execution_identity_scope(ALICE):
+            yield ALICE
+
+    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bound)
+    return wired
+
+
+@contextlib.asynccontextmanager
+async def asking_platform(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any, manifest: dict[str, Any] | None = None
+) -> AsyncIterator[AskingPlatform]:
+    """Start the app over ``manifest``, the builtin ``ask`` beside its tools, every store in process."""
+    wired = _bind_interactions(monkeypatch, fake_redis)
+    stores = RigStores()
+    bind_rig_stores(monkeypatch, stores)
+    given = manifest or {}
+    async with on_the_platform(monkeypatch, {**given, "tools": [_ASK_TOOL, *given.get("tools", [])]}) as app:
+        yield AskingPlatform(app=app, stores=stores, store=wired.store, redis=wired.fake, settings=wired.settings)
+
+
+__all__ = ["ALICE", "PERSON", "AskingPlatform", "ask_call", "asking_platform", "step", "subject_context", "tool_call"]
