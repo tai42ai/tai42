@@ -79,7 +79,7 @@ jobs:
       core: ${{ steps.assemble.outputs.core }}
       check_matrix: ${{ steps.assemble.outputs.check_matrix }}
       process_namespace_matrix: ${{ steps.assemble.outputs.process_namespace_matrix }}
-      run_module_isolation: ${{ steps.assemble.outputs.run_module_isolation }}
+      check_skeleton: ${{ steps.assemble.outputs.check_skeleton }}
       frontend_matrix: ${{ steps.assemble.outputs.frontend_matrix }}
       run_e2e: ${{ steps.assemble.outputs.run_e2e }}
       e2e_backends: ${{ steps.assemble.outputs.e2e_backends }}
@@ -190,7 +190,7 @@ jobs:
               echo 'core=false'
               echo 'check_matrix={"include":[]}'
               echo 'process_namespace_matrix={"include":[]}'
-              echo 'run_module_isolation=false'
+              echo 'check_skeleton=false'
               echo 'frontend_matrix={"include":[]}'
               echo 'run_e2e=false'
               echo 'e2e_backends=[]'
@@ -366,8 +366,8 @@ jobs:
             echo "core=$CORE"
             echo "check_matrix=$(jq -c '{include: .}' <<<"$entries")"
             echo "process_namespace_matrix=$(jq -c '{include: .}' <<<"$process_namespace")"
-            # The skeleton's module-isolation job follows the skeleton's own check row.
-            echo "run_module_isolation=$(jq -r 'any(.[]; .dir == "core/skeleton")' <<<"$entries")"
+            # The skeleton's test jobs follow the skeleton's own check row.
+            echo "check_skeleton=$(jq -r 'any(.[]; .dir == "core/skeleton")' <<<"$entries")"
             echo "frontend_matrix=$(jq -c '{include: .}' <<<"$frontends")"
             echo "run_e2e=$run_e2e"
             echo "e2e_backends=$backends"
@@ -392,15 +392,12 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.check_matrix) }}
     services:
-      # The skeleton member carries real-Postgres integration tests (TAI42_SKELETON_REAL_PG)
-      # for the states/versioning/tool_meta/backup stores whose SQL cannot be faked;
-      # they hold the skeleton's 96% coverage floor. Selected without a live database they
-      # fail. A cheap alpine service — idle for every other member —
-      # lets the skeleton row's real-Postgres pass reach them. Empty on every CI runner
-      # image restart, so each job gets a fresh, uncontended database. The connector
-      # token store keeps a Redis cache beside its Postgres rows, so its integration
-      # tests need the Redis service too, and the Celery and RQ backends' integration
-      # tests run their real workers on it.
+      # The kit and accounts-postgres members carry real-Postgres integration tests
+      # whose SQL cannot be faked; selected without a live database they fail. A cheap
+      # alpine service — idle for every other member — lets those rows' integration
+      # passes reach it. Empty on every CI runner image restart, so each job gets a
+      # fresh, uncontended database. The Celery and RQ backends' integration tests run
+      # their real workers on the Redis service.
       postgres:
         image: mirror.gcr.io/library/postgres:16-alpine
         env:
@@ -418,7 +415,7 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       # The Redis checkpoint saver needs the JSON and search modules, which Redis 8 ships;
-      # the kit and skeleton integration passes run their real-Redis checkpoint suites on it.
+      # the kit's integration pass runs its real-Redis checkpoint suites on it.
       redis-modules:
         image: mirror.gcr.io/library/redis:8
         ports: ["6380:6379"]
@@ -449,8 +446,9 @@ jobs:
         # The e2e member's suite is infra-bound; here it is collect-only (imports +
         # plugin registration, no live Redis/Postgres). Its live pytest is the
         # services-backed e2e job. Every other member runs the full suite with cov.
-        # The skeleton, kit, and accounts-postgres members are handled by the two-pass
-        # steps below (each needs its real-Postgres integration suite for its floor).
+        # The skeleton's tests run in the skeleton jobs; the kit and accounts-postgres
+        # members are handled by the two-pass steps below (each needs its real-Postgres
+        # integration suite for its floor).
         # The Celery and RQ backends' ``integration`` tests run real workers against
         # the job's Redis service, named here; selected without it, they fail. The
         # ``process_namespace`` tests are deselected: they run in the process-namespace
@@ -468,34 +466,6 @@ jobs:
         if: ${{ matrix.dir == 'core/contract' }}
         working-directory: ${{ matrix.dir }}
         run: uv run --no-sync tai42-contract-schemas --check
-      - name: Pytest (skeleton — offline suite + real-Postgres integration suite)
-        # The states/versioning/tool_meta/backup stores are exercised against a real
-        # Postgres by the ``integration`` suite (their SQL — jsonb @>, row locks,
-        # audit triggers — cannot be faked); that coverage is what carries the 96% floor.
-        # The rest of the suite runs OFFLINE and must NOT see a configured database: a
-        # configured default database turns on DB-backed run-recording inside plain unit
-        # tests that fake no such seam, which hangs them. So the two halves run as two
-        # passes with coverage accumulated (--cov-append); the final report applies the
-        # package's fail_under against the COMBINED data. The service starts each job
-        # empty; the integration fixtures apply the shipped schema chain through the
-        # migration runner, and per-run unique ``state``/token keys keep the shared
-        # tables collision-free.
-        # The offline pass is the long half; it is distributed across worker
-        # processes with pytest-xdist (``-n auto`` = the runner's core count), and
-        # pytest-cov aggregates the workers' data so the combined floor is enforced
-        # unchanged. The integration pass stays serial: it is small and shares the one
-        # Postgres/Redis service, so worker fan-out buys nothing there.
-        if: ${{ matrix.dir == 'core/skeleton' }}
-        working-directory: ${{ matrix.dir }}
-        run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration and not module_isolation" -n auto --cov --cov-report= --cov-fail-under=0
-          TAI42_SKELETON_REAL_PG=1 \
-          TAI_DATABASE_DEFAULT_PG_HOST=localhost \
-          TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
-          CONNECTOR_STORE_REDIS_URL=redis://localhost:6379 \
-          TAI42_SKELETON_REAL_REDIS_URL=redis://localhost:6380 \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
       - name: Install busybox
         # The kit's sandbox tests run the commands a session image carries as busybox's applets too.
         if: ${{ matrix.dir == 'core/kit' }}
@@ -617,6 +587,133 @@ jobs:
           PROCESS_NAMESPACE_VARIABLE: ${{ matrix.variable }}
         run: env "$PROCESS_NAMESPACE_VARIABLE=1" uv run --no-sync pytest -m process_namespace
 
+  # The skeleton's offline suite, split by pytest-split into one group per matrix
+  # entry (evenly by count: no durations file is kept), each group spread over its
+  # runner's cores by pytest-xdist. It runs OFFLINE and must NOT see a configured
+  # database: a configured default database turns on DB-backed run-recording inside
+  # plain unit tests that fake no such seam, which hangs them. Each group hands its
+  # coverage data to skeleton-coverage, which holds the floor.
+  skeleton-unit:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' }}
+    name: skeleton-unit (group ${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - name: Pytest
+        working-directory: core/skeleton
+        env:
+          COVERAGE_FILE: .coverage.unit-${{ matrix.group }}
+        run: >-
+          uv run --no-sync pytest -m "not integration and not module_isolation" -n auto
+          --splits ${{ strategy.job-total }} --group ${{ matrix.group }}
+          --cov --cov-report= --cov-fail-under=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skeleton-coverage-unit-${{ matrix.group }}
+          path: core/skeleton/.coverage.unit-${{ matrix.group }}
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The states/versioning/tool_meta/backup stores are exercised against a real
+  # Postgres by the skeleton's ``integration`` suite (their SQL — jsonb @>, row locks,
+  # audit triggers — cannot be faked). The service starts each job empty; the
+  # integration fixtures apply the shipped schema chain through the migration runner,
+  # and per-run unique ``state``/token keys keep the shared tables collision-free. The
+  # connector token store keeps a Redis cache beside its Postgres rows, and the Redis
+  # checkpoint saver needs the JSON and search modules Redis 8 ships. Its coverage data
+  # goes to skeleton-coverage.
+  skeleton-integration:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+      redis:
+        image: mirror.gcr.io/library/redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+      redis-modules:
+        image: mirror.gcr.io/library/redis:8
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - name: Pytest
+        working-directory: core/skeleton
+        env:
+          COVERAGE_FILE: .coverage.integration
+          TAI42_SKELETON_REAL_PG: "1"
+          TAI_DATABASE_DEFAULT_PG_HOST: localhost
+          TAI_DATABASE_DEFAULT_PG_PASSWORD: postgres
+          CONNECTOR_STORE_REDIS_URL: redis://localhost:6379
+          TAI42_SKELETON_REAL_REDIS_URL: redis://localhost:6380
+        run: uv run --no-sync pytest -m integration --cov --cov-report= --cov-fail-under=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skeleton-coverage-integration
+          path: core/skeleton/.coverage.integration
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The skeleton's coverage floor (its pyproject's fail_under) is applied to the
+  # combined data of every unit group and the integration pass: the real-Postgres
+  # stores' coverage is part of what carries it.
+  skeleton-coverage:
+    needs: [skeleton-unit, skeleton-integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: skeleton-coverage-*
+          path: core/skeleton
+          merge-multiple: true
+      - name: Coverage floor
+        working-directory: core/skeleton
+        run: |
+          set -euo pipefail
+          uv run --no-sync coverage combine
+          uv run --no-sync coverage report --show-missing
+
   # The ``module_isolation``-marked test imports every skeleton module first in a
   # fresh process of its own, with nothing imported before it, so each module's
   # own import order and its dependencies' own state are the ones judged. That
@@ -626,7 +723,7 @@ jobs:
   # release train and a bookkeeping-only diff.
   module-isolation:
     needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_module_isolation == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -1508,7 +1605,7 @@ jobs:
   # Single required check. Fails if any needed job failed or was cancelled;
   # skipped members do not fail it.
   ci-ok:
-    needs: [reuse, changes, check, process-namespace, module-isolation, plugin-frontend, fleet, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
+    needs: [reuse, changes, check, process-namespace, skeleton-unit, skeleton-integration, skeleton-coverage, module-isolation, plugin-frontend, fleet, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
