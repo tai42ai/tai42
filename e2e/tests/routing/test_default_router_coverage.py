@@ -32,7 +32,7 @@ pytestmark = pytest.mark.backendless
 
 # INDEPENDENT ground truth: one literal, non-parametric request per default router
 # guaranteed non-404 by ROUTING (the route exists) regardless of stored data — a
-# collection GET, or a body-rejecting POST whose HTTP-edge validation (422/400) runs
+# collection GET, or a body-rejecting POST or PUT whose HTTP-edge validation (422/400) runs
 # before any lookup. Keyed by router module so the secondary check can compare keys to
 # ``DEFAULT_API_ROUTERS``; the paths are hand-pinned literals, never generated from that
 # tuple. Each value is ``(method, path, json)``.
@@ -56,6 +56,9 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # interaction is ever looked up, so this proves the route is mounted without a
     # seeded interaction.
     "tai42_skeleton.routers.interactions": ("POST", "/api/interactions/e2e-probe/answer", {}),
+    # A body with no ``files`` object is rejected (400) before the library is read or written, so this
+    # proves the upload door is mounted without replacing the library.
+    "tai42_skeleton.routers.jq_library": ("PUT", "/api/jq-library/files", {}),
     "tai42_skeleton.routers.limits": ("GET", "/api/me/limits", None),
     "tai42_skeleton.routers.login": ("GET", "/api/login/methods", None),
     "tai42_skeleton.routers.manifest": ("GET", "/api/manifest", None),
