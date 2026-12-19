@@ -1,11 +1,12 @@
-"""Access-control seeding: the owner principal and its keys in the setup-door shape, and
-the per-stack route -> scope tables the seeded root authorizes against.
+"""Access-control rows written straight into a stack's stores: the owner principal and its keys in the setup-door
+shape, the per-stack route -> scope tables the seeded root authorizes against, and the mid-test rewrites of a key's
+mint or a principal's ``disabled`` marker.
 
-The stack is not up when these run (readiness itself needs a token), and the browser-e2e
-runner needs a PINNED raw key, so the setup door cannot be the seed path; these write the
-rows the setup door plus a mint would produce directly into the stores. They live in the
-installable package (not in ``tests/conftest.py``) so BOTH the pytest suite and the
-standalone ``tai42-e2e-studio-stack`` console runner drive one implementation.
+The seeds run before the stack is up (readiness itself needs a token), and the browser-e2e runner needs a PINNED raw
+key, so the setup door cannot be the seed path; they write the rows the setup door plus a mint would produce. The
+rewrites run on a live stack and bump the policy version its workers cache under. They live in the installable package
+(not in ``tests/conftest.py``) so BOTH the pytest suite and the standalone ``tai42-e2e-studio-stack`` console runner
+drive one implementation.
 """
 
 from __future__ import annotations
@@ -180,8 +181,9 @@ def remint_key(infra: Infra, resources: StackResources, key: SeededKey) -> Seede
 def write_principal_disabled(resources: StackResources, user_id: str, *, disabled: bool) -> None:
     """Write ``user_id``'s ``disabled`` marker to its two stored homes, then bump the policy version.
 
-    The standing a disable leaves, without the principal's end act a disable through a door runs: the account can no
-    longer be bound while its sessions stand as they were.
+    Of what a disable through a door does, only that: no end act, so the principal's sessions stand as they were; no
+    accounts provider credential write, so its login sessions and its own ``disabled`` row are left as they were; no
+    policy history entry.
     """
     with connect_stack_postgres(resources) as conn:
         with conn.cursor() as cur:
