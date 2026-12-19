@@ -25,6 +25,7 @@ from urllib.parse import quote
 import typer
 from tai42_contract.manifest import ExtensionElement, normalize_extension_combo
 
+from tai42_cli.client import ApiClient
 from tai42_cli.commands._route_columns import ROUTE_TABLE_SHAPES
 from tai42_cli.context import AppContext
 from tai42_cli.render import print_json, print_records, print_result, strip_control
@@ -117,6 +118,13 @@ def parse_json_value(value: str, *, param_hint: str) -> Any:
         return json.loads(value)
     except json.JSONDecodeError as exc:
         raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
+
+
+def parse_json_value_or_file(value: str, *, param_hint: str) -> Any:
+    """Parse ``value`` as any JSON value, or the file ``@<path>`` names; a usage error otherwise."""
+    if value.startswith("@"):
+        return parse_json_value(read_text_file(value[1:], param_hint=param_hint), param_hint=param_hint)
+    return parse_json_value(value, param_hint=param_hint)
 
 
 def parse_extension_combo(value: str, *, param_hint: str) -> list[ExtensionElement]:
@@ -287,6 +295,11 @@ def read_bytes_file(path: str | Path, *, param_hint: str) -> bytes:
         return Path(path).read_bytes()
     except OSError as exc:
         raise unreadable_path(path, exc, param_hint=param_hint) from exc
+
+
+def upload_media(client: ApiClient, file: tuple[str, bytes]) -> str:
+    """Upload one ``(name, content)`` file through ``POST /api/media`` and return the media id it minted."""
+    return client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"]
 
 
 def read_json_document(data: str | None, file: Path | None) -> Any:

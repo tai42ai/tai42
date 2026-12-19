@@ -20,6 +20,7 @@ from tai42_cli.commands._common import (
     read_bytes_file,
     read_stdin_text,
     seg,
+    upload_media,
 )
 from tai42_cli.context import AppContext
 from tai42_cli.render import print_json, print_records
@@ -132,9 +133,7 @@ def send_input(
         text = read_stdin_text(param_hint="TEXT")
     files = [(path.name, read_bytes_file(path, param_hint="--attach")) for path in attach or []]
     with ctx_obj.client() as client:
-        attachments = [
-            client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"] for file in files
-        ]
+        attachments = [upload_media(client, file) for file in files]
         data = client.post(
             f"/api/sessions/{seg(session_id)}/input", json=compact({"text": text, "attachments": attachments or None})
         )
