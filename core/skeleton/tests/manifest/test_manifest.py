@@ -66,8 +66,10 @@ def test_should_include_tool_exclude_only_defaults_allow():
     assert m.should_include_tool("danger", "pkg.text_tools") is False
 
 
-def test_should_include_mcp_tool():
+def test_should_include_agent_and_mcp_tool():
     m = _manifest()
+    assert m.should_include_agent("planner", "pkg.agents") is True
+    assert m.should_include_agent("rogue", "pkg.agents") is False
     # mcp predicate is keyed by title, not module.
     assert m.should_include_mcp_tool("search", "remote") is True
     assert m.should_include_mcp_tool("delete", "remote") is False

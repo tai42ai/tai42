@@ -13,6 +13,8 @@ from tai42_contract.agent_kinds import ConnectionEntries, ConnectionsSetting
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
+from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.sessions import template_writes
 from tai42_skeleton.operations.sessions.kinds import list_agent_kinds
 from tai42_skeleton.sessions import kind_registry
 
@@ -133,10 +135,17 @@ def test_an_aborted_build_leaves_the_served_kinds_untouched() -> None:
     assert [installed.kind.name for installed in kind_registry.installed_kinds()] == ["neutral"]
 
 
-def _packaged_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, item_name: str) -> None:
+def _packaged_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str, *item_names: str) -> None:
     root = tmp_path / package
     root.mkdir()
     (root / "__init__.py").write_text("")
+    items = "".join(
+        f"  - kind: agent-kind\n"
+        f"    name: {item_name}\n"
+        f"    module: {package}.kind\n"
+        f'    description: "Runs the packaged engine."\n'
+        for item_name in item_names
+    )
     (root / "tai-plugin.yml").write_text(
         textwrap.dedent(
             f"""\
@@ -150,12 +159,9 @@ def _packaged_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: s
             contract: ">=0.1,<1000"
             categories: [dev]
             provides:
-              - kind: agent-kind
-                name: {item_name}
-                module: {package}.kind
-                description: "Runs the packaged engine."
             """
         )
+        + items
     )
     (root / "kind.py").write_text(
         "from tests.operations.sessions._kinds import NeutralKind\n\nclass PackagedKind(NeutralKind):\n    pass\n"
@@ -232,3 +238,75 @@ def test_a_refused_kind_aborts_the_boot_naming_its_module_and_the_reason(
     assert "'neutral_kind_refused.kind'" in message
     assert "agent kind refused: signin_connector neutral_signin names no connector its item ships" in message
     assert kind_registry.installed_kind("refused") is None
+
+
+def _two_kinds_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str) -> str:
+    """A packaged module registering the kinds ``kept`` and ``dropped`` at its import; its module path."""
+    _packaged_plugin(tmp_path, monkeypatch, package, "kept", "dropped")
+    (tmp_path / package / "kind.py").write_text(
+        "from tai42_contract.app import tai42_app\n"
+        "from tests.operations.sessions._kinds import NeutralKind\n\n"
+        "class PackagedKind(NeutralKind):\n    pass\n\n"
+        "tai42_app.agent_kinds.register(PackagedKind('kept'))\n"
+        "tai42_app.agent_kinds.register(PackagedKind('dropped'))\n"
+    )
+    monkeypatch.delitem(sys.modules, f"{package}.kind", raising=False)
+    return f"{package}.kind"
+
+
+def _agents_manifest(module: str, **selection: list[str]) -> Manifest:
+    return Manifest.model_validate({"agents": [{"title": "kinds", "module": module, **selection}]})
+
+
+async def _listed_kinds() -> list[str]:
+    return [item["name"] for item in (await list_agent_kinds())["items"]]
+
+
+async def _refusal_of_a_template_of(kind: str) -> str:
+    with pytest.raises(BadRequestError) as refused:
+        await template_writes.validate_agent(kind=kind, instructions="be brief")
+    return str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [{"include": ["kept"]}, {"exclude": ["dropped"]}],
+    ids=["include", "exclude"],
+)
+def test_a_kind_its_agents_entry_does_not_admit_is_not_registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selection: dict[str, list[str]]
+) -> None:
+    module = _two_kinds_plugin(tmp_path, monkeypatch, f"neutral_kind_{next(iter(selection))}")
+
+    async def boot() -> None:
+        async with instance.app.app_context(_agents_manifest(module, **selection)):
+            assert await _listed_kinds() == ["kept"]
+            assert await _refusal_of_a_template_of("dropped") == "kind dropped is not registered"
+
+    asyncio.run(boot())
+
+
+def test_an_entry_with_no_selection_registers_every_kind_of_its_module(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _two_kinds_plugin(tmp_path, monkeypatch, "neutral_kind_open")
+
+    async def boot() -> None:
+        async with instance.app.app_context(_agents_manifest(module)):
+            assert await _listed_kinds() == ["dropped", "kept"]
+
+    asyncio.run(boot())
+
+
+def test_a_reload_with_a_changed_include_registers_the_kinds_it_now_admits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _two_kinds_plugin(tmp_path, monkeypatch, "neutral_kind_reload")
+
+    async def boot() -> None:
+        async with instance.app.app_context(_agents_manifest(module, include=["kept"])):
+            await instance.app.lifecycle.reload_registries(_agents_manifest(module, include=["dropped"]))
+            assert await _listed_kinds() == ["dropped"]
+            assert await _refusal_of_a_template_of("kept") == "kind kept is not registered"
+
+    asyncio.run(boot())

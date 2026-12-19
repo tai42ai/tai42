@@ -165,6 +165,8 @@ def test_manifest_behavioral_stubs_raise_not_implemented():
     manifest = Manifest()
     with pytest.raises(NotImplementedError, match="should_include_tool"):
         manifest.should_include_tool("name", "module")
+    with pytest.raises(NotImplementedError, match="should_include_agent"):
+        manifest.should_include_agent("name", "module")
     with pytest.raises(NotImplementedError, match="should_include_mcp_tool"):
         manifest.should_include_mcp_tool("name", "title")
     with pytest.raises(NotImplementedError, match="replace_mcp"):

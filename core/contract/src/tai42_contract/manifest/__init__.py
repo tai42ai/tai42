@@ -459,6 +459,9 @@ class Manifest(BaseModel):
     include_module_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
     exclude_module_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
 
+    include_module_agents_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
+    exclude_module_agents_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
+
     include_title_mcp_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
     exclude_title_mcp_tools_map: dict[str, frozenset[str]] | None = Field(default_factory=dict, exclude=True)
 
@@ -487,6 +490,12 @@ class Manifest(BaseModel):
         """
         raise NotImplementedError(
             "Manifest.should_include_tool is contract-only; the impl Manifest subclass supplies the body"
+        )
+
+    def should_include_agent(self, name: str, module: str) -> bool:
+        """Whether agent kind ``name`` from ``module`` survives the include/exclude filter."""
+        raise NotImplementedError(
+            "Manifest.should_include_agent is contract-only; the impl Manifest subclass supplies the body"
         )
 
     def should_include_mcp_tool(self, name: str, title: str) -> bool:

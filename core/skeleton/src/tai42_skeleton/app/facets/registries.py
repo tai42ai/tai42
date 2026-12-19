@@ -42,7 +42,13 @@ class AgentKindsFacet(_Facet):
     """``app.agent_kinds`` — agent-kind registration + lookup (``AppAgentKinds``)."""
 
     def register(self, kind: AgentKind) -> None:
-        """Register ``kind`` with the item packaged beside its class; a refused declaration raises."""
+        """Register ``kind`` with the item packaged beside its class; a refused declaration raises.
+
+        A kind its manifest ``agents:`` entry's include/exclude does not admit is not registered.
+        """
+        manifest = self._app._manifest
+        if manifest and not manifest.should_include_agent(kind.name, type(kind).__module__):
+            return
         register_agent_kind(kind, kind_item(kind))
 
     def get(self, name: str) -> AgentKind | None:
