@@ -12,8 +12,8 @@ from __future__ import annotations
 import copy
 import json
 import re
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -434,6 +434,28 @@ async def test_with_records_present_an_unchanged_configuration_re_imports_over_t
     assert report.errors == []
     assert states_pg.declarations["alerts"]["version"] > version_before
     assert states_pg.declarations["alerts"]["effective_schema"] == payload["declarations"][0]["effective_schema"]
+
+
+async def test_a_restore_s_check_of_an_unchanged_state_with_records_opens_no_transaction(
+    gated: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = await _source(gated)
+    store = _rows(gated)
+    store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
+    real_begin = store.begin
+    entered: list[str] = []
+
+    @asynccontextmanager
+    async def recording_begin() -> AsyncIterator[object]:
+        entered.append("begin")
+        async with real_begin() as conn:
+            yield conn
+
+    monkeypatch.setattr(store, "begin", recording_begin)
+    with bound_caller_identity("root", is_admin=True), import_mode("overwrite"), restoring({"states": payload}):
+        written = await restored_templates()
+    assert set(written) == {"frag-by-id"}
+    assert entered == []
 
 
 async def test_a_state_held_by_a_failed_save_is_refused_naming_the_save(

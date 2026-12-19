@@ -28,7 +28,7 @@ payload state attaching it, since the backup's composition of that state is not 
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import AsyncGenerator, Collection
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from time import monotonic
@@ -247,8 +247,16 @@ async def _check_records_rules(
     await drain_state(service, decl.name, deadline, held="raise", scan="restore")
     _total, _per_field, per_kind = await store.field_stats(decl.name)
     decide = records_rules(decl.name, decl.subject_kinds, effective, [])
-    async with store.begin() as conn, aclosing(store.stream_state_records(conn, decl.name)) as records:
+    async with aclosing(_stored_records(service, decl.name)) as records:
         await decide(existing, per_kind, [], records)
+
+
+async def _stored_records(service: StatesService, state: str) -> AsyncGenerator[dict[str, Any]]:
+    """Every stored record of ``state``, on a transaction opened at the first read; rules that read none open none."""
+    store = service._store
+    async with store.begin() as conn, aclosing(store.stream_state_records(conn, state)) as records:
+        async for record in records:
+            yield record
 
 
 def _template_document(decision: _Decision, name: str) -> StateTemplateDocument | None:
