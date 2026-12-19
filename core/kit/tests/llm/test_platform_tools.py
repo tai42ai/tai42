@@ -87,6 +87,33 @@ async def test_a_result_that_is_no_text_reaches_the_model_as_its_json_text() -> 
     assert message.content == '{"a": [1, "é"]}'
 
 
+@pytest.mark.parametrize(
+    ("value", "content"),
+    [
+        (
+            ["a caption", {"type": "image", "data": "eA==", "mimeType": "image/png"}],
+            '["a caption", {"type": "image", "data": "eA==", "mimeType": "image/png"}]',
+        ),
+        (
+            [{"type": "image", "data": "eA=="}] * 2,
+            '[{"type": "image", "data": "eA=="}, {"type": "image", "data": "eA=="}]',
+        ),
+        ([{"type": "file", "id": 7}], '[{"type": "file", "id": 7}]'),
+        ([{"type": "text", "text": "é"}], '[{"type": "text", "text": "é"}]'),
+        ([{"type": "order"}], '[{"type": "order"}]'),
+        (["one", "two"], ["one", "two"]),
+        ([], []),
+    ],
+    ids=["text-and-image", "two-images", "file", "text", "other-type", "strings", "empty"],
+)
+async def test_a_list_holding_more_than_texts_reaches_the_model_as_its_json_text(value: Any, content: Any) -> None:
+    handle = platform_tool_handle("lookup", "", _RecordingCall(result=value))
+
+    message = await handle.ainvoke(_tool_call("lookup", {}))
+
+    assert message.content == content
+
+
 async def test_a_refused_call_raises_a_tool_exception_with_the_seams_text() -> None:
     async def refuse(name: str, arguments: dict[str, Any]) -> Any:
         raise ClientToolError(name, "tool lookup refused: q is required")

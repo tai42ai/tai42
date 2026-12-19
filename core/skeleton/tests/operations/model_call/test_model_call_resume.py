@@ -57,6 +57,15 @@ async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig
     assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
 
 
+async def test_an_answer_that_is_a_list_typed_as_message_blocks_reaches_the_model_as_its_json_text(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("seen"))
+
+    assert await resume_model_call("q1", [{"type": "file", "id": 7}]) == "seen"
+
+    assert [m.content for m in model.sent[0] if isinstance(m, ToolMessage)] == ['[{"type": "file", "id": 7}]']
+
+
 async def test_two_answers_of_one_step_drive_it_once_at_the_last(rig: Rig) -> None:
     second = RigTool(name="ask_again", run=asking_tool("q2").run, pauses=True)
     await _paused(rig, asking_tool("q1"), second)

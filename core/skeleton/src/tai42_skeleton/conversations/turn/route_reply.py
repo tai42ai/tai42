@@ -30,6 +30,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 
+class _ReplyArrayError(ValueError):
+    """A reply array with no message to send or with an element that is none; ``fault`` names which, value-free."""
+
+    def __init__(self, message: str, *, fault: str) -> None:
+        super().__init__(message)
+        self.fault = fault
+
+
 async def mapped_reply(
     route: ConversationRoute,
     result: object,
@@ -57,15 +65,20 @@ async def mapped_reply(
             )
         except Exception:
             logger.exception("conversations: result-shape diagnostic failed")
-        return _tool_error(_reply_failure(exc))
+        return _tool_error(_reply_failure(route, exc))
     if parts is None:
         return _SilentOutcome()
     return _ResolvedOutcome(parts=parts)
 
 
-def _reply_failure(exc: Exception) -> str:
+def _reply_failure(route: ConversationRoute, exc: Exception) -> str:
     """The failure text of a result or caller-asks outcome the route's reply mapping refused."""
-    return f"reply_expr error: {exc}"
+    return str(exc) if route.reply_expr is None else f"reply_expr error: {exc}"
+
+
+def _not_a_reply(fault: str) -> ValueError:
+    """The refusal of a result that is itself no reply, on a route with no reply_expr to build one from it."""
+    return ValueError(f"the tool's result is not a reply: {fault}; set a reply_expr on the route that builds the reply")
 
 
 async def _tool_reply(
@@ -99,11 +112,11 @@ async def _tool_reply(
         if result is None or isinstance(result, str):
             return result
         if isinstance(result, list):
-            return _checked_reply_parts(result)
-        raise ValueError(
-            "a tool target with no reply_expr must return null, a string, or a list of parts, "
-            f"returned {type(result).__name__}"
-        )
+            try:
+                return _checked_reply_parts(result)
+            except _ReplyArrayError as exc:
+                raise _not_a_reply(exc.fault) from exc
+        raise _not_a_reply(f"it is of type {type(result).__name__}, not null, a string or a list of message parts")
     # Render the templated reply_expr to its jq program IMMEDIATELY before evaluating it; a
     # by-id text whose stored resource cannot be fetched raises here and is surfaced as the
     # route's loud reply_expr error.
@@ -132,21 +145,30 @@ def _checked_reply_parts(value: list[object]) -> list[AnswerPart]:
     would deliver an empty or garbled part.
     """
     if not value:
-        raise ValueError("a tool reply array must carry at least one message, emitted an empty array")
+        raise _ReplyArrayError(
+            "a tool reply array must carry at least one message, emitted an empty array", fault="the list is empty"
+        )
     parts: list[AnswerPart] = []
     for index, element in enumerate(value):
         if isinstance(element, str):
             if not element.strip():
-                raise ValueError(f"tool reply array element {index} is a blank string; a text part must be non-blank")
+                raise _ReplyArrayError(
+                    f"tool reply array element {index} is a blank string; a text part must be non-blank",
+                    fault=f"element {index} is a blank string",
+                )
             parts.append(_text_part(element))
         elif isinstance(element, dict):
             try:
                 parts.append(AnswerPart.model_validate(element))
             except ValueError as exc:
-                raise ValueError(f"tool reply array element {index} is not a valid part: {exc}") from exc
+                raise _ReplyArrayError(
+                    f"tool reply array element {index} is not a valid part: {exc}",
+                    fault=f"element {index} is not a message part",
+                ) from exc
         else:
-            raise ValueError(  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-                f"tool reply array element {index} must be a string or a part object, got {type(element).__name__}"
+            raise _ReplyArrayError(
+                f"tool reply array element {index} must be a string or a part object, got {type(element).__name__}",
+                fault=f"element {index} is not a message part",
             )
     return parts
 

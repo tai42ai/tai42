@@ -20,6 +20,7 @@ from langgraph.types import interrupt
 from tai42_contract.interactions import MalformedParkMarkerError, NestedParkOwnershipError
 from tai42_kit.interactions.park_adoption import assert_park_adoptable
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
+from tai42_kit.llm.platform_tools import plain_result_content
 
 from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
 
@@ -163,8 +164,8 @@ def _partition_claimable(parks: list[dict[str, Any]]) -> tuple[list[dict[str, An
 def answered_message(slot: dict[str, Any], answer: Any) -> ToolMessage:
     """The tool message put in a paused call's place: its answer as the tool's value, or its error.
 
-    ``slot`` names the paused message (``message_id``, ``tool_call_id``, ``name``); the answer is written as the
-    library writes a tool's value. An answer that says the call failed (:func:`park_error_answer`) is the tool's
+    ``slot`` names the paused message (``message_id``, ``tool_call_id``, ``name``); the answer is written as a
+    tool's value is while the loop runs. An answer that says the call failed (:func:`park_error_answer`) is the tool's
     error. The resume and a takedown write a member's place with this one function.
     """
     failure = read_park_error_answer(answer)
@@ -172,7 +173,7 @@ def answered_message(slot: dict[str, Any], answer: Any) -> ToolMessage:
         return _error_message(slot, failure)
     return ToolMessage(
         id=slot["message_id"],
-        content=cast("str | list[str | dict[Any, Any]]", msg_content_output(answer)),
+        content=cast("str | list[str | dict[Any, Any]]", msg_content_output(plain_result_content(answer))),
         tool_call_id=slot["tool_call_id"],
         name=slot["name"],
     )
