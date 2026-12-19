@@ -100,7 +100,11 @@ class ProviderPrimitives(ABC):
         return
 
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
-        """Whether the durable ``disk`` of ``workspace_key`` stands; reads none of its content."""
+        """Whether the durable ``disk`` of ``workspace_key`` stands; reads none of its content.
+
+        A disk whose removal is under way raises :class:`SandboxDiskGoneError`: it can be neither
+        come up over nor made again until it is gone.
+        """
         raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
 
     async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:

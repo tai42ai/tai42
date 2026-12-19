@@ -7,6 +7,8 @@ import asyncio
 import pytest
 from tai42_contract.sandbox import SandboxDisk, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
 
+from tai42_kit.sandbox import SandboxDiskGoneError
+
 from .seam_provider import BareSandbox, seam_spec
 
 
@@ -20,6 +22,7 @@ class _DiskSandbox(BareSandbox):
         self.failing_makes: dict[SandboxDisk, BaseException] = {}
         self.raced: set[SandboxDisk] = set()
         self.failing_removals: dict[SandboxDisk, Exception] = {}
+        self.being_removed: set[SandboxDisk] = set()
 
     async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
         if self.refusing:
@@ -27,6 +30,8 @@ class _DiskSandbox(BareSandbox):
 
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         self.acts.append(("read disk", disk))
+        if disk in self.being_removed:
+            raise SandboxDiskGoneError(disk)
         return disk in self.standing
 
     async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
@@ -105,6 +110,18 @@ async def test_a_disk_another_create_made_first_is_kept_at_a_later_failure() -> 
         await sandbox._ensure_disks("ws-1", seam_spec())
 
     assert sandbox.standing == {"workspace"}
+
+
+async def test_a_disk_being_removed_raises_from_its_read_and_the_disks_this_call_made_go() -> None:
+    sandbox = _DiskSandbox()
+    sandbox.being_removed.add("home")
+
+    with pytest.raises(SandboxDiskGoneError) as gone:
+        await sandbox._ensure_disks("ws-1", seam_spec())
+
+    assert gone.value.disk == "home"
+    assert sandbox.standing == set()
+    assert ("make disk", "home") not in sandbox.acts
 
 
 async def test_a_failed_removal_of_a_made_disk_is_noted_on_the_make_s_failure() -> None:
