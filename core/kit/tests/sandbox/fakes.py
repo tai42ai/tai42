@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     ExecResult,
     PreparedEnvironment,
     PreparedEnvironmentPackages,
@@ -867,10 +868,9 @@ class FakeSandbox(ManagedSandbox):
         self.created_environments.append(environment)
         home: dict[str, bytes] = {}
         if spec.durability == "persistent":
-            if key not in self._persistent:
-                raise SandboxDiskGoneError("workspace")
-            if key not in self.homes:
-                raise SandboxDiskGoneError("home")
+            for disk in SANDBOX_DISKS:
+                if key not in self._disk_maps(disk):
+                    raise SandboxDiskGoneError(disk)
             files, home = self.disks_of(key)
         else:
             # A broken variant may share the map for an ephemeral session too, so the suite catches it.

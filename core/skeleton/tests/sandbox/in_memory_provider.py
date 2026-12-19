@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     ExecResult,
     ProviderCapabilities,
     SandboxDisk,
@@ -212,8 +213,9 @@ class InMemorySandbox(ManagedSandbox):
         files: dict[str, bytes] = {}
         home: dict[str, bytes] = {}
         if spec.durability == "persistent":
-            if key not in self.disks:
-                raise SandboxDiskGoneError("workspace")
+            for disk in SANDBOX_DISKS:
+                if key not in self._disk_maps(disk):
+                    raise SandboxDiskGoneError(disk)
             files, home = self.disks[key], self.homes[key]
         compute_id = f"compute-{len(self.created_keys) + 1}"
         self.created_keys.append(key)

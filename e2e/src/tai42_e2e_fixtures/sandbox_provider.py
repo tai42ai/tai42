@@ -60,6 +60,7 @@ from pathlib import Path
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     ExecResult,
     PreparedEnvironment,
     ProviderCapabilities,
@@ -424,10 +425,9 @@ class FakeSandbox(ManagedSandbox):
         image = await self._meet_create_switch(spec)
         key = row.workspace_key
         if spec.durability == "persistent":
-            if not os.path.isdir(self.workspace_disk(key)):
-                raise SandboxDiskGoneError("workspace")
-            if not os.path.isdir(self.home_disk(key)):
-                raise SandboxDiskGoneError("home")
+            for disk in SANDBOX_DISKS:
+                if not os.path.isdir(self._disk_path(key, disk)):
+                    raise SandboxDiskGoneError(disk)
         await remove_computes_left_on_key(
             compute_parent(self._root), key, renew=renew, end_holder=self._end_held_compute
         )

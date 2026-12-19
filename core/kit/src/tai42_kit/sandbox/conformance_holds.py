@@ -352,7 +352,7 @@ async def check_a_destroy_overtaken_by_one_that_keeps_the_disks(
     try:
         session = await sandbox.create_session(spec)
         keep = followed_by(lambda: peer.destroy_session(session.id, remove_workspace=False))
-        with wrapped_primitive(sandbox, "_remove_disks", keep):
+        with wrapped_primitive(sandbox, "_remove_disk", keep):
             await session.destroy()
         left = await key_state(sandbox, key)
         if left.row is not None or left.disks_kept:
@@ -397,13 +397,13 @@ async def check_a_sleep_whose_primitive_raises(sandbox: ManagedSandbox, config: 
 async def check_a_remove_workspace_whose_primitive_raises(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A ``remove_workspace`` whose removal raises leaves the disks recorded kept, and the next one removes them."""
+    """A ``remove_workspace`` whose disk removal raises leaves the disks recorded kept; the next one removes them."""
     key = "conf-fail-remove"
     try:
         session = await sandbox.create_session(persistent_spec(config, key))
         await session.destroy(remove_workspace=False)
         await _check_an_act_that_fails(
-            sandbox, key, "_remove_disks", lambda: sandbox.remove_workspace(key), "a remove_workspace"
+            sandbox, key, "_remove_disk", lambda: sandbox.remove_workspace(key), "a remove_workspace"
         )
         if (await key_state(sandbox, key)).disks_kept:
             raise AssertionError("the remove_workspace after one whose primitive raised left the disks recorded kept")

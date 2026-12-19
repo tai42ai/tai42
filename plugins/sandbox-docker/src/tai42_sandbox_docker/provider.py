@@ -28,6 +28,7 @@ import aiohttp  # pyright: ignore[reportMissingImports]
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     PreparedEnvironment,
     ProviderCapabilities,
     SandboxDisk,
@@ -66,14 +67,12 @@ from tai42_sandbox_docker.container_config import (
     MARKER_MAC,
     build_container_config,
     container_name,
-    home_volume_name,
     label_filter,
     random_mac_address,
     refuse_unenforceable,
     reported_caps,
     session_image,
     volume_name,
-    workspace_volume_name,
 )
 from tai42_sandbox_docker.engine_connection import EngineConnection, engine_response
 from tai42_sandbox_docker.environment_image import (
@@ -302,10 +301,9 @@ class DockerSandbox(ManagedSandbox):
         The engine makes a missing named volume anew at a create that mounts it, so each is read first.
         """
         async with self._engine.typed_errors():
-            if not await self._volume_stands(docker, workspace_volume_name(workspace_key)):
-                raise SandboxDiskGoneError("workspace")
-            if not await self._volume_stands(docker, home_volume_name(workspace_key)):
-                raise SandboxDiskGoneError("home")
+            for disk in SANDBOX_DISKS:
+                if not await self._volume_stands(docker, volume_name(workspace_key, disk)):
+                    raise SandboxDiskGoneError(disk)
 
     async def _describe_compute(
         self, provider_ref: ProviderRef

@@ -26,6 +26,7 @@ from pathlib import Path
 
 import fakeredis
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
     ExecResult,
     ProviderCapabilities,
     SandboxDisk,
@@ -203,11 +204,10 @@ class FakeSandbox(ManagedSandbox):
         compute_id = uuid.uuid4().hex
         directory = Path(self._root, "computes", compute_id)
         if spec.durability == "persistent":
+            for disk in SANDBOX_DISKS:
+                if not self._disk(key, disk).is_dir():
+                    raise SandboxDiskGoneError(disk)
             workspace, home = self._disk(key, "workspace"), self._disk(key, "home")
-            if not workspace.is_dir():
-                raise SandboxDiskGoneError("workspace")
-            if not home.is_dir():
-                raise SandboxDiskGoneError("home")
         else:
             workspace, home = directory / "workspace", directory / "home"
         for made in (workspace, home, directory / "private"):
