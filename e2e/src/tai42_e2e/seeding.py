@@ -18,8 +18,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import redis
-from psycopg.types.json import Json
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
+from psycopg.types.json import Json, Jsonb
+from tai42_contract.access_control import DISABLED_CLAIM, KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack_postgres import connect_stack_postgres
@@ -172,15 +172,47 @@ def remint_key(infra: Infra, resources: StackResources, key: SeededKey) -> Seede
     The live stack's workers cache each policy under the policy-version counter, so the rewrite
     bumps it as a mint does, and the next read is of the new fingerprint.
     """
+    token = seed_owner_and_key(infra, resources, owner_id=key.owner_id, key_id=key.key_id, scopes=["*"])
+    _bump_policy_version(resources)
+    return SeededKey(owner_id=key.owner_id, key_id=key.key_id, token=token)
+
+
+def write_principal_disabled(resources: StackResources, user_id: str, *, disabled: bool) -> None:
+    """Write ``user_id``'s ``disabled`` marker to its two stored homes, then bump the policy version.
+
+    The standing a disable leaves, without the principal's end act a disable through a door runs: the account can no
+    longer be bound while its sessions stand as they were.
+    """
+    with connect_stack_postgres(resources) as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE access_control_principals SET disabled = %s WHERE user_id = %s", (disabled, user_id))
+            if cur.rowcount != 1:
+                raise LookupError(f"the stack holds no principal {user_id!r}")
+            if disabled:
+                cur.execute(
+                    "UPDATE access_control_policies SET policy_data = policy_data || %s WHERE user_id = %s",
+                    (Jsonb({DISABLED_CLAIM: True}), user_id),
+                )
+            else:
+                cur.execute(
+                    "UPDATE access_control_policies SET policy_data = policy_data - %s WHERE user_id = %s",
+                    (DISABLED_CLAIM, user_id),
+                )
+            if cur.rowcount != 1:
+                raise LookupError(f"the stack holds no policy of principal {user_id!r}")
+        conn.commit()
+    _bump_policy_version(resources)
+
+
+def _bump_policy_version(resources: StackResources) -> None:
+    """Bump the policy-version counter the live stack's workers cache each policy under, as a store write does."""
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    token = seed_owner_and_key(infra, resources, owner_id=key.owner_id, key_id=key.key_id, scopes=["*"])
     client = redis.Redis.from_url(resources.redis_url)
     try:
         client.incr(AccessControlSettings.model_fields["policy_version_key"].default)
     finally:
         client.close()
-    return SeededKey(owner_id=key.owner_id, key_id=key.key_id, token=token)
 
 
 def seed_route_rows(resources: StackResources, rows: Sequence[tuple[str, str, str | None]]) -> None:

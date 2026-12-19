@@ -1,6 +1,9 @@
 """A session input's door and its bind: an input through a door the registry does not hold is refused at the input
 seam in the route's form, and an account-bound input whose owner cannot be bound fails its turn ``owner_unbound`` and
 the session ``input_failed``, nothing run as nobody.
+
+The owner is disabled in the stores alone: a disable through a door ends the principal, whose act expires the session
+before the queued input starts.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ import pytest
 
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient, refusal_of
-from tai42_e2e.member_admin import handle_for_user, update_member
+from tai42_e2e.seeding import write_principal_disabled
 from tai42_e2e.session_driving import (
     ACCOUNT_PASSWORD,
     SESSION_DEADLINE,
@@ -64,16 +67,13 @@ async def test_an_account_bound_input_whose_owner_cannot_be_bound_fails_its_turn
     queued = await account.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
     assert queued["turn"] is None
 
-    handle = await handle_for_user(root, owner_id)
-    await update_member(root, handle, disabled=True)
+    write_principal_disabled(sessions_stack.resources, owner_id, disabled=True)
 
     async def failed() -> bool:
         return stored_state(sessions_stack, session_id) == "failed"
 
     await wait_for_async(failed, deadline=SESSION_DEADLINE, message="the queued input never failed the session")
-    await update_member(root, handle, disabled=False)
-    login = await public.post("/api/login/password", json={"email": email, "password": ACCOUNT_PASSWORD})
-    account = root.with_token(login["token"])
+    write_principal_disabled(sessions_stack.resources, owner_id, disabled=False)
 
     logged = await events(account, session_id)
     (unbound,) = [frame for frame in logged if frame["event"] == "error" and frame["data"]["code"] == "owner_unbound"]
