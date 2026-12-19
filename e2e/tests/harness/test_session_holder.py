@@ -21,7 +21,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Topology
 from tai42_e2e.variants import resolve_variants
 
-from ._resources_support import never_booted_resources
+from ._resources_support import UNSERVED_BROKER_URL, never_booted_resources
 
 if TYPE_CHECKING:
     from tai42_e2e import Infra
@@ -31,7 +31,7 @@ pytestmark = pytest.mark.needs("no-stack")
 
 
 def _resources() -> StackResources:
-    return never_booted_resources(connectors_kek="k", connectors_state_hmac_key="h")
+    return never_booted_resources(connectors_kek="k", connectors_state_hmac_key="h", broker_url=UNSERVED_BROKER_URL)
 
 
 def _spawned_unstarted(stack: TaiStack, spec: _ProcSpec) -> None:
