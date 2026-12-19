@@ -119,7 +119,7 @@ async def test_a_start_program_builds_the_whole_input_the_kind_is_handed_and_the
     user = uniq("program-user")
     notes = await _notes(api)
 
-    # The first message's record holds the file; the program, which reads no message's attachments, hands it on none.
+    # A program claims nothing: the file it adds must be one a record already holds, here the first message's.
     held = [served_attachment("document", notes)]
     thread_id = (await route_message(api, route, user, "a", wait_seconds=0, attachments=held))["thread_id"]
     session_id = await route_session(api, route, target_kind, target)
