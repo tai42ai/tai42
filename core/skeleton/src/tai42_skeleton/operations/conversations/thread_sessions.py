@@ -9,8 +9,10 @@ from collections.abc import Callable
 
 from tai42_contract.errors import UnavailableError
 from tai42_contract.sessions import SessionRecord
+from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.conversations.thread_ids import thread_address
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_acts import close_reached
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, map_entry
@@ -90,9 +92,12 @@ async def _until_thread_answered(route_names: list[str], thread_id: str) -> None
     address by one of the thread's routes, its engine's turns' finals while an engine turn of it is not done. The
     holder sends what a stopped or failed turn, or a dropped input, owes after the end that released the thread's
     order, so the teardown waits for it; past ``sync_door_wait_seconds`` the wait is the retriable 503.
+    A deployment with no skeleton database has no sessions, so none owes a reply.
     """
     from tai42_skeleton.conversations.caps import get_turn_caps
 
+    if not component_store_configured(SKELETON_COMPONENT):
+        return
     store = _require_backend().records
     seconds = get_turn_caps().settings.sync_door_wait_seconds
     address = thread_address(thread_id)

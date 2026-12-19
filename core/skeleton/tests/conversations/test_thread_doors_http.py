@@ -17,7 +17,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
-from tai42_contract.sessions import SessionOrigin, SessionRecord
+from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -306,6 +306,18 @@ async def test_delete_thread_door_answers_200_and_forgets_the_memory(delete_clie
     assert saver.deleted == [_DELETE_THREAD]
 
 
+@pytest.mark.usefixtures("no_database")
+async def test_delete_thread_door_forgets_a_tool_route_s_thread_on_a_deployment_with_no_database(delete_client):
+    client, saver = delete_client
+    await _seed_channel_record("d0", _DELETE_THREAD, status=DeliveryStatus.DELIVERED, intake_token=None)
+
+    response = client.delete("/api/conversations/chat/thread", params={"thread_id": _DELETE_THREAD})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["removed"] == 1
+    assert saver.deleted == [_DELETE_THREAD]
+
+
 async def test_delete_thread_door_round_trips_a_slash_bearing_id_through_the_query(delete_client):
     # An api-door id carries a ``/`` (the ``{principal}/{end user}`` address) that no path
     # spelling round-trips; the query value reaches the door verbatim.
@@ -505,18 +517,10 @@ def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, m
         closed.append((record.id, force))
         return {}
 
-    async def route_unanswered_input_messages(route_name: str) -> dict[str, frozenset[str]]:
-        return {}
-
-    async def pending_engine_turn_sessions(origin: SessionOrigin) -> frozenset[str]:
-        return frozenset()
-
     thread_sessions = importlib.import_module("tai42_skeleton.operations.conversations.thread_sessions")
     monkeypatch.setattr(thread_sessions, "map_entry", map_entry)
     monkeypatch.setattr(thread_sessions, "reached_session", reached_session)
     monkeypatch.setattr(thread_sessions, "close_reached", close_reached)
-    monkeypatch.setattr(thread_sessions, "route_unanswered_input_messages", route_unanswered_input_messages)
-    monkeypatch.setattr(thread_sessions, "pending_engine_turn_sessions", pending_engine_turn_sessions)
 
     resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
 

@@ -8,7 +8,7 @@ import time
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.sessions import SessionOrigin, SessionRecord
+from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -26,6 +26,7 @@ from .conftest import (
     _seed_park,
     create_record,
     hold_thread_turn,
+    standing_person,
 )
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
@@ -578,6 +579,21 @@ async def test_delete_person_cascade_cancels_a_parked_ask(
     await _assert_park_cancelled(store, fake, interaction_id="i1", thread_id=PERSON_THREAD)
 
 
+@pytest.mark.usefixtures("no_database")
+async def test_a_person_of_a_tool_route_is_erased_on_a_deployment_with_no_database(
+    wired, record_redis, checkpoint_saver
+):
+    person = standing_person("p1", "chat", target_name="echo-tool").model_copy(update={"target_kind": "tool"})
+    record_redis.seed_person(person)
+    record_redis.seed_route("chat")
+    await seed_delivered_record(message_id="m0", route_name="chat", thread_id=PERSON_THREAD)
+
+    result = await ops.delete_conversation_person("p1")
+
+    assert (result["removed"], result["erased"]) == (1, True)
+    assert checkpoint_saver.deleted == [PERSON_THREAD]
+
+
 async def _agent_route(route_name: str = "chat") -> None:
     await ops.create_conversation_route(
         route_name=route_name,
@@ -615,17 +631,9 @@ def _closes(
         closed.append((record.id, force))
         return {}
 
-    async def route_unanswered_input_messages(route_name: str) -> dict[str, frozenset[str]]:
-        return {}
-
-    async def pending_engine_turn_sessions(origin: SessionOrigin) -> frozenset[str]:
-        return frozenset()
-
     monkeypatch.setattr(thread_sessions_module, "map_entry", map_entry)
     monkeypatch.setattr(thread_sessions_module, "reached_session", reached_session)
     monkeypatch.setattr(thread_sessions_module, "close_reached", close_reached)
-    monkeypatch.setattr(thread_sessions_module, "route_unanswered_input_messages", route_unanswered_input_messages)
-    monkeypatch.setattr(thread_sessions_module, "pending_engine_turn_sessions", pending_engine_turn_sessions)
     return closed
 
 
