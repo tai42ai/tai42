@@ -4,10 +4,12 @@ it, and a redelivered answer given the end the run already had."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+import threading
+from collections.abc import Iterator, Sequence
+from typing import Any
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError
 from tai42_kit.time_testing import park_until, wait_reached
@@ -55,6 +57,66 @@ async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig
     assert latest is not None
     messages = latest.checkpoint["channel_values"]["messages"]
     assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
+
+
+async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_its_model_request(rig: Rig) -> None:
+    requested, released = threading.Event(), threading.Event()
+
+    def hanging(_messages: Sequence[BaseMessage]) -> AIMessage:
+        requested.set()
+        released.wait(20)
+        return answer("too late")
+
+    step = await _paused(rig, asking_tool("q1"))
+    rig.script(hanging)
+    lost = asyncio.create_task(resume_model_call("q1", "blue"))
+    try:
+        assert await asyncio.to_thread(requested.wait, 20)
+        await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step))
+        model = rig.script(answer("blue it is"))
+
+        assert await resume_model_call("q1", "blue") == "blue it is"
+
+        [request] = model.sent
+        assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue"]
+        record = await pause_index().read_resolution(_THREAD_KEY, step)
+        assert record is not None
+        assert (record.resolution, record.value) == ("terminal", "blue it is")
+        assert await resume_model_call("q1", "blue") == "blue it is"
+        assert len(model.sent) == 1
+    finally:
+        released.set()
+    with pytest.raises(LeaseLostError):
+        await lost
+
+
+async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_before_its_model_turns_checkpoint(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="look", run=lambda: "seen"))
+    saver = rig.savers[DURABLE]
+    stored, reached = saver.aput, asyncio.Event()
+
+    async def stuck_at_the_model_turn(config: Any, checkpoint: Any, metadata: Any, versions: Any) -> Any:
+        if isinstance(checkpoint["channel_values"]["messages"][-1], AIMessage):
+            reached.set()
+            await asyncio.Event().wait()
+        return await stored(config, checkpoint, metadata, versions)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(saver, "aput", stuck_at_the_model_turn)
+        rig.script(call("look", "c9"), answer("too late"))
+        lost = asyncio.create_task(resume_model_call("q1", "blue"))
+        await wait_reached(reached, "the resumed model turn's checkpoint")
+    await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step))
+    model = rig.script(answer("blue it is"))
+
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    [request] = model.sent
+    assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue", "seen"]
+    lost.cancel()
+    await asyncio.gather(lost, return_exceptions=True)
 
 
 async def test_an_answer_that_is_a_list_typed_as_message_blocks_reaches_the_model_as_its_json_text(rig: Rig) -> None:

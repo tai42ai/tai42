@@ -136,11 +136,14 @@ async def _built_loop(parts: LoopParts, thread: CallThread | None, can_pause: bo
 
 
 async def _stored_answer(loop: ModelLoop, parts: LoopParts) -> CallEnd | None:
-    """The answer a thread already ended on, where the resumed step stands at no pause; ``None`` where it pauses."""
+    """The answer a thread already ended on, where the resumed graph has finished; ``None`` where a step is left to end.
+
+    The snapshot's tasks tell it: its ``next`` is empty too at a step whose writes are stored and its checkpoint not.
+    """
     snapshot = await loop.graph.aget_state(loop.config)
     if snapshot.created_at is None:
         raise PausedCheckpointMissingError(str(loop.config.get("configurable", {}).get("thread_id")))
-    if any(task.interrupts for task in snapshot.tasks or ()):
+    if snapshot.tasks:
         return None
     values = snapshot.values or {}
     messages = values.get("messages") or []
