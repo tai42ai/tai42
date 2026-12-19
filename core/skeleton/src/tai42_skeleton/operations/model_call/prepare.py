@@ -1,0 +1,204 @@
+"""A call's arguments checked and read before anything is written or run, and the loop's parts built from them.
+
+Every refusal of the call's input is raised here, so the route and the tool face refuse alike. What the loop reads is
+kept as :class:`LoopFields`, the call's fields with ``instructions`` rendered and ``response_format`` resolved: a pause
+stores them and its resume builds the same loop again from them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import BaseMessage
+from pydantic import BaseModel, ConfigDict
+from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
+from tai42_contract.presets import PresetSpec
+from tai42_contract.template import TemplateNotFoundError, TemplateRenderError
+from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError, checkpoint_provider
+from tai42_kit.llm.models import get_llm_async
+from tai42_kit.llm.platform_tools import check_unique_tool_names
+from tai42_kit.llm.settings import llm_provider_settings, llm_settings
+from tai42_kit.llm.structured import (
+    InvalidResponseFormatError,
+    StructuredOutputUnsupportedError,
+    resolved_response_format,
+    response_format_title,
+)
+from tai42_kit.llm.structured_rail import StructuredOutputRailMiddleware, structured_output_rail
+from tai42_kit.llm.tools_on_demand import TOOL_SEARCH_NAME
+from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resolve_schema_body
+
+from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.model_call.content import refuse_unseen_line, unseen_message, user_message
+from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
+from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
+from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
+from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
+from tai42_skeleton.operations.model_call.thread_store import CallThread
+from tai42_skeleton.operations.model_call.tools import ModelTools, model_tools
+from tai42_skeleton.settings.model_call import model_call_settings
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+
+
+class LoopFields(BaseModel):
+    """The call's fields the loop reads: ``instructions`` rendered, ``response_format`` resolved, bounds resolved."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    llm_provider: str
+    llm_kwargs: dict[str, Any]
+    instructions: str
+    response_format: dict[str, Any] | None
+    tools: ToolsReach | None
+    presets: list[PresetSpec]
+    max_steps: int
+    system_content_kwargs: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class LoopParts:
+    """The loop's model, its tools and its structured rail, built from its fields."""
+
+    fields: LoopFields
+    llm: BaseChatModel
+    tools: ModelTools
+    rail: StructuredOutputRailMiddleware | None
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    """A call ready to run: its loop's parts, its thread, whether it can pause and the messages it writes."""
+
+    parts: LoopParts
+    thread: CallThread | None
+    can_pause: bool
+    messages: list[BaseMessage]
+
+
+async def build_loop_parts(fields: LoopFields) -> LoopParts:
+    """The model, the tools and the rail of ``fields``; two names the loop would bind as one raise."""
+    llm = await get_llm_async(fields.llm_provider, **llm_settings().with_fallbacks(fields.llm_kwargs))
+    tools = await model_tools(fields.tools, fields.presets)
+    rail = (
+        structured_output_rail(llm, fields.llm_provider, fields.response_format)
+        if fields.response_format is not None
+        else None
+    )
+    check_unique_tool_names(
+        [*tools.names, *([TOOL_SEARCH_NAME] if tools.entries else []), *(rail.tool_names if rail is not None else [])]
+    )
+    return LoopParts(fields=fields, llm=llm, tools=tools, rail=rail)
+
+
+def _refuse_empty_and_threadless(arguments: ModelCallArguments) -> ModelCallInputBody:
+    """The call's input, once it is not empty and names no thread-bound field without a thread."""
+    given = arguments.input
+    if given is None or (given.text is None and not given.attachments):
+        raise BadRequestError("empty input")
+    if arguments.thread is None:
+        for name, value in (
+            ("unseen", given.unseen),
+            ("checkpoint", arguments.checkpoint),
+            ("checkpoint_provider", arguments.checkpoint_provider),
+        ):
+            if value:
+                raise BadRequestError(f"{name} needs a thread")
+    for index, line in enumerate(given.unseen):
+        refuse_unseen_line(index, line)
+    return given
+
+
+async def _rendered(text: Any) -> str:
+    try:
+        return await render_templated_text(text)
+    except TemplateRenderError as exc:
+        raise BadRequestError(str(exc)) from exc
+
+
+async def _resolved_response_format(arguments: ModelCallArguments) -> dict[str, Any] | None:
+    try:
+        body = await resolve_schema_body("response_format", arguments.response_format)
+    except SchemaBodyError as exc:
+        if isinstance(exc.__cause__, TemplateNotFoundError):
+            raise BadRequestError(str(exc.__cause__)) from exc
+        raise BadRequestError(str(exc)) from exc
+    if body is None:
+        return None
+    try:
+        resolved = resolved_response_format(body)
+        response_format_title(resolved)
+    except InvalidResponseFormatError as exc:
+        raise BadRequestError(str(exc)) from exc
+    return body
+
+
+def _call_thread(arguments: ModelCallArguments, pausable: bool) -> CallThread | None:
+    """The thread the call runs on: the caller's, else one minted where a tool of its reach may pause and it can."""
+    provider = arguments.checkpoint_provider or llm_provider_settings().checkpoint
+    if arguments.checkpoint_provider is not None:
+        try:
+            checkpoint_provider(provider)
+        except UnknownCheckpointProviderError as exc:
+            raise BadRequestError(str(exc)) from exc
+    principal = acting_principal()
+    if principal is None:
+        if arguments.thread is not None:
+            raise OperationFailedError("a model call's thread is its acting principal's, and none is bound")
+        return None
+    if arguments.thread is not None:
+        return CallThread(
+            provider=provider,
+            stored_name=stored_thread_name(principal, arguments.thread),
+            given=arguments.thread,
+            checkpoint=arguments.checkpoint,
+        )
+    minted = CallThread(provider=provider, stored_name=minted_thread_name(principal), given=None)
+    return minted if pausable and minted.can_pause() and pause_index_configured() else None
+
+
+def refuse_caller_ask_without_landing(tools: ToolsReach | None) -> None:
+    """End the call at its start where its ``tools`` name ``ask`` and the declaration in force says it cannot land."""
+    landing = current_caller_ask_landing()
+    if binds_caller_ask(tools) and landing is not None and not landing.can_land:
+        raise CallerAskRefusedError(str(CallerAskNoLanding(landing.label)))
+
+
+async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
+    """Check and read ``arguments``; every refusal of the call's input is raised before anything is written."""
+    given = _refuse_empty_and_threadless(arguments)
+    fields = LoopFields(
+        llm_provider=arguments.llm_provider or llm_provider_settings().llm,
+        llm_kwargs=dict(arguments.llm_kwargs or {}),
+        instructions=await _rendered(arguments.instructions) if arguments.instructions is not None else "",
+        response_format=await _resolved_response_format(arguments),
+        tools=arguments.tools,
+        presets=list(arguments.presets or []),
+        max_steps=arguments.max_steps or model_call_settings().default_max_steps,
+        system_content_kwargs=arguments.system_content_kwargs,
+    )
+    try:
+        parts = await build_loop_parts(fields)
+    except UnknownToolError as exc:
+        raise BadRequestError(f"unknown tool {exc.tool_name}") from exc
+    except (ValueError, StructuredOutputUnsupportedError) as exc:
+        raise BadRequestError(str(exc)) from exc
+    thread = _call_thread(arguments, parts.tools.pausable)
+    text = given.text if isinstance(given.text, str) or given.text is None else await _rendered(given.text)
+    messages = [await unseen_message(line) for line in given.unseen]
+    messages.append(await user_message(text, given.attachments, arguments.user_content_kwargs))
+    refuse_caller_ask_without_landing(arguments.tools)
+    can_pause = thread is not None and thread.can_pause() and pause_index_configured()
+    return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, messages=messages)
+
+
+__all__ = [
+    "LoopFields",
+    "LoopParts",
+    "PreparedCall",
+    "build_loop_parts",
+    "prepare_call",
+    "refuse_caller_ask_without_landing",
+]

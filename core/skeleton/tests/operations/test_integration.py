@@ -89,16 +89,22 @@ def test_disabled_api_tools_projects_empty_surface():
     disabled path is an empty PROJECTION, NOT an empty registry: the registry is
     fully repopulated at boot, and only the projection is gated off.
 
-    The live tools are the two force-registered hidden mechanisms installed at startup: the
-    conversations router's ``deliver_tool_completion`` for a parked TOOL turn and the sessions'
-    ``session_answer`` continuation. They survive the api_tools toggle by design — mandatory
+    The live tools are the four force-registered hidden mechanisms installed at startup: the
+    conversations router's ``deliver_tool_completion`` for a parked TOOL turn, the sessions'
+    ``session_answer`` continuation, and the model call's ``model_call_resume`` and
+    ``model_call_deliver_chained``. They survive the api_tools toggle by design — mandatory
     mechanisms registered by their own startup hooks and not by the projection — so a resumed
     async turn's ``run_tool`` continuation still resolves with api_tools off."""
 
     async def run():
         async with app.app_context(Manifest.model_validate({"api_tools": {"enabled": False}})):
             tools = await app.tools.get_tools()
-            hidden = {"deliver_tool_completion", "session_answer"}
+            hidden = {
+                "deliver_tool_completion",
+                "session_answer",
+                "model_call_resume",
+                "model_call_deliver_chained",
+            }
             assert set(tools) == hidden
             for name in hidden:
                 assert (tools[name].meta or {}).get("tai42/hidden") is True

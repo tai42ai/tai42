@@ -113,7 +113,7 @@ def _each_step_fails_once(monkeypatch, world, thread: str) -> list[str]:
         threads_delete_module,
         "_delete_thread_checkpoint",
         RuntimeError("the checkpoint store is unreachable"),
-        lambda thread_id: thread_id == thread,
+        lambda thread_id, routes=(): thread_id == thread,
     )
     _failing(
         "drop_thread",

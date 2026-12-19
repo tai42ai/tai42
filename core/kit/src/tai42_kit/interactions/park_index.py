@@ -352,6 +352,18 @@ class ParkIndex:
                 exists: list[int] = await pipe.execute()
         return {thread_id for (thread_id, _step), found in zip(probes, exists, strict=True) if found}
 
+    async def live_steps(self, thread_id: str) -> list[str]:
+        """The steps of ``thread_id``'s live set whose barrier still stands, sorted."""
+        async with self._client() as client:
+            steps = sorted(await cast("Awaitable[set[str]]", client.smembers(self.live_set_key(thread_id))))
+            if not steps:
+                return []
+            async with client.pipeline(transaction=False) as pipe:
+                for step in steps:
+                    pipe.exists(self.barrier_key(thread_id, step))
+                exists: list[int] = await pipe.execute()
+        return [step for step, found in zip(steps, exists, strict=True) if found]
+
     async def read_entry(self, entry_id: str) -> dict[str, Any] | None:
         """The entry or tombstone stored for ``entry_id``, or ``None`` when there is none."""
         async with self._client() as client:

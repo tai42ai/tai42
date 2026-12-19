@@ -81,6 +81,10 @@ class OperationMetadata:
     # ``TOOL_META_RUN_KIND`` declaration at projection; ``None``: a ``tool`` run.
     run_kind: ToolRunKind | None = None
 
+    # Whether a dispatch of the operation's projected tool may answer with a park, carried into its ``meta`` as
+    # the ``TOOL_META_PAUSES`` declaration at projection.
+    pauses: bool = False
+
     @property
     def face_name(self) -> str:
         """The name of the operation's tool face: its declared ``tool_name``, else its own name."""

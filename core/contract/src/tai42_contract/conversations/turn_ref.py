@@ -100,8 +100,8 @@ def current_hand_over_receipt() -> HandOverReceipt | None:
     return _current_hand_over_receipt.get()
 
 
-def set_hand_over_receipt(receipt: HandOverReceipt) -> Token[HandOverReceipt | None]:
-    """Deposit ``receipt`` as the in-flight turn's hand-over receipt for the current context.
+def set_hand_over_receipt(receipt: HandOverReceipt | None) -> Token[HandOverReceipt | None]:
+    """Deposit ``receipt`` as the in-flight turn's hand-over receipt for the current context; ``None`` deposits none.
 
     Pass the returned token to :func:`reset_hand_over_receipt` to restore the previous value.
     """

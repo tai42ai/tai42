@@ -145,6 +145,15 @@ async def _register_session_answer_tool() -> None:
     await register_session_answer_tool()
 
 
+async def _register_model_call_tools() -> None:
+    """Register the model call's hidden resume and chain delivery tools, and its pause handlers with them."""
+    from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
+    from tai42_skeleton.operations.model_call.pause.resume_tool import register_model_call_resume_tool
+
+    register_model_call_resume_tool()
+    register_model_call_chain_tool()
+
+
 def connectors_in_use() -> bool:
     """Whether this deployment uses connectors at all.
 
@@ -301,7 +310,8 @@ async def lifespan(app_):
 def _register_feature_lifecycles(app: TaiMCP) -> None:
     """Register the feature lifecycles that run whatever routers ``default_routers`` mounts.
 
-    The conversation completion tools, the ``session_answer`` continuation and the re-drive run every epoch
+    The conversation completion tools, the ``session_answer`` continuation, the model call's hidden tools and the
+    re-drive run every epoch
     build. On the serving loop, at boot and after every swap, the registered sandbox provider's recovery and its
     network reach's build and apply run, then its reap loop, the delivery sweep, the advisory poll (only where the
     ``marketplace_advisories`` operation is served) and the hook-run sweep start.
@@ -310,6 +320,7 @@ def _register_feature_lifecycles(app: TaiMCP) -> None:
     app.lifecycle.on_post_swap(app._spawn_sandbox_reaper)
     app.lifecycle.on_startup(register_conversation_completion_tools)
     app.lifecycle.on_startup(_register_session_answer_tool)
+    app.lifecycle.on_startup(_register_model_call_tools)
     app.lifecycle.on_startup(redrive_pending_conversations)
     app.lifecycle.on_post_swap(start_conversations_delivery_sweep)
     app.lifecycle.on_shutdown(stop_conversations_delivery_sweep)

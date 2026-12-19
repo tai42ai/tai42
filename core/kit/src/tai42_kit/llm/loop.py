@@ -6,7 +6,7 @@ the caller gives it; the history shaping for the provider; the context overflow;
 handler; the structured rail, innermost. The system prompt is the instructions, then tools on
 demand's block, each run's, counted by the context overflow and never entering the thread. On a
 thread, each tool call of the thread's last model answer that has no tool message is answered as
-interrupted before the run's messages are written.
+interrupted before messages are written, and a run given no messages goes on from the thread as it stands.
 """
 
 from __future__ import annotations
@@ -25,11 +25,13 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
 from tai42_contract.monitoring import TraceContext
 
 from tai42_kit.llm.cache_mark import system_prompt_content_kwargs
 from tai42_kit.llm.middleware import history_middlewares
 from tai42_kit.llm.middleware.context_overflow import context_overflow_middlewares
+from tai42_kit.llm.model_request_errors import ModelRequestErrorsHandler
 from tai42_kit.llm.platform_tools import on_error
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.llm.runtime import build_system_message
@@ -66,22 +68,48 @@ class ModelLoop:
         thread: LoopThread | None,
         usage: RunUsageCallbackHandler,
         structured_tool_names: Sequence[str],
+        request_errors: ModelRequestErrorsHandler,
     ) -> None:
-        """Bind the compiled ``graph``, its run ``config``, the ``thread`` it runs on and its ``usage`` sum."""
+        """Bind the compiled ``graph``, its run ``config``, ``thread`` and ``usage`` sum, and its requests' errors."""
         self.graph = graph
         self._config = config
         self._thread = thread
         self._usage = usage
+        self._request_errors = request_errors
         self._structured_tool_names = tuple(structured_tool_names)
 
-    async def run(self, messages: Sequence[BaseMessage]) -> dict[str, Any]:
-        """Run the loop on ``messages`` to its end and return the graph's final state."""
-        graph_input, config = await self._start(messages)
+    @property
+    def config(self) -> RunnableConfig:
+        """The run's config, at the checkpoint its last write made where it wrote, else at the thread's given point."""
+        return self._at(None)
+
+    async def write(self, messages: Sequence[BaseMessage]) -> None:
+        """Write ``messages`` into the thread in one write, the run then going on from them.
+
+        Each tool call of the thread's last model answer that has no tool message is answered as interrupted first.
+        """
+        if self._thread is None:
+            raise ValueError("a model loop with no thread has nothing to write into")
+        if not messages:
+            raise ValueError("a thread write needs at least one message")
+        point = self._at(None)
+        answers = await self._interrupted_answers(point)
+        if answers:
+            point = self._at(await write_thread_messages(self.graph, point, answers))
+        self._config = self._at(await write_thread_messages(self.graph, point, messages))
+
+    async def run(self, messages: Sequence[BaseMessage] = (), *, resume: Any = None) -> dict[str, Any]:
+        """Run the loop to its end and return the graph's final state.
+
+        On a thread with no ``messages`` the run goes on from the thread as it stands; ``resume`` answers the
+        interrupts it stands at.
+        """
+        graph_input, config = await self._start(messages, resume)
         return await self.graph.ainvoke(graph_input, config)
 
-    async def stream(self, messages: Sequence[BaseMessage]) -> AsyncIterator[LoopEvent]:
-        """Run the loop on ``messages``, yielding the events the stream projection reads from its stream."""
-        graph_input, config = await self._start(messages)
+    async def stream(self, messages: Sequence[BaseMessage] = (), *, resume: Any = None) -> AsyncIterator[LoopEvent]:
+        """Run the loop as :meth:`run` does, yielding the events the stream projection reads from its stream."""
+        graph_input, config = await self._start(messages, resume)
         items = self.graph.astream(graph_input, config, stream_mode=["updates", "messages"])
         async for event in project_loop_stream(items, structured_tool_names=self._structured_tool_names):
             yield event
@@ -90,18 +118,21 @@ class ModelLoop:
         """The run's figures, summed; a model response that carried none raises ``UsageFiguresMissingError``."""
         return self._usage.total()
 
-    async def _start(self, messages: Sequence[BaseMessage]) -> tuple[dict[str, Any] | None, RunnableConfig]:
-        """The graph's input and config for a run on ``messages``; on a thread, the thread made ready first."""
-        if not messages:
-            raise ValueError("a model loop run needs at least one message")
+    def raised_by_model_request(self, exc: BaseException) -> bool:
+        """Whether ``exc`` is, or was raised from, an error one of the run's model requests raised."""
+        return self._request_errors.raised_by_model_request(exc)
+
+    async def _start(self, messages: Sequence[BaseMessage], resume: Any) -> tuple[Any, RunnableConfig]:
+        """The graph's input and config for a run; on a thread, ``messages`` written first."""
         if self._thread is None:
+            if not messages:
+                raise ValueError("a model loop run with no thread needs at least one message")
+            if resume is not None:
+                raise ValueError("a model loop with no thread has no interrupt to resume")
             return {"messages": list(messages)}, self._config
-        point = self._at(None)
-        answers = await self._interrupted_answers(point)
-        if answers:
-            point = self._at(await write_thread_messages(self.graph, point, answers))
-        point = self._at(await write_thread_messages(self.graph, point, messages))
-        return None, point
+        if messages:
+            await self.write(messages)
+        return (Command(resume=resume) if resume is not None else None), self._at(None)
 
     def _at(self, written: RunnableConfig | None) -> RunnableConfig:
         """The run's config at the checkpoint ``written`` names, else at the thread's given point."""
@@ -172,10 +203,14 @@ async def build_model_loop(
         checkpointer=thread.checkpointer if thread is not None else None,
     )
     usage = RunUsageCallbackHandler()
+    request_errors = ModelRequestErrorsHandler()
     configurable: dict[str, Any] = {}
     if thread is not None:
         configurable["thread_id"] = thread.thread_id
         if thread.checkpoint_id is not None:
             configurable |= {"checkpoint_ns": "", "checkpoint_id": thread.checkpoint_id}
-    config = bind_run_trace({"configurable": configurable, "callbacks": [usage]}, trace, grouping_nodes=_GROUPING_NODES)
-    return ModelLoop(graph, RunnableConfig(**config), thread, usage, rail.tool_names if rail is not None else ())
+    config = bind_run_trace(
+        {"configurable": configurable, "callbacks": [usage, request_errors]}, trace, grouping_nodes=_GROUPING_NODES
+    )
+    structured_tool_names = rail.tool_names if rail is not None else ()
+    return ModelLoop(graph, RunnableConfig(**config), thread, usage, structured_tool_names, request_errors)

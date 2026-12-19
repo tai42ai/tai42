@@ -450,7 +450,7 @@ async def kill_run_if_pending(run_delivery_id: str, *, reason: str, terminal: st
         return False
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        for member in await store.pending_run_members(r, run_delivery_id, excluding=""):
+        for member in await store.pending_run_members(r, run_delivery_id):
             result = await kill_park(
                 r, store, member, None, reason=reason, act_on=KILL_ACT_ON_PENDING, terminal=terminal
             )

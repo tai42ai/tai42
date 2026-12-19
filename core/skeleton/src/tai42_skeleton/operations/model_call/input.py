@@ -1,0 +1,129 @@
+"""The model call's input: the arguments its tool face takes and its route's body, each field typed.
+
+An attachment is a media id or a served reference of one, a stored file ``{file: <resource id>}``, or an image by
+its URL ``{url: <an absolute http or https URL with a host, or a data: URI of an image>}``. Its schema carries the
+``x-tai42-attachment`` mark a schema form reads it by.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Final, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, RootModel, StringConstraints, field_validator
+from tai42_contract.presets import PresetSpec
+from tai42_contract.states import StateSubject
+from tai42_contract.template import TemplatedText
+
+#: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
+ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
+
+NonBlank = Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, pattern=r"\S")]
+
+
+class StoredFile(BaseModel):
+    """A stored file, read through the storage's one check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file: NonBlank
+
+
+class ImageUrl(BaseModel):
+    """An image the model's provider reads from its URL: an absolute ``http``/``https`` URL or a ``data:`` URI."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def _image_url(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme in ("http", "https"):
+            if not parts.hostname:
+                raise ValueError("an image URL needs a host")
+            return value
+        if parts.scheme == "data":
+            mime = value[len("data:") :].partition(",")[0].split(";", 1)[0]
+            if not mime.startswith("image/"):
+                raise ValueError(f"a data: URI attachment must be an image, got {mime or 'no type'!r}")
+            return value
+        raise ValueError("an image URL is an absolute http or https URL or a data: URI of an image")
+
+
+class Attachment(RootModel[NonBlank | StoredFile | ImageUrl]):
+    """One attachment: a media id or a served reference of one, a stored file, or an image by its URL."""
+
+    model_config = ConfigDict(json_schema_extra={ATTACHMENT_ANNOTATION_KEY: True})
+
+    def as_given(self) -> str:
+        """The attachment as its caller wrote it, for a line that names it."""
+        value = self.root
+        if isinstance(value, StoredFile):
+            return value.file
+        if isinstance(value, ImageUrl):
+            return value.url
+        return value
+
+
+class UnseenLine(BaseModel):
+    """A line of the conversation the model has not seen; its role and content are checked by the call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str
+    content: str = ""
+    attachments: list[Attachment] = Field(default_factory=list)
+
+
+class ModelCallInputBody(BaseModel):
+    """What the model reads: its words, the files it reads and the lines it missed, oldest first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str | TemplatedText | None = None
+    attachments: list[Attachment] = Field(default_factory=list)
+    unseen: list[UnseenLine] = Field(default_factory=list)
+
+
+ToolsReach = list[str] | Literal["all-readable"]
+
+
+class ModelCallArguments(BaseModel):
+    """The model call's arguments, as its tool face takes them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input: ModelCallInputBody | None = None
+    instructions: TemplatedText | None = None
+    tools: ToolsReach | None = None
+    presets: list[PresetSpec] | None = None
+    response_format: dict[str, Any] | TemplatedText | None = None
+    llm_provider: str | None = None
+    llm_kwargs: dict[str, Any] | None = None
+    max_steps: PositiveInt | None = None
+    thread: NonBlank | None = None
+    checkpoint: NonBlank | None = None
+    checkpoint_provider: NonBlank | None = None
+    system_content_kwargs: dict[str, Any] | None = None
+    user_content_kwargs: dict[str, Any] | None = None
+
+
+class ModelCallRequest(ModelCallArguments):
+    """The route's body: the arguments, and the subject a pause is indexed under."""
+
+    subject: StateSubject | None = None
+
+
+__all__ = [
+    "ATTACHMENT_ANNOTATION_KEY",
+    "Attachment",
+    "ImageUrl",
+    "ModelCallArguments",
+    "ModelCallInputBody",
+    "ModelCallRequest",
+    "StoredFile",
+    "ToolsReach",
+    "UnseenLine",
+]

@@ -1799,7 +1799,7 @@ def _answer_after_the_read(monkeypatch, wired, iid: str) -> None:
 
     read = InteractionStore.pending_run_members
 
-    async def _read_then_answer(self, r, run_delivery_id: str, *, excluding: str) -> list[str]:
+    async def _read_then_answer(self, r, run_delivery_id: str, *, excluding: str | None = None) -> list[str]:
         pending = await read(self, r, run_delivery_id, excluding=excluding)
         await _answer(wired, iid)
         return pending

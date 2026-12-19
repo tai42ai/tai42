@@ -318,7 +318,7 @@ class _StoreReads(_StoreKeys):
         raw = await cast("Awaitable[set[str | bytes]]", r.smembers(self.run_parks_key(run_delivery_id)))
         return sorted(serde.as_str(member) for member in raw)
 
-    async def pending_run_members(self, r: Redis, run_delivery_id: str, *, excluding: str) -> list[str]:
+    async def pending_run_members(self, r: Redis, run_delivery_id: str, *, excluding: str | None = None) -> list[str]:
         """The park ids of the run ``run_delivery_id`` still waiting on an answer, ``excluding`` left out, sorted."""
         members = sorted(
             serde.as_str(member)

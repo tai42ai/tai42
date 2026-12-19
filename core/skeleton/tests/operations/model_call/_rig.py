@@ -1,0 +1,182 @@
+"""The model call's test rig: a scripted model, tools in reach, one in-process store per checkpoint provider and the
+pause index on an in-process Redis, under an app that serves the tools, a principal and a run row."""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fakeredis import aioredis
+from langgraph.checkpoint.memory import InMemorySaver
+from tai42_contract.app import tai42_app
+from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
+from tai42_contract.states import StateContext
+from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.utils.state_context import state_context
+
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.monitoring import NoOpMonitoring
+from tai42_skeleton.operations.model_call import prepare, thread_store
+from tai42_skeleton.operations.model_call.input import ModelCallArguments
+from tai42_skeleton.operations.model_call.operation import run_model_call
+from tai42_skeleton.operations.model_call.pause import index as pause_index_module
+from tai42_skeleton.settings.model_call import ModelCallRedisSettings
+
+from ..._fakes.scripted_chat import ScriptedChatModel
+
+#: The durable provider the rig's pausing calls keep their threads on.
+DURABLE = "redis"
+
+
+@dataclass
+class RigTool:
+    """A tool of the rig: what the model call reads of a client tool, and the call it makes."""
+
+    name: str
+    run: Callable[..., Any]
+    description: str = "A tool of the rig."
+    input_schema: dict[str, Any] = field(default_factory=lambda: {"type": "object", "properties": {}})
+    pauses: bool = False
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    async def invoke(self, arguments: dict[str, Any]) -> Any:
+        self.calls.append(dict(arguments))
+        return self.run(**arguments)
+
+
+class RigTools:
+    """The tools facet the model call reads: the registry, the client handles and which tools pause."""
+
+    def __init__(self) -> None:
+        self.tools: dict[str, RigTool] = {}
+        self.registered: dict[str, Callable[..., Any]] = {}
+
+    def add(self, tool: RigTool) -> RigTool:
+        self.tools[tool.name] = tool
+        return tool
+
+    async def get_tools(self) -> dict[str, Any]:
+        return dict(self.tools)
+
+    async def get_client_tools(self, names: list[str] | None = None) -> list[RigTool]:
+        return [self.tools[name] for name in names or []]
+
+    async def pauses(self, name: str) -> bool:
+        return self.tools[name].pauses if name in self.tools else False
+
+    def tool(self, *args: Any, **kwargs: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def register(func: Callable[..., Any]) -> Callable[..., Any]:
+            self.registered[kwargs.get("name") or func.__name__] = func
+            return func
+
+        return register
+
+
+class RigInteractions:
+    """The interactions facet a pause's resume reads: every resume admitted, a chained end settled as it is."""
+
+    async def assert_resume_authorized(self, interaction_id: str) -> None:
+        return None
+
+    async def settle_chained_terminal(self, chain_key: str, result: Any) -> Any:
+        return result
+
+    def redelivery_horizon_seconds(self) -> int:
+        return 60
+
+
+@dataclass
+class Rig:
+    """The rig of one test: its app, its stores, its pause Redis and the model each call is built with."""
+
+    tools: RigTools
+    savers: dict[str, InMemorySaver]
+    redis: Any
+    models: list[ScriptedChatModel] = field(default_factory=list)
+    active: list[tuple[str, str]] = field(default_factory=list)
+    finished: list[tuple[str, str]] = field(default_factory=list)
+
+    def script(self, *steps: Any) -> ScriptedChatModel:
+        """The model the next call is built with, answering ``steps`` in turn."""
+        model = ScriptedChatModel(list(steps))
+        self.models.append(model)
+        return model
+
+    async def call(self, *, principal: str = "alice", run: str = "run-1", **arguments: Any) -> Any:
+        """Run one model call as ``principal`` under the run row ``run``."""
+        identity = CallerIdentity(user_id=principal, principal=principal, key_fingerprint="")
+        with (
+            execution_identity_scope(identity),
+            state_context(StateContext(door="api:model-call", candidates=None, thread=None, run=run)),
+        ):
+            return await run_model_call(ModelCallArguments.model_validate(arguments))
+
+
+def asking_tool(interaction_id: str, *, caller: bool = False) -> RigTool:
+    """A tool that asks and pauses as the platform's ``ask`` does: only where a resume continuation is bound."""
+
+    def ask(**_arguments: Any) -> SuspendedInteraction:
+        owner = get_resume_continuation_tool()
+        if owner is None:
+            raise RuntimeError("async ask requires a resuming driver (no resume_continuation_tool is bound)")
+        return SuspendedInteraction(
+            interaction_id=interaction_id,
+            expiry_at=datetime.now(UTC) + timedelta(hours=1),
+            resume_owner=owner,
+            interaction_ids=[interaction_id],
+            caller_interaction_ids=[interaction_id] if caller else [],
+        )
+
+    return RigTool(name="ask", run=ask, description="Ask a person.", pauses=True)
+
+
+@contextlib.contextmanager
+def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    """Bind the rig for one test."""
+    tools = RigTools()
+    savers: dict[str, InMemorySaver] = {}
+    redis = aioredis.FakeRedis(decode_responses=True)
+    rig = Rig(tools=tools, savers=savers, redis=redis)
+
+    class _Registry:
+        async def get_checkpointer(self, *, provider: str, conn_string: Any = None) -> InMemorySaver:
+            return savers.setdefault(provider, InMemorySaver())
+
+    @contextlib.asynccontextmanager
+    async def _client() -> AsyncIterator[Any]:
+        yield redis
+
+    async def _model(provider: str, **kwargs: Any) -> ScriptedChatModel:
+        return rig.models.pop(0)
+
+    async def _in_reach(app: Any, selected: Any) -> list[str]:
+        return list(selected)
+
+    async def _active(names: list[str], *, provider: str) -> None:
+        rig.active.extend((provider, name) for name in names)
+
+    async def _finished(names: list[str], *, provider: str) -> None:
+        rig.finished.extend((provider, name) for name in names)
+
+    settings = ModelCallRedisSettings(redis_url="redis://rig")
+    monkeypatch.setattr(thread_store, "mark_threads_active", _active)
+    monkeypatch.setattr(thread_store, "mark_threads_finished", _finished)
+    monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
+    monkeypatch.setattr(thread_store, "durable_checkpoint_providers", lambda: frozenset({DURABLE}))
+    monkeypatch.setattr(prepare, "get_llm_async", _model)
+    monkeypatch.setattr("tai42_skeleton.sessions.tool_reach.tools_in_reach", _in_reach)
+    monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
+    monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_client))
+    monkeypatch.setattr(pause_index_module, "_index", None)
+    app = SimpleNamespace(
+        tools=tools, interactions=RigInteractions(), monitoring=SimpleNamespace(active=NoOpMonitoring())
+    )
+    with tai42_app.bound(app):
+        yield rig

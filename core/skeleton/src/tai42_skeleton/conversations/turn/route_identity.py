@@ -9,6 +9,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
+from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _tool_error, _ToolOutcome
@@ -33,6 +35,11 @@ async def route_turn_identity(route: ConversationRoute) -> AsyncIterator[CallerI
     ) as identity:
         await check_act(route, OwnershipAct.USE, name=route.route_name, feature=ROUTE_FEATURE)
         yield identity
+
+
+def route_turn_principal(route: ConversationRoute) -> str:
+    """The principal a turn of ``route`` acts as: the route's owner, who holds its key, or the deployment's own."""
+    return route.owner if access_control_settings().enable else DEPLOYMENT_PRINCIPAL
 
 
 async def bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> CallerIdentity | _ToolOutcome:

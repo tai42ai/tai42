@@ -2684,6 +2684,24 @@
         "title": "AttachUpdateAck",
         "type": "object"
       },
+      "Attachment": {
+        "anyOf": [
+          {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/StoredFile"
+          },
+          {
+            "$ref": "#/components/schemas/ImageUrl"
+          }
+        ],
+        "description": "One attachment: a media id or a served reference of one, a stored file, or an image by its URL.",
+        "title": "Attachment",
+        "x-tai42-attachment": true
+      },
       "AwaitingWorker": {
         "description": "One worker an operation names as still awaiting a respawn.\n\nIts recycle-class ``keys`` changed in the stored env since its process bound them (at boot, or\nwhen the plugin that declares them was loaded), and nothing in the operation respawns it.",
         "properties": {
@@ -9121,6 +9139,21 @@
         "title": "HookSubject",
         "type": "object"
       },
+      "ImageUrl": {
+        "additionalProperties": false,
+        "description": "An image the model's provider reads from its URL: an absolute ``http``/``https`` URL or a ``data:`` URI.",
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "ImageUrl",
+        "type": "object"
+      },
       "InputAccepted": {
         "description": "An input written: its id, and the turn it started where the route's worker started it at once.",
         "properties": {
@@ -11895,6 +11928,315 @@
           "providers"
         ],
         "title": "MintCapabilities",
+        "type": "object"
+      },
+      "ModelCallAnswer": {
+        "description": "A model call's end: ``answer`` where it answered, ``pause`` where it paused; ``run_id`` its row's.",
+        "properties": {
+          "answer": {
+            "default": null,
+            "title": "Answer"
+          },
+          "pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunAsksAnswer"
+              },
+              {
+                "$ref": "#/components/schemas/RunParkedAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pause"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Run Id"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/ModelCallUsage"
+          }
+        },
+        "required": [
+          "usage"
+        ],
+        "title": "ModelCallAnswer",
+        "type": "object"
+      },
+      "ModelCallInputBody": {
+        "additionalProperties": false,
+        "description": "What the model reads: its words, the files it reads and the lines it missed, oldest first.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "unseen": {
+            "items": {
+              "$ref": "#/components/schemas/UnseenLine"
+            },
+            "title": "Unseen",
+            "type": "array"
+          }
+        },
+        "title": "ModelCallInputBody",
+        "type": "object"
+      },
+      "ModelCallRequest": {
+        "additionalProperties": false,
+        "description": "The route's body: the arguments, and the subject a pause is indexed under.",
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checkpoint"
+          },
+          "checkpoint_provider": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checkpoint Provider"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCallInputBody"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "llm_kwargs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Llm Kwargs"
+          },
+          "llm_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Llm Provider"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Steps"
+          },
+          "presets": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PresetSpec"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Presets"
+          },
+          "response_format": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/TemplatedText-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Response Format"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateSubject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "system_content_kwargs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "System Content Kwargs"
+          },
+          "thread": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "all-readable",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tools"
+          },
+          "user_content_kwargs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Content Kwargs"
+          }
+        },
+        "title": "ModelCallRequest",
+        "type": "object"
+      },
+      "ModelCallUsage": {
+        "description": "The run's figures: its tokens, and its price where the provider reports one.",
+        "properties": {
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cost Usd"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens"
+        ],
+        "title": "ModelCallUsage",
         "type": "object"
       },
       "ModelUsageRow": {
@@ -14830,6 +15172,36 @@
           "fanout"
         ],
         "title": "PresetRollbackResult",
+        "type": "object"
+      },
+      "PresetSpec": {
+        "description": "A base tool bound to fixed kwargs, bound as one more tool of the run that carries it.\n\n``name`` follows :data:`PRESET_NAME_PATTERN`. A base tool that interprets its fixed kwargs as a\nnested document carries that document opaquely here.",
+        "properties": {
+          "base_tool": {
+            "title": "Base Tool",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "fixed_kwargs": {
+            "additionalProperties": true,
+            "title": "Fixed Kwargs",
+            "type": "object"
+          },
+          "name": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "base_tool"
+        ],
+        "title": "PresetSpec",
         "type": "object"
       },
       "PresetValidate": {
@@ -23011,6 +23383,23 @@
         ],
         "title": "StoredEntry"
       },
+      "StoredFile": {
+        "additionalProperties": false,
+        "description": "A stored file, read through the storage's one check.",
+        "properties": {
+          "file": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "StoredFile",
+        "type": "object"
+      },
       "StoredFileRow": {
         "description": "One stored file of a listing: its id and its ownership fields.",
         "properties": {
@@ -26041,6 +26430,33 @@
           "notes"
         ],
         "title": "UninstallResult",
+        "type": "object"
+      },
+      "UnseenLine": {
+        "additionalProperties": false,
+        "description": "A line of the conversation the model has not seen; its role and content are checked by the call.",
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "UnseenLine",
         "type": "object"
       },
       "UpgradeAllResult": {
@@ -42312,6 +42728,166 @@
         "summary": "Upload a media for a session input",
         "tags": [
           "sessions"
+        ]
+      }
+    },
+    "/api/model-call": {
+      "post": {
+        "description": "Call a model; the answer in JSON, or the run's events as a stream where the caller accepts one.",
+        "operationId": "post_api_model_call",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelCallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/ModelCallAnswer"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Malformed request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict with the current resource state."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request failed validation."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal server error."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Call a model",
+        "tags": [
+          "model-call"
         ]
       }
     },

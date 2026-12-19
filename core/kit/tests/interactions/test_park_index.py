@@ -649,3 +649,17 @@ async def test_the_default_client_is_the_kits_pooled_redis_client(monkeypatch: p
     async with index._client() as client:
         assert client == "pooled-client"
     assert seen == [("RedisClient", "redis://probe")]
+
+
+async def test_live_steps_names_each_step_whose_barrier_stands(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    assert await index.live_steps(THREAD) == []
+    first = await _park(index, ["a"])
+    second = await _park(index, ["b"])
+    assert await index.live_steps(THREAD) == sorted([first, second])
+
+    await fake_redis.delete(index.barrier_key(THREAD, second))
+    assert await index.live_steps(THREAD) == [first]
+    async with index.claim(THREAD, first) as lease:
+        await index.finalize(lease, member_ids=["a"], resolution="terminal", value=1)
+    assert await index.live_steps(THREAD) == []

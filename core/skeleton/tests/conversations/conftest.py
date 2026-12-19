@@ -361,6 +361,16 @@ def _plain_tool(name: str) -> Any:
     return Tool.from_function(lambda x: x, name=name)
 
 
+def _model_call_face_tool() -> Any:
+    """A base tool shaped as the model call's face: it takes its ``input`` and its ``thread``."""
+    from fastmcp.tools import Tool
+
+    def model_call(input: dict[str, Any] | None = None, thread: str | None = None) -> str:  # noqa: A002
+        return ""
+
+    return Tool.from_function(model_call, name=MODEL_CALL_BASE)
+
+
 def _preset_tool(base: Any, name: str) -> Any:
     """A TransformedTool named ``name`` over ``base`` — a preset for the fake registry.
 
@@ -372,10 +382,22 @@ def _preset_tool(base: Any, name: str) -> Any:
     return Tool.from_tool(base, name=name)
 
 
+#: The base tool of the fake registry that declares the ``model-call`` run kind, as the model call's face does.
+MODEL_CALL_BASE = "model_call"
+
+
 class _OpsFakeTools:
     def __init__(self, tools: dict[str, Any]) -> None:
         self._tools = tools
         self._delete_referees: list[Any] = []
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        from fastmcp.tools.tool_transform import TransformedTool
+
+        tool = self._tools.get(key)
+        while isinstance(tool, TransformedTool):
+            tool = tool.parent_tool
+        return "model-call" if tool is not None and tool.name == MODEL_CALL_BASE else "tool"
 
     async def get_tool(self, key: str) -> object:
         from tai42_skeleton.tools.binding import UnknownToolError
@@ -579,12 +601,15 @@ def wired(monkeypatch, record_redis):
     # agent, which every agent also is), and presets over both a plain tool and the asking agent (so
     # the bind check's owner resolution walks the ``parent_tool`` chain to the base).
     echo_tool = _plain_tool("echo-tool")
+    model_call_tool = _model_call_face_tool()
     agent_run_tools = {name: _plain_tool(name) for name in ("relay", "mute", "asker")}
     tools = {
         "echo-tool": echo_tool,
         "other-tool": _plain_tool("other-tool"),
         "echo-preset": _preset_tool(echo_tool, "echo-preset"),
         "asker-preset": _preset_tool(agent_run_tools["asker"], "asker-preset"),
+        MODEL_CALL_BASE: model_call_tool,
+        "call-preset": _preset_tool(model_call_tool, "call-preset"),
         **agent_run_tools,
     }
     app = _OpsFakeApp(

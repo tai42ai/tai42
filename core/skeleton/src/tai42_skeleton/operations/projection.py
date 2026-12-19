@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from mcp.types import ToolAnnotations
-from tai42_contract.tools import TOOL_META_RUN_KIND
+from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
@@ -222,6 +222,16 @@ def _selected_operations(registry: OperationRegistry, config: ApiToolsConfig) ->
     return selected
 
 
+def _face_meta(op: OperationMetadata) -> dict[str, Any] | None:
+    """The tool face's ``meta``: the operation's declared run kind and whether it pauses, ``None`` where neither."""
+    meta: dict[str, Any] = {}
+    if op.run_kind is not None:
+        meta[TOOL_META_RUN_KIND] = op.run_kind
+    if op.pauses:
+        meta[TOOL_META_PAUSES] = True
+    return meta or None
+
+
 def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
     """Register every surviving operation as an MCP tool under its face name; return the projected names.
 
@@ -263,7 +273,7 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
             name=op.face_name,
             tags=set(op.tags),
             annotations=annotations,
-            meta={TOOL_META_RUN_KIND: op.run_kind} if op.run_kind is not None else None,
+            meta=_face_meta(op),
         )(_make_tool(op))
         projected_names.append(op.face_name)
 

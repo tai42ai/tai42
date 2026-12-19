@@ -95,11 +95,36 @@ async def test_one_run_calls_a_tool_through_the_callers_call_and_ends_on_the_ans
     assert (second[-1].tool_call_id, second[-1].content) == ("c1", "found x")
 
 
-async def test_a_run_needs_a_message() -> None:
+async def test_a_run_with_no_thread_needs_a_message() -> None:
     loop = await _loop(_model())
 
-    with pytest.raises(ValueError, match=r"^a model loop run needs at least one message$"):
+    with pytest.raises(ValueError, match=r"^a model loop run with no thread needs at least one message$"):
         await loop.run([])
+
+
+async def test_a_run_given_no_messages_goes_on_from_the_thread_its_caller_wrote() -> None:
+    saver = InMemorySaver()
+    await (await _loop(_model(answer("hello")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("hi")])
+    model = _model(answer("seen both"))
+    loop = await _loop(model, thread=LoopThread(saver, "t-1"))
+
+    await loop.write([HumanMessage("a missed line"), AIMessage("an answer seen elsewhere"), HumanMessage("now")])
+    await loop.run()
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "hi"),
+        ("AIMessage", "hello"),
+        ("HumanMessage", "a missed line"),
+        ("AIMessage", "an answer seen elsewhere"),
+        ("HumanMessage", "now"),
+    ]
+
+
+async def test_a_write_needs_a_thread() -> None:
+    loop = await _loop(_model())
+
+    with pytest.raises(ValueError, match=r"^a model loop with no thread has nothing to write into$"):
+        await loop.write([HumanMessage("hi")])
 
 
 async def test_the_system_prompt_takes_the_providers_default_mark_and_stays_out_of_the_thread() -> None:
@@ -602,3 +627,16 @@ async def test_a_run_records_each_model_request_under_the_lineage_in_grouping_st
     assert len(requests) == 2
     assert all(groups[request.parent_id].name == "model" for request in requests if request.parent_id)
     assert all(o.trace_id == root.trace_id for o in observations)
+
+
+class _RefusingModel(ScriptedChatModel):
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the provider refused")
+
+
+async def test_an_error_a_model_request_raised_is_told_apart_from_any_other() -> None:
+    loop = await _loop(_RefusingModel(script=[], profile=_TOOL_TIER))
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run([HumanMessage("hi")])
+    assert loop.raised_by_model_request(raised.value)
+    assert not loop.raised_by_model_request(RuntimeError("the provider refused"))

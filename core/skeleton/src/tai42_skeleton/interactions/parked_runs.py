@@ -3,7 +3,9 @@
 :func:`list_parked` / :func:`list_parked_for` read the parked entries on a subject;
 :func:`resume_parked` resumes a caller ask or takes its waiting outcome, and :func:`cancel_parked`
 kills the runs of named entries, both through the shared :func:`~tai42_skeleton.interactions.visit.visit`;
-:func:`settle_visit_claim` reads which ids of a resume or take claim are no longer open.
+:func:`settle_visit_claim` reads which ids of a resume or take claim are no longer open;
+:func:`open_run_parks` reads which parks of a run the platform still holds, and :func:`withdraw_left_question`
+withdraws a question its asker left.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.interactions.ask.delivery import prune_and_complete
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.interactions.visit import visit
@@ -91,4 +94,38 @@ async def settle_visit_claim(act: VisitAct) -> tuple[str, ...]:
     return tuple(gone)
 
 
-__all__ = ["cancel_parked", "list_parked", "list_parked_for", "resume_parked", "settle_visit_claim"]
+async def open_run_parks(run_delivery_id: str) -> list[str]:
+    """The park ids of the run ``run_delivery_id`` the platform still holds: a question pending, a resume or a kill due.
+
+    Empty where the interactions store is unconfigured.
+    """
+    if not interactions_store_configured():
+        return []
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        return await store.open_run_members(r, run_delivery_id)
+
+
+async def withdraw_left_question(interaction_id: str) -> str | None:
+    """Withdraw the question ``interaction_id`` its asker left, as a cancelled synchronous ask withdraws its own.
+
+    Returns the prune's result (``"pruned"``, ``"answered"``, ``"withdrawn"`` or ``"gone"``), or ``None`` where the
+    store no longer holds the question.
+    """
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+        state = await store.get_state(r, interaction_id)
+    if state is None:
+        return None
+    return await prune_and_complete(store, interaction_id, state.group_id)
+
+
+__all__ = [
+    "cancel_parked",
+    "list_parked",
+    "list_parked_for",
+    "open_run_parks",
+    "resume_parked",
+    "settle_visit_claim",
+    "withdraw_left_question",
+]

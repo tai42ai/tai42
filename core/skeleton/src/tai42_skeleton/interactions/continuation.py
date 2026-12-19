@@ -252,8 +252,11 @@ async def continuation_scope(
     the ``continuation`` door, so the resumed run's writes land on the park's subject, its actor
     kept), names ``resume_origin(interaction_id)``, deposits ``resume_lineage(chain_keys)`` — the
     chained calls the park recorded it is nested under, whose chain-delivery fires the resume
-    authorization admits inside this frame — and RE-ESTABLISHES the park's caller-ask landing (so a
-    re-ask is judged by the SAME door declaration the first ask was). ``mark_detached`` flags the
+    authorization admits inside this frame — and RE-ESTABLISHES the park's caller-ask landing, the
+    door's declaration the park stored. A caller-ask landing is declared by a door, or by a run that
+    takes the questions of a run it holds; the declaration in force is that of whoever waits for the
+    outcome, so a resumer that waits declares its own over this one, and a resume with nobody waiting
+    goes on under the door's. ``mark_detached`` flags the
     work detached so a set synchronous turn budget never cancels a legitimately long out-of-band
     resume.
     """

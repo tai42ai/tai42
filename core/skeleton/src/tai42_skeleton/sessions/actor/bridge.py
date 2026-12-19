@@ -40,9 +40,9 @@ from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
-from tai42_skeleton.sessions.settings import tool_search_settings
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
 from tai42_skeleton.tools.door_run import nested_in_open_run
+from tai42_skeleton.tools.reach_search import rank_reach, tool_line
 
 #: Writes one bridge event of the acting turn: ``(event, data)``.
 BridgeEventWriter = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -337,34 +337,26 @@ class SessionBridge:
 
     async def list(self) -> Sequence[BridgeTool]:
         """Every tool of the turn's reach as its name and one-line description."""
-        return [BridgeTool(name=name, description=_one_line(tool)) for name, tool in await self._reach()]
+        return [
+            BridgeTool(name=name, description=tool_line(getattr(tool, "description", None)))
+            for name, tool in await self._reach()
+        ]
 
     async def describe(self, name: str) -> BridgeToolDefinition:
         """One tool of the turn's reach with its schema; a tool outside it is refused."""
         for found, tool in await self._reach():
             if found == name:
-                return BridgeToolDefinition(name=name, description=_one_line(tool), schema=dict(tool.parameters))
+                return BridgeToolDefinition(
+                    name=name, description=tool_line(getattr(tool, "description", None)), schema=dict(tool.parameters)
+                )
         raise ActRefusedError(_out_of_reach(name))
 
     async def search(self, query: str, max_results: int | None = None) -> Sequence[BridgeTool]:
         """The reach's tools ranked by a match of ``query`` over their names and descriptions."""
-        if max_results is not None and max_results < 1:
-            raise ActRefusedError(f"max_results must be at least 1, got {max_results}")
-        limit = max_results if max_results is not None else tool_search_settings().search_max_results
-        words = [word for word in query.lower().split() if word]
-        scored: list[tuple[int, BridgeTool]] = []
-        for entry in await self.list():
-            text = f"{entry.name} {entry.description}".lower()
-            score = sum(text.count(word) for word in words)
-            if score:
-                scored.append((score, entry))
-        scored.sort(key=lambda pair: (-pair[0], pair[1].name))
-        return [entry for _, entry in scored[:limit]]
-
-
-def _one_line(tool: Any) -> str:
-    description = (getattr(tool, "description", None) or "").strip()
-    return description.splitlines()[0] if description else ""
+        try:
+            return rank_reach(await self.list(), query, max_results)
+        except ValueError as exc:
+            raise ActRefusedError(str(exc)) from exc
 
 
 __all__ = [

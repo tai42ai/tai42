@@ -7,8 +7,8 @@ The absolute, idempotent teardown of a thread's checkpoint, answer records and i
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
@@ -35,6 +35,9 @@ from .backend import _require_backend, _thread_not_found
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
 from .thread_sessions import closable_thread_sessions, close_thread_sessions
+
+if TYPE_CHECKING:
+    from tai42_skeleton.operations.model_call.thread_store import CallThread
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -201,16 +204,20 @@ def _not_a_thread_of(thread_id: str, route_name: str) -> BadRequestError:
     )
 
 
-async def _delete_thread_checkpoint(thread_id: str) -> None:
-    """Delete ``thread_id``'s agent checkpoint on the configured provider.
+async def _delete_thread_checkpoint(thread_id: str, route_names: Sequence[str] = ()) -> None:
+    """Delete ``thread_id``'s stored conversation: the agent checkpoint and each route's model-call thread.
 
-    The run's actual memory, deleted by the kit's one delete of a checkpoint thread. A provider whose
-    saver does not implement the delete is a loud 501, never a silent skip that would leave the
-    forgotten thread's memory behind.
+    The run's actual memory, deleted by the kit's one delete of a checkpoint thread: the agent checkpoint named
+    ``thread_id`` on the configured provider, and, on each of ``route_names`` whose target is a model call exposing
+    ``thread``, the thread the route's turns run it on (a baked thread is the preset's and is left). A provider whose
+    saver does not implement the delete is a loud 501, never a silent skip that would leave the forgotten thread's
+    memory behind.
     """
     from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, delete_checkpoint_thread
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
     from tai42_kit.llm.settings import llm_provider_settings
+
+    from tai42_skeleton.operations.model_call.thread_store import delete_call_thread
 
     settings = llm_provider_settings()
     saver = await checkpoint_registry().get_checkpointer(
@@ -218,8 +225,27 @@ async def _delete_thread_checkpoint(thread_id: str) -> None:
     )
     try:
         await delete_checkpoint_thread(saver, thread_id, provider=settings.checkpoint)
+        for thread in await _model_call_threads(route_names, thread_id):
+            await delete_call_thread(thread)
     except CheckpointDeleteNotSupportedError as exc:
         raise NotSupportedError(str(exc)) from exc
+
+
+async def _model_call_threads(route_names: Sequence[str], thread_id: str) -> list[CallThread]:
+    """The model-call threads ``thread_id``'s turns run on, one per route whose model-call target exposes ``thread``."""
+    from tai42_skeleton.conversations.turn.model_call import model_call_face
+    from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
+    from tai42_skeleton.operations.model_call.thread_store import target_thread
+
+    threads: list[CallThread] = []
+    for name in route_names:
+        route = await _require_backend().get_route(name)
+        if route is None or route.target_kind != "tool":
+            continue
+        face = await model_call_face(route.target_name)
+        if face is not None and face.thread:
+            threads.append(await target_thread(route.target_name, route_turn_principal(route), thread_id))
+    return threads
 
 
 async def _tear_down_thread(
@@ -245,7 +271,7 @@ async def _tear_down_thread(
     store = _require_backend().records
     await cancel_parks_for_thread(thread_id, reason=reason)
     if checkpoint:
-        await _delete_thread_checkpoint(thread_id)
+        await _delete_thread_checkpoint(thread_id, route_names)
     removed = 0
     for name in route_names:
         removed += await store.drop_thread(name, thread_id)
@@ -441,7 +467,7 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
             in_flight=lambda: _thread_in_flight(person_id, thread),
         )
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
-        await _delete_thread_checkpoint(thread)
+        await _delete_thread_checkpoint(thread, routes)
         for name in routes:
             removed += await store.drop_thread(name, thread)
     return removed
@@ -542,7 +568,7 @@ async def _erase_gone(person_id: str) -> dict[str, Any]:
     # on the linked branch, so a missing person means its declared state is already forgotten.
     thread_id = person_thread_id(person_id)
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
-    await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_checkpoint(thread_id, gone.thread_routes[person_id])
     return {"person_id": person_id, "removed": 0, "erased": False, "states_erased": 0, "absorbed_person_ids": []}
 
 
@@ -572,7 +598,7 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
     # orphan a parked ``ask`` — each run whole, across the aggregated thread and the person subject,
     # under the same per-thread FIFO.
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
-    await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_checkpoint(thread_id, read.thread_routes[person_id])
     for name in read.thread_routes[person_id]:
         removed += await store.drop_thread(name, thread_id)
     # The declared-state memory of the person and of every person it absorbed, forgotten BEFORE the

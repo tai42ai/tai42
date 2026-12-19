@@ -31,6 +31,7 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.presets.baked import baked_closest_to_base
 
 if TYPE_CHECKING:
     from tai42_contract.agent import Agent
@@ -95,23 +96,26 @@ def caller_ask_landing_for_route(route: ConversationRoute) -> CallerAskLanding:
 async def caller_ask_landing_for_tool_route(route: ConversationRoute) -> CallerAskLanding | None:
     """The caller-ask landing a ``target_kind=tool`` route declares around its run, or ``None``.
 
-    Only an agent's caller-ask is governed by the route's reply/resume landing — the SAME rule the
-    create-time bind check (:func:`_platform_target_lines`) applies, which names ONLY an agent target.
-    So this resolves the tool target's owner exactly as the bind check does: when the target resolves
-    to an agent (a direct agent run tool, or a preset over one) the route's landing governs its
-    caller-ask and is declared; when it resolves to a plain or composed tool the door makes NO claim
-    (``None``). A plain or composed tool that asks its caller binds its OWN resume continuation and delivers
-    the answer back through the door's park-completion binding, so the route's ``resume_expr`` is not
-    its landing path and a missing one must not refuse its legitimate park. Keeping the run-time
-    declaration resolution-aligned with the create-time check is what stops a route allowed at create
-    from being refused at the seam.
+    A run whose caller-ask the route's reply/resume landing governs — an agent's (its run tool, or a preset over it)
+    and a model call's (a target whose declared run kind, read through its base chain, is ``model-call``) — gets the
+    route's landing, the same rule the bind check (:func:`_platform_target_lines`) applies at the route's write. Any
+    other tool binds its own resume continuation and delivers the answer through the door's park-completion
+    binding, so the door makes no claim (``None``) and a missing ``resume_expr`` does not refuse its park.
     """
     from tai42_skeleton.app import instance
 
     base = await _resolve_base_tool_name(route.target_name)
-    if base in instance.app.agents.all_agents():
+    if base in instance.app.agents.all_agents() or await _runs_model_call(route.target_name):
         return caller_ask_landing_for_route(route)
     return None
+
+
+async def _runs_model_call(target_name: str) -> bool:
+    """Whether a dispatch of ``target_name`` starts a model call, its run kind read through its base chain."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
+
+    return await instance.app.tools.run_kind(target_name) == MODEL_CALL_RUN_KIND
 
 
 def _agent_declared_tool_names(agent: Agent) -> object:
@@ -161,65 +165,64 @@ async def _resolve_target_owner(create: ConversationRouteCreate) -> tuple[str, s
     return ("tool", base)
 
 
-async def _effective_tool_names(
-    create: ConversationRouteCreate, candidate_body: PresetBody | None, agent_name: str
-) -> object:
-    """The ``tool_names`` the target would run the agent with.
-
-    A ``tool`` target that resolves to an agent is a preset over the agent (or the agent's run tool
-    itself): a preset BAKES the list as a hidden constant, so walk the preset chain from the target
-    toward the agent and take the list baked CLOSEST to the agent (an inner bake an outer preset cannot
-    override), falling back to the agent's own default when no preset in the chain bakes it.
-    """
+async def _effective_tool_names(candidate_body: PresetBody | None, agent_name: str) -> object:
+    """The ``tool_names`` the target would run the agent with: the preset chain's bake, else the agent's own."""
     from tai42_skeleton.app import instance
 
-    agents = instance.app.agents.all_agents()
-    baked: object | None = None
-    body = candidate_body
-    while body is not None:
-        if "tool_names" in body.fixed_kwargs:
-            baked = body.fixed_kwargs["tool_names"]
-        if body.base_tool in agents:
-            break
-        if not component_store_configured(SKELETON_COMPONENT):
-            break
-        try:
-            body = await instance.app.presets.store.get_active_body(body.base_tool)
-        except PresetNotFoundError:
-            break
+    baked = await baked_closest_to_base(candidate_body, "tool_names", agent_name)
     if baked is not None:
         return baked
-    return _agent_declared_tool_names(agents[agent_name])
+    return _agent_declared_tool_names(instance.app.agents.all_agents()[agent_name])
+
+
+def _asker_line(asker: str, argument: str, missing: list[str]) -> str:
+    return (
+        f"{asker} (its {argument} include {CALLER_ASK_TOOL!r}) "
+        f"but the route declares no {' and no '.join(missing)}: a caller-ask has no reply/resume path"
+    )
 
 
 async def _platform_target_lines(
     create: ConversationRouteCreate, candidate_body: PresetBody | None, owner: tuple[str, str]
 ) -> list[str]:
-    """The platform's own bind rules for a route — the asking-agent reply/resume rule, by resolution.
+    """The platform's own bind rules for a route — the asking run's reply/resume rule, by resolution.
 
-    Whenever a ``tool`` target RESOLVES to a registered agent — its run tool, or a preset over the
-    agent — whose effective ``tool_names`` include ``ask``, the route must carry both ``reply_expr``
-    (to map the agent's result back to a reply) and ``resume_expr`` (to resume the parked run), or a
-    caller-ask on the turn has no path back. Any other target carries no platform bind rule here.
-    The refusal line names the agent; when the target is a preset over it, the preset too.
+    A ``tool`` target that resolves to a registered agent whose effective ``tool_names`` include ``ask``, or to a
+    model call whose ``tools``, as the target bakes them, name ``ask``, must carry both ``reply_expr`` (to map the
+    run's question back to a reply) and ``resume_expr`` (to resume the paused run), or a caller-ask on the turn has
+    no path back. Any other target carries no platform bind rule here. The refusal line names the agent or the model
+    call; when the target is a preset over it, the preset too.
     """
     from tai42_skeleton.app import instance
 
+    if create.target_kind != "tool":
+        return []
     kind, name = owner
-    if create.target_kind != "tool" or kind != "agent" or name not in instance.app.agents.all_agents():
-        return []
-    tool_names = await _effective_tool_names(create, candidate_body, name)
-    missing = _ask_reply_resume_gaps(tool_names, reply_expr=create.reply_expr, resume_expr=create.resume_expr)
-    if not missing:
-        return []
-    if create.target_name == name:
-        asker = f"agent {name!r} can ask its caller"
-    else:
-        asker = f"preset {create.target_name!r} runs agent {name!r}, which can ask its caller"
-    return [
-        f"{asker} (its tool_names include {CALLER_ASK_TOOL!r}) "
-        f"but the route declares no {' and no '.join(missing)}: a caller-ask has no reply/resume path"
-    ]
+    if kind == "agent" and name in instance.app.agents.all_agents():
+        missing = _ask_reply_resume_gaps(
+            await _effective_tool_names(candidate_body, name),
+            reply_expr=create.reply_expr,
+            resume_expr=create.resume_expr,
+        )
+        if not missing:
+            return []
+        if create.target_name == name:
+            return [_asker_line(f"agent {name!r} can ask its caller", "tool_names", missing)]
+        return [
+            _asker_line(
+                f"preset {create.target_name!r} runs agent {name!r}, which can ask its caller", "tool_names", missing
+            )
+        ]
+    if kind == "tool" and create.target_name != name and await _runs_model_call(name):
+        missing = _ask_reply_resume_gaps(
+            await baked_closest_to_base(candidate_body, "tools", name),
+            reply_expr=create.reply_expr,
+            resume_expr=create.resume_expr,
+        )
+        if missing:
+            asker = f"preset {create.target_name!r} runs model call {name!r}, which can ask its caller"
+            return [_asker_line(asker, "tools", missing)]
+    return []
 
 
 async def target_bind_refusal_lines(create: ConversationRouteCreate, candidate_body: PresetBody | None) -> list[str]:

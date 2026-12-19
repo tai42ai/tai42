@@ -1,0 +1,137 @@
+"""The model call's refusals of its input, each before anything is written or run, and its attachment forms."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from langchain_core.messages import HumanMessage
+from pydantic import ValidationError
+from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
+
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
+from tai42_skeleton.operations.model_call.input import Attachment, ModelCallArguments
+from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
+
+from ..._fakes.scripted_chat import answer
+from ._rig import Rig, RigTool, asking_tool, rig_bound
+
+
+@pytest.fixture
+def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    with rig_bound(monkeypatch) as bound:
+        yield bound
+
+
+def test_a_principal_and_a_thread_make_one_stored_name_each() -> None:
+    assert stored_thread_name("a", "b:c") == "model-call:a:b:c"
+    assert stored_thread_name("a:b", "c") == "model-call:a%3Ab:c"
+    assert stored_thread_name("a", "b:c") != stored_thread_name("a:b", "c")
+
+
+def test_a_minted_name_is_the_principals_and_named_to_no_caller() -> None:
+    first, second = minted_thread_name("a"), minted_thread_name("a")
+    assert first.startswith("model-call:a:run-")
+    assert first != second
+
+
+@pytest.mark.parametrize(
+    ("arguments", "refusal"),
+    [
+        ({"input": {}}, "empty input"),
+        ({"input": {"unseen": [{"role": "user", "content": "x"}]}, "thread": "t"}, "empty input"),
+        ({"input": {"text": "hi", "unseen": [{"role": "user", "content": "x"}]}}, "unseen needs a thread"),
+        ({"input": {"text": "hi"}, "checkpoint": "c1"}, "checkpoint needs a thread"),
+        ({"input": {"text": "hi"}, "checkpoint_provider": "memory"}, "checkpoint_provider needs a thread"),
+        (
+            {"input": {"text": "hi", "unseen": [{"role": "system", "content": "x"}]}, "thread": "t"},
+            "unseen line 0 needs role user or assistant and a content or an attachment",
+        ),
+        (
+            {"input": {"text": "hi", "unseen": [{"role": "user", "content": " "}]}, "thread": "t"},
+            "unseen line 0 needs role user or assistant and a content or an attachment",
+        ),
+        ({"input": {"text": "hi"}, "tools": ["nowhere"]}, "unknown tool nowhere"),
+        (
+            {"input": {"text": "hi"}, "presets": [{"name": "p1", "base_tool": "nowhere", "description": "d"}]},
+            "unknown tool nowhere",
+        ),
+        ({"input": {"text": "hi"}, "response_format": {"type": "object"}}, "response_format needs a top-level title"),
+        (
+            {"input": {"text": "hi"}, "thread": "t", "checkpoint_provider": "nowhere"},
+            "Unsupported checkpoint provider: 'nowhere'",
+        ),
+    ],
+)
+async def test_a_refused_input_answers_its_text_before_any_model_request(
+    rig: Rig, arguments: dict[str, Any], refusal: str
+) -> None:
+    model = rig.script()
+    with pytest.raises(BadRequestError) as raised:
+        await rig.call(**arguments)
+    assert refusal in raised.value.message
+    assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in rig.savers.values())
+
+
+async def test_a_name_two_tools_would_bind_is_refused(rig: Rig) -> None:
+    rig.tools.add(RigTool(name="clock", run=lambda: "noon"))
+    rig.script()
+    with pytest.raises(BadRequestError, match="duplicate tool name clock"):
+        await rig.call(
+            input={"text": "hi"},
+            tools=["clock"],
+            presets=[{"name": "clock", "base_tool": "clock", "description": "again"}],
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "media-1",
+        {"file": "resource-1"},
+        {"url": "https://example.com/a.png"},
+        {"url": "http://example.com/a.png"},
+        {"url": "data:image/png;base64,AAAA"},
+    ],
+)
+def test_each_attachment_form_is_read(value: Any) -> None:
+    assert Attachment.model_validate(value).root
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"url": "ftp://example.com/a.png"}, {"url": "data:text/plain;base64,AAAA"}, {"url": "https:///a.png"}],
+)
+def test_an_attachment_url_of_another_scheme_or_type_is_refused(value: Any) -> None:
+    with pytest.raises(ValidationError):
+        Attachment.model_validate(value)
+
+
+def test_an_unknown_field_and_a_step_bound_below_one_are_refused_by_their_type() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ModelCallArguments.model_validate({"input": {"text": "hi"}, "colour": "blue"})
+    with pytest.raises(ValidationError):
+        ModelCallArguments.model_validate({"input": {"text": "hi"}, "max_steps": 0})
+
+
+async def test_an_image_url_is_handed_to_the_model_as_given(rig: Rig) -> None:
+    model = rig.script(answer("a cat"))
+    await rig.call(input={"text": "what is it?", "attachments": [{"url": "https://example.com/cat.png"}]})
+    content = next(m for m in model.sent[0] if isinstance(m, HumanMessage)).content
+    assert isinstance(content, list)
+    assert any(isinstance(block, dict) and block.get("url") == "https://example.com/cat.png" for block in content)
+
+
+async def test_a_call_that_can_ask_its_caller_where_no_question_lands_ends_at_its_start(rig: Rig) -> None:
+    rig.tools.add(asking_tool("q1", caller=True))
+    model = rig.script()
+    with (
+        declare_caller_ask_landing(CallerAskLanding(can_land=False, label="route-a")),
+        pytest.raises(CallerAskRefusedError),
+    ):
+        await rig.call(input={"text": "hi"}, thread="t", tools=["ask"])
+    assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in rig.savers.values())

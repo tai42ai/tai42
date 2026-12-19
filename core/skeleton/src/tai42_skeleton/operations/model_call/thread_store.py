@@ -1,0 +1,121 @@
+"""A model call's thread in its checkpoint store: the saver, the thread's identity, its checkpoint and its life.
+
+A thread lives in the store of ``checkpoint_provider``, else the deployment's, under its stored name. A call marks it
+active as it starts and never finished, since its caller may continue it; a thread minted for one run is marked
+finished when the run ends.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_kit.llm.checkpoint import (
+    delete_checkpoint_thread,
+    durable_checkpoint_providers,
+    latest_park_deadline,
+    mark_threads_active,
+    mark_threads_finished,
+)
+from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+from tai42_kit.llm.settings import llm_provider_settings
+
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, pause_thread_key, stored_thread_name
+from tai42_skeleton.presets.baked import baked_closest_to_base
+
+
+async def thread_saver(provider: str) -> BaseCheckpointSaver[Any]:
+    """The saver of the store ``provider`` names, opened once per process by the kit's registry."""
+    return await checkpoint_registry().get_checkpointer(
+        provider=provider, conn_string=llm_provider_settings().checkpoint_conn_string
+    )
+
+
+@dataclass(frozen=True)
+class CallThread:
+    """The thread a call runs on: its store, its stored name, the name its caller gave and the point it runs from.
+
+    ``given`` is ``None`` for a thread minted for the run.
+    """
+
+    provider: str
+    stored_name: str
+    given: str | None
+    checkpoint: str | None = None
+
+    @property
+    def minted(self) -> bool:
+        """Whether the thread was minted for the run, named to no caller."""
+        return self.given is None
+
+    @property
+    def pause_key(self) -> str:
+        """The pause index's key of the thread."""
+        return pause_thread_key(self.provider, self.stored_name)
+
+    def can_pause(self) -> bool:
+        """Whether the thread's store survives a restart."""
+        return self.provider in durable_checkpoint_providers()
+
+    def retention_bound(self) -> datetime | None:
+        """The latest question deadline a pause taken now on the thread can serve."""
+        return latest_park_deadline(self.provider)
+
+
+async def refuse_foreign_checkpoint(thread: CallThread, saver: BaseCheckpointSaver[Any]) -> None:
+    """Refuse a ``checkpoint`` the thread's store holds none of."""
+    if thread.checkpoint is None:
+        return
+    config: Any = {
+        "configurable": {"thread_id": thread.stored_name, "checkpoint_ns": "", "checkpoint_id": thread.checkpoint}
+    }
+    if await saver.aget_tuple(config) is None:
+        raise BadRequestError(f"checkpoint {thread.checkpoint} is not a checkpoint of thread {thread.given}")
+
+
+async def mark_thread_active(thread: CallThread) -> None:
+    """Take the thread out of the finished ledger as the call starts on it."""
+    await mark_threads_active([thread.stored_name], provider=thread.provider)
+
+
+async def mark_minted_thread_finished(provider: str, stored_name: str) -> None:
+    """Mark a thread minted for one run finished, its run having ended: the retention sweep may take it."""
+    await mark_threads_finished([stored_name], provider=provider)
+
+
+async def target_thread(target_name: str, principal: str, thread: str) -> CallThread:
+    """``principal``'s thread ``thread`` as a dispatch of the model-call target ``target_name`` stores it.
+
+    Its store is the ``checkpoint_provider`` the target's preset chain bakes, else the deployment's.
+    """
+    from tai42_skeleton.app import instance
+
+    body = None
+    if target_name != MODEL_CALL_TOOL:
+        try:
+            body = await instance.app.presets.store.get_active_body(target_name)
+        except PresetNotFoundError:
+            body = None
+    baked = await baked_closest_to_base(body, "checkpoint_provider", MODEL_CALL_TOOL) if body is not None else None
+    provider = baked if isinstance(baked, str) else llm_provider_settings().checkpoint
+    return CallThread(provider=provider, stored_name=stored_thread_name(principal, thread), given=thread)
+
+
+async def delete_call_thread(thread: CallThread) -> None:
+    """Delete ``thread``'s stored conversation through the kit's one delete of a checkpoint thread."""
+    await delete_checkpoint_thread(await thread_saver(thread.provider), thread.stored_name, provider=thread.provider)
+
+
+__all__ = [
+    "CallThread",
+    "delete_call_thread",
+    "mark_minted_thread_finished",
+    "mark_thread_active",
+    "refuse_foreign_checkpoint",
+    "target_thread",
+    "thread_saver",
+]
