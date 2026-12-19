@@ -885,11 +885,14 @@ jobs:
       - name: Gate first-party scoped npm majors
         uses: ./.github/actions/first-party-npm-majors
 
-  # Each backend leg is split 10 ways by pytest-split using the committed
-  # per-test durations in e2e/.test_durations; unknown/new tests get the
-  # average duration. Ten shards drive the heaviest shard down to the single
-  # longest test's own runtime — the floor no split count can beat. Refresh that
-  # file from CI junit data when the shards drift out of balance.
+  # Each backend leg is split 10 ways by pytest-split into contiguous runs of the
+  # collection order, cut by the committed per-test durations in
+  # e2e/.test_durations; unknown/new tests get the average duration. The suite's
+  # stacks are module-scoped, so a split that dealt a module's tests to several
+  # shards would boot its stacks once on each: the contiguous cut keeps each module
+  # on one shard, bar the nine cut points. The first test of a module carries its
+  # stack boot in the durations. Refresh that file from CI junit data when the
+  # shards drift out of balance.
   e2e:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_e2e == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
@@ -1047,7 +1050,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true ${{ env.E2E_IGNORED_SETS }}
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
-          --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm least_duration
+          --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
         # switch itself is exercised rather than pinned to one provider. Only the
