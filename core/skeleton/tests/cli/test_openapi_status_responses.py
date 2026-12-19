@@ -682,6 +682,15 @@ def test_resource_load_doors_document_the_files_extra_501(
     assert "501" in spec["paths"]["/api/resources/get"][method.lower()]["responses"]
 
 
+def test_the_install_preview_documents_the_500_of_an_unreadable_stored_install(
+    spec: dict, api_routes: list[RouteMetadata]
+) -> None:
+    # A stored install whose ref or spec does not read is corrupt local state, a 500.
+    (meta,) = [m for m in api_routes if m.path == "/api/marketplace/install/preview" and "POST" in m.methods]
+    assert 500 in meta.error_statuses
+    assert "500" in _operation(spec, meta, "POST")["responses"]
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

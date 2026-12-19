@@ -525,7 +525,7 @@ async def marketplace_install(
 @operation(
     summary="Preview a marketplace install",
     tags=["marketplace"],
-    errors=[BadRequestError, NotFoundError, ConflictError, UpstreamError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, ConflictError, UpstreamError, NotSupportedError, OperationFailedError],
     request_model=MarketplaceInstallPreview,
     response_model=InstallPreview,
 )
