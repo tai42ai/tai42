@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import typer
 
-from tai42_cli.commands._common import read_text_file
+from tai42_cli.commands._common import parse_json_value, read_text_file
 
 
 def read_add_entries(file: Path) -> list[Any]:
@@ -16,10 +15,7 @@ def read_add_entries(file: Path) -> list[Any]:
 
     An object is a single entry unless it has an ``"entries"`` key, whose value must then be a list.
     """
-    try:
-        parsed = json.loads(read_text_file(file, param_hint="--file"))
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
+    parsed = parse_json_value(read_text_file(file, param_hint="--file"), param_hint="--file")
     if isinstance(parsed, dict):
         if "entries" not in parsed:
             return [parsed]

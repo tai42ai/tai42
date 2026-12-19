@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli
+from .remote_harness import data_response, error_response, run_cli, visible
 
 
 def test_backup_export_streams_raw_document(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,5 +89,7 @@ def test_backup_import_rejects_malformed_json_file(monkeypatch: pytest.MonkeyPat
         return data_response({})
 
     result = run_cli(monkeypatch, handler, ["backup", "import", str(backup_file), "--section", "access_control"])
-    assert result.exit_code != 0
-    assert "valid JSON" in result.output
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "FILE" in output
+    assert "must be valid JSON: Expecting property name enclosed in double quotes" in output

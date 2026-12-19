@@ -5,14 +5,13 @@ Thin wrappers over the ``/api/mcp-config*`` and ``/api/mcp-status*`` routes.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from tai42_cli.commands._add_entries import read_add_entries
-from tai42_cli.commands._common import app_context, covers, emit_result, read_text_file, seg
+from tai42_cli.commands._common import app_context, covers, emit_result, parse_json_value, read_text_file, seg
 from tai42_cli.render import print_json, print_records
 
 app = typer.Typer(
@@ -65,10 +64,7 @@ def set_mcp_config(
     Example: ``tai mcp set --file mcp.json``
     """
     ctx_obj = app_context(ctx)
-    try:
-        parsed = json.loads(read_text_file(file, param_hint="--file"))
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
+    parsed = parse_json_value(read_text_file(file, param_hint="--file"), param_hint="--file")
     if isinstance(parsed, dict) and "mcp" in parsed:
         mcp = parsed["mcp"]
     elif isinstance(parsed, list):

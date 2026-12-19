@@ -105,10 +105,7 @@ def app_context(ctx: typer.Context) -> AppContext:
 
 def parse_json_object(value: str, *, param_hint: str) -> dict[str, Any]:
     """Parse ``value`` as a JSON object, raising a usage error otherwise."""
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
+    parsed = parse_json_value(value, param_hint=param_hint)
     if not isinstance(parsed, dict):
         raise typer.BadParameter("must be a JSON object", param_hint=param_hint)
     return parsed
