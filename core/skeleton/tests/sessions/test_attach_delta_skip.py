@@ -1,4 +1,6 @@
-"""The attach's skip of a live delta whose ``message.final`` it sent: matched by ``turn`` and ``work_id`` alike.
+"""The attach's skip of a live delta whose message has ended on this connection.
+
+Its final, its turn's or its work's end, or the session's end, matched by ``turn`` and ``work_id`` alike.
 
 A delta carries the ``seq`` of the newest logged event when it was sent, so its message's final has a greater one.
 A delta of the reasoning is skipped as a delta of the message is, and neither's frame carries an ``id`` line.
@@ -20,8 +22,17 @@ from tai42_skeleton.sessions.log import LoggedEvent
 DELTAS = pytest.mark.parametrize("delta", ["message.delta", "reasoning.delta"])
 
 
-def _frame(seq: int | None, turn: int, event: str, work_id: str | None = None) -> dict[str, Any]:
-    frame: dict[str, Any] = {"seq": seq, "session_id": "s1", "turn": turn, "at": "t", "event": event, "data": {}}
+def _frame(
+    seq: int | None, turn: int, event: str, work_id: str | None = None, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    frame: dict[str, Any] = {
+        "seq": seq,
+        "session_id": "s1",
+        "turn": turn,
+        "at": "t",
+        "event": event,
+        "data": data or {},
+    }
     if work_id is not None:
         frame["work_id"] = work_id
     return frame
@@ -110,3 +121,61 @@ async def test_a_live_delta_s_frame_carries_no_id_line(delta: str) -> None:
 
     assert sent.splitlines()[0] == f"event: {delta}"
     assert not any(line.startswith("id:") for line in sent.splitlines())
+
+
+@DELTAS
+async def test_the_turn_s_end_sent_ends_its_own_message_s_deltas_and_none_of_a_work_s_nor_the_next_turn_s(
+    delta: str,
+) -> None:
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert await attach.send(_frame(2, 1, "turn.ended")) is not None
+
+    assert await _live_delta(attach, delta, 1, 1) == []
+    assert len(await _live_delta(attach, delta, 1, 1, "w1")) == 1
+    assert len(await _live_delta(attach, delta, 2, 2)) == 1
+
+
+@DELTAS
+@pytest.mark.parametrize("end", ["background.finished", "background.lost"])
+async def test_a_work_s_end_sent_ends_its_message_s_deltas_and_none_of_the_turn_s_own_nor_another_work_s(
+    delta: str, end: str
+) -> None:
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert await attach.send(_frame(2, 1, end, "w1", data={"work_id": "w1"})) is not None
+
+    assert await _live_delta(attach, delta, 1, 1, "w1") == []
+    assert len(await _live_delta(attach, delta, 1, 1)) == 1
+    assert len(await _live_delta(attach, delta, 1, 1, "w2")) == 1
+
+
+@DELTAS
+@pytest.mark.parametrize("end", ["session.failed", "session.closed", "session.expired"])
+async def test_the_session_s_end_sent_ends_every_message_s_deltas_and_none_of_a_later_turn_s(
+    delta: str, end: str
+) -> None:
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert await attach.send(_frame(3, 0, end)) is not None
+
+    assert await _live_delta(attach, delta, 2, 1) == []
+    assert await _live_delta(attach, delta, 2, 1, "w1") == []
+    assert len(await _live_delta(attach, delta, 3, 2)) == 1
+
+
+@DELTAS
+async def test_a_delta_of_a_turn_the_replay_sent_stopped_inside_its_message_is_skipped(
+    monkeypatch: pytest.MonkeyPatch, delta: str
+) -> None:
+    log = [
+        LoggedEvent("s1", 1, 1, datetime.now(UTC), "turn.started", {}),
+        LoggedEvent("s1", 2, 1, datetime.now(UTC), "turn.ended", {"stopped": True}),
+    ]
+
+    async def read_events_after(session_id: str, after: int) -> list[LoggedEvent]:
+        return log[after:]
+
+    monkeypatch.setattr(attach_module, "read_events_after", read_events_after)
+    attach = _Attach(cast(Any, SimpleNamespace(id="s1")), 0)
+    assert len([sent async for sent in attach.replay()]) == 2
+
+    assert await _live_delta(attach, delta, 1, 1) == []
+    assert len(await _live_delta(attach, delta, 2, 2)) == 1

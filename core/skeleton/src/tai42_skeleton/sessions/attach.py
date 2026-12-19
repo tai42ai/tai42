@@ -2,7 +2,9 @@
 
 The stream's position is taken first, then the log replayed from the start or after
 ``Last-Event-ID``; the stream is read from the position, each event sent where its ``seq`` is above
-the last one sent, each delta unless its ``message.final`` was sent. Every read blocks for at most
+the last one sent, each delta unless the message it belongs to has ended on this connection: its
+``message.final``, its turn's ``turn.ended`` for the turn's own message, its work's ``background.finished`` or
+``background.lost`` for a work's, or the session's end, sent before it. Every read blocks for at most
 ``TAI_SESSIONS_STREAM_BLOCK_SECONDS``; one that brought nothing reads the log after the last ``seq``
 sent and sends the ``: keepalive`` comment. A position the trim passed replays the log again. An
 attach to a ``closed`` session replays and ends.
@@ -108,8 +110,25 @@ class _KeyReach:
 
 
 def _final_key(frame: dict[str, Any]) -> tuple[int, str | None]:
-    """What a message's deltas and its ``message.final`` share: their turn and their open work."""
+    """What a message's deltas, its ``message.final`` and the end of what emits it share: its turn and open work."""
     return int(frame["turn"]), frame.get("work_id")
+
+
+_SESSION_ENDS: Final = frozenset({"session.failed", "session.closed", "session.expired"})
+
+
+def _ended_message(frame: dict[str, Any]) -> tuple[int, str | None] | None:
+    """The key of the message ``frame`` ends, where it ends one.
+
+    A final ends its own message; ``turn.ended`` the turn's own; a work's ``background.finished`` or
+    ``background.lost`` the work's, named in its ``data``.
+    """
+    event = frame["event"]
+    if event in {"message.final", "turn.ended"}:
+        return _final_key(frame)
+    if event in {"background.finished", "background.lost"}:
+        return int(frame["turn"]), str(frame["data"]["work_id"])
+    return None
 
 
 class _Attach:
@@ -123,8 +142,10 @@ class _Attach:
         self.stream = events_key(record.id)
         self.position = ""
         self.last_sent = after
-        #: The ``seq`` of the newest ``message.final`` sent, by what its deltas share with it.
-        self.finals: dict[tuple[int, str | None], int] = {}
+        #: The ``seq`` of the newest event sent that ended a message, by the message's key.
+        self.ended: dict[tuple[int, str | None], int] = {}
+        #: The ``seq`` of the session's end sent, ``0`` where none was: it ended every message before it.
+        self.session_ended = 0
 
     async def send(self, frame: dict[str, Any]) -> str | None:
         """The frame the reader receives for ``frame``, or ``None`` where it reads none of it."""
@@ -135,8 +156,10 @@ class _Attach:
             return None
         if seq is not None:
             self.last_sent = int(seq)
-        if frame["event"] == "message.final":
-            self.finals[_final_key(frame)] = self.last_sent
+        if frame["event"] in _SESSION_ENDS:
+            self.session_ended = self.last_sent
+        elif (ended := _ended_message(frame)) is not None:
+            self.ended[ended] = self.last_sent
         return _frame(frame)
 
     async def replay(self) -> AsyncIterator[str]:
@@ -151,16 +174,17 @@ class _Attach:
                     yield sent
 
     async def entry(self, fields: dict[str, str]) -> AsyncIterator[str]:
-        """The frames one stream entry gives: a delta whose final was not sent, or an event not yet sent.
+        """The frames one stream entry gives: a delta of a message not ended on this connection, or an event not sent.
 
-        A delta and a final are matched by ``turn`` and ``work_id`` alike: a work's final ends none of the turn's own
-        deltas nor another work's. A delta's ``seq`` is the newest logged event's when it was sent, so its own final
-        has a greater one, and a final at or below it is an earlier message's.
+        A delta and the event that ends its message are matched by ``turn`` and ``work_id`` alike: a work's final or
+        end ends none of the turn's own deltas nor another work's, the turn's end none of a work's, the session's end
+        every message's. A delta's ``seq`` is the newest logged event's when it was sent, so the event that ends its
+        message has a greater one, and one at or below it ended an earlier message.
         """
         frame = json.loads(fields["frame"])
         seq = int(fields["seq"])
         if fields.get("delta"):
-            if self.finals.get(_final_key(frame), 0) <= seq:
+            if max(self.ended.get(_final_key(frame), 0), self.session_ended) <= seq:
                 sent = await self.send(frame)
                 if sent is not None:
                     yield sent
