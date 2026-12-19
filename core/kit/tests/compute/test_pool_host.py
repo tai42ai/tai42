@@ -51,6 +51,7 @@ import time
 from tai42_kit.backend.reshaped_threads import bind_future_chaining
 from tai42_kit.compute import ComputePool, ComputePoolUnavailableError, compute_pool, stop_compute_pool
 from tai42_kit.process_testing import process_stat_fields
+from tai42_kit.time_testing import condition_holds_within_bound_blocking
 
 bind_future_chaining()
 logging.basicConfig(level=logging.WARNING)
@@ -67,13 +68,8 @@ def ended(pid):
     return not fields or (fields[0] == "Z" and fields[17] == "1")
 
 
-def ended_within(pid, seconds):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if ended(pid):
-            return True
-        time.sleep(0.01)
-    return False
+def ends_within_bound(pid):
+    return condition_holds_within_bound_blocking(lambda: ended(pid))
 
 
 def run(fn, *args):
@@ -240,7 +236,7 @@ def test_a_host_killed_mid_job_fails_the_job_and_the_next_job_runs_in_a_fresh_ho
                 lost = "ComputePoolUnavailableError"
             else:
                 lost = "returned"
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound(host)
             replacement = await compute_pool().run(os.getppid, timeout=30)
             return {"lost": lost, "host_ended": host_ended, "fresh_host": replacement not in (host, os.getpid())}
 
@@ -361,7 +357,7 @@ def test_a_pool_taken_before_its_host_was_killed_runs_a_later_job_in_a_fresh_hos
             if host == os.getpid():
                 return {"host": "none"}
             os.kill(host, signal.SIGKILL)
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound(host)
             replacement = await pool.run(os.getppid, timeout=30)
             return {"host_ended": host_ended, "fresh_host": replacement not in (host, os.getpid())}
 
@@ -415,7 +411,7 @@ def test_a_child_forked_by_another_thread_while_the_host_starts_keeps_a_killed_h
             if host == os.getpid():
                 return {"host": "none"}
             os.kill(host, signal.SIGKILL)
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound(host)
             try:
                 replacement = await asyncio.wait_for(compute_pool().run(os.getppid, timeout=30), 10)
             except TimeoutError:
@@ -566,7 +562,7 @@ def test_a_child_forked_by_another_thread_while_a_job_waits_for_its_outcome_leav
                 await job
             except asyncio.CancelledError:
                 pass
-            worker_stopped = ended_within(worker, 5)
+            worker_stopped = ends_within_bound(worker)
             child_lives = bool(children) and not ended(children[0])
             return {
                 "forked": FORKS,
@@ -813,7 +809,7 @@ def test_stopping_the_pool_ends_the_host_and_its_workers_and_a_later_job_starts_
             sys.exit(0)
         worker = run(os.getpid)
         stop_compute_pool()
-        stopped = ended_within(host, 5) and ended_within(worker, 5)
+        stopped = ends_within_bound(host) and ends_within_bound(worker)
         fresh = run(os.getppid)
         report({"stopped": stopped, "fresh_host": fresh not in (host, os.getpid())})
         stop_compute_pool()
@@ -855,7 +851,7 @@ def test_a_stop_whose_signal_reaches_the_host_after_its_serving_ended_still_ends
             job = asyncio.ensure_future(pool.run(time.sleep, 60, timeout=20))
             await asyncio.sleep(0.5)
             stop_compute_pool()
-            worker_ended = ended_within(worker, 5)
+            worker_ended = ends_within_bound(worker)
             try:
                 await job
             except ComputePoolUnavailableError:

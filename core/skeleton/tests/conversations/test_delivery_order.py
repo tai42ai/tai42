@@ -169,15 +169,6 @@ async def _indexed(lua_env: LuaEnv, provider_message_id: str) -> bool:
     return await lua_env.store.resolve_outbound(_CHANNEL, provider_message_id) is not None
 
 
-async def _until_indexed(lua_env: LuaEnv, provider_message_id: str, timeout: float = 2.0) -> None:
-    """Wait until the sender indexed ``provider_message_id``: a provider reports only on an id it handed back."""
-    deadline = time.monotonic() + timeout
-    while await lua_env.store.resolve_outbound(_CHANNEL, provider_message_id) is None:
-        if time.monotonic() > deadline:
-            raise AssertionError(f"{provider_message_id} was never indexed")
-        await asyncio.sleep(0.005)
-
-
 async def _receipt(provider_message_id: str, status: DeliveryReceipt = DeliveryReceipt.DELIVERED, errors=None):
     await delivery_module.record_delivery_status(_CHANNEL, provider_message_id, status, errors=errors)
 

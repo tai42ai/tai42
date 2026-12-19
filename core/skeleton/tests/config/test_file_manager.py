@@ -17,7 +17,6 @@ import select
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from multiprocessing.connection import Connection
@@ -95,10 +94,8 @@ def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
 
 
 def _join_after_ready(*procs: tuple[str, BaseProcess]) -> None:
-    """Join every child within ``WAIT_TIMEOUT_S``; fail naming one still running or exiting non-zero."""
-    deadline = time.monotonic() + WAIT_TIMEOUT_S
-    for _name, proc in procs:
-        proc.join(timeout=max(0.0, deadline - time.monotonic()))
+    """Wait until every child ended, up to ``WAIT_TIMEOUT_S``; fail naming one still running or exiting non-zero."""
+    condition_holds_within_bound_blocking(lambda: not any(proc.is_alive() for _name, proc in procs))
     for name, proc in procs:
         assert proc.exitcode is not None, f"{name} still running {WAIT_TIMEOUT_S} s after it reported ready"
         assert proc.exitcode == 0, f"{name} exited with code {proc.exitcode}"
