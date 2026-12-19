@@ -191,8 +191,8 @@ async def ask(
     :class:`~tai42_skeleton.access_control.write_audience.AudienceOutsidePersonError` when a
     non-administrator addresses a principal outside their own person, and ``RuntimeError``
     when an external question is asked without ``TAI_PUBLIC_BASE_URL``. Invalid ``media`` raises
-    ``pydantic.ValidationError`` when the ``InteractionRequest`` is built, before
-    any state is written.
+    ``pydantic.ValidationError``, and one naming a stored media the ask may not take
+    ``BadRequestError``, each before any state is written.
 
     ``link`` is required for ``answer_format="external"`` (unless a ``channel``
     delivers the question) and forbidden otherwise.
@@ -283,6 +283,9 @@ async def ask(
     channel shows it alongside the question text. Media is an ENHANCEMENT, not
     structure, so it rides no capability flag: a channel that renders only text simply
     ignores ``delivery.media`` and shows the question, never refusing the send.
+    An item naming a stored media by its served reference may be the asking principal's
+    pending upload where the question is delivered into a conversation, whose record then
+    owns it; any other question takes only a media the platform already holds.
 
     ``options`` is the SELECT answer set (required there) and, for a ``text`` question,
     an OPTIONAL list of SUGGESTED REPLIES: a tapped option submits its own text as the

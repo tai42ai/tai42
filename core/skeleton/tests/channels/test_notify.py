@@ -50,6 +50,7 @@ from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.principal_rows import principal_rows
+from ..conversations.fetched_media import stored_ask_image
 
 
 class RichChannel(NotifyRecordingChannel):
@@ -908,44 +909,44 @@ async def test_notify_data_image_http_localhost_base_validates_end_to_end(
 
 
 async def test_notify_relative_route_ref_absolutized_for_the_channel(
-    register_channel, sink_redis, monkeypatch, fake_redis
+    register_channel, sink_redis, monkeypatch, fake_redis, fake_client_ctx
 ):
-    # An ALREADY-STORED same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, any kind —
-    # here a document served by id, not a data: image) reaches an external channel RELATIVE and
-    # unfetchable unless absolutized. The notify path absolutizes it against the public base url
-    # the same way the ask path does — a vendor fetches media from its own servers.
+    # An ALREADY-STORED same-origin route reference (``{MEDIA_ROUTE_PREFIX}{id}``, not a data:
+    # image) reaches an external channel RELATIVE and unfetchable unless absolutized. The notify
+    # path absolutizes it against the public base url the same way the ask path does — a vendor
+    # fetches media from its own servers.
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, "https://box.example")
-
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
     monkeypatch.setattr(notify_module, "client_ctx", client_ctx_yielding(fake_redis))
 
-    route_ref = MediaItem(kind=MediaKind.DOCUMENT, url=MEDIA_ROUTE_PREFIX + "d" * 43, filename="receipt.pdf")
+    route_ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + stored, caption="receipt")
     await notify_user(ChannelNotification(message="your receipt", media=[route_ref]), channel="rich")
 
     forwarded = channel.notifications[0].media
     assert forwarded is not None
-    assert forwarded[0].url == "https://box.example" + MEDIA_ROUTE_PREFIX + "d" * 43
-    # caption/filename ride the rewrite unchanged.
-    assert forwarded[0].filename == "receipt.pdf"
+    assert forwarded[0].url == "https://box.example" + MEDIA_ROUTE_PREFIX + stored
+    # The caption rides the rewrite unchanged.
+    assert forwarded[0].caption == "receipt"
 
 
 async def test_notify_relative_route_ref_passes_through_when_no_public_base_url(
-    register_channel, sink_redis, monkeypatch
+    register_channel, sink_redis, monkeypatch, fake_redis, fake_client_ctx
 ):
     # With no public base url (an inbox-only deployment) a relative route reference passes
-    # through UNCHANGED and no media store is opened for it: the seam's client_ctx raises on
-    # any open, while the feed write goes through sink_redis's own client.
+    # through UNCHANGED and the rewrite opens no media store: notify's own client_ctx raises on
+    # any open, while the feed write and the held check go through their own clients.
     channel = register_channel("rich", RichChannel())
     set_public_base_url(monkeypatch, None)
-
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
     monkeypatch.setattr(notify_module, "client_ctx", client_ctx_raising(AssertionError, "the media store was opened"))
 
-    route_ref = MediaItem(kind=MediaKind.DOCUMENT, url=MEDIA_ROUTE_PREFIX + "d" * 43, filename="receipt.pdf")
+    route_ref = MediaItem(kind=MediaKind.IMAGE, url=MEDIA_ROUTE_PREFIX + stored)
     await notify_user(ChannelNotification(message="your receipt", media=[route_ref]), channel="rich")
 
     forwarded = channel.notifications[0].media
     assert forwarded is not None
-    assert forwarded[0].url == MEDIA_ROUTE_PREFIX + "d" * 43
+    assert forwarded[0].url == MEDIA_ROUTE_PREFIX + stored
 
 
 async def test_notify_data_image_without_public_base_url_raises(register_channel, monkeypatch):

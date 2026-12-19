@@ -141,7 +141,7 @@ async def persist_question(
     recipient: str | None,
     sender_identity: str | None = None,
     addressee: Addressee | None,
-    media: list[MediaItem | dict[str, Any]] | None,
+    media: list[MediaItem] | None,
     mode: Literal["sync", "async"],
     expiry_at: Any,
     to: Literal["user", "caller"],

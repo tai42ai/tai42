@@ -1,9 +1,9 @@
 """The media claim rule over the REAL metadata store scripts (``fakeredis[lua]``), with a neutral claiming kind.
 
-A write claims the caller's pending upload before its record's write, settles once its record is written and drops
-its claim where the write fails; the ingest settles a written record's claim where it first meets the media (a read,
-a claim, a bind, a held check, a step's admission, the reaper) by asking the claiming kind's reader. A media a start
-program or a binding's injection adds is admitted only where a record holds it, and claimed by nothing.
+A write claims the caller's pending upload before its record's write, settles once its record is written and drops its
+claim where the write fails; the ingest settles a written record's claim where it first meets the media (a read, a
+claim, a bind, a held check, a step's admission, the reaper) by asking the claiming kind's reader. A media a start
+program or a binding's injection adds is admitted only where the platform holds it, and claimed by nothing.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Iterator
 import pytest
 from fakeredis import aioredis
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import MediaNotFoundError, MediaOrigin, StoredMedia
+from tai42_contract.interactions import MediaKind, MediaNotFoundError, MediaOrigin, StoredMedia
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as media_meta_module
@@ -23,13 +23,12 @@ from tai42_skeleton.conversations import media_reaper
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, MediaClaim
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import media_claims, media_ingest
+from tai42_skeleton.interactions.held_media import admit_added_media, refuse_added_pending_media
 from tai42_skeleton.interactions.media_claims import (
     ClaimingKind,
     MediaClaimed,
-    admit_added_media,
     claim_media,
     drop_media_claim,
-    refuse_added_pending_media,
     register_claiming_kind,
     release_owned_media,
     settle_media_claim,
@@ -300,7 +299,7 @@ async def test_a_written_unsettled_claim_is_settled_where_the_ingest_first_meets
     elif meeting == "the catch-up's held check":
         assert await held_media_ids({media_id}) == {media_id}
     elif meeting == "a step's admission":
-        assert (await admit_added_media(media_id, principal="bob")).bound_record_id == "n-1"
+        await admit_added_media(media_id, principal="bob")
     elif meeting == "a step's line":
         await refuse_added_pending_media(media_id, principal="alice")
     else:
@@ -335,7 +334,8 @@ async def test_a_claim_of_a_kind_no_reader_is_registered_for_raises_where_it_is_
 # -- a media a start program or a binding's injection adds -------------------------------------------
 
 _PENDING_ADDED = (
-    "is a pending upload no record holds: a start program and a state binding add only a media a record holds"
+    "is a pending upload no record holds: a start program and a state binding add only a media a record holds "
+    "or an image an ask or a notification stored"
 )
 
 
@@ -392,7 +392,7 @@ async def test_a_media_a_record_holds_is_admitted_to_any_step_past_the_pending_l
     assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     await settle_media_claim(media_id, kind=_NOTE, record_id="n-1")
     clock.now += _TTL * 3
-    assert (await admit_added_media(media_id, principal="bob")).media_id == media_id
+    assert await admit_added_media(media_id, principal="bob") is MediaKind.DOCUMENT
     await refuse_added_pending_media(media_id, principal="bob")
     assert await _owner(store, media_id) == (False, _NOTE, "n-1")
     assert await store.score(media_id) is None

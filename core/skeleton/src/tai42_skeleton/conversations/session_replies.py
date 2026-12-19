@@ -29,6 +29,7 @@ from tai42_skeleton.conversations.delivery import deliver
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import key_address
+from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
     _ResolvedOutcome,
@@ -37,6 +38,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     owed_line_text,
 )
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.conversations.turn.route_reply import mapped_reply, rebuild_late_reply_turn
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
 from tai42_skeleton.conversations.turn.unseen import read_session_unseen
@@ -81,7 +83,10 @@ async def send_session_reply(reply: SessionReply) -> None:
 
 
 async def _mint_reply_record(manager: BaseConversationsManager, route: ConversationRoute, reply: SessionReply) -> bool:
-    """Create ``reply``'s record; ``False`` where the send ends with nothing sent, logged."""
+    """Create ``reply``'s record; ``False`` where the send ends with nothing sent, logged.
+
+    The media the reply names are claimed for the record as the principal a turn of ``route`` acts as.
+    """
     answered = None if reply.turn_message_id is None else await manager.records.get_record(reply.turn_message_id)
     inbound_kind = reply.inbound_kind
     if reply.text is None and inbound_kind == "event":
@@ -127,7 +132,11 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
             unseen_pending=None,
         ),
     )
-    await manager.records.create_record(record, route=route, refresh_mode=True)
+
+    async def create(minted: ConversationRecord) -> None:
+        await manager.records.create_record(minted, route=route, refresh_mode=True)
+
+    await write_answer(record, route, create, principal=route_turn_principal(route))
     return True
 
 

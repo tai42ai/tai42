@@ -37,11 +37,13 @@ from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn import pairing, session_turn, tool_turn
+from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _SilentOutcome, _tool_error, _ToolOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.conversations.turn.routing import _Multichannel
 from tai42_skeleton.conversations.turn.unseen import read_unseen
 from tai42_skeleton.states.context import state_context
@@ -316,7 +318,11 @@ def _turn_record(intake: ConversationRecord, route: ConversationRoute, turn: _Ta
 
 
 async def _persist_completed(
-    completed: ConversationRecord, message_id: str, *, owed_greeting_thread_id: str | None = None
+    completed: ConversationRecord,
+    message_id: str,
+    *,
+    route: ConversationRoute,
+    owed_greeting_thread_id: str | None = None,
 ) -> ConversationRecord:
     """Move a completed turn's record to its outcome, guarded on it still being at intake.
 
@@ -329,6 +335,10 @@ async def _persist_completed(
     resolved its record raises rather than overwriting the outcome the client was given. A failed
     turn is announced (:func:`announce_failed_turn`) only once its guarded persist landed.
 
+    The media the answer names are claimed for the record around the persist (:func:`write_answer`), as the principal
+    the turn of ``route`` acts as; the record returned is the one written, an answer naming a media it cannot take
+    being the turn's error outcome.
+
     ``owed_greeting_thread_id`` (set by :func:`_resolve_turn_record` when this record delivers a
     first-contact greeting) names the thread whose owed greeting is BURNED — but only after the
     guarded persist SUCCEEDED. A persist that lost the guard raises before the burn, so the greeting
@@ -337,13 +347,21 @@ async def _persist_completed(
     never dropping it).
     """
     store = cache.get_conversations_manager().records
-    outcome = await store.complete_record(completed)
-    if outcome != 1:
-        raise RuntimeError(
-            f"conversations: record {message_id} is no longer at intake "
-            f"(complete_record answered {outcome} for a {completed.delivery_status.value!r} outcome); its outcome "
-            "was resolved elsewhere and this turn's outcome is discarded"
-        )
+
+    async def persist(record: ConversationRecord) -> None:
+        outcome = await store.complete_record(record)
+        if outcome != 1:
+            raise RuntimeError(
+                f"conversations: record {message_id} is no longer at intake "
+                f"(complete_record answered {outcome} for a {record.delivery_status.value!r} outcome); its outcome "
+                "was resolved elsewhere and this turn's outcome is discarded"
+            )
+
+    # An owed greeting is the first part of the answer that carries it.
+    greeting = tuple((completed.answer_parts or [])[:1]) if owed_greeting_thread_id is not None else ()
+    completed = await write_answer(
+        completed, route, persist, principal=route_turn_principal(route), leading_parts=greeting
+    )
     await announce_failed_turn(completed)
     if owed_greeting_thread_id is not None:
         await store.burn_owed_greeting(owed_greeting_thread_id)

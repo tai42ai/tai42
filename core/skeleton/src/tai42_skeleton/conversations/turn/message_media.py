@@ -1,9 +1,9 @@
-"""The media a route's record names, its message's attachments and its answer's files, and a person's claim of them.
+"""The media a route's record names, its message's attachments and its answer's files, and the record's claim of them.
 
 An item whose url is a served reference of this deployment names a media of the platform, which the route's record of
-an api door message or of an operator's send claims around its write by the media claim rule. Any other url of an api
+an api door message, an answer or a send claims around its write by the media claim rule. Any other url of an api
 door message reaches a tool target as it is; an agent or a session target takes only a media of the platform, so the
-write naming another url is refused. An operator's send carries any other url to the channel as it is.
+write naming another url is refused. An answer or a send carries any other url to the channel as it is.
 """
 
 from __future__ import annotations
@@ -18,14 +18,14 @@ from tai42_contract.interactions import MediaItem
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryRole
 from tai42_skeleton.interactions.record_media_claims import claimed_record_media
-from tai42_skeleton.interactions.served_media import outbound_media_ids
 from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.operations.errors import BadRequestError
 
 ROUTE_RECORD_MEDIA_KIND: Final = "route-record"
 
 
-def _parts_media(parts: Sequence[AnswerPart] | None) -> list[MediaItem]:
+def parts_media(parts: Sequence[AnswerPart] | None) -> list[MediaItem]:
+    """The media the answer ``parts`` carry: each part's files and its header."""
     items: list[MediaItem] = []
     for part in parts or []:
         items += part.media or []
@@ -36,7 +36,7 @@ def _parts_media(parts: Sequence[AnswerPart] | None) -> list[MediaItem]:
 
 def record_media(record: ConversationRecord, role: MemoryRole) -> list[MediaItem]:
     """The media of the record's message ``role`` said: a ``user``'s attachments, an ``assistant``'s answer parts."""
-    return list(record.inbound_attachments or []) if role == "user" else _parts_media(record.answer_parts)
+    return list(record.inbound_attachments or []) if role == "user" else parts_media(record.answer_parts)
 
 
 def message_media_ids(route: ConversationRoute, attachments: Sequence[MediaItem] | None) -> list[str]:
@@ -56,18 +56,13 @@ def message_media_ids(route: ConversationRoute, attachments: Sequence[MediaItem]
     return media_ids
 
 
-async def sent_media_ids(parts: Sequence[AnswerPart] | None) -> list[str]:
-    """The media ids the parts of an operator's send name on this platform, for its record to claim.
-
-    An id the outbound store holds is left out: that store's media is owned by no record and lives its own life.
-    """
-    named = [media_id for item in _parts_media(parts) if (media_id := deployment_media_id(item.url)) is not None]
-    outbound = await outbound_media_ids(named)
-    return [media_id for media_id in named if media_id not in outbound]
+def named_media_ids(items: Sequence[MediaItem]) -> list[str]:
+    """The media ids ``items`` name on this platform, each once, for the record of their message to claim."""
+    return list(dict.fromkeys(media_id for item in items if (media_id := deployment_media_id(item.url)) is not None))
 
 
 def claimed_message_media(
-    media_ids: Sequence[str], *, message_id: str, principal: str
+    media_ids: Sequence[str], *, message_id: str, principal: str | None
 ) -> AbstractAsyncContextManager[None]:
     """Claim each media for the route's record of ``message_id`` around its write."""
     return claimed_record_media(ROUTE_RECORD_MEDIA_KIND, message_id, media_ids, principal=principal)
@@ -86,7 +81,8 @@ __all__ = [
     "ROUTE_RECORD_MEDIA_KIND",
     "claimed_message_media",
     "message_media_ids",
+    "named_media_ids",
+    "parts_media",
     "record_media",
     "record_names_media",
-    "sent_media_ids",
 ]

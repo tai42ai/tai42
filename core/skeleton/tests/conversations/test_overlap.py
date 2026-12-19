@@ -948,9 +948,9 @@ async def test_a_cancel_route_persists_the_outcome_outside_the_cancel_watch(conv
             yield
         order.append("watch-exit")
 
-    async def _recording_persist(completed, message_id, *, owed_greeting_thread_id=None):
+    async def _recording_persist(completed, message_id, *, route, owed_greeting_thread_id=None):
         order.append("persist")
-        return await real_persist(completed, message_id, owed_greeting_thread_id=owed_greeting_thread_id)
+        return await real_persist(completed, message_id, route=route, owed_greeting_thread_id=owed_greeting_thread_id)
 
     monkeypatch.setattr(overlap_module, "cancel_watch", _recording_watch)
     monkeypatch.setattr(target_module, "_persist_completed", _recording_persist)

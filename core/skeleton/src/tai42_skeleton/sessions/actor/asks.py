@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
+from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
     SessionAskPlace,
@@ -75,7 +76,7 @@ def _refused_by_the_machinery(site: AskSite) -> Iterator[None]:
     """The machinery's refusal of the kind's ask raised as the act's; a bridge call's ask gets the machinery's own."""
     try:
         yield
-    except (ValueError, InteractionLimitError) as refusal:
+    except (ValueError, InteractionLimitError, MediaRefusedError) as refusal:
         if site.call_id is not None:
             raise
         raise ActRefusedError(str(refusal)) from refusal

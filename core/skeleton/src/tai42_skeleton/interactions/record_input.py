@@ -2,10 +2,10 @@
 
 The start program's output, where the record sets one, is the whole input; else the record's default input is. The
 record's state binding then runs its injections over it under the fire's state context, and the hand-over writes it.
-A program or a binding that leaves an empty input, or adds a media no record holds, fails as that step before the
-hand-over: a media the default input names is the input's own, and any other one the step adds is admitted by the one
-hold rule, claimed by nothing. The input record stores the shaped input and the binding where a program or a binding
-shaped it, its text and attachments being the shaped ones, its media claimed by the input's write.
+A program or a binding that leaves an empty input, or adds a media the platform does not hold, fails as that step
+before the hand-over: a media the default input names is the input's own, and any other one the step adds is admitted
+by the one hold rule, claimed by nothing. The input record stores the shaped input and the binding where a program or
+a binding shaped it, its text and attachments being the shaped ones, its media claimed by the input's write.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def _body(shaped: ShapedInput) -> SessionInput:
 async def hand_over_record_input(fire: RecordInputFire) -> HandedInput:
     """Shape ``fire``'s input and hand it over as one input of its target's session.
 
-    A built input of another shape, an empty one or one adding a media no record holds raises
+    A built input of another shape, an empty one or one adding a media the platform does not hold raises
     :class:`~tai42_kit.interactions.start_program.StartProgramError`; a failed injection, or an input the binding
     leaves that is empty or adds such a media, :class:`~tai42_skeleton.sessions.input_binding.InputBindingError`;
     the input seam's refusals raise as they are.

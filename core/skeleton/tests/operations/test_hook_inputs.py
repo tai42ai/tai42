@@ -14,9 +14,11 @@ import pytest
 from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.interactions.record_media_claims import RecordClaims
+from tai42_skeleton.interactions.record_media_claims import RecordClaims, claim_record_media
 from tai42_skeleton.operations import BadRequestError, record_target
 from tai42_skeleton.operations import hooks as hooks_ops
+
+from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -81,6 +83,24 @@ async def test_a_hook_at_an_agent_claims_its_stored_input_s_media_and_settles_th
         "helper",
         SessionInput(text="hi", attachments=["m1"]),
     )
+
+
+async def test_a_hook_stores_an_ask_s_stored_image_claimed_by_nothing(
+    hooks_manager: InMemoryHooksManager,
+    media: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis,
+    fake_client_ctx,
+) -> None:
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+    monkeypatch.setattr(record_target, "claim_record_media", claim_record_media)
+
+    async with uploads_of(monkeypatch, media_door(monkeypatch)):
+        await _register("agent", "helper", input=SessionInput(text="hi", attachments=[stored]))
+
+    hook = (await hooks_manager.list_hooks())["beacon"]
+    assert hook.input == SessionInput(text="hi", attachments=[stored])
+    assert media.settled == [("hook", "beacon", [])]
 
 
 async def test_an_edit_releases_what_the_previous_input_held_and_the_unregister_the_rest(

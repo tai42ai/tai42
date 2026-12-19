@@ -154,7 +154,7 @@ async def _run_turn(
     # persist, only after its guarded write lands, so a cancel that supersedes this turn at the read above
     # leaves the greeting owed for the successor.
     record = await target._persist_completed(
-        resolved, intake.message_id, owed_greeting_thread_id=owed_greeting_thread_id
+        resolved, intake.message_id, route=route, owed_greeting_thread_id=owed_greeting_thread_id
     )
     return record, batch
 

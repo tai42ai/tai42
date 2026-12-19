@@ -163,6 +163,8 @@ async def test_the_owner_s_pending_upload_the_program_adds_fails_the_turn_and_is
     assert error["code"] == "start_program_failed"
     assert error["message"].startswith(
         f"start_expr built an input the session does not take: media {media_id} is a pending upload no record holds: "
+        "a start program and a state binding add only a media a record holds "
+        "or an image an ask or a notification stored"
     )
     meta = await _meta(media_store, media_id)
     assert (meta.pending, meta.claims) == (True, ())

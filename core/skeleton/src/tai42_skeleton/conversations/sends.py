@@ -21,10 +21,10 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 from tai42_contract.channels import Channel, ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, channel_door, current_conversation_turn, door_channel
+from tai42_contract.interactions import MediaItem
 from tai42_contract.monitoring import MonitoringLevel
 
 from tai42_skeleton.channels.registry import resolve_channel
@@ -39,6 +39,7 @@ from tai42_skeleton.conversations.models import (
 )
 from tai42_skeleton.conversations.outbound_order import ordered_send
 from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacement, send_placement_warning
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, send_route
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.monitoring import get_monitoring
@@ -112,6 +113,11 @@ def notification_part(notification: ChannelNotification) -> AnswerPart:
     return AnswerPart.model_validate({name: getattr(notification, name) for name in AnswerPart.model_fields})
 
 
+def notification_media(notification: ChannelNotification) -> list[MediaItem]:
+    """The media a notification carries, as its record names them."""
+    return _parts_media([notification_part(notification)])
+
+
 async def _thread_for(route: ConversationRoute, address: str) -> str:
     from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
 
@@ -151,25 +157,22 @@ async def _attribute(store: ConversationRecordStore, route: ConversationRoute, a
     )
 
 
-async def _route_for(channel: str, our_identity: str) -> ConversationRoute | None:
-    from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError
-    from tai42_skeleton.conversations.turn.routing import _resolve_channel_route
-
-    try:
-        return await _resolve_channel_route(channel, canonical_address(our_identity))
-    except ConversationRouteResolutionError:
-        return None
-
-
 def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | None]:
     from tai42_skeleton.conversations.turn.record import _answer_fields as answer_fields
 
     return answer_fields(parts)
 
 
+def _parts_media(parts: list[AnswerPart]) -> list[MediaItem]:
+    from tai42_skeleton.conversations.turn.message_media import parts_media
+
+    return parts_media(parts)
+
+
 def _begin_record(
     placement: _Placement,
     *,
+    message_id: str,
     channel: str,
     parts: list[AnswerPart],
     sent_by: SentBy,
@@ -179,7 +182,7 @@ def _begin_record(
     answer, answer_parts = _answer_fields(parts)
     now = time.time()
     return ConversationRecord(
-        message_id=str(uuid4()),
+        message_id=message_id,
         route_name=placement.route.route_name,
         door=channel_door(channel),
         thread_id=placement.thread_id,
@@ -318,6 +321,7 @@ async def recorded_send(
     ask: AskSend | None = None,
     attempts: SendAttempts | None = None,
     session_id: str | None = None,
+    claim: SendClaim | None = None,
 ) -> SendOutcome | None:
     """Record ``send`` as a send record, record first, and return what it returned.
 
@@ -336,6 +340,10 @@ async def recorded_send(
     ``session_id`` names the session whose own words the send carries; its record names that
     session as its target.
 
+    ``claim`` is the claim its caller opened on the media the send names, before it wrote anything of the send; with
+    none, the recorder opens it from ``parts``. It is settled once the record is written, before anything is sent, and
+    released where the send ends first; a media the send may not name refuses it with nothing written or sent.
+
     A send with no route, or with no conversations store, goes out unrecorded and unbounded.
     With a store, a send on a channel that confirms delivery by receipt first holds for the
     participant's previous outbound message (:func:`~tai42_skeleton.conversations.outbound_order.ordered_send`),
@@ -344,30 +352,36 @@ async def recorded_send(
     before anything is sent.
     """
     _check_ask(ask, attempts)
-    if conversations_settings().in_memory:
-        logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)
-        return await send()
-    store = cache.get_conversations_manager().records
-    return await ordered_send(
-        store,
-        channel_obj,
-        channel_name=channel,
-        our_identity=canonical_address(address.our_identity),
-        client_address=canonical_address(address.address),
-        own_previous=None,
-        send=lambda: _record_and_send(
+    if claim is None:
+        claim = await open_send_claim(_parts_media(parts), channel=channel, address=address)
+    try:
+        if conversations_settings().in_memory:
+            logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)
+            return await send()
+        store = cache.get_conversations_manager().records
+        return await ordered_send(
             store,
-            channel=channel,
-            address=address,
-            parts=parts,
-            sent_by=sent_by,
-            send=send,
-            bound=bound,
-            ask=ask,
-            attempts=attempts,
-            session_id=session_id,
-        ),
-    )
+            channel_obj,
+            channel_name=channel,
+            our_identity=canonical_address(address.our_identity),
+            client_address=canonical_address(address.address),
+            own_previous=None,
+            send=lambda: _record_and_send(
+                store,
+                channel=channel,
+                address=address,
+                parts=parts,
+                sent_by=sent_by,
+                send=send,
+                bound=bound,
+                ask=ask,
+                attempts=attempts,
+                session_id=session_id,
+                claim=claim,
+            ),
+        )
+    finally:
+        await claim.release()
 
 
 async def _record_and_send(
@@ -382,9 +396,10 @@ async def _record_and_send(
     ask: AskSend | None,
     attempts: SendAttempts | None,
     session_id: str | None,
+    claim: SendClaim,
 ) -> SendOutcome | None:
     """Write the send record, run ``send`` under it and complete the record; with no route, send unrecorded."""
-    route = await _route_for(channel, address.our_identity)
+    route = claim.route or await send_route(channel, address.our_identity)
     if route is None:
         logger.debug(
             "conversations: no channel route for %r identity %r; %s send goes out unrecorded",
@@ -394,9 +409,18 @@ async def _record_and_send(
         )
         return await send()
     placement = await _attribute(store, route, address.address)
-    begun = _begin_record(placement, channel=channel, parts=parts, sent_by=sent_by, ask=ask, session_id=session_id)
+    begun = _begin_record(
+        placement,
+        message_id=claim.message_id,
+        channel=channel,
+        parts=parts,
+        sent_by=sent_by,
+        ask=ask,
+        session_id=session_id,
+    )
     settle_deadline = begun.created_at + bound + store.settings.delivery_claim_lease_seconds
     await store.begin_send_record(begun, route=route, settle_deadline=settle_deadline)
+    await claim.settle()
     if ask is not None and attempts is not None:
         return await _run_ask(store, begun, route, send, ask, attempts)
     return await _run_single(store, begun, route, send, bound)
@@ -538,4 +562,4 @@ async def send_recorded(
     return outcome
 
 
-__all__ = ["SendAttempts", "notification_part", "recorded_send", "send_recorded"]
+__all__ = ["SendAttempts", "notification_media", "notification_part", "recorded_send", "send_recorded"]

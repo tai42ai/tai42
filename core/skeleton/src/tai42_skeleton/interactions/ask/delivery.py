@@ -27,6 +27,7 @@ from tai42_contract.interactions import (
 from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.models import AskSend
+from tai42_skeleton.conversations.send_media import SendClaim
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
@@ -255,6 +256,7 @@ async def deliver_with_retry(
     question: str,
     sensitive: bool,
     session_id: str | None = None,
+    claim: SendClaim | None = None,
 ) -> None:
     """Deliver the question within the ask's budget, retrying typed-retryable failures with exponential backoff.
 
@@ -283,6 +285,9 @@ async def deliver_with_retry(
     afresh, inside the same send record and the same deadline. Any other end of a frame's send,
     and any failure of the fallback, is terminal.
 
+    ``claim`` is the claim the ask's persist opened on the media it names, settled once the send
+    record is written and released where the delivery ends first.
+
     The retry policy is read from the interactions settings at each decision, never kept across
     an await. Every attempt after the delivery's first reads whether the question is still pending
     and sends nothing more where it is not.
@@ -304,8 +309,11 @@ async def deliver_with_retry(
             question=question,
             sensitive=sensitive,
             session_id=session_id,
+            claim=claim,
         )
     finally:
+        if claim is not None:
+            await claim.release()
         await report_delivery_over(store, interaction_id, window)
 
 
@@ -322,6 +330,7 @@ async def _deliver(
     question: str,
     sensitive: bool,
     session_id: str | None,
+    claim: SendClaim | None,
 ) -> None:
     """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
     loop = asyncio.get_running_loop()
@@ -397,6 +406,7 @@ async def _deliver(
         ask=ask,
         attempts=attempts,
         session_id=session_id,
+        claim=claim,
     )
 
 

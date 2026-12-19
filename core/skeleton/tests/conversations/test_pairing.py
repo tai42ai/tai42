@@ -1097,7 +1097,7 @@ async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(c
     real_persist = target_module._persist_completed
     resolved_elsewhere = {"done": False}
 
-    async def _resolve_elsewhere_then_persist(completed, message_id, *, owed_greeting_thread_id=None):
+    async def _resolve_elsewhere_then_persist(completed, message_id, *, route, owed_greeting_thread_id=None):
         # The first turn that would deliver a greeting: move its record out of intake first, exactly
         # as a re-drive that resolved it would, so this worker's guarded write loses.
         if owed_greeting_thread_id is not None and not resolved_elsewhere["done"]:
@@ -1106,7 +1106,9 @@ async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(c
                 "pending_delivery"
             )
         try:
-            return await real_persist(completed, message_id, owed_greeting_thread_id=owed_greeting_thread_id)
+            return await real_persist(
+                completed, message_id, route=route, owed_greeting_thread_id=owed_greeting_thread_id
+            )
         except RuntimeError as exc:
             raised.append(exc)
             raise

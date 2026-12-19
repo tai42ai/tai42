@@ -13,7 +13,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn.message_media import claimed_message_media, sent_media_ids
+from tai42_skeleton.conversations.turn.message_media import claimed_message_media, named_media_ids, parts_media
 from tai42_skeleton.conversations.turn.record import _answer_fields, _new_record
 
 
@@ -128,7 +128,7 @@ async def operator_send(
             origin="operator",
             operator_send=True,
         )
-        media_ids = await sent_media_ids(answer_parts)
+        media_ids = named_media_ids(parts_media(answer_parts))
         async with claimed_message_media(media_ids, message_id=message_id, principal=operator_principal):
             await cache.get_conversations_manager().records.create_record(record, route=route, refresh_mode=True)
         spawn_delivery(message_id)

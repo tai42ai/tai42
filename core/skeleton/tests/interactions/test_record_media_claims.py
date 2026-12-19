@@ -14,7 +14,11 @@ from tai42_skeleton.operations.errors import BadRequestError
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"held": set(), "refused": set(), "standing": set(), "calls": [], "settle_fails": False}
+    state: dict[str, Any] = {"held": set(), "refused": set(), "standing": set(), "outbound": set(), "calls": []}
+    state["settle_fails"] = False
+
+    async def outbound(media_ids: list[str]) -> frozenset[str]:
+        return frozenset(state["outbound"].intersection(media_ids))
 
     async def claim(media_id: str, *, kind: str, record_id: str, principal: str) -> MediaClaimed:
         state["calls"].append(("claim", media_id, kind, record_id, principal))
@@ -32,6 +36,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if state["settle_fails"]:
             raise ConnectionError("the media store is gone")
 
+    monkeypatch.setattr(record_media_claims, "outbound_media_ids", outbound)
     monkeypatch.setattr(record_media_claims, "claim_media", claim)
     monkeypatch.setattr(record_media_claims, "drop_media_claim", drop)
     monkeypatch.setattr(record_media_claims, "settle_media_claim", settle)
@@ -68,6 +73,18 @@ async def test_a_media_no_claim_takes_refuses_the_write_dropping_the_claims_made
         async with _claimed(["m1", "m2"]):
             pass
     assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("drop", "m1")]
+
+
+async def test_a_media_the_outbound_store_holds_is_held_and_claimed_by_nothing(world: dict[str, Any]) -> None:
+    world["refused"] |= {"m2", "m3"}
+    world["outbound"].add("m2")
+    async with _claimed(["m1", "m2"]):
+        pass
+    assert [call[:2] for call in world["calls"]] == [("claim", "m1"), ("claim", "m2"), ("settle", "m1")]
+
+    with pytest.raises(BadRequestError, match=r"^media m3 is unknown, expired or not yours$"):
+        async with _claimed(["m2", "m3"]):
+            pass
 
 
 async def test_a_claim_its_record_already_held_stands_where_the_write_fails_and_is_settled_where_it_is_written(

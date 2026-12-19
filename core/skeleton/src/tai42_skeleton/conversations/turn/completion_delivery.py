@@ -18,12 +18,13 @@ from tai42_contract.interactions import (
     validate_reply_text,
 )
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX, acting_principal
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record
 from tai42_skeleton.conversations.thread_ids import BRIDGE_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
+from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ResolvedOutcome, _SilentOutcome
@@ -261,6 +262,9 @@ async def _mint_completion(
     ``conversations_turn_failed`` event for every failure). Every record but a terminal ``silent``
     one goes to the delivery machine.
 
+    The media the answer names are claimed for the record around its write (:func:`write_answer`), as the principal the
+    completion runs as: the identity captured where the turn parked.
+
     The record carries ``turn_message_id``, the originating turn's intake record id as bound on the
     completion (``None`` for a completion bound to no turn), and ``target``, the target the parked turn
     ran, as bound on the completion: it is
@@ -289,7 +293,11 @@ async def _mint_completion(
             unseen_pending=None,
         ),
     )
-    await cache.get_conversations_manager().records.create_record(record, route=route, refresh_mode=True)
+
+    async def create(minted: ConversationRecord) -> None:
+        await cache.get_conversations_manager().records.create_record(minted, route=route, refresh_mode=True)
+
+    record = await write_answer(record, route, create, principal=acting_principal())
     await announce_failed_turn(record)
     if record.delivery_status is not DeliveryStatus.SILENT:
         spawn_delivery(completion_id)

@@ -334,6 +334,9 @@ async def notify_user(
       with no channel (the internal sink has no submission door) or one the channel's form
       subset/hook refuses, or a channel's permanent refusal of the input's
       shape (retrying cannot succeed) → 400;
+    * a ``media`` or ``header`` naming a stored media by its served reference that is unknown,
+      expired or another principal's pending upload → 400; on a send into no conversation (no
+      channel, or an address no conversation route covers) any pending upload → 400;
     * a non-administrator addressing a principal outside their own person → 403;
     * a channel that cannot notify, or does not advertise the
       ``media``/``template``/``options``/``schema`` capability the send needs → 501;

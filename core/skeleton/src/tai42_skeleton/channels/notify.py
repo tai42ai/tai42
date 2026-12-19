@@ -59,7 +59,8 @@ from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.channels.send_receipts import index_send
 from tai42_skeleton.channels.send_span import active_trace_id, send_span
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
-from tai42_skeleton.conversations.sends import notification_part, recorded_send
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, pre_send_address
+from tai42_skeleton.conversations.sends import notification_media, notification_part, recorded_send
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.settings import interactions_settings
@@ -184,14 +185,15 @@ async def _record_feed(notification: ChannelNotification, address: Addressee | N
 
 
 async def _send_with_telemetry(
-    channel_obj: Channel, channel: str, notification: ChannelNotification, recipient: str | None
+    channel_obj: Channel, channel: str, notification: ChannelNotification, recipient: str | None, claim: SendClaim
 ) -> list[str]:
     """Send on the channel as a recorded send, inside the send-outcome monitoring span, and return its ids.
 
     The send is a ``notify`` send record of the conversation its participant is in (written
     before the send, completed from its outcome); a send outside any conversation goes out
     unrecorded. The pre-send address is the channel's ``resolve_address``, which refuses an
-    unresolvable target before the send and its send record, after the feed write.
+    unresolvable target before the send and its send record, after the feed write. ``claim`` is
+    the send's claim on the media it names, which the recorder settles once the record is written.
 
     Tier 1: one structured ``send:<channel>`` span around the single send seam (a no-op
     outside an ambient trace); on failure the span is marked ERROR with the typed detail and
@@ -223,6 +225,7 @@ async def _send_with_telemetry(
         sent_by="notify",
         send=send,
         bound=conversations_settings().delivery_send_timeout_seconds,
+        claim=claim,
     )
     if outcome is None:
         raise RuntimeError(f"channel {channel!r} notify returned no outcome")
@@ -276,6 +279,11 @@ async def notify_user(
     the host inbox's own surface). ``form_tag`` is not written to the feed record — the feed has
     no submission door, so a tag there would correlate nothing.
 
+    A ``media`` or ``header`` naming a media of this platform by its served reference is taken before
+    the feed record: a pending upload of the acting principal becomes the send record's, so the channel
+    that fetches it is served it. A send no record is written for (the sink path, an address with no
+    conversation route) names only a media the platform holds, a pending upload refused.
+
     On a named channel each rich field needs the matching advertised capability
     (``supports_media_notifications``, ``supports_template_notifications``,
     ``supports_interactive_notifications`` for ``options`` and ``sections``,
@@ -303,10 +311,12 @@ async def notify_user(
     ``schema`` with ``channel=None`` or one the channel cannot render, a template the channel's
     hook refuses, or form extras that fail their schema; ``AudienceOutsidePersonError`` when a
     non-administrator addresses a principal outside their own person (the operation door maps
-    it to a 403); ``NotImplementedError`` when a channel cannot notify or does not advertise a
-    field's capability; ``ChannelDeliveryError`` when a channel send fails;
-    ``ChannelInputError`` when a channel permanently refuses the input's shape or a ``data:``
-    image is given for a channel send with no ``TAI_PUBLIC_BASE_URL`` to mint its absolute url.
+    it to a 403); ``BadRequestError`` (400) for a media that is unknown, expired or another's pending
+    upload, or a pending upload on a send no record is written for; ``NotImplementedError`` when a
+    channel cannot notify or does not advertise a field's capability; ``ChannelDeliveryError`` when
+    a channel send fails; ``ChannelInputError`` when a channel permanently refuses the input's shape
+    or a ``data:`` image is given for a channel send with no ``TAI_PUBLIC_BASE_URL`` to mint its
+    absolute url.
     Every failure propagates loudly — nothing is swallowed.
     """
     if audience is not None and (not isinstance(audience, str) or not audience.strip()):
@@ -331,7 +341,9 @@ async def notify_user(
         # inbox CSP — and is NOT substituted to a served reference here: the deployment-wide feed
         # key carries no TTL, so an inline image can never outlive a served-media key the way a
         # bounded interaction record's substituted reference is kept alive by its group horizon.
-        await _record_feed(notification, await clamp_write_audience(audience))
+        address = await clamp_write_audience(audience)
+        await open_send_claim(notification_media(notification), channel=None, address=None)
+        await _record_feed(notification, address)
         return []
     channel_obj = resolve_channel(channel)
     # Capability gate, form validation and media rewrite all run BEFORE the feed record:
@@ -370,5 +382,15 @@ async def notify_user(
     # record carries the rich fields the channel receives, with ``media`` as the caller gave
     # it, as the sink path stores it: a served reference minted for the channel expires
     # while the record stays.
-    await _record_feed(notification, address)
-    return await _send_with_telemetry(channel_obj, channel, channel_notification, notification.recipient)
+    claim = await open_send_claim(
+        notification_media(notification),
+        channel=channel,
+        address=pre_send_address(
+            channel_obj, recipient=notification.recipient, sender_identity=channel_notification.sender_identity
+        ),
+    )
+    try:
+        await _record_feed(notification, address)
+        return await _send_with_telemetry(channel_obj, channel, channel_notification, notification.recipient, claim)
+    finally:
+        await claim.release()
