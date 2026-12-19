@@ -130,7 +130,7 @@ def test_a_secret_beside_an_image_is_masked_in_the_content(preset_manager_restor
         ("wrapped_image", "ok"),
         ("wrapped_image_its_text", [1, 2]),
         ("structured_no_media", STRUCTURED),
-        ("result_image_two_texts", ["one", "two"]),
+        ("result_image_two_texts", ["one", to_jsonable_python(image_block()), "two"]),
     ],
 )
 def test_run_tool_reads_a_returned_tool_result_as_the_reduction(case: str, value: Any, preset_manager_restored):
@@ -159,6 +159,14 @@ def test_run_tool_reads_each_media_item_of_a_returned_list_as_its_blocks_json(
     case: str, value: Any, preset_manager_restored
 ):
     assert _function_run_value(case) == value
+
+
+@pytest.mark.parametrize("case", ["text_beside_image", "image_tuple", "two_images", "text_beside_link"])
+def test_run_tool_reads_a_list_of_texts_and_blocks_alike_directly_and_through_a_preset(
+    case: str, preset_manager_restored
+):
+    direct, through_preset = _run_tool_values(case)
+    assert through_preset == direct
 
 
 def test_run_tool_keeps_a_secret_beside_an_image_wrapped(preset_manager_restored):

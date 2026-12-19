@@ -99,6 +99,7 @@ CASES: dict[str, Callable[[], Any]] = {
     "two_images": lambda: [image(), image()],
     "own_blocks": lambda: [text_block("own text"), image_block()],
     "image_beside_link": lambda: [image(), link_block()],
+    "text_beside_link": lambda: ["see the notes", link_block()],
     "secret_beside_image": lambda: [image(), {"token": SecretValue("tok-4242-xyzzy")}],
     "result_image": lambda: ToolResult(content=[image_block()]),
     "result_audio": lambda: ToolResult(content=[audio_block()]),

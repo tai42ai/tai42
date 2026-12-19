@@ -14,6 +14,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
+from fastmcp.utilities.types import Image
 from tai42_contract.app import TaiApp
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.secrets import SecretValue
@@ -65,6 +66,14 @@ def _report() -> Tool:
         return {"city": city, "units": units, "temp": 20}
 
     return Tool.from_function(report, name="report")
+
+
+def _captioned_picture() -> Tool:
+    def picture() -> list:
+        """Return a caption and its picture."""
+        return ["a caption", Image(data=b"image-bytes", format="png")]
+
+    return Tool.from_function(picture, name="picture")
 
 
 def _agent_base() -> Tool:
@@ -305,6 +314,15 @@ async def test_output_map_scalar_rides_the_wrap_form_on_both_doors():
     edge = await _mcp_edge(tool, {"city": "paris"})
     assert edge.structuredContent == {"result": 20}
     assert [block.text for block in edge.content if isinstance(block, mcp.types.TextContent)] == ["20"]
+
+
+async def test_an_output_map_reads_the_text_and_the_image_of_a_result_holding_both():
+    tool = await preset_bind(
+        _app(_captioned_picture()), "picture", {}, name="p", output_map="{caption: .[0], mime: .[1].mimeType}"
+    )
+    expected = {"caption": "a caption", "mime": "image/png"}
+    assert await _in_process(tool, {}) == expected
+    assert (await _mcp_edge(tool, {})).structuredContent == expected
 
 
 async def test_output_schema_judges_the_mapped_value():

@@ -64,11 +64,7 @@ def _serve_holder(platform: AskingPlatform, landing: CallerAskLanding) -> None:
             return await platform.app.tools.run_tool("nested", {"input": {"text": "ask"}})
 
 
-async def test_a_reach_that_names_no_ask_starts_and_its_caller_ask_ends_the_run(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The request lists every tool of the app, more than the default budget of a request holds.
-    monkeypatch.setenv("TRIMMING_MIDDLEWARE_MAX_TOKENS", "100000")
+async def test_a_reach_that_names_no_ask_starts_and_its_caller_ask_ends_the_run(platform: AskingPlatform) -> None:
     model = platform.stores.script(step(ask_call(to="caller")), answer("never"))
     with declare_caller_ask_landing(_CANNOT_LAND), pytest.raises(ToolError) as raised:
         await platform.run(**_on(tools="all-readable"))

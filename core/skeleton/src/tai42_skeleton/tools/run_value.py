@@ -157,23 +157,20 @@ def _tool_result_value(result: ToolResult) -> Any:
     A ``ToolResult`` is a transformed tool's ``run`` output, or a tool body's own return. Its
     structured value (:func:`tool_result_structured_value`) where it has structured content, so a
     scalar/string preset returns its bare value, exactly as a direct call of the base tool would.
-    With no structured content, fall back to the text blocks; a media return (Image/Audio/File)
-    carries no structured and no text, so serialize its remaining content blocks to their JSON wire
-    dicts. Only a genuinely empty result reduces to ``None``. An error result (a mounted
-    connector's failed call keeps ``is_error``) reduces to its whole MCP result envelope, flag
-    included, the value a direct call of that base returns.
+    With no structured content, its content blocks in their order, each text block as its string and
+    every other block as its JSON wire dict: the list of them, or the value itself of a lone block.
+    Only an empty result reduces to ``None``. An error result (a mounted connector's failed call
+    keeps ``is_error``) reduces to its whole MCP result envelope, flag included, the value a direct
+    call of that base returns.
     """
     if result.is_error:
         return serialize_tool_result(result.to_mcp_result())
     if result.structured_content is not None:
         return tool_result_structured_value(result)
-    texts = [block.text for block in result.content if isinstance(block, TextContent)]
-    if texts:
-        return texts[0] if len(texts) == 1 else texts
-    non_text = [to_jsonable_python(block) for block in result.content if not isinstance(block, TextContent)]
-    if not non_text:
+    values = [block.text if isinstance(block, TextContent) else to_jsonable_python(block) for block in result.content]
+    if not values:
         return None
-    return non_text[0] if len(non_text) == 1 else non_text
+    return values[0] if len(values) == 1 else values
 
 
 def _jsonable_keeping_secrets(value: Any, path: str = "$") -> Any:

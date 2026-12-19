@@ -12,6 +12,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -23,7 +24,9 @@ from tai42_contract.tools import ClientToolError
 from tai42_kit.llm import loop as loop_module
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
+from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
+from tai42_kit.llm.settings import trimming_middleware_settings
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
@@ -317,12 +320,12 @@ async def test_tools_on_demand_runs_after_the_step_bound_and_before_the_history_
     assert order == ["tools on demand", "history"]
 
 
-async def test_the_context_overflow_counts_the_instructions_and_the_tools_on_demand_block(
+async def test_the_context_overflow_counts_the_instructions_alone_and_the_request_carries_the_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    counted: list[SystemMessage | None] = []
+    counted: list[str | None] = []
 
-    async def overflow(system_prompt: SystemMessage | None = None) -> list[AgentMiddleware]:
+    async def overflow(system_prompt: str | None = None) -> list[AgentMiddleware]:
         counted.append(system_prompt)
         return []
 
@@ -334,11 +337,23 @@ async def test_the_context_overflow_counts_the_instructions_and_the_tools_on_dem
     await loop.run([HumanMessage("hi")])
 
     assert tools_on_demand.prompt_block is not None
-    (system,) = counted
-    assert system is not None
+    assert counted == ["Be brief."]
     text = f"Be brief.\n\n{tools_on_demand.prompt_block}"
-    assert system.content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
-    assert model.sent[0][0].content == system.content
+    assert model.sent[0][0].content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
+async def test_instructions_and_a_newest_message_over_the_budget_together_raise() -> None:
+    budget = trimming_middleware_settings().max_tokens
+    instructions, newest = "i " * budget, HumanMessage("m " * budget)
+    for part in (SystemMessage(instructions), newest):
+        assert count_tokens_approximately([part]) < budget
+    model = _model(answer("never sent"))
+    loop = await _loop(model, instructions=instructions)
+
+    with pytest.raises(TrimmingBudgetTooSmallError):
+        await loop.run([newest])
+
+    assert model.sent == []
 
 
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:

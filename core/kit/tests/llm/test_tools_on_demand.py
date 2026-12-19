@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -18,6 +19,7 @@ from tai42_contract.agent_kinds.runtime import BridgeTool, BridgeToolDefinition
 
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.platform_tools import DuplicateToolNameError, check_unique_tool_names, platform_tool_handle
+from tai42_kit.llm.settings import trimming_middleware_settings
 from tai42_kit.llm.tools_on_demand import (
     TOOL_SEARCH_DESCRIPTION,
     TOOL_SEARCH_NAME,
@@ -171,6 +173,19 @@ async def test_the_loop_prompt_is_the_instructions_then_the_block_under_the_prov
     lines = "\n".join(f"- tool_{n:03}: Reads the tool_{n:03} records." for n in range(3))
     expected = f"Be brief.\n\n{_PROMPT}\n{lines}"
     assert system.content == [{"type": "text", "text": expected, "cache_control": {"type": "ephemeral"}}]
+
+
+async def test_a_reach_whose_list_alone_is_over_the_trimming_budget_answers() -> None:
+    reach = _FakeReach(600)
+    model = ScriptedChatModel(script=[answer("hello")])
+    loop = await _loop(model, reach, _RecordingCall())
+
+    state = await loop.run([HumanMessage("hi")])
+
+    assert state["messages"][-1].content == "hello"
+    system = model.sent[0][0]
+    assert count_tokens_approximately([system]) > trimming_middleware_settings().max_tokens
+    assert "- tool_599: Reads the tool_599 records." in system.text
 
 
 # --- the empty reach -----------------------------------------------------------------------------

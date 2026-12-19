@@ -31,9 +31,8 @@ class TrimmingBudgetTooSmallError(Exception):
 class TrimmingMiddleware(AgentMiddleware):
     """Middleware that trims conversation history to fit within token limits.
 
-    ``system_prompt`` is the per-run system prompt the graph applies at the
-    model-call boundary; it never appears in graph state, yet it is part of every
-    outgoing request. With ``include_system=True`` its tokens count against
+    ``system_prompt`` is the caller's per-run system prompt; it never appears in
+    graph state. With ``include_system=True`` its tokens count against
     ``max_tokens``, so the history is trimmed to the budget minus the prompt;
     with ``include_system=False`` the budget covers the history alone.
 

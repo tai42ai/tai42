@@ -13,7 +13,8 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from fastmcp.tools.base import ToolResult
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, ResourceLink, TextContent
+from pydantic import AnyUrl
 from pydantic_core import to_jsonable_python
 
 from tai42_skeleton.app.instance import app
@@ -57,6 +58,19 @@ def test_a_text_only_result_is_its_text() -> None:
 def test_a_media_result_is_its_wire_blocks() -> None:
     image = ImageContent(type="image", data="aGk=", mimeType="image/png")
     assert _tool_result_value(ToolResult(content=[image])) == to_jsonable_python(image)
+
+
+def test_a_result_of_texts_and_other_blocks_is_every_block_in_its_order() -> None:
+    image = ImageContent(type="image", data="aGk=", mimeType="image/png")
+    texts = [TextContent(type="text", text=text) for text in ("before", "after")]
+    result = ToolResult(content=[texts[0], image, texts[1]])
+    assert _tool_result_value(result) == ["before", to_jsonable_python(image), "after"]
+
+
+def test_a_text_beside_a_resource_link_is_both() -> None:
+    link = ResourceLink(type="resource_link", uri=AnyUrl("file:///notes.txt"), name="notes")
+    result = ToolResult(content=[TextContent(type="text", text="see the notes"), link])
+    assert _tool_result_value(result) == ["see the notes", to_jsonable_python(link)]
 
 
 def test_an_error_result_is_the_error_envelope_a_direct_call_returns() -> None:

@@ -4,9 +4,10 @@ The stack, in order: the caller's middlewares; the step bound, which raises
 ``ModelCallLimitExceededError`` before a model request past ``max_steps``; tools on demand, where
 the caller gives it; the history shaping for the provider; the context overflow; the tool error
 handler; the structured rail, innermost. The system prompt is the instructions, then tools on
-demand's block, each run's, counted by the context overflow and never entering the thread. On a
-thread, each tool call of the thread's last model answer that has no tool message is answered as
-interrupted before messages are written, and a run given no messages goes on from the thread as it stands.
+demand's block, each run's and never entering the thread; the context overflow counts the
+instructions alone, neither the block nor the loaded definitions. On a thread, each tool call of
+the thread's last model answer that has no tool message is answered as interrupted before messages
+are written, and a run given no messages goes on from the thread as it stands.
 """
 
 from __future__ import annotations
@@ -207,7 +208,7 @@ async def build_model_loop(
         ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"),
         *([tools_on_demand] if tools_on_demand is not None else []),
         *history_middlewares(provider),
-        *await context_overflow_middlewares(system_prompt=system_prompt),
+        *await context_overflow_middlewares(system_prompt=instructions),
         ToolErrorMiddleware(on_error),
     ]
     if rail is not None:

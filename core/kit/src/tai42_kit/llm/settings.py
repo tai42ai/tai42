@@ -30,11 +30,12 @@ ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 class TrimmingMiddlewareSettings(TaiBaseSettings):
     """Behavior of the trimming context-overflow strategy.
 
-    ``max_tokens`` bounds the outgoing request. The per-run system prompt is
-    graph configuration (never message state): with ``include_system=True`` its
-    tokens count against ``max_tokens`` — the history is trimmed to the budget
-    minus the prompt — while ``include_system=False`` scopes the budget to the
-    history alone.
+    ``max_tokens`` bounds the history sent to the model. The caller's per-run
+    system prompt is graph configuration (never message state): with
+    ``include_system=True`` its tokens count against ``max_tokens`` — the history
+    is trimmed to the budget minus the prompt — while ``include_system=False``
+    scopes the budget to the history alone. The list of tools on demand and the
+    loaded tool definitions are never counted.
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
@@ -49,7 +50,10 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     )
     include_system: bool = Field(
         default=True,
-        description="Whether the system prompt counts against the token budget; false budgets the history alone.",
+        description=(
+            "Whether the caller's system prompt counts against the token budget; false budgets the history alone. "
+            "The list of tools on demand and the loaded tool definitions never count."
+        ),
     )
     allow_partial: bool = Field(
         default=False,
