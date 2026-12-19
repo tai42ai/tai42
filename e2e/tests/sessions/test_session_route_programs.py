@@ -7,9 +7,9 @@ files, so what reached the kind is read off its answer. A file is a document the
 door: the fake kind reads no image.
 
 Cases: a start program reading ``turn.lines``, the reply window and the message's ``params`` and building the whole
-input — its text, a file of the owner's and the lines it keeps —, the kind handed exactly those, a line it left out
-handed neither then nor later, and the binding's injection reading what it built; one building null dropping the input
-``no input``, no turn and nothing sent, its message a line of the next turn; one failing, the turn's
+input — its text, a file an earlier message's record holds and the lines it keeps —, the kind handed exactly those, a
+line it left out handed neither then nor later, and the binding's injection reading what it built; one building null
+dropping the input ``no input``, no turn and nothing sent, its message a line of the next turn; one failing, the turn's
 ``start_program_failed`` and the sender answered with the route's ``error`` text; a reply program building each
 final's text, its null sending silence that names no turn, its failure that reply's ``error`` text and the turn going
 on, and an engine-originated turn's final built by it; each of ``cancel_expr``, ``resume_expr`` and ``extras_expr``
@@ -63,8 +63,8 @@ pytestmark = pytest.mark.needs(
 _SHOW_UNSEEN = {"show_unseen": True}
 _NOTES = b"plain notes for the turn\n"
 
-# The whole input from the payload: the reply window's state before the text, the file the message's params name, and
-# every line but the one the program leaves out.
+# The whole input from the payload: the reply window's state before the text, the file the message's params name (a
+# start program adds only a media a record holds), and every line but the one the program leaves out.
 _BUILDS_THE_INPUT = (
     r'{text: "\(.turn.reply_window.state): \(.message)", attachments: [.params.file // empty], '
     r'unseen: [.turn.lines[] | select(.content != "left out")]}'
@@ -119,7 +119,9 @@ async def test_a_start_program_builds_the_whole_input_the_kind_is_handed_and_the
     user = uniq("program-user")
     notes = await _notes(api)
 
-    thread_id = (await route_message(api, route, user, "a", wait_seconds=0))["thread_id"]
+    # The first message's record holds the file; the program, which reads no message's attachments, hands it on none.
+    held = [served_attachment("document", notes)]
+    thread_id = (await route_message(api, route, user, "a", wait_seconds=0, attachments=held))["thread_id"]
     session_id = await route_session(api, route, target_kind, target)
     first = await turn_reply(api, session_id, count=1)
     await operator_sends(api, route, thread_id, "kept", "left out")
