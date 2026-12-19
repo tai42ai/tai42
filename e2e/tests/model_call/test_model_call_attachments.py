@@ -35,7 +35,7 @@ def _user_images(llm_stub: LlmStub, index: int = -1) -> list[str]:
     return image_urls(users[-1])
 
 
-async def test_a_media_id_is_bound_and_read_and_a_second_call_reads_it_again_by_its_served_reference(
+async def test_a_media_id_is_bound_and_read_and_a_second_call_reads_it_by_its_id_and_its_served_reference(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     api = person(model_call_stack, uniq)
@@ -44,12 +44,14 @@ async def test_a_media_id_is_bound_and_read_and_a_second_call_reads_it_again_by_
     llm_stub.script([{"content": "a pixel"}, {"content": "the same pixel"}])
 
     first = await called(api, {"input": {"text": "what is it", "attachments": [media_id]}})
-    second = await called(api, {"input": {"text": "again", "attachments": [f"{MEDIA_ROUTE_PREFIX}{media_id}"]}})
+    second = await called(
+        api, {"input": {"text": "again", "attachments": [media_id, f"{MEDIA_ROUTE_PREFIX}{media_id}"]}}
+    )
 
     assert (first["answer"], second["answer"]) == ("a pixel", "the same pixel")
     expected = f"{_PNG_DATA}{base64.b64encode(TINY_PNG).decode()}"
     assert _user_images(llm_stub, 0) == [expected]
-    assert _user_images(llm_stub, 1) == [expected]
+    assert _user_images(llm_stub, 1) == [expected, expected]
 
 
 async def test_a_document_s_media_id_reaches_the_model_as_a_file_block(

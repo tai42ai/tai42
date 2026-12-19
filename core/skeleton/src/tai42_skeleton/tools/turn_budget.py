@@ -28,6 +28,9 @@ from tai42_skeleton.settings.turn import turn_settings
 # ``turn_budget`` seen armed runs unwrapped so it cannot open a fresh window.
 _turn_budget_armed: ContextVar[bool] = ContextVar("tai42_turn_budget_armed", default=False)
 
+# The window the outermost tool call of a turn holds; ``None`` outside one.
+_turn_window: ContextVar[asyncio.Timeout | None] = ContextVar("tai42_turn_window", default=None)
+
 _PARKED_QUESTION_ATTR = "tai42_parked_question"
 
 
@@ -41,6 +44,12 @@ def mark_parked_question(exc: BaseException, interaction_id: str, question: str,
     message so a credential prompt never reaches the error string.
     """
     setattr(exc, _PARKED_QUESTION_ATTR, (interaction_id, question, sensitive))
+
+
+def turn_budget_spent() -> bool:
+    """Whether the turn's window ran out, so a cancellation unwinding now is the budget's; never in a detached run."""
+    window = _turn_window.get()
+    return window is not None and window.expired() and not in_detached_run()
 
 
 @asynccontextmanager
@@ -62,8 +71,9 @@ async def turn_budget() -> AsyncIterator[None]:
         yield
         return
     token = _turn_budget_armed.set(True)
+    cm = asyncio.timeout(timeout)
+    window_token = _turn_window.set(cm)
     try:
-        cm = asyncio.timeout(timeout)
         try:
             async with bounded_run(timeout), cm:
                 yield
@@ -84,4 +94,5 @@ async def turn_budget() -> AsyncIterator[None]:
                 raise TurnTimeoutError(f"turn exceeded the {timeout:g}s turn timeout") from None
             raise
     finally:
+        _turn_window.reset(window_token)
         _turn_budget_armed.reset(token)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import inspect
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -33,6 +33,7 @@ from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import index as pause_index_module
 from tai42_skeleton.settings.model_call import ModelCallRedisSettings
 
+from ..._fakes.memory_resource_manager import resource_manager_holding
 from ..._fakes.scripted_chat import ScriptedChatModel
 
 #: The durable provider the rig's pausing calls keep their threads on.
@@ -180,9 +181,23 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     monkeypatch.setattr(pause_index_module, "_index", None)
 
 
+def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the pause index with no Redis configured; a read or a write of it fails the test."""
+    settings = ModelCallRedisSettings(redis_url=None)
+
+    @contextlib.asynccontextmanager
+    async def _none() -> AsyncIterator[Any]:
+        raise AssertionError("the pause index was reached with no Redis configured")
+        yield
+
+    monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
+    monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_none))
+    monkeypatch.setattr(pause_index_module, "_index", None)
+
+
 @contextlib.contextmanager
-def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
-    """Bind the rig for one test."""
+def rig_bound(monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None = None) -> Iterator[Rig]:
+    """Bind the rig for one test, its app serving the ``stored`` texts by their ids."""
     rig = Rig()
 
     async def _in_reach(app: Any, selected: Any) -> list[str]:
@@ -191,7 +206,10 @@ def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     bind_rig_stores(monkeypatch, rig)
     monkeypatch.setattr("tai42_skeleton.sessions.tool_reach.tools_in_reach", _in_reach)
     app = SimpleNamespace(
-        tools=rig.tools, interactions=RigInteractions(), monitoring=SimpleNamespace(active=NoOpMonitoring())
+        tools=rig.tools,
+        interactions=RigInteractions(),
+        monitoring=SimpleNamespace(active=NoOpMonitoring()),
+        storage=SimpleNamespace(resource_manager=resource_manager_holding(dict(stored or {}))),
     )
     with tai42_app.bound(app):
         yield rig

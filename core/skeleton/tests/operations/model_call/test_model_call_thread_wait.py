@@ -12,7 +12,7 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.time_testing import park_until, wait_reached
 
-from tai42_skeleton.interactions import kill
+from tai42_skeleton.interactions import kill, reaper
 from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
 from tai42_skeleton.operations.model_call.pause import resume_tool, thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
@@ -207,3 +207,76 @@ async def test_a_refused_call_takes_nothing_down(platform: AskingPlatform, refus
     platform.stores.script(answer("blue it is"))
     await platform.answer(question, "blue")
     assert platform.tool_lines("t") == [_BLUE]
+
+
+async def test_a_nested_run_that_pauses_again_while_waited_for_is_taken_down_at_the_next_read(
+    platform: AskingPlatform, waits: asyncio.Event
+) -> None:
+    driving, released = asyncio.Event(), asyncio.Event()
+
+    @platform.app.tools.tool(force=True, name="slow")
+    async def slow() -> str:
+        """Run until released."""
+        driving.set()
+        await park_until(released)
+        return "done"
+
+    await platform.saved_call("nested", tools=["ask", "slow"], thread="n", checkpoint_provider=DURABLE)
+    platform.stores.script(step(tool_call("nested", input={"text": "ask them"})))
+    platform.stores.script(step(ask_call("n1")))
+    paused = await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["nested"])
+    assert isinstance(paused, SuspendedInteraction)
+    [question] = await platform.questions()
+    platform.stores.script(step(tool_call("slow", "n2")), step(ask_call("n3")))
+    answered = asyncio.create_task(platform.answer(question, "blue"))
+    await wait_reached(driving, "the nested run's tool call")
+    model, later = _later_call(platform)
+    await wait_reached(waits, "the wait for the nested run's resume")
+    assert model.sent == []
+    released.set()
+
+    assert await later == "the later call's answer"
+    await answered
+    assert len(await platform.questions()) == 2
+    assert await platform.standing() == []
+    assert platform.tool_lines("t") == [_WITHDRAWN]
+    assert platform.tool_lines("n") == [_BLUE, "done", _WITHDRAWN]
+    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_thread_name("alice", "n"))) == []
+
+
+async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_the_questions_place(
+    platform: AskingPlatform, waits: asyncio.Event, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    end_failed, gave_up = resume_tool.end_failed, []
+
+    async def _fails_once(*arguments: Any, **named: Any) -> Any:
+        gave_up.append(named["cause"])
+        if len(gave_up) == 1:
+            raise ConnectionError("the thread's store is out of reach")
+        return await end_failed(*arguments, **named)
+
+    async def _never_driven(_interaction_id: str, _value: Any) -> Any:
+        raise ConnectionError("the pause index is out of reach")
+
+    monkeypatch.setattr(resume_tool, "end_failed", _fails_once)
+    monkeypatch.setattr(resume_tool, "resume_model_call", _never_driven)
+    question = await _paused_on_a_question(platform)
+    with pytest.raises(ConnectionError, match="the pause index is out of reach"):
+        await platform.answer(question, "blue")
+    await platform.let_resume_lapse(question)
+    await reaper.redeliver_due_continuations_once()
+    assert len(gave_up) == 1
+    model, later = _later_call(platform)
+    await wait_reached(waits, "the wait for the owed give-up")
+    assert model.sent == []
+
+    await platform.let_give_up_retry(question)
+    await reaper.redeliver_due_continuations_once()
+
+    assert await later == "the later call's answer"
+    cause = (
+        f"Resume of interaction '{question}' was abandoned: its answer was never driven within the redelivery horizon"
+    )
+    assert gave_up == [cause, cause]
+    assert platform.tool_lines("t") == [f"withdrawn: {cause}"]
+    assert await platform.waiting_outcomes() == [("failed", {"tai42:resume_abandoned": True})]

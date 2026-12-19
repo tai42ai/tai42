@@ -34,8 +34,11 @@ from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.monitoring import RunTraceRoot
 
 import tai42_skeleton.runs.chokepoint as chokepoint
+from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.monitoring import reset_monitoring
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin
+from tai42_skeleton.settings.turn import TurnSettings
+from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
@@ -186,6 +189,24 @@ async def test_real_task_cancellation_records_aborted_then_cancels(wire):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert store.terminals[0]["outcome"] == "aborted"
+
+
+async def test_a_run_its_turn_budget_cut_records_error(wire, monkeypatch):
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=0.01))
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(TurnTimeoutError):
+        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+            await asyncio.Event().wait()
+    assert store.terminals[0]["outcome"] == "error"
+
+
+async def test_a_run_cancelled_before_its_turn_budget_is_spent_records_aborted(wire, monkeypatch):
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=3600))
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(asyncio.CancelledError):
+        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+            raise asyncio.CancelledError()
     assert store.terminals[0]["outcome"] == "aborted"
 
 

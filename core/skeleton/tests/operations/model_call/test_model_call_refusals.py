@@ -17,7 +17,7 @@ from tai42_skeleton.operations.model_call.input import Attachment, ModelCallArgu
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
 
 from ..._fakes.scripted_chat import answer
-from ._rig import Rig, RigTool, asking_tool, rig_bound
+from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
 
 
 @pytest.fixture
@@ -62,7 +62,15 @@ def test_a_minted_name_is_the_principals_and_named_to_no_caller() -> None:
         ({"input": {"text": "hi"}, "response_format": {"type": "object"}}, "response_format needs a top-level title"),
         (
             {"input": {"text": "hi"}, "thread": "t", "checkpoint_provider": "nowhere"},
-            "Unsupported checkpoint provider: 'nowhere'",
+            "Unsupported checkpoint provider: 'nowhere'; known: memory, postgres, redis, sqlite",
+        ),
+        (
+            {"input": {"text": "hi"}, "instructions": {"id": "missing"}, "thread": "t"},
+            "references stored id 'missing', which could not be fetched: Template 'missing' not found.",
+        ),
+        (
+            {"input": {"text": {"id": "missing"}}, "thread": "t"},
+            "references stored id 'missing', which could not be fetched: Template 'missing' not found.",
         ),
     ],
 )
@@ -72,9 +80,29 @@ async def test_a_refused_input_answers_its_text_before_any_model_request(
     model = rig.script()
     with pytest.raises(BadRequestError) as raised:
         await rig.call(**arguments)
-    assert refusal in raised.value.message
+    assert (raised.value.status, raised.value.message) == (400, refusal)
     assert model.sent == []
     assert all(not list(saver.list(None)) for saver in rig.savers.values())
+
+
+async def test_a_checkpoint_of_another_thread_is_refused_and_the_thread_stands_as_it_was(rig: Rig) -> None:
+    for thread in ("t", "other"):
+        rig.script(answer("kept"))
+        await rig.call(input={"text": thread}, thread=thread, checkpoint_provider=DURABLE)
+    saver = rig.savers[DURABLE]
+    foreign = saver.get_tuple({"configurable": {"thread_id": stored_thread_name("alice", "other")}})
+    assert foreign is not None
+    checkpoint = foreign.config["configurable"]["checkpoint_id"]  # type: ignore[typeddict-item]
+    stood = list(saver.list(None))
+    model = rig.script()
+
+    with pytest.raises(BadRequestError) as raised:
+        await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE, checkpoint=checkpoint)
+
+    refusal = f"checkpoint {checkpoint} is not a checkpoint of thread t"
+    assert (raised.value.status, raised.value.message) == (400, refusal)
+    assert model.sent == []
+    assert list(saver.list(None)) == stood
 
 
 async def test_a_name_two_tools_would_bind_is_refused(rig: Rig) -> None:

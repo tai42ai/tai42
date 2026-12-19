@@ -4,20 +4,16 @@ caller's words, before any model request and before anything is written into the
 from __future__ import annotations
 
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_kit.llm import models
 
-from tai42_skeleton.monitoring import NoOpMonitoring
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call import prepare
 
-from ..._fakes.memory_resource_manager import resource_manager_holding
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
-from ._rig import DURABLE, Rig, RigInteractions, rig_bound
+from ._rig import DURABLE, Rig, rig_bound
 
 _STORED = {
     "list": "[1, 2]",
@@ -35,16 +31,8 @@ _TIER = "the tool tier binds an object schema or a oneOf/anyOf of object schemas
 
 @pytest.fixture
 def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
-    """The rig under an app that also serves stored resources."""
-    with rig_bound(monkeypatch) as bound:
-        app = SimpleNamespace(
-            tools=bound.tools,
-            interactions=RigInteractions(),
-            monitoring=SimpleNamespace(active=NoOpMonitoring()),
-            storage=SimpleNamespace(resource_manager=resource_manager_holding(_STORED)),
-        )
-        with tai42_app.bound(app):
-            yield bound
+    with rig_bound(monkeypatch, _STORED) as bound:
+        yield bound
 
 
 def _object(title: str, **properties: Any) -> dict[str, Any]:
@@ -55,6 +43,7 @@ async def _refusal(rig: Rig, **arguments: Any) -> str:
     """The text the call is refused with, its thread left unwritten."""
     with pytest.raises(BadRequestError) as raised:
         await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE, **arguments)
+    assert raised.value.status == 400
     assert all(not list(saver.list(None)) for saver in rig.savers.values())
     return raised.value.message
 
@@ -139,6 +128,11 @@ async def test_a_reasoning_effort_the_model_does_not_declare_is_refused(
     assert refusal.startswith("reasoning_effort 'extreme' is not a declared level for model ")
     assert refusal.endswith("; declared levels: ['low', 'high']")
     assert model.sent == []
+
+
+async def test_a_provider_the_platform_does_not_build_is_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prepare, "get_llm_async", models.get_llm_async)
+    assert await _refusal(rig, llm_provider="nowhere") == "Unsupported chat model provider: 'nowhere'"
 
 
 @pytest.mark.parametrize(

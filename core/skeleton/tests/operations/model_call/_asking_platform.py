@@ -33,6 +33,7 @@ from tai42_skeleton.operations.model_call.names import stored_thread_name
 from ..._fakes.scripted_chat import answer
 from ..._interactions_store import configure_interactions_store
 from ...interactions._continuation_support import await_continuation_tasks, make_wired
+from ...interactions._owed_record_time import age_owed_record
 from ._rig import DURABLE, RigStores, bind_rig_stores, on_the_platform
 
 #: The subject the platform's runs are bound to.
@@ -96,6 +97,28 @@ class AskingPlatform:
         with subject_context():
             await interaction_ops.answer_interaction(interaction_id, value)
         await await_continuation_tasks()
+
+    async def cancel(self, interaction_id: str) -> None:
+        """Cancel a person's question, taking its run down."""
+        with subject_context():
+            await interaction_ops.cancel_interaction(interaction_id)
+
+    async def let_resume_lapse(self, interaction_id: str) -> None:
+        """Let an answered question's owed resume stand just past the time the platform redelivers it for."""
+        await self._age_resume(interaction_id, self.settings.idle_ttl_seconds + 1)
+
+    async def let_give_up_retry(self, interaction_id: str) -> None:
+        """Let the time the platform leaves before it tries a failed give-up again pass."""
+        await self._age_resume(interaction_id, self.settings.redelivery_delay_seconds * 2 + 1)
+
+    async def _age_resume(self, interaction_id: str, seconds: float) -> None:
+        await age_owed_record(
+            SimpleNamespace(fake=self.redis),
+            self.store.continuation_due_key(interaction_id),
+            self.store.continuation_due_index_key,
+            interaction_id,
+            seconds,
+        )
 
     async def resume(self, interaction_id: str, payload: Any) -> VisitOutcome:
         """Answer a caller's question as a run that resumes it and waits for its outcome."""

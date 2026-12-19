@@ -72,6 +72,7 @@ from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
+from tai42_skeleton.tools.turn_budget import turn_budget_spent
 
 logger = logging.getLogger(__name__)
 
@@ -413,8 +414,9 @@ async def record_outermost_run(
             except asyncio.CancelledError:
                 # A cancellation (user abort, shutdown drain, epoch retire) is a distinct
                 # terminal ``aborted`` — cancelled is not failed — and MUST propagate
-                # immediately: recorded in the ``finally`` below, never swallowed here.
-                escape_outcome = "aborted"
+                # immediately: recorded in the ``finally`` below, never swallowed here. The turn
+                # budget's own cancellation is the run's failure, its caller answered with an error.
+                escape_outcome = "error" if turn_budget_spent() else "aborted"
                 raise
             except BaseException:
                 # Any other escape (tool failure, SystemExit) is a terminal ``error`` for

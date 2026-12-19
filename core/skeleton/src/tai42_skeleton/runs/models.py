@@ -24,7 +24,7 @@ from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 # tool-run surface's ``parked``);
 # ``aborted`` is a run whose dispatch was CANCELLED (``asyncio.CancelledError`` — a
 # user abort, a shutdown drain, an epoch retire) — cancelled is not failed, so it is
-# never conflated with ``error``.
+# never conflated with ``error``; one its turn budget cancelled is an ``error``.
 RunOutcome = Literal["running", "success", "error", "parked", "aborted"]
 
 # The run kinds a row records: an outermost tool dispatch's declared kind (``tool`` or

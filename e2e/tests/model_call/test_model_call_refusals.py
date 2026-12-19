@@ -24,6 +24,10 @@ _TITLED = {"title": "Answer", "type": "object", "properties": {"value": {"type":
 def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[int, str]]]:
     """Each refused body and the status and text it is refused with."""
     missing_tool, missing_template, thread = uniq("no_such_tool"), uniq("no-such-template"), uniq("thread")
+    no_template = (
+        f"references stored id {missing_template!r}, which could not be fetched: "
+        f"Template '{missing_template}' not found."
+    )
     checkpoint = uniq("checkpoint")
     words = text_input("hello")
     return [
@@ -60,11 +64,11 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
         ),
         (
             {"input": words, "instructions": {"id": missing_template}},
-            (400, f"Template '{missing_template}' not found."),
+            (400, no_template),
         ),
         (
             {"input": {"text": {"id": missing_template}}},
-            (400, f"Template '{missing_template}' not found."),
+            (400, no_template),
         ),
         (
             {"input": words, "llm_provider": "no-such-provider"},
@@ -86,7 +90,7 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
         ),
         (
             {"input": words, "thread": thread, "checkpoint_provider": "no-such-store"},
-            (400, "Unsupported checkpoint provider: 'no-such-store'"),
+            (400, "Unsupported checkpoint provider: 'no-such-store'; known: memory, postgres, redis, sqlite"),
         ),
         (
             {"input": words, "thread": thread, "checkpoint": checkpoint},
