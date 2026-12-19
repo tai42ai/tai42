@@ -6,7 +6,6 @@ The model call, the builtin ``ask`` and the resume run as they do live, every st
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -17,7 +16,6 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
@@ -25,7 +23,7 @@ from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from .._fakes.scripted_chat import answer
 from .._held_door import held_door
-from ..operations.model_call._asking_platform import ALICE, AskingPlatform, ask_call, asking_platform, step
+from ..operations.model_call._asking_platform import AskingPlatform, ask_call, asking_platform, bound_as_alice, step
 from ..operations.model_call._rig import DURABLE
 from .conftest import FakeChannel, FakeManager, _settle, _store, _wire, serve_tool
 
@@ -43,13 +41,6 @@ _CHANNEL_DOOR = DoorDeclaration(
 async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIterator[AskingPlatform]:
     async with asking_platform(monkeypatch, fake_redis) as started:
         yield started
-
-
-@contextlib.asynccontextmanager
-async def _bound_as_alice(_runs_as: str, **_bound: Any) -> AsyncIterator[Any]:
-    """The route's identity bound as it is: its key's authority is not what the tests prove."""
-    with execution_identity_scope(ALICE):
-        yield ALICE
 
 
 def _serve_route(
@@ -70,7 +61,7 @@ def _serve_route(
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(route), channel)
     serve_tool(monkeypatch, platform.app.tools)
-    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _bound_as_alice)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", bound_as_alice)
     return channel
 
 

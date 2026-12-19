@@ -64,6 +64,13 @@ def step(*tool_calls: dict[str, Any]) -> AIMessage:
     return answer(tool_calls=list(tool_calls))
 
 
+@contextlib.asynccontextmanager
+async def bound_as_alice(_runs_as: str, **_bound: Any) -> AsyncIterator[CallerIdentity]:
+    """A route's identity bound as it is: its key's authority is not what the tests prove."""
+    with execution_identity_scope(ALICE):
+        yield ALICE
+
+
 @dataclass
 class AskingPlatform:
     """The started app, the model call's stores and the interactions store of one test."""
@@ -192,4 +199,14 @@ async def asking_platform(
         yield AskingPlatform(app=app, stores=stores, store=wired.store, redis=wired.fake, settings=wired.settings)
 
 
-__all__ = ["ALICE", "PERSON", "AskingPlatform", "ask_call", "asking_platform", "step", "subject_context", "tool_call"]
+__all__ = [
+    "ALICE",
+    "PERSON",
+    "AskingPlatform",
+    "ask_call",
+    "asking_platform",
+    "bound_as_alice",
+    "step",
+    "subject_context",
+    "tool_call",
+]
