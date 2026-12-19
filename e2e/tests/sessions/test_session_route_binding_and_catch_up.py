@@ -191,17 +191,19 @@ async def _mark_binding(api: ApiClient, uniq: Callable[[str], str]) -> tuple[str
     await api.put(
         f"/api/state-templates/{mark}",
         json={
-            "kind": "state-template",
-            "name": mark,
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "template_jq": {
-                "mark": {
-                    "purpose": "update",
-                    "params": ["label", "status"],
-                    "writes": [["note"]],
-                    "jq": {"content": _MARK_JQ},
-                }
-            },
+            "document": {
+                "kind": "state-template",
+                "name": mark,
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "template_jq": {
+                    "mark": {
+                        "purpose": "update",
+                        "params": ["label", "status"],
+                        "writes": [["note"]],
+                        "jq": {"content": _MARK_JQ},
+                    }
+                },
+            }
         },
     )
     await api.put(f"/api/states/{state_name}/attachments/{mark}", json={"path": ["m"], "parameters": {}})
