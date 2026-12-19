@@ -3,7 +3,8 @@
 The clock stack runs every session on short limits and a fast walk, so a sleep, an expiry and a
 retried close are reached within a case; the take-over stack lets a holder's lease lapse within one, and bounds a
 worker's stop of its holders within seconds; the session-routes stack adds the conversation routes and the recording
-channels, with their split caps, to it; the retention stack removes an ended session within seconds of its end.
+channels, with their split caps, to it, a lost worker's thread lease lapsing within a case; the retention stack removes
+an ended session within seconds of its end.
 """
 
 from __future__ import annotations
@@ -78,6 +79,11 @@ SESSIONS_FAST_WALK_SECONDS = 1
 
 #: How long a worker's stop on the take-over stack waits for its holders before it ends their tasks.
 SESSIONS_SHORT_STOP_SECONDS = 3.0
+
+#: The session-routes stack's thread lease and its refresh: a thread whose delivering worker is lost is taken by its
+#: next message within a case.
+SESSION_ROUTES_THREAD_LEASE_SECONDS = 10
+SESSION_ROUTES_THREAD_LEASE_REFRESH_SECONDS = 3
 
 #: The longest a run's read of its input's turn waits on the sessions stack, in seconds.
 SESSIONS_INPUT_WAIT_MAX_SECONDS = 5
@@ -173,7 +179,7 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
 def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The take-over stack with the conversation routes mounted over its conversations store, the recording channels
     loaded with their split caps and the fake channel item's ``many`` connector installed: a route-opened session's
-    home, its holder lost within a case."""
+    home, its holder lost within a case, and the thread lease of a delivering worker lost with it lapsing within one."""
     base = build_sessions_takeover_stack(res, variants)
     manifest = {
         **base.manifest,
@@ -190,6 +196,8 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
     env = {
         **base.env,
         "CONVERSATIONS_MAX_MESSAGE_CHARS": json.dumps(RECORDING_MAX_MESSAGE_CHARS),
+        "CONVERSATIONS_THREAD_LEASE_SECONDS": str(SESSION_ROUTES_THREAD_LEASE_SECONDS),
+        "CONVERSATIONS_THREAD_LEASE_REFRESH_SECONDS": str(SESSION_ROUTES_THREAD_LEASE_REFRESH_SECONDS),
         "TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__LIMIT": "100000",
         "TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST": "100000",
     }
@@ -267,6 +275,8 @@ __all__ = [
     "SESSIONS_SHORT_LEASE_SECONDS",
     "SESSIONS_SHORT_RETENTION_SECONDS",
     "SESSIONS_SHORT_STOP_SECONDS",
+    "SESSION_ROUTES_THREAD_LEASE_REFRESH_SECONDS",
+    "SESSION_ROUTES_THREAD_LEASE_SECONDS",
     "UNDECLARED_DOOR_INPUT_MODULE",
     "build_session_routes_stack",
     "build_sessions_clock_stack",

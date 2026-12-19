@@ -2,7 +2,7 @@
 
 Every refusal a route-delivered message meets answers its sender from the route's catalogue and is the route's failed
 turn of the address, no input of the session: ``unavailable`` for a session-targeted route whose session has closed,
-``rejected_unsupported_type`` for an attachment the platform does not serve. An accepted message later dropped — the
+``rejected_unsupported_type`` for an image the session's kind reads not. An accepted message later dropped — the
 session closed with it queued — is answered ``unavailable``; a turn that fails, and one a forced close stops, before a
 ``message.final`` of its own went back, is answered with the route's ``error`` text; each is a reply of the session to
 the input's address. An engine-originated turn of a route-opened session answers to the record's ``origin``.
@@ -14,6 +14,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT, UNSUPPORTED_TEXT
 from tai42_e2e.session_driving import (
@@ -30,7 +31,9 @@ from tai42_e2e.session_driving import (
     route_reply,
     state,
     template,
+    uploaded_media,
 )
+from tai42_e2e.session_route_targets import served_attachment
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs(
@@ -86,7 +89,7 @@ async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: 
     assert await events_named(api, session_id, "message.final") == []
 
 
-async def test_a_closed_session_s_route_and_an_unserved_attachment_are_refused_from_the_catalogue(
+async def test_a_closed_session_s_route_and_an_image_the_kind_reads_not_are_refused_from_the_catalogue(
     ownership_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = person_key(ownership_stack, uniq)
@@ -95,19 +98,15 @@ async def test_a_closed_session_s_route_and_an_unserved_attachment_are_refused_f
     route = await _route(api, uniq, key.key_id, "session", session_id)
     user = uniq("end-user")
 
-    unserved = await route_message(
-        api,
-        route,
-        user,
-        "a picture",
-        wait_seconds=20,
-        attachments=[{"kind": "image", "url": "https://example.com/picture.png"}],
+    picture = await uploaded_media(api, "picture.png", "image/png", TINY_PNG)
+    unread = await route_message(
+        api, route, user, "a picture", wait_seconds=20, attachments=[served_attachment("image", picture)]
     )
     await close(api, session_id)
     await state(api, session_id, "closed")
     closed = await route_message(api, route, user, "after the close", wait_seconds=20)
 
-    for sent, text in ((unserved, UNSUPPORTED_TEXT), (closed, UNAVAILABLE_TEXT)):
+    for sent, text in ((unread, UNSUPPORTED_TEXT), (closed, UNAVAILABLE_TEXT)):
         record = await api.get(f"/api/conversations/{route}/messages/{sent['message_id']}")
         assert (record["answer_status"], record["answer"]) == ("error", text), record
     assert await events_named(api, session_id, "input.received") == []

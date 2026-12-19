@@ -34,6 +34,7 @@ from tai42_e2e.channel_recordings import (
     recording_route_body,
     wait_channel_acts,
 )
+from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.session_driving import (
@@ -45,12 +46,14 @@ from tai42_e2e.session_driving import (
     respawn_after_the_engine_ended_it,
     route_message,
     turn_reply,
+    uploaded_media,
 )
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.session_route_targets import (
     route_owner,
     route_session,
     routed_session_target,
+    served_attachment,
     session_target,
 )
 from tai42_e2e.stack import TaiStack
@@ -273,13 +276,9 @@ async def test_the_thread_s_lines_reach_the_address_s_next_turn_oldest_first_and
     session_id = await route_session(api, route, target_kind, target)
     assert await turn_reply(api, session_id, count=1) == "echo: a"
     # A message refused for its content is the route's failed turn of the address: its text and its line are owed.
+    picture = await uploaded_media(api, "p.png", "image/png", TINY_PNG)
     refused = await route_message(
-        api,
-        route,
-        user,
-        "a picture",
-        wait_seconds=20,
-        attachments=[{"kind": "image", "url": "https://example.com/p.png"}],
+        api, route, user, "a picture", wait_seconds=20, attachments=[served_attachment("image", picture)]
     )
     record = await api.get(f"/api/conversations/{route}/messages/{refused['message_id']}")
     assert (record["answer_status"], record["answer"]) == ("error", UNSUPPORTED_TEXT)
