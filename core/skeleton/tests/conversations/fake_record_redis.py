@@ -517,9 +517,13 @@ class FakeRecordRedis:
         return [code, detail, []]
 
     def _landed(self, record_key: str, code: int, detail: str = "") -> list:
-        """A landing script's answer, with the row as stored when it stands in an announced status."""
+        """A landing script's answer, with the row as stored when it stands in an announced status.
+
+        The first such landing writes its status on ``first_announced_status``; a later one keeps it.
+        """
         row = self._hashes.get(record_key, {})
         if row.get("delivery_status") in _ANNOUNCED:
+            row.setdefault("first_announced_status", row["delivery_status"])
             return [code, detail, [item for field in row.items() for item in field]]
         return self._answer(code, detail)
 

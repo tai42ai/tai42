@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from tai42_contract.conversations import DeliveryReceipt
 
 from tai42_skeleton.conversations import outcome_settle as settle_mod
 from tai42_skeleton.conversations import record_store_base as base_mod
@@ -82,6 +83,11 @@ def _completion(**update: Any) -> ConversationRecord:
     )
 
 
+def _first_landing(record: ConversationRecord) -> ConversationRecord:
+    """``record`` as the landing that first put it in an announced status stores it."""
+    return record.model_copy(update={"first_announced_status": record.delivery_status})
+
+
 class _Verbs:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
@@ -124,17 +130,21 @@ def verbs(monkeypatch: pytest.MonkeyPatch) -> _Verbs:
 @pytest.mark.parametrize(
     ("record", "expected"),
     [
-        (_channel(delivery_status=DeliveryStatus.PROVISIONAL), [("release", "m-1", "provisional")]),
-        (_channel(delivery_status=DeliveryStatus.DELIVERED), [("release", "m-1", "delivered")]),
-        (_channel(delivery_status=DeliveryStatus.FAILED), [("release", "m-1", "failed")]),
-        (_silent(), [("release", "m-1", "silent")]),
+        (_first_landing(_channel(delivery_status=DeliveryStatus.PROVISIONAL)), [("release", "m-1", "provisional")]),
+        (_first_landing(_channel(delivery_status=DeliveryStatus.DELIVERED)), [("release", "m-1", "delivered")]),
+        (_first_landing(_channel(delivery_status=DeliveryStatus.FAILED)), [("release", "m-1", "failed")]),
         (
-            _api(delivery_status=DeliveryStatus.DELIVERED, answer_status="silent", answer=None),
+            _channel(delivery_status=DeliveryStatus.DELIVERED, first_announced_status=DeliveryStatus.PROVISIONAL),
+            [("release", "m-1", "provisional")],
+        ),
+        (_first_landing(_silent()), [("release", "m-1", "silent")]),
+        (
+            _first_landing(_api(delivery_status=DeliveryStatus.DELIVERED, answer_status="silent", answer=None)),
             [("release", "m-1", "delivered")],
         ),
-        (_completion(delivery_status=DeliveryStatus.DELIVERED), [("release", "m-1", "delivered")]),
+        (_first_landing(_completion(delivery_status=DeliveryStatus.DELIVERED)), [("release", "m-1", "delivered")]),
         (
-            _completion(delivery_status=DeliveryStatus.SILENT, answer_status=None, answer=None),
+            _first_landing(_completion(delivery_status=DeliveryStatus.SILENT, answer_status=None, answer=None)),
             [("release", "m-1", "silent")],
         ),
         (
@@ -180,6 +190,7 @@ def verbs(monkeypatch: pytest.MonkeyPatch) -> _Verbs:
         "provisional-releases",
         "delivered-releases",
         "medium-refused-releases",
+        "a-later-landing-releases-with-the-first-announced-status",
         "channel-silent-releases",
         "api-silent-releases",
         "completion-releases-on-the-parked-turn",
@@ -218,12 +229,23 @@ async def test_a_failed_settle_is_logged_at_error_and_never_raised(
 ) -> None:
     verbs.raises = ConnectionError("states store down")
     with caplog.at_level(logging.ERROR, logger=settle_mod.__name__):
-        await settle_mod.settle_outcome_writes(_channel(delivery_status=DeliveryStatus.DELIVERED))
+        await settle_mod.settle_outcome_writes(_first_landing(_channel(delivery_status=DeliveryStatus.DELIVERED)))
     assert verbs.calls == [("release", "m-1", "delivered")]
     [entry] = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert "turn m-1" in entry.getMessage()
     assert "'delivered'" in entry.getMessage()
     assert entry.exc_info is not None
+
+
+async def test_a_landed_record_without_its_first_announced_status_is_logged_never_released(
+    verbs: _Verbs, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.ERROR, logger=settle_mod.__name__):
+        await settle_mod.settle_outcome_writes(_channel(delivery_status=DeliveryStatus.DELIVERED))
+    assert verbs.calls == []
+    [entry] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert entry.exc_info is not None
+    assert "without its first announced status" in str(entry.exc_info[1])
 
 
 async def test_a_failed_park_is_logged_at_error_and_never_raised(
@@ -363,6 +385,33 @@ async def test_a_landing_settles_with_the_record_as_the_write_stored_it(
     assert [(r.message_id, r.delivery_status) for r in settled] == [("m-1", DeliveryStatus.PROVISIONAL)]
 
 
+async def test_a_receipt_landing_after_provisional_carries_provisional_as_the_first_announced_status(
+    lua_env: LuaEnv, settled: list[ConversationRecord]
+) -> None:
+    await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
+    assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
+    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 1
+    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
+
+    assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
+        (DeliveryStatus.PROVISIONAL, DeliveryStatus.PROVISIONAL),
+        (DeliveryStatus.DELIVERED, DeliveryStatus.PROVISIONAL),
+    ]
+
+
+async def test_a_receipt_parked_during_the_send_is_the_first_announced_status(
+    lua_env: LuaEnv, settled: list[ConversationRecord]
+) -> None:
+    await create_record(lua_env.store, _channel(delivery_status=DeliveryStatus.PENDING_DELIVERY))
+    assert await lua_env.store.claim_delivery("m-1", time.time(), _TOKEN, 60) == 1
+    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 2
+    assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == 2
+
+    assert [(r.delivery_status, r.first_announced_status) for r in settled] == [
+        (DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED)
+    ]
+
+
 async def test_a_silent_landing_carries_its_reply_pending_mark(
     lua_env: LuaEnv, settled: list[ConversationRecord]
 ) -> None:
@@ -391,8 +440,12 @@ async def test_an_unreadable_landing_settles_nothing_and_says_so(
 # -- a turn whose writes were held after its replies went out ----------------------------------------------------
 
 
-def _session_reply(message_id: str, status: DeliveryStatus) -> ConversationRecord:
-    return _completion().model_copy(update={"message_id": message_id, "delivery_status": status})
+def _session_reply(
+    message_id: str, status: DeliveryStatus, first_announced: DeliveryStatus | None = None
+) -> ConversationRecord:
+    return _completion().model_copy(
+        update={"message_id": message_id, "delivery_status": status, "first_announced_status": first_announced}
+    )
 
 
 def _read(*replies: ConversationRecord) -> Callable[[], Awaitable[list[ConversationRecord]]]:
@@ -405,13 +458,21 @@ def _read(*replies: ConversationRecord) -> Callable[[], Awaitable[list[Conversat
 async def test_a_replied_turn_releases_on_its_oldest_landed_reply(verbs: _Verbs) -> None:
     replies = [
         _session_reply("r-1", DeliveryStatus.PENDING_DELIVERY),
-        _session_reply("r-2", DeliveryStatus.DELIVERED),
-        _session_reply("r-3", DeliveryStatus.FAILED),
+        _session_reply("r-2", DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED),
+        _session_reply("r-3", DeliveryStatus.FAILED, DeliveryStatus.FAILED),
     ]
 
     await settle_mod.settle_replied_turn_writes("m-1", _read(*replies))
 
     assert verbs.calls == [("release", "m-1", "delivered")]
+
+
+async def test_a_replied_turn_releases_with_its_reply_s_first_announced_status(verbs: _Verbs) -> None:
+    reply = _session_reply("r-1", DeliveryStatus.DELIVERED, DeliveryStatus.PROVISIONAL)
+
+    await settle_mod.settle_replied_turn_writes("m-1", _read(reply))
+
+    assert verbs.calls == [("release", "m-1", "provisional")]
 
 
 async def test_a_replied_turn_none_of_whose_replies_landed_is_left_to_the_first_landing(verbs: _Verbs) -> None:
@@ -432,6 +493,8 @@ async def test_a_replied_turn_s_failed_settle_is_logged_never_raised(
     verbs.raises = ConnectionError("states store down")
 
     with caplog.at_level(logging.ERROR):
-        await settle_mod.settle_replied_turn_writes("m-1", _read(_session_reply("r-1", DeliveryStatus.DELIVERED)))
+        await settle_mod.settle_replied_turn_writes(
+            "m-1", _read(_session_reply("r-1", DeliveryStatus.DELIVERED, DeliveryStatus.DELIVERED))
+        )
 
     assert "were not settled" in caplog.text

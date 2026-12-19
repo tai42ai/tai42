@@ -26,6 +26,9 @@ _F_ASK_REPLY = "ask_reply"
 # completes. While present the record reads ``target_action`` ``"started"`` and the handing's target,
 # ``unseen_pending`` and ``memory_appended`` over the ``data`` blob's.
 _F_TURN_HANDED = "turn_handed"
+# The first status the delivery-status event announces that the record landed in, written by that landing and kept
+# by every later one.
+_F_FIRST_ANNOUNCED = "first_announced_status"
 
 # Every record-mutating script takes the same key layout: KEYS[1]=record key, then one
 # key per DeliveryStatus (the per-status indexes), then the index the transition moves the
@@ -158,7 +161,8 @@ end
 # ``landed`` carries ``row``, the record's hash as this script left it (``HGETALL`` flattened), when the
 # record now stands in a status the delivery-status event announces; ``answer`` and a landing in any
 # other status carry an empty ``row``. The event is built from that row, so it names the state this
-# write stored, never one a later writer moved the record to. ``detail`` is '' where a script has none.
+# write stored, never one a later writer moved the record to. The first such landing writes its status
+# on ``first_announced_status``, which no later landing changes. ``detail`` is '' where a script has none.
 _ANNOUNCED_LUA_SET = ", ".join(
     f"['{status.value}'] = true" for status in DeliveryStatus if status in ANNOUNCED_STATUSES
 )
@@ -167,7 +171,10 @@ local ANNOUNCED = {{{_ANNOUNCED_LUA_SET}}}
 local function answer(code, detail) return {{code, detail or '', {{}}}} end
 local function landed(code, detail)
   local stored = redis.call('HGET', KEYS[1], 'delivery_status')
-  if stored and ANNOUNCED[stored] then return {{code, detail or '', redis.call('HGETALL', KEYS[1])}} end
+  if stored and ANNOUNCED[stored] then
+    redis.call('HSETNX', KEYS[1], '{_F_FIRST_ANNOUNCED}', stored)
+    return {{code, detail or '', redis.call('HGETALL', KEYS[1])}}
+  end
   return answer(code, detail)
 end
 """

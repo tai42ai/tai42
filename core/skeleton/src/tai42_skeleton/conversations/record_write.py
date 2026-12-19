@@ -30,6 +30,7 @@ from tai42_skeleton.conversations.record_scripts import (
     _F_ASK_REPLY,
     _F_ATTEMPTS,
     _F_DATA,
+    _F_FIRST_ANNOUNCED,
     _F_SENDS,
     _F_STATUS,
     _F_TURN_HANDED,
@@ -50,7 +51,16 @@ from tai42_skeleton.utils.redis_typing import awaited, eval_script
 logger = logging.getLogger(__name__)
 
 _DELIVERY_CONTROL = frozenset(
-    {"delivery_status", "sends", "ask_reply", "attempts", "updated_at", "route_missing", "pending_receipt"}
+    {
+        "delivery_status",
+        "sends",
+        "ask_reply",
+        "attempts",
+        "updated_at",
+        "route_missing",
+        "pending_receipt",
+        "first_announced_status",
+    }
 )
 
 # The fields the content blob leaves to their own hash fields: the delivery control and the turn's handing.
@@ -468,4 +478,6 @@ class RecordWriteMixin(RecordStoreBase):
 
         parked = hashed.get("pending_receipt")
         data["pending_receipt"] = DeliveryStatus(parked) if parked else None
+        first_announced = hashed.get(_F_FIRST_ANNOUNCED)
+        data["first_announced_status"] = DeliveryStatus(first_announced) if first_announced else None
         return ConversationRecord.model_validate(data)

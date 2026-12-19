@@ -431,6 +431,11 @@ class ConversationRecord(BaseModel):
     # that terminal. ``None`` while none is staged. Written ONLY by the atomic transitions (never
     # by ``create_record``), so a fresh record carries ``None``.
     pending_receipt: DeliveryStatus | None = None
+    # The first status the delivery-status event announces that the record landed in, kept through every later
+    # landing: the outcome its turn's held state writes are released with, whichever landing settles them. ``None``
+    # until the record lands in one. Written ONLY by the atomic transitions' landing step; store bookkeeping that no
+    # read door serves.
+    first_announced_status: DeliveryStatus | None = Field(default=None, exclude=True)
 
     created_at: float
     updated_at: float
