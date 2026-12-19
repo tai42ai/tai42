@@ -67,7 +67,7 @@ class SessionClose(BaseModel):
 
 
 class SessionVersionMove(BaseModel):
-    """The version move's body: the version to move to, the newest without one."""
+    """The version move's body: the version to move to, the active one without one."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -227,7 +227,10 @@ async def close_session(session_id: str, force: bool = False) -> dict[str, Any]:
     response_model=SessionView,
 )
 async def move_session_version(session_id: str, version: int | None = None) -> dict[str, Any]:
-    """Move the session to ``version`` of its template (the newest without one); the move waits for the turn's end."""
+    """Move the session to ``version`` of its template (the active one without one).
+
+    Refused while a turn runs or waits or work is open, and once the session has ended.
+    """
     record = await reached_session(session_id)
     refuse_busy(record)
     _refuse_open_work(record)
@@ -253,7 +256,10 @@ async def move_session_version(session_id: str, version: int | None = None) -> d
     response_model=SessionView,
 )
 async def rewind_session(session_id: str, turn: int) -> dict[str, Any]:
-    """Resume the session from before ``turn``; the rewind waits for the turn's end."""
+    """Resume the session from before ``turn``.
+
+    Refused while a turn runs or waits or work is open, and once the session has ended.
+    """
     record = await reached_session(session_id)
     refuse_busy(record)
     _refuse_open_work(record)

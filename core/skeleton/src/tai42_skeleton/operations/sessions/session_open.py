@@ -56,7 +56,7 @@ _INSERT_SQL = (
 
 
 class SessionOpen(BaseModel):
-    """The open's body: the template, its version (the newest without one), and whether the engine stays up."""
+    """The open's body: the template, its version (the active one without one), and whether the engine stays up."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -82,7 +82,7 @@ async def refuse_beyond_calling_session(template: AgentTemplate) -> None:
 
 
 async def opened_template(name: str, version: int | None) -> AgentTemplate:
-    """The template ``name`` at ``version`` (its newest without one), once the one check lets the caller use it.
+    """The template ``name`` at ``version`` (its active one without one), once the one check lets the caller use it.
 
     Each file its stored folders pin is read through the one check too, and from a session's turn its tools within
     that session's.
@@ -223,7 +223,7 @@ async def open_session(
 
 
 async def fire_session_opened(agent: str) -> str:
-    """A session the acting principal opens of the template ``agent``, newest version, for one fire, mapped to no key.
+    """A session the acting principal opens of the template ``agent``, active version, for one fire, mapped to no key.
 
     Its ``origin`` is null; the open's refusals raise as the open route's.
     """
@@ -234,7 +234,7 @@ async def record_key_session_opened(agent: str, claim: RecordKeyClaim) -> str:
     """The session a record's fire key goes to: its entry's, else one opened for it.
 
     Where the key's entry names no session that serves it, the acting principal opens one of the template ``agent``
-    at its newest version, the record's ``origin`` the claim's; the open's refusals raise as the open route's.
+    at its active version, the record's ``origin`` the claim's; the open's refusals raise as the open route's.
     """
     serving = await serving_session(claim, owner=caller(), agent=agent)
     if serving is not None:
