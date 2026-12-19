@@ -4,7 +4,10 @@ is refused ends nothing, and one that is not goes on only once no step of the th
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import contextvars
+import itertools
+from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,18 +15,22 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.time_testing import park_until, wait_reached
 
+from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.interactions import kill, reaper
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
-from tai42_skeleton.operations.model_call.pause import resume_tool, thread_wait
+from tai42_skeleton.operations.model_call import thread_lease
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause import resume_tool, takedown, thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.tools import turn_budget
 
+from ..._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
-from ._rig import DURABLE
+from ._rig import DURABLE, HeldTool, drive_key
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
 
-_THREAD_KEY = pause_thread_key(DURABLE, stored_thread_name("alice", "t"))
+_THREAD_KEY = thread_key(DURABLE, stored_thread_name("alice", "t"))
 _WITHDRAWN = f"withdrawn: {thread_wait.LATER_CALL_CAUSE}"
 _BLUE = '{"answer": "blue", "reply_to": null, "params": null}'
 
@@ -172,13 +179,13 @@ async def test_past_the_redelivery_horizon_the_call_is_refused_and_writes_nothin
 ) -> None:
     question = await _paused_on_a_question(platform)
     horizon = platform.settings.model_copy(update={"idle_ttl_seconds": 1})
-    monkeypatch.setattr(thread_wait, "interactions_settings", lambda: horizon)
+    monkeypatch.setattr(thread_lease, "interactions_settings", lambda: horizon)
     [paused_step] = await pause_index().live_steps(_THREAD_KEY)
     async with pause_index().claim(_THREAD_KEY, paused_step):
         model, later = _later_call(platform)
         with pytest.raises(ToolError) as raised:
             await later
-    assert str(raised.value) == "thread t is still being resumed after 1 seconds"
+    assert str(raised.value) == "thread t is still busy after 1 seconds: its paused run is still being resumed"
     assert waits.is_set()
     assert model.sent == []
     assert len(platform.tool_lines("t")) == 1
@@ -241,7 +248,7 @@ async def test_a_nested_run_that_pauses_again_while_waited_for_is_taken_down_at_
     assert await platform.standing() == []
     assert platform.tool_lines("t") == [_WITHDRAWN]
     assert platform.tool_lines("n") == [_BLUE, "done", _WITHDRAWN]
-    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_thread_name("alice", "n"))) == []
+    assert await pause_index().live_steps(thread_key(DURABLE, stored_thread_name("alice", "n"))) == []
 
 
 async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_the_questions_place(
@@ -280,3 +287,126 @@ async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_
     assert gave_up == [cause, cause]
     assert platform.tool_lines("t") == [f"withdrawn: {cause}"]
     assert await platform.waiting_outcomes() == [("failed", {"tai42:resume_abandoned": True})]
+
+
+async def test_a_pause_landing_while_a_call_waited_is_ended_before_the_call_writes(platform: AskingPlatform) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(tool_call("slow", "c1")), step(ask_call("c2")))
+    first = asyncio.create_task(
+        platform.run(input={"text": "ask me"}, thread="t", checkpoint_provider=DURABLE, tools=["ask", "slow"])
+    )
+    await wait_reached(held.running, "the first call's tool")
+    model, later = _later_call(platform)
+    held.released.set()
+
+    assert isinstance(await first, SuspendedInteraction)
+    assert await later == "the later call's answer"
+    assert await platform.standing() == []
+    assert platform.tool_lines("t") == ["slow done", _WITHDRAWN]
+    assert [m.type for m in model.sent[0]] == ["human", "ai", "tool", "ai", "tool", "human"]
+
+
+async def test_the_wait_for_a_running_drive_runs_under_the_calls_budget(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(tool_call("slow", "c1")), answer("the first answer"))
+    first = asyncio.create_task(
+        platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["slow"])
+    )
+    await wait_reached(held.running, "the first call's tool")
+    before = platform.stores.lines()
+    monkeypatch.setattr(turn_budget, "turn_settings", lambda: SimpleNamespace(timeout_seconds=0.2))
+    model, later = _later_call(platform)
+    with pytest.raises(TurnTimeoutError, match=r"^turn exceeded the 0\.2s turn timeout$"):
+        await later
+    assert model.sent == []
+    assert platform.stores.lines() == before
+
+    held.released.set()
+    assert await first == "the first answer"
+
+
+async def test_a_run_that_loses_its_thread_is_recorded_failed_with_its_text(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refreshed = SimpleNamespace(thread_lease_seconds=60, thread_lease_refresh_seconds=0.005)
+    monkeypatch.setattr(thread_lease, "model_call_settings", lambda: refreshed)
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(tool_call("slow")))
+    lost = asyncio.create_task(
+        platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["slow"])
+    )
+    await wait_reached(held.running, "the call's tool")
+    await platform.stores.redis.delete(drive_key("t"))
+    with pytest.raises(ToolError, match=r"^the model call lost its hold on thread t while running"):
+        await lost
+    [end] = runs.terminals
+    assert end["outcome"] == "error"
+    assert "the model call lost its hold on thread t while running" in end["error"]
+
+
+@pytest.fixture
+def ending_at(monkeypatch: pytest.MonkeyPatch) -> Callable[[str, int, Callable[[], Awaitable[Any]]], None]:
+    """Stage the paused step's end inside the wait: ``end`` runs once, as the ``nth`` read of the index returns."""
+
+    def _stage(read: str, nth: int, end: Callable[[], Awaitable[Any]]) -> None:
+        index, calls = pause_index(), itertools.count(1)
+        reading = getattr(index, read)
+
+        async def _ended() -> None:
+            await end()
+
+        async def _read(*arguments: Any) -> Any:
+            found = await reading(*arguments)
+            if next(calls) == nth:
+                await asyncio.create_task(_ended(), context=contextvars.Context())
+            return found
+
+        monkeypatch.setattr(index, read, _read)
+
+    return _stage
+
+
+@pytest.mark.parametrize("read", ["read_barrier", "read_entry"])
+@pytest.mark.parametrize("end", ["answered", "asked again", "cancelled", "another later call"])
+async def test_a_step_that_ends_between_the_waits_reads_is_a_step_that_ended(
+    platform: AskingPlatform, ending_at: Callable[..., None], read: str, end: str
+) -> None:
+    question = await _paused_on_a_question(platform)
+
+    async def _answered() -> None:
+        platform.stores.models.insert(0, ScriptedChatModel([answer("blue it is")]))
+        await platform.answer(question, "blue")
+
+    async def _asked_again() -> None:
+        platform.stores.models.insert(0, ScriptedChatModel([step(ask_call("c2"))]))
+        await platform.answer(question, "blue")
+
+    async def _taken_down() -> None:
+        [standing] = await pause_index().live_steps(_THREAD_KEY)
+        async with pause_index().claim(_THREAD_KEY, standing) as lease:
+            await takedown.end_step(lease, thread_wait.LATER_CALL_CAUSE, entry=None)
+
+    ends: dict[str, Callable[[], Awaitable[None]]] = {
+        "answered": _answered,
+        "asked again": _asked_again,
+        "cancelled": lambda: platform.cancel(question),
+        "another later call": _taken_down,
+    }
+    ending_at(read, 1, ends[end])
+    _model, later = _later_call(platform)
+
+    assert await later == "the later call's answer"
+    places = {
+        "answered": [_BLUE],
+        "asked again": [_BLUE, _WITHDRAWN],
+        "cancelled": ["withdrawn: cancelled"],
+        "another later call": [_WITHDRAWN],
+    }
+    assert platform.tool_lines("t") == places[end]
+    assert await pause_index().live_steps(_THREAD_KEY) == []

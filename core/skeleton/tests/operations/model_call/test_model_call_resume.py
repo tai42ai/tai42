@@ -14,16 +14,16 @@ from tai42_contract.interactions import ResumeBuffered, RunFailed, RunTerminalFa
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError
 from tai42_kit.time_testing import park_until, wait_reached
 
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 
 from ..._fakes.scripted_chat import answer, call
 from ..._textless_errors import textless_errors
-from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
+from ._rig import DURABLE, Rig, RigTool, asking_tool, drive_key, rig_bound
 
 _STORED_NAME = stored_thread_name("alice", "t")
-_THREAD_KEY = pause_thread_key(DURABLE, _STORED_NAME)
+_THREAD_KEY = thread_key(DURABLE, _STORED_NAME)
 
 
 @pytest.fixture
@@ -44,6 +44,11 @@ async def _paused(rig: Rig, *tools: RigTool) -> str:
     assert isinstance(paused, SuspendedInteraction)
     [step] = await pause_index().live_steps(_THREAD_KEY)
     return step
+
+
+async def _lapsed(rig: Rig, step: str) -> None:
+    """Let the lost worker's leases of the step and of its thread lapse."""
+    await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step), drive_key("t"))
 
 
 async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig: Rig) -> None:
@@ -73,7 +78,7 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_
     lost = asyncio.create_task(resume_model_call("q1", "blue"))
     try:
         assert await asyncio.to_thread(requested.wait, 20)
-        await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step))
+        await _lapsed(rig, step)
         model = rig.script(answer("blue it is"))
 
         assert await resume_model_call("q1", "blue") == "blue it is"
@@ -109,7 +114,7 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_bef
         rig.script(call("look", "c9"), answer("too late"))
         lost = asyncio.create_task(resume_model_call("q1", "blue"))
         await wait_reached(reached, "the resumed model turn's checkpoint")
-    await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step))
+    await _lapsed(rig, step)
     model = rig.script(answer("blue it is"))
 
     assert await resume_model_call("q1", "blue") == "blue it is"

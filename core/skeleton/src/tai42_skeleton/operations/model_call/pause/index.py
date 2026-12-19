@@ -14,7 +14,7 @@ from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.llm.checkpoint import register_live_thread_filter
 from tai42_kit.settings import register_settings_reset
 
-from tai42_skeleton.operations.model_call.names import pause_thread_key
+from tai42_skeleton.operations.model_call.names import thread_key
 from tai42_skeleton.settings.model_call import model_call_redis_settings
 
 PAUSE_NAMESPACE: Final = "model-call:park"
@@ -48,7 +48,7 @@ async def threads_with_live_pauses(provider: str, conn_string: str | None, threa
     """The stored names among ``thread_ids`` on ``provider`` with a live pause; none where no index is configured."""
     if not pause_index_configured():
         return set()
-    keys = {pause_thread_key(provider, thread_id): thread_id for thread_id in thread_ids}
+    keys = {thread_key(provider, thread_id): thread_id for thread_id in thread_ids}
     live = await pause_index().threads_with_live_barriers(list(keys))
     return {keys[key] for key in live}
 

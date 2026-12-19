@@ -126,10 +126,17 @@ class LifespanMixin(LifecycleState):
         """
         if self._bus is None:
             raise RuntimeError("read_boot_manifest builds the worker bus; call it first")
+        # The model call's package imports the app, whose lifecycle this module is.
+        from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
+        from tai42_skeleton.operations.model_call.thread_lease import choose_thread_drive_lease
+
         _require_deployment_invariants(manifest)
         # The one store of the stored files' records, chosen once, alike in every process kind.
-        choose_stored_file_store(
-            workers=serve_workers(), execution_backend=registers_execution_backend(manifest.backend_module)
+        workers, execution_backend = serve_workers(), registers_execution_backend(manifest.backend_module)
+        choose_stored_file_store(workers=workers, execution_backend=execution_backend)
+        # How a model call's thread is held, one drive at a time, chosen once, alike in every process kind.
+        choose_thread_drive_lease(
+            redis_configured=pause_index_configured(), workers=workers, execution_backend=execution_backend
         )
         from tai42_skeleton.app.epoch import install_boot_core
 

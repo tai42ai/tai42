@@ -11,7 +11,7 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
 
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
@@ -61,7 +61,7 @@ async def test_the_given_answer_and_the_cause_stand_in_the_members_places(rig: R
         "blue",
         "withdrawn: its answer was never driven",
     ]
-    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_name)) == []
+    assert await pause_index().live_steps(thread_key(DURABLE, stored_name)) == []
 
 
 async def test_a_step_given_up_ends_once_and_answers_a_redelivery_with_its_end(rig: Rig) -> None:

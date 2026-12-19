@@ -209,6 +209,9 @@ async def test_a_drive_held_past_the_horizon_refuses_the_call(
     async with held_drive(stack, interaction_id):
         answered = await refused(api, {"input": text_input(uniq("second")), "thread": thread})
 
-    expected = f"thread {thread} is still being resumed after {MODEL_CALL_HORIZON_SECONDS} seconds"
+    expected = (
+        f"thread {thread} is still busy after {MODEL_CALL_HORIZON_SECONDS} seconds: "
+        "its paused run is still being resumed"
+    )
     assert answered == (409, expected)
     assert len(llm_stub.requests) == 1

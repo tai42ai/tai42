@@ -36,6 +36,7 @@ from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain, supersede_chain_notice
 from tai42_kit.interactions.park_index import Barrier, BarrierNotFoundError, DriveLease, LeaseLostError
 
+from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
 from tai42_skeleton.operations.model_call.pause.errors import (
     PauseBarrierNotFoundError,
@@ -47,6 +48,7 @@ from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry,
 from tai42_skeleton.operations.model_call.pause.takedown import aborted_outcome, finish_minted_thread, write_member_ends
 from tai42_skeleton.operations.model_call.prepare import LoopFields, build_loop_parts
 from tai42_skeleton.operations.model_call.run import drive_call
+from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive
 from tai42_skeleton.operations.model_call.thread_store import CallThread
 from tai42_skeleton.runs.recorded_values import error_text
 
@@ -136,8 +138,9 @@ async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, 
             stored_name=entry["stored_name"],
             given=None if entry["minted"] else entry["stored_name"],
         )
-        end = await drive_call(parts, thread, can_pause=True, resume=resume_map)
-    except (LeaseLostError, ParkRunTakenDownError):
+        async with held_for_drive(thread, WaitBound.from_now()):
+            end = await drive_call(parts, thread, can_pause=True, resume=resume_map)
+    except (LeaseLostError, ParkRunTakenDownError, ThreadBusyError, ThreadDriveLostError):
         raise
     except asyncio.CancelledError as exc:
         return _Resumed(failed=aborted_outcome(type(exc).__name__), aborted=True, cancelled=exc)

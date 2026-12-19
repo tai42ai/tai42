@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from urllib.parse import urlencode
 
 import pytest
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.thread_wait import UNHELD_STEP_CAUSE
 
 from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
@@ -196,7 +196,7 @@ async def test_a_route_s_thread_deleted_while_a_kill_waits_for_a_drive_is_writte
         await api.post(f"/api/interactions/{interaction_id}/cancel")
         await api.delete(f"/api/conversations/{route}/thread?{urlencode({'thread_id': thread_id})}")
         await asyncio.sleep(1)  # noqa: TID251 — the kill's first redelivery meets the held drive
-    await step_ended(stack, pause_thread_key("redis", stored))
+    await step_ended(stack, thread_key("redis", stored))
 
     async with opened_checkpoint_store("redis", store) as (saver, _ledger, _resource):
         assert await saver.aget_tuple(thread_config(stored)) is None

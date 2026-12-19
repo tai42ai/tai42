@@ -1,8 +1,8 @@
-"""The names a model call's thread is stored and paused under, and the names of its run kind and hidden tools.
+"""The names a model call's thread is stored, driven and paused under, and the names of its run kind and hidden tools.
 
 The stored name is ``model-call:<principal>:<thread>``, the principal percent-encoded (every character but letters,
 digits and ``-._~``) so the first ``:`` after it ends it and no two pairs of principal and thread make one name. A
-pause is the thread's on its checkpoint provider: the pause index keys it by the provider and the stored name.
+thread is one on its checkpoint provider: its drive lease and its pauses are keyed by the provider and the stored name.
 """
 
 from __future__ import annotations
@@ -37,16 +37,16 @@ def minted_thread_name(principal: str) -> str:
     return stored_thread_name(principal, f"run-{uuid4().hex}")
 
 
-def pause_thread_key(provider: str, stored_name: str) -> str:
-    """The pause index's key of the thread ``stored_name`` on the checkpoint provider ``provider``.
+def thread_key(provider: str, stored_name: str) -> str:
+    """The key of the thread ``stored_name`` on the checkpoint provider ``provider``: ``<provider>:<stored name>``.
 
     A provider name holds no ``:``, so the first ``:`` ends it.
     """
     return f"{provider}:{stored_name}"
 
 
-def split_pause_thread_key(key: str) -> tuple[str, str]:
-    """The provider and the stored name of a pause index key."""
+def split_thread_key(key: str) -> tuple[str, str]:
+    """The provider and the stored name of a thread's key."""
     provider, _, stored_name = key.partition(":")
     return provider, stored_name
 
@@ -57,7 +57,7 @@ __all__ = [
     "MODEL_CALL_RUN_KIND",
     "THREAD_PREFIX",
     "minted_thread_name",
-    "pause_thread_key",
-    "split_pause_thread_key",
+    "split_thread_key",
     "stored_thread_name",
+    "thread_key",
 ]

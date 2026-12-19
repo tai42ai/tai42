@@ -27,7 +27,7 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.model_call import thread_store
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import CallReport, reporting_call
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 
@@ -243,7 +243,7 @@ async def test_a_question_already_answered_stays_answered(platform: AskingPlatfo
 
 async def test_a_nested_run_paused_in_the_same_step_keeps_its_own_pause(platform: AskingPlatform) -> None:
     await platform.saved_call("nested", tools=["as*"], thread="n", checkpoint_provider=DURABLE)
-    nested_thread = pause_thread_key(DURABLE, stored_thread_name("alice", "n"))
+    nested_thread = thread_key(DURABLE, stored_thread_name("alice", "n"))
 
     @platform.app.tools.tool(force=True, name="late_ask", meta={TOOL_META_PAUSES: True})
     async def late_ask() -> Any:

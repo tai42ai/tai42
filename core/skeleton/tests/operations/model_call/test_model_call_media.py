@@ -9,6 +9,7 @@ refused with the media's text.
 from __future__ import annotations
 
 import base64
+import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -28,7 +29,8 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call import operation, prepare
-from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadStillResumedError
+from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadBusyError
+from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.thread_store import CallThread
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
@@ -153,10 +155,12 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
     media_id = await _upload("alice")
     ended: list[str | None] = []
 
-    async def _ended(thread: CallThread) -> None:
+    @contextlib.asynccontextmanager
+    async def _held(thread: CallThread) -> AsyncIterator[None]:
         ended.append(thread.given)
+        yield
 
-    monkeypatch.setattr(operation, "end_waiting_run", _ended)
+    monkeypatch.setattr(operation, "thread_held_for_call", _held)
     stores.script()
     arguments: dict[str, Any] = {"thread": "t"}
     attachments = [media_id]
@@ -188,10 +192,12 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
             attachments.append(gone)
     else:
 
-        async def _still_resumed(thread: CallThread) -> None:
-            raise ThreadStillResumedError(str(thread.given), 1)
+        @contextlib.asynccontextmanager
+        async def _still_busy(thread: CallThread) -> AsyncIterator[None]:
+            raise ThreadBusyError(str(thread.given), 1, thread_wait.PAUSED_STATE)
+            yield
 
-        monkeypatch.setattr(operation, "end_waiting_run", _still_resumed)
+        monkeypatch.setattr(operation, "thread_held_for_call", _still_busy)
 
     with pytest.raises(OperationError):
         await stores.call(

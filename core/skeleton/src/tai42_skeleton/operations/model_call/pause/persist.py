@@ -17,7 +17,7 @@ from tai42_contract.interactions import CallerAskLanding, ChainedResume
 from tai42_kit.interactions.park_adoption import attach_chained_park, is_chained_park_key
 from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds
 
-from tai42_skeleton.operations.model_call.names import pause_thread_key
+from tai42_skeleton.operations.model_call.names import thread_key
 from tai42_skeleton.operations.model_call.pause.errors import PauseExpiryExceedsRetentionError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.settings.model_call import model_call_settings
@@ -45,7 +45,7 @@ class PauseIdentity:
     @property
     def thread_key(self) -> str:
         """The pause index's key of the thread."""
-        return pause_thread_key(self.provider, self.stored_name)
+        return thread_key(self.provider, self.stored_name)
 
 
 def chain_from_entry(entry: Mapping[str, Any]) -> ChainedResume | None:

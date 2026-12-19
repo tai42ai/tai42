@@ -18,7 +18,7 @@ from tai42_contract.interactions import RunFailed
 from tai42_kit.interactions.park_index import Barrier, DriveLease
 from tai42_kit.llm.thread_write import write_thread_messages
 
-from tai42_skeleton.operations.model_call.names import split_pause_thread_key
+from tai42_skeleton.operations.model_call.names import split_thread_key
 from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots
@@ -42,7 +42,7 @@ async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> No
     A thread whose store holds no checkpoint is written nothing; a member whose place the thread no longer holds as a
     pause is passed over.
     """
-    provider, stored_name = split_pause_thread_key(thread_key)
+    provider, stored_name = split_thread_key(thread_key)
     graph = StateGraph(MessagesState)
     graph.add_node("written", _writes_nothing)
     graph.add_edge(START, "written")

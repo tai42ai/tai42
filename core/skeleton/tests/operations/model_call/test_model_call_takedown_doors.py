@@ -29,7 +29,7 @@ from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.helper import cancel_parks_for_thread
-from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_kill_handler
 
@@ -147,12 +147,12 @@ async def test_a_take_down_on_each_door_leaves_the_withdrawn_end_and_no_marker(
     rig: Rig, wired: SimpleNamespace, door: Door, reason: str, expired: bool
 ) -> None:
     run = await _paused_on_the_platform(rig, wired, expired=expired)
-    thread_key = pause_thread_key(DURABLE, stored_thread_name("alice", "t"))
-    assert await pause_index().live_steps(thread_key) != []
+    paused_thread = thread_key(DURABLE, stored_thread_name("alice", "t"))
+    assert await pause_index().live_steps(paused_thread) != []
 
     await door(wired, run)
 
-    assert await pause_index().live_steps(thread_key) == []
+    assert await pause_index().live_steps(paused_thread) == []
     ends = _thread_ends(rig)
     assert ends == [f"withdrawn: {reason}"]
     assert all(read_suspended_interaction_marker(end) is None for end in ends)

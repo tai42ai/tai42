@@ -18,7 +18,7 @@ from tai42_kit.interactions.park_index import ParkIndex
 
 from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause import drive
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
@@ -96,7 +96,7 @@ async def test_a_call_that_ends_as_its_pause_is_indexed_leaves_no_question_and_n
 
     stored_name = stored_thread_name("alice", "t")
     assert withdrawn == ["q1"]
-    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_name)) == []
+    assert await pause_index().live_steps(thread_key(DURABLE, stored_name)) == []
     latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": stored_name}})
     assert latest is not None
     [place] = [m for m in latest.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]
@@ -116,7 +116,7 @@ async def test_a_resumed_run_that_asks_again_without_usage_figures_leaves_no_que
         await resume_model_call("q1", "blue")
 
     assert withdrawn == ["q2"]
-    assert await pause_index().live_steps(pause_thread_key(*minted)) == []
+    assert await pause_index().live_steps(thread_key(*minted)) == []
     assert rig.finished == [minted]
 
 

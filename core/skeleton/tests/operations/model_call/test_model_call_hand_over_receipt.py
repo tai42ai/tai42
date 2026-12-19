@@ -17,7 +17,8 @@ from tai42_contract.tools import tool_call_frame
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadStillResumedError
+from tai42_skeleton.operations.model_call import thread_lease
+from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadBusyError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import thread_wait
@@ -136,9 +137,9 @@ async def held_thread(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> Any:
 async def test_the_waits_refusal_leaves_the_receipt_unmarked(
     rig: Rig, held_thread: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(thread_wait, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=0))
+    monkeypatch.setattr(thread_lease, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=0))
     rig.script()
-    with _turn() as receipt, pytest.raises(ThreadStillResumedError):
+    with _turn() as receipt, pytest.raises(ThreadBusyError):
         await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE)
     assert not receipt.marked
 

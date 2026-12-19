@@ -24,7 +24,7 @@ from tai42_kit.utils.state_context import state_context
 import tai42_skeleton.routers.model_call as router
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import StepBoundReachedError, UsageMissingError
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import CallReport
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.run import CallEnd
@@ -283,4 +283,4 @@ async def test_a_client_leaving_the_stream_once_the_run_paused_leaves_it_parked(
     assert frames[-1][0] == "result"
     assert "pause" in frames[-1][1]
     assert runs.outcomes == ["parked"]
-    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_thread_name("alice", "t"))) != []
+    assert await pause_index().live_steps(thread_key(DURABLE, stored_thread_name("alice", "t"))) != []

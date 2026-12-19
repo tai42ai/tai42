@@ -8,9 +8,14 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from tai42_contract.errors import ErrorKind, OperationError
+from tai42_contract.errors import ErrorKind, OperationError, UnavailableError
 
-from tai42_skeleton.operations.errors import ConflictError, UpstreamError, ValidationRejectedError
+from tai42_skeleton.operations.errors import (
+    ConflictError,
+    NotSupportedError,
+    UpstreamError,
+    ValidationRejectedError,
+)
 
 
 class ModelCallEndError(OperationError):
@@ -59,14 +64,65 @@ class BudgetSpentError(ModelCallEndError):
     code: ClassVar[str] = "timeout"
 
 
-class ThreadStillResumedError(ModelCallEndError, ConflictError):
-    """A paused run of the thread is still being resumed past the platform's redelivery horizon."""
+class ThreadBusyError(ModelCallEndError, ConflictError):
+    """The thread is still busy past the platform's redelivery horizon."""
 
     code: ClassVar[str] = "engine_error"
 
-    def __init__(self, thread: str, seconds: int) -> None:
-        """Name the thread as the caller gave it and the horizon waited."""
-        super().__init__(f"thread {thread} is still being resumed after {seconds} seconds")
+    def __init__(self, thread: str, seconds: int, state: str) -> None:
+        """Name the thread as the caller gave it, the horizon waited and what keeps the thread busy."""
+        super().__init__(f"thread {thread} is still busy after {seconds} seconds: {state}")
+
+
+class OwnCallsThreadError(ModelCallEndError, ConflictError):
+    """The thread is held by a call this one runs inside."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(
+            f"thread {thread} is the thread of the call this one runs inside: give it another thread, or none"
+        )
+
+
+class ThreadDriveLostError(ModelCallEndError, UnavailableError):
+    """A drive lost its hold on its thread while it ran."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(
+            f"the model call lost its hold on thread {thread} while running (its lease expired or another worker took "
+            "it); what it wrote stands in the thread"
+        )
+
+
+class ThreadDeleteLostError(ModelCallEndError, UnavailableError):
+    """The delete of a thread's stored conversation lost its hold on the thread."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(
+            f"the delete of thread {thread} lost its hold on it (its lease expired or another worker took it): "
+            "delete it again"
+        )
+
+
+class ThreadNeedsRedisError(ModelCallEndError, NotSupportedError):
+    """A thread on a deployment of more than one process with no Redis to keep its drives apart in."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(
+            f"thread {thread} needs the model call's Redis on a deployment with more than one worker: set "
+            "TAI_MODEL_CALL_REDIS_URL or TAI_DEFAULT_REDIS_URL"
+        )
 
 
 class UnsupportedToolResultError(ModelCallEndError, ValidationRejectedError):
@@ -85,10 +141,14 @@ __all__ = [
     "BudgetSpentError",
     "CallerAskRefusedError",
     "ModelCallEndError",
+    "OwnCallsThreadError",
     "ProviderRefusalError",
     "StepBoundReachedError",
     "StructuredOutputSpentError",
-    "ThreadStillResumedError",
+    "ThreadBusyError",
+    "ThreadDeleteLostError",
+    "ThreadDriveLostError",
+    "ThreadNeedsRedisError",
     "UnsupportedToolResultError",
     "UsageMissingError",
 ]

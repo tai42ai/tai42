@@ -4,6 +4,7 @@ principal and a run row."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import inspect
@@ -20,6 +21,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app.instance import app as platform_app
@@ -27,11 +29,13 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import NoOpMonitoring
-from tai42_skeleton.operations.model_call import prepare, thread_store
+from tai42_skeleton.operations.model_call import prepare, thread_lease, thread_store
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import index as pause_index_module
 from tai42_skeleton.settings.model_call import ModelCallRedisSettings
+from tai42_skeleton.utils import redis_lease
 
 from ..._fakes.memory_resource_manager import resource_manager_holding
 from ..._fakes.scripted_chat import ScriptedChatModel
@@ -55,6 +59,19 @@ class RigTool:
         self.calls.append(dict(arguments))
         result = self.run(**arguments)
         return await result if inspect.isawaitable(result) else result
+
+
+class HeldTool:
+    """A tool ``slow`` that runs until released: each call sets ``running`` and waits for ``released``."""
+
+    def __init__(self) -> None:
+        self.running, self.released = asyncio.Event(), asyncio.Event()
+        self.tool = RigTool(name="slow", run=self._run)
+
+    async def _run(self) -> str:
+        self.running.set()
+        await park_until(self.released)
+        return "slow done"
 
 
 class RigTools:
@@ -98,6 +115,17 @@ class RigInteractions:
         return 60
 
 
+class _LeaseRedis:
+    """The rig's Redis as a lease's client: its in-process pubsub never reconnects, so it takes no hook for it."""
+
+    def __init__(self, redis: Any) -> None:
+        self._redis = redis
+        self.eval = redis.eval
+
+    def pubsub(self, *, on_reconnect: Callable[[], None]) -> Any:
+        return self._redis.pubsub()
+
+
 @dataclass
 class RigStores:
     """The model call's stores of one test: one in-process saver per checkpoint provider, the pause Redis, the threads
@@ -124,12 +152,23 @@ class RigStores:
         ):
             return await run_model_call(ModelCallArguments.model_validate(arguments))
 
+    def lines(self, thread: str = "t") -> list[tuple[str, str]]:
+        """The messages ``alice``'s thread ``thread`` holds, each its type and text; none where it is not stored."""
+        latest = self.savers[DURABLE].get_tuple({"configurable": {"thread_id": stored_thread_name("alice", thread)}})
+        messages = latest.checkpoint["channel_values"].get("messages", []) if latest is not None else []
+        return [(message.type, message.text) for message in messages]
+
 
 @dataclass
 class Rig(RigStores):
     """The rig of one test: its stores, under an app that serves the rig's tools."""
 
     tools: RigTools = field(default_factory=RigTools)
+
+
+def drive_key(thread: str) -> str:
+    """The Redis key of the drive lease of ``alice``'s thread ``thread`` on the durable provider."""
+    return f"model-call:thread-drive:{thread_key(DURABLE, stored_thread_name('alice', thread))}"
 
 
 def asking_tool(interaction_id: str, *, caller: bool = False) -> RigTool:
@@ -170,6 +209,17 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     async def _finished(names: list[str], *, provider: str) -> None:
         stores.finished.extend((provider, name) for name in names)
 
+    @contextlib.asynccontextmanager
+    async def _lease_redis() -> AsyncIterator[Any]:
+        yield _LeaseRedis(stores.redis)
+
+    client_ctx = redis_lease.client_ctx
+
+    def _lease_client(client_class: Any, client_settings: Any = None, **kwargs: Any) -> Any:
+        if client_settings.redis_url == settings.redis_url:
+            return _lease_redis()
+        return client_ctx(client_class, client_settings, **kwargs)
+
     settings = ModelCallRedisSettings(redis_url="redis://rig")
     monkeypatch.setattr(thread_store, "mark_threads_active", _active)
     monkeypatch.setattr(thread_store, "mark_threads_finished", _finished)
@@ -179,10 +229,15 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_client))
     monkeypatch.setattr(pause_index_module, "_index", None)
+    monkeypatch.setattr(redis_lease, "client_ctx", _lease_client)
+    monkeypatch.setattr(thread_lease, "model_call_redis_settings", lambda: settings)
+    monkeypatch.setattr(thread_lease, "_choice", None)
+    thread_lease.choose_thread_drive_lease(redis_configured=True, workers=1, execution_backend=False)
 
 
 def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the pause index with no Redis configured; a read or a write of it fails the test."""
+    """Leave the model call with no Redis configured: a read or a write of its pause index fails the test, and a
+    thread is held by the process's own lock."""
     settings = ModelCallRedisSettings(redis_url=None)
 
     @contextlib.asynccontextmanager
@@ -193,6 +248,8 @@ def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_none))
     monkeypatch.setattr(pause_index_module, "_index", None)
+    monkeypatch.setattr(thread_lease, "_choice", None)
+    thread_lease.choose_thread_drive_lease(redis_configured=False, workers=1, execution_backend=False)
 
 
 @contextlib.contextmanager

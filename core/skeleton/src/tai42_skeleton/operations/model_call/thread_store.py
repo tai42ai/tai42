@@ -25,7 +25,8 @@ from tai42_kit.llm.settings import llm_provider_settings
 
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.thread_lease import held_for_delete
 from tai42_skeleton.presets.baked import baked_closest_to_base
 
 logger = logging.getLogger(__name__)
@@ -56,9 +57,14 @@ class CallThread:
         return self.given is None
 
     @property
-    def pause_key(self) -> str:
-        """The pause index's key of the thread."""
-        return pause_thread_key(self.provider, self.stored_name)
+    def key(self) -> str:
+        """The thread's identity on its checkpoint provider, which its drive lease and its pauses are kept under."""
+        return thread_key(self.provider, self.stored_name)
+
+    @property
+    def spoken_name(self) -> str:
+        """The name an error gives the thread: its caller's, else the stored one."""
+        return self.given or self.stored_name
 
     def can_pause(self) -> bool:
         """Whether the thread's store survives a restart."""
@@ -115,8 +121,13 @@ async def target_thread(target_name: str, principal: str, thread: str) -> CallTh
 
 
 async def delete_call_thread(thread: CallThread) -> None:
-    """Delete ``thread``'s stored conversation through the kit's one delete of a checkpoint thread."""
-    await delete_checkpoint_thread(await thread_saver(thread.provider), thread.stored_name, provider=thread.provider)
+    """Delete ``thread``'s stored conversation through the kit's one delete of a checkpoint thread.
+
+    A drive running on the thread is waited for first, as a later call waits for it.
+    """
+    async with held_for_delete(thread):
+        saver = await thread_saver(thread.provider)
+        await delete_checkpoint_thread(saver, thread.stored_name, provider=thread.provider)
 
 
 __all__ = [

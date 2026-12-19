@@ -1,7 +1,8 @@
 """A model call's ``thread``: the conversation it continues and adds to, its principal's alone.
 
 Over ``model_call_stack`` (two replicas on the redis checkpoint store): a second call on a ``thread``, on the other
-worker, sends the model the first's input and answer, and a call with no ``thread`` sends neither; two principals
+worker, sends the model the first's input and answer, and a call with no ``thread`` sends neither; one made while the
+first still runs waits for its end and follows it, its answer after the first's in the thread; two principals
 naming one ``thread`` each hold their own conversation; the ``unseen`` lines reach the model before the input, in
 the order handed, a ``user`` line's image as a content block of its message and an ``assistant`` line's file named in
 its text, and stand in the thread after a provider's error; a refused call on a thread writes nothing into it; a call
@@ -11,6 +12,7 @@ with what followed it gone; and ``checkpoint_provider`` names another store, who
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 
 import pytest
@@ -23,6 +25,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import person, person_key, uploaded_media
 from tai42_e2e.stack import TaiStack
 
+from ._model_call_pause_support import HOLD, held, holding
 from ._model_call_support import (
     called,
     ended_row,
@@ -63,6 +66,34 @@ async def test_a_second_call_on_a_thread_continues_it_on_the_other_worker(
     ]
     assert not holds(sent_messages(llm_stub, 2), first)
     assert not holds(sent_messages(llm_stub, 2), first_answer)
+
+
+async def test_two_calls_at_once_on_a_thread_run_one_after_the_other(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = model_call_stack
+    api = person(stack, uniq)
+    thread, hold = uniq("thread"), uniq("hold")
+    first, first_answer = uniq("first"), uniq("one-answer")
+    second, second_answer = uniq("second"), uniq("two-answer")
+    third = uniq("third")
+    llm_stub.reset()
+    llm_stub.script([holding(hold), {"content": first_answer}, {"content": second_answer}, {"content": "read back"}])
+
+    running = asyncio.create_task(called(api, {"input": text_input(first), "tools": [HOLD], "thread": thread}))
+    await held(stack, hold)
+    other = api.at(stack.base_url(stack.port_b))
+    waiting = asyncio.create_task(called(other, {"input": text_input(second), "thread": thread}))
+    await asyncio.sleep(2)  # noqa: TID251 — the second call reaches the thread the first one holds
+    assert not waiting.done()
+    assert len(llm_stub.requests) == 1
+    stack.infra.redis.release(hold)
+
+    assert (await running)["answer"] == first_answer
+    assert (await waiting)["answer"] == second_answer
+    await called(api, {"input": text_input(third), "thread": thread})
+    lines = [message_text(message) for message in sent_messages(llm_stub) if message["role"] in ("user", "assistant")]
+    assert [line for line in lines if line] == [first, first_answer, second, second_answer, third]
 
 
 async def test_two_principals_naming_one_thread_each_hold_their_own_conversation(

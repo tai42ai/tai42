@@ -15,7 +15,7 @@ from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, RunFailed, Su
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
 
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
-from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
@@ -86,7 +86,7 @@ async def _paused_call(rig: Rig, platform: RigPlatform, interaction_id: str = "q
 
 
 def _thread_key(thread: str = "t") -> str:
-    return pause_thread_key(DURABLE, stored_thread_name("alice", thread))
+    return thread_key(DURABLE, stored_thread_name("alice", thread))
 
 
 def _tool_lines(rig: Rig, thread: str = "t") -> list[str]:
