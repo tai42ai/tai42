@@ -91,6 +91,16 @@ def test_a_blank_overlap_cancel_thread_id_is_refused():
         s.keyspace.overlap_cancel_key("  ")
 
 
+def test_the_thread_memories_keyspace():
+    import pytest
+
+    s = ConversationsSettings()
+    assert s.keyspace.thread_memories_key("bridge:line:+1") == "conversations:thread_memories:bridge:line:+1"
+    for blank in ("", "  "):
+        with pytest.raises(ValueError, match="thread_id must be a non-blank string"):
+            s.keyspace.thread_memories_key(blank)
+
+
 def test_the_send_record_keyspaces():
     import hashlib
     import json

@@ -1,5 +1,5 @@
 """A route whose target runs a model call: its caller-ask rule at the bind, its landing around a turn, and the
-thread delete that forgets the model call's stored conversation."""
+checkpoint thread its turns are kept in."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from tai42_contract.conversations import ApiConversationRouteCreate
 from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations.target_validators import (
     caller_ask_landing_for_tool_route,
@@ -21,7 +20,7 @@ from tai42_skeleton.operations.conversations import threads_delete
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 
-from .conftest import MODEL_CALL_BASE, RecordingSaver
+from .conftest import MODEL_CALL_BASE
 
 
 def _route(target_name: str, **exprs: Any) -> ApiConversationRouteCreate:
@@ -73,34 +72,7 @@ async def test_a_model_call_target_declares_the_routes_landing_and_a_plain_tool_
     assert await caller_ask_landing_for_tool_route(route.model_copy(update={"target_name": "echo-tool"})) is None
 
 
-async def test_the_thread_delete_forgets_the_model_calls_thread_on_its_store(
-    wired: Any, checkpoint_saver: RecordingSaver, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stores: dict[str, RecordingSaver] = {}
-
-    class _Registry:
-        async def get_checkpointer(self, *, provider: str, conn_string: Any = None) -> RecordingSaver:
-            return stores.setdefault(provider, RecordingSaver())
-
-    monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
-    await ops.create_conversation_route(
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="tool",
-        target_name=MODEL_CALL_BASE,
-        runs_as="svc",
-        callback_url="https://example.com/cb",
-    )
-    thread_id = "bridge:chat:+15550001111"
-
-    await ops.delete_conversation_thread("chat", thread_id)
-
-    deployment = thread_store.llm_provider_settings().checkpoint
-    assert stores[deployment].deleted == [stored_thread_name(DEPLOYMENT_PRINCIPAL, thread_id)]
-    assert checkpoint_saver.deleted == [thread_id]
-
-
-async def test_a_baked_store_is_the_one_the_delete_reaches(wired: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_targets_thread_is_on_the_store_its_preset_bakes(wired: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     class _Presets:
         class store:
             @staticmethod

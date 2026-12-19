@@ -4,8 +4,10 @@ A tool target whose tool declares the run kind ``model-call`` (read as the dispa
 tool's) runs as every tool target's turn, with two things of its own. The route fills, of the target's exposed
 arguments, those the model call's face declares: with no start program its start input is ``{input: {text,
 attachments, unseen}}``, and its ``thread`` is the address's thread on the route, set after the start program and the
-binding. And the turn's lines are stamped handed on the route's record of the message as the last step before the
-dispatch; the stamp stands only where the call marked the turn's hand-over receipt as its write of them landed.
+binding; where the platform fills it, the checkpoint thread the turn is kept in is recorded on the address's thread
+before the dispatch, for the thread's end to reach. And the turn's lines are stamped handed on the route's record of
+the message as the last step before the dispatch; the stamp stands only where the call marked the turn's hand-over
+receipt as its write of them landed.
 """
 
 from __future__ import annotations
@@ -19,14 +21,17 @@ from tai42_contract.conversations import HandOverReceipt, reset_hand_over_receip
 from tai42_contract.interactions import MediaKind
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT
 
+from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.target_validators import runs_model_call
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_turn
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.interactions.served_reference import deployment_media_id
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
+    from tai42_contract.conversations import ConversationRoute
     from tai42_contract.interactions import MediaItem
 
     from tai42_skeleton.conversations.models import ConversationRecord
@@ -120,6 +125,18 @@ def owned_arguments(face: ModelCallFace, thread_id: str) -> dict[str, object]:
     return {MODEL_CALL_THREAD: thread_id} if face.thread else {}
 
 
+async def record_turn_memory(route: ConversationRoute, thread_id: str) -> None:
+    """Record on ``thread_id`` the checkpoint thread a start of ``route``'s model-call target is kept in now.
+
+    Written before the dispatch, so no checkpoint thread is written without its record; a turn that then writes
+    nothing leaves a record whose delete finds nothing.
+    """
+    from tai42_skeleton.operations.model_call.thread_store import target_thread
+
+    thread = await target_thread(route.target_name, route_turn_principal(route), thread_id)
+    await cache.get_conversations_manager().records.add_thread_memory(thread_id, thread.provider, thread.stored_name)
+
+
 @asynccontextmanager
 async def model_call_hand_over(record: ConversationRecord, unseen: ThreadUnseen) -> AsyncIterator[HandOverReceipt]:
     """Stamp ``record``'s lines handed for the span of the dispatch, the turn's hand-over receipt deposited.
@@ -148,4 +165,5 @@ __all__ = [
     "model_call_hand_over",
     "model_call_start",
     "owned_arguments",
+    "record_turn_memory",
 ]

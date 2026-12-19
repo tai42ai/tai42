@@ -1304,6 +1304,26 @@ def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> N
 
 
 @pytest.fixture
+def model_call_savers(monkeypatch: pytest.MonkeyPatch) -> dict[str, RecordingSaver]:
+    """The model call's threads' stores, each provider answered by its own :class:`RecordingSaver`; ``gone`` is
+    registered by no one."""
+    from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError
+
+    from tai42_skeleton.operations.model_call import thread_store
+
+    savers: dict[str, RecordingSaver] = {}
+
+    class _Registry:
+        async def get_checkpointer(self, *, provider: str, conn_string: str | None = None) -> RecordingSaver:
+            if provider == "gone":
+                raise UnknownCheckpointProviderError("Unsupported checkpoint provider: 'gone'; known: kept, memory")
+            return savers.setdefault(provider, RecordingSaver())
+
+    monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
+    return savers
+
+
+@pytest.fixture
 def checkpoint_saver(monkeypatch) -> RecordingSaver:
     """The checkpoint provider answered by one :class:`RecordingSaver`."""
     saver = RecordingSaver()

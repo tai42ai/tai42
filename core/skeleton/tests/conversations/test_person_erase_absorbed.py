@@ -298,6 +298,22 @@ async def test_a_send_only_thread_on_a_route_deleted_after_the_link_loses_all_bu
     await _clears_all_but_the_records(world, chat_2, sent, p_ids, q_ids)
 
 
+async def test_an_erase_after_a_route_delete_forgets_the_memories_of_every_thread_it_clears(world, monkeypatch):
+    p_ids, chat, chat_2, q_ids = await _deleted_route_world(world, monkeypatch)
+    sent = await held_operator_send(world, monkeypatch, CHAT_2, "alice/u-7")
+    threads = (person_thread_id(P), person_thread_id(Q), chat, chat_2)
+    for thread in threads:
+        await world.lua_env.store.add_thread_memory(thread, "memory", f"kept:{thread}")
+    await ops.delete_conversation_route(CHAT_2.route_name)
+    assert (await world.link(Q, P)).person_id == P
+
+    await _clears_all_but_the_records(world, chat_2, sent, p_ids, q_ids)
+
+    for thread in threads:
+        assert world.saver.deleted.count(f"kept:{thread}") == 1
+        assert await world.lua_env.store.thread_memories(thread) == []
+
+
 async def test_a_channel_thread_on_a_route_deleted_before_the_link_loses_all_but_its_records(world):
     old, new = _channel_route("line-w", "+15550007777"), _channel_route("line-w2", "+15550007777")
     await world.routes(LINE, LINE_B, old)

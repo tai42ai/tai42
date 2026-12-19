@@ -6,6 +6,7 @@ returns.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Iterable
@@ -281,7 +282,8 @@ class RecordPruneMixin(RecordStoreBase):
         override, then the index itself. Neither the transcript indexes nor the route index
         carry a TTL and the prune pass only walks LIVE routes, so a deleted route's indexes are
         unreachable unless its delete reclaims them here. The records themselves are left to
-        their own retention TTL.
+        their own retention TTL, and each thread's record of its memories is left with them, for
+        the erase or the thread delete that ends the thread.
 
         Walked in rank windows of :data:`_PRUNE_THREADS_PER_BATCH`, so no single reply
         carries a whole route's threads; each window leaves the route index as it is
@@ -332,12 +334,29 @@ class RecordPruneMixin(RecordStoreBase):
                 )
         return marked
 
+    async def add_thread_memory(self, thread_id: str, provider: str, checkpoint_thread_id: str) -> None:
+        """Record that ``thread_id``'s turns are kept in ``checkpoint_thread_id`` on ``provider``; idempotent."""
+        member = json.dumps([provider, checkpoint_thread_id], separators=(",", ":"))
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            await awaited(r.sadd(self.settings.keyspace.thread_memories_key(thread_id), member))
+
+    async def thread_memories(self, thread_id: str) -> list[tuple[str, str]]:
+        """Each ``(provider, checkpoint_thread_id)`` ``thread_id``'s turns were kept in, sorted."""
+        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            members = await awaited(r.smembers(self.settings.keyspace.thread_memories_key(thread_id)))
+        memories: list[tuple[str, str]] = []
+        for member in members:
+            provider, checkpoint_thread_id = json.loads(_member(member))
+            memories.append((provider, checkpoint_thread_id))
+        return sorted(memories)
+
     async def drop_thread(self, route_name: str, thread_id: str) -> int:
         """Delete one thread under ``route_name`` outright.
 
         Removes every answer record its transcript index names, that index, the thread's
-        membership in the route index, and its mode override. Returns the number of record ROWS
-        removed (an index member whose row already expired counts 0 yet is still unindexed).
+        membership in the route index, its mode override and its record of the memories its turns
+        were kept in, which the caller deletes first. Returns the number of record ROWS removed
+        (an index member whose row already expired counts 0 yet is still unindexed).
 
         RETRYABLE: draining the transcript index reclaims the route member with the last
         record (the same atomic step a record delete takes), so an interrupted run leaves the
@@ -376,4 +395,5 @@ class RecordPruneMixin(RecordStoreBase):
             await awaited(r.delete(thread_key))
             await awaited(r.zrem(route_key, thread_id))
             await awaited(r.delete(self.settings.keyspace.mode_key(thread_id)))
+            await awaited(r.delete(self.settings.keyspace.thread_memories_key(thread_id)))
         return removed

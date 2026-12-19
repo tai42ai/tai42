@@ -80,7 +80,7 @@ def _state_clear_fails_once(monkeypatch) -> list[str]:
     return calls
 
 
-_STEPS = ("cancel_parks", "checkpoint", "drop_thread", "state_clear")
+_STEPS = ("cancel_parks", "checkpoint", "memories", "drop_thread", "state_clear")
 
 
 def _each_step_fails_once(monkeypatch, world, thread: str) -> list[str]:
@@ -113,7 +113,14 @@ def _each_step_fails_once(monkeypatch, world, thread: str) -> list[str]:
         threads_delete_module,
         "_delete_thread_checkpoint",
         RuntimeError("the checkpoint store is unreachable"),
-        lambda thread_id, routes=(): thread_id == thread,
+        lambda thread_id: thread_id == thread,
+    )
+    _failing(
+        "memories",
+        threads_delete_module,
+        "_delete_thread_memories",
+        RuntimeError("the memory's store is unreachable"),
+        lambda thread_id: thread_id == thread,
     )
     _failing(
         "drop_thread",

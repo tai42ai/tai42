@@ -7,8 +7,8 @@ The absolute, idempotent teardown of a thread's checkpoint, answer records and i
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
@@ -35,9 +35,6 @@ from .backend import _require_backend, _thread_not_found
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
 from .thread_sessions import closable_thread_sessions, close_thread_sessions
-
-if TYPE_CHECKING:
-    from tai42_skeleton.operations.model_call.thread_store import CallThread
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
@@ -204,20 +201,16 @@ def _not_a_thread_of(thread_id: str, route_name: str) -> BadRequestError:
     )
 
 
-async def _delete_thread_checkpoint(thread_id: str, route_names: Sequence[str] = ()) -> None:
-    """Delete ``thread_id``'s stored conversation: the agent checkpoint and each route's model-call thread.
+async def _delete_thread_checkpoint(thread_id: str) -> None:
+    """Delete the agent checkpoint named ``thread_id`` on the configured provider.
 
-    The run's actual memory, deleted by the kit's one delete of a checkpoint thread: the agent checkpoint named
-    ``thread_id`` on the configured provider, and, on each of ``route_names`` whose target is a model call exposing
-    ``thread``, the thread the route's turns run it on (a baked thread is the preset's and is left). A provider whose
-    saver does not implement the delete is a loud 501, never a silent skip that would leave the forgotten thread's
-    memory behind.
+    A provider whose saver does not implement the delete is a loud 501, never a silent skip that would leave the
+    forgotten thread's memory behind. The memories the thread's model-call turns were kept in are
+    :func:`_delete_thread_memories`'s.
     """
     from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, delete_checkpoint_thread
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
     from tai42_kit.llm.settings import llm_provider_settings
-
-    from tai42_skeleton.operations.model_call.thread_store import delete_call_thread
 
     settings = llm_provider_settings()
     saver = await checkpoint_registry().get_checkpointer(
@@ -225,27 +218,26 @@ async def _delete_thread_checkpoint(thread_id: str, route_names: Sequence[str] =
     )
     try:
         await delete_checkpoint_thread(saver, thread_id, provider=settings.checkpoint)
-        for thread in await _model_call_threads(route_names, thread_id):
-            await delete_call_thread(thread)
     except CheckpointDeleteNotSupportedError as exc:
         raise NotSupportedError(str(exc)) from exc
 
 
-async def _model_call_threads(route_names: Sequence[str], thread_id: str) -> list[CallThread]:
-    """The model-call threads ``thread_id``'s turns run on, one per route whose model-call target exposes ``thread``."""
-    from tai42_skeleton.conversations.turn.model_call import model_call_face
-    from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
-    from tai42_skeleton.operations.model_call.thread_store import target_thread
+async def _delete_thread_memories(thread_id: str) -> None:
+    """Delete every checkpoint thread ``thread_id``'s turns were kept in, read from the thread's own record of them.
 
-    threads: list[CallThread] = []
-    for name in route_names:
-        route = await _require_backend().get_route(name)
-        if route is None or route.target_kind != "tool":
-            continue
-        face = await model_call_face(route.target_name)
-        if face is not None and face.thread:
-            threads.append(await target_thread(route.target_name, route_turn_principal(route), thread_id))
-    return threads
+    The record is the only evidence: the route may since be gone, point at another target or be another owner's. It
+    stands until the thread's indexes are dropped, so a retry finds every memory again. A store that cannot forget, or
+    that the deployment no longer registers, is a loud 501.
+    """
+    from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, UnknownCheckpointProviderError
+
+    from tai42_skeleton.operations.model_call.thread_store import CallThread, delete_call_thread
+
+    try:
+        for provider, checkpoint_thread_id in await _require_backend().records.thread_memories(thread_id):
+            await delete_call_thread(CallThread(provider=provider, stored_name=checkpoint_thread_id, given=thread_id))
+    except (CheckpointDeleteNotSupportedError, UnknownCheckpointProviderError) as exc:
+        raise NotSupportedError(str(exc)) from exc
 
 
 async def _tear_down_thread(
@@ -261,8 +253,9 @@ async def _tear_down_thread(
     Cancels every async ``ask`` parked on the thread BEFORE the indexes go, so the forget does not
     orphan a park (its expiry reaper would later fire a continuation into the forgotten thread — a
     delivery retry storm — and its channel correlation would mute the participant's number until the
-    deadline); then deletes its checkpoint where ``checkpoint`` (a session holds a session-kind route's
-    memory, so its thread has none), drops its records and indexes on each of ``route_names``, and
+    deadline); then deletes its agent checkpoint where ``checkpoint`` (a session holds a session-kind
+    route's memory, so its thread has none) and every memory the thread's record names, whatever the
+    routes target now, drops its records and indexes on each of ``route_names``, and
     last forgets its ``thread``-subject declared state (see :func:`_erase_thread_state`). Every step is
     idempotent, so a retry re-runs it whole.
     """
@@ -271,7 +264,8 @@ async def _tear_down_thread(
     store = _require_backend().records
     await cancel_parks_for_thread(thread_id, reason=reason)
     if checkpoint:
-        await _delete_thread_checkpoint(thread_id, route_names)
+        await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     removed = 0
     for name in route_names:
         removed += await store.drop_thread(name, thread_id)
@@ -301,8 +295,12 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     turn on the thread's message holds the thread's FIFO to its end, so the refusal is answered before the FIFO is
     waited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are
     reached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that
-    thread's memory, so no checkpoint is deleted for it. A route whose target is an existing session closes
+    thread's memory, so no agent checkpoint is deleted for it. A route whose target is an existing session closes
     nothing: the delete waits for that session's turn on the thread's message.
+
+    The conversations the thread's model-call turns were kept in are deleted from the thread's own record of
+    them, whatever the route targets now, each on the store it was kept on; a store that cannot forget, or that
+    the deployment no longer registers, is a loud 501 and the record stands for a retry.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -467,7 +465,8 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
             in_flight=lambda: _thread_in_flight(person_id, thread),
         )
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
-        await _delete_thread_checkpoint(thread, routes)
+        await _delete_thread_checkpoint(thread)
+        await _delete_thread_memories(thread)
         for name in routes:
             removed += await store.drop_thread(name, thread)
     return removed
@@ -568,7 +567,8 @@ async def _erase_gone(person_id: str) -> dict[str, Any]:
     # on the linked branch, so a missing person means its declared state is already forgotten.
     thread_id = person_thread_id(person_id)
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
-    await _delete_thread_checkpoint(thread_id, gone.thread_routes[person_id])
+    await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     return {"person_id": person_id, "removed": 0, "erased": False, "states_erased": 0, "absorbed_person_ids": []}
 
 
@@ -598,7 +598,8 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
     # orphan a parked ``ask`` — each run whole, across the aggregated thread and the person subject,
     # under the same per-thread FIFO.
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
-    await _delete_thread_checkpoint(thread_id, read.thread_routes[person_id])
+    await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     for name in read.thread_routes[person_id]:
         removed += await store.drop_thread(name, thread_id)
     # The declared-state memory of the person and of every person it absorbed, forgotten BEFORE the
@@ -639,9 +640,10 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
       answered before any thread is waited for, since a session's turn holds its thread. A route whose target is
       an existing session closes nothing: the erase waits for that session's turn on the thread's message;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
-      and across EVERY route the person wrote under (its addresses' routes and the routes its
-      thread's writes recorded) its answer records, per-thread transcript indexes, route-thread
-      index memberships and per-thread mode override (the thread-delete machinery, reused);
+      the conversations its model-call turns were kept in, and across EVERY route the person wrote
+      under (its addresses' routes and the routes its thread's writes recorded) its answer records,
+      per-thread transcript indexes, route-thread index memberships and per-thread mode override (the
+      thread-delete machinery, reused);
     - for every person it absorbed by a ``/link`` (a chain flattened into it): that person's
       aggregated thread the same way;
     - every route-keyed thread, on any route, that only the person and the persons it absorbed

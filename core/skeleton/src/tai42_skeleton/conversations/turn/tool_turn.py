@@ -39,6 +39,7 @@ from tai42_skeleton.conversations.turn.model_call import (
     model_call_hand_over,
     model_call_start,
     owned_arguments,
+    record_turn_memory,
 )
 from tai42_skeleton.conversations.turn.outcome import (
     _SilentOutcome,
@@ -296,6 +297,8 @@ async def _run_tool_turn(
         )
         receipt: HandOverReceipt | None = None
         try:
+            if face is not None and face.thread and start_requested:
+                await record_turn_memory(route, thread_id)
             async with hand_over as receipt:
                 outcome = await _drive_visit(
                     route,

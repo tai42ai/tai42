@@ -25,11 +25,13 @@ from tai42_contract.conversations import (
     current_hand_over_receipt,
 )
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
+from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.mode import ConversationModeStore
@@ -39,9 +41,13 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
 from tai42_skeleton.conversations.turn.operator_send import operator_send
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.content import refuse_unseen_line
 from tai42_skeleton.operations.model_call.input import UnseenLine
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, stored_thread_name
+from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.tools import door_run as door_run_module
 
 from .conftest import (
@@ -194,6 +200,58 @@ async def test_with_no_start_program_the_model_call_takes_the_default_input_and_
     assert tools.calls == [{"input": {"text": "hi", "attachments": [], "unseen": []}}]
     assert tools.owned == [{"thread": _THREAD}]
     assert record.answer == "answered"
+
+
+@pytest.mark.parametrize("baked", [None, "kept"], ids=["the deployment's store", "a baked store"])
+async def test_the_thread_s_memory_is_recorded_on_the_store_its_turn_runs_on_before_the_dispatch(
+    conversations_env, monkeypatch, baked
+):
+    conversations_env.seed_route("model-line")
+    at_dispatch: list[list[tuple[str, str]]] = []
+
+    async def _reads_the_record() -> str:
+        at_dispatch.append(await _store().thread_memories(_THREAD))
+        return await _answers()
+
+    async def _body(_store: PresetStoreView, name: str) -> PresetBody:
+        return PresetBody(base_tool=MODEL_CALL_TOOL, description="d", fixed_kwargs={"checkpoint_provider": baked})
+
+    if baked is not None:
+        monkeypatch.setattr(target_validators, "component_store_configured", lambda _component: True)
+        monkeypatch.setattr(PresetStoreView, "get_active_body", _body)
+    _serve(monkeypatch, _ModelCall(_reads_the_record, _reads_the_record))
+
+    await _turn("hi", "P1")
+    await _turn("again", "P2")
+
+    provider = baked or thread_store.llm_provider_settings().checkpoint
+    recorded = [(provider, stored_thread_name(route_turn_principal(_route()), _THREAD))]
+    assert at_dispatch == [recorded, recorded]
+
+
+async def test_a_turn_whose_memory_cannot_be_recorded_fails_before_its_dispatch_and_owes_its_lines(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools)
+    add = ConversationRecordStore.add_thread_memory
+
+    async def _unreachable(*_args: Any) -> None:
+        raise ConnectionError("the conversations store is unreachable")
+
+    monkeypatch.setattr(ConversationRecordStore, "add_thread_memory", _unreachable)
+    failed = await _turn("first", "P1")
+    assert tools.calls == []
+    assert failed.answer_status == "error"
+    assert failed.error == "turn error: the conversations store is unreachable"
+    assert failed.target_action == "none"
+    assert failed.memory_appended is None
+
+    monkeypatch.setattr(ConversationRecordStore, "add_thread_memory", add)
+    await _turn("second", "P2")
+
+    assert _lines(tools.calls[0]) == [("user", "first"), ("assistant", failed.answer)]
 
 
 async def test_the_lines_are_stamped_before_the_dispatch_and_stand_where_the_call_marked_its_receipt(
@@ -467,6 +525,7 @@ async def test_a_target_baking_thread_takes_none_from_the_route_and_the_program_
 
     assert tools.calls == [{"input": {"text": "hi"}, "thread": "mine"}]
     assert tools.owned == [{}]
+    assert await _store().thread_memories(_THREAD) == []
 
 
 async def test_a_target_with_an_input_map_is_handed_what_the_start_program_builds(conversations_env, monkeypatch):
@@ -492,6 +551,7 @@ async def test_a_start_program_building_nothing_dispatches_and_stamps_nothing(co
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.target_action == "none"
     assert record.memory_appended is None
+    assert await _store().thread_memories(_THREAD) == []
 
 
 @pytest.mark.usefixtures("jq_on_the_loop")
