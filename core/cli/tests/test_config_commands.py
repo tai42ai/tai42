@@ -389,8 +389,10 @@ def test_config_env_set_env_file_empty_errors(monkeypatch: pytest.MonkeyPatch, t
 def test_config_env_set_missing_env_file_is_a_usage_error_naming_it(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     missing = tmp_path / "nope.env"
     result = run_cli(monkeypatch, _capture_env_handler({}), ["config", "env", "set", "--env-file", str(missing)])
-    assert result.exit_code != 0
-    assert "--env-file" in result.output
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "--env-file" in output
+    assert f"cannot read '{missing}': [Errno 2] No such file or directory" in output
 
 
 def test_config_env_set_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:

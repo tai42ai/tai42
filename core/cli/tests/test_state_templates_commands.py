@@ -128,8 +128,10 @@ def test_put_refuses_a_missing_jq_file(monkeypatch: pytest.MonkeyPatch, tmp_path
         handler,
         ["state-templates", "put", "counters", "--data", "{}", "--jq", str(tmp_path / "absent.jq")],
     )
-    assert result.exit_code != 0
-    assert "absent.jq" in visible(result.output)
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "--jq" in output
+    assert f"cannot read '{tmp_path / 'absent.jq'}': [Errno 2] No such file or directory" in output
 
 
 def test_put_rejects_both_data_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
