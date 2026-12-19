@@ -46,10 +46,12 @@ from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import (
+    DeclaresNoRunKind,
     _tool_api_route,
     durable_manager,
     fixed_settings,
     hold_thread_turn,
+    serve_tool,
 )
 from .fake_record_redis import FakeRecordRedis
 
@@ -482,6 +484,9 @@ async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkp
         return _tool_api_route(route_name)
 
     monkeypatch.setattr(manager, "get_route", tool_route)
+    # The teardown asks the route's tool for its run kind; the process's real registry answers it on a
+    # thread, a wait the virtual clock cannot fast-forward.
+    serve_tool(monkeypatch, DeclaresNoRunKind())
     thread_id = "bridge:chat:+15550001111"
 
     async with _lease_held_by_a(thread_id):
