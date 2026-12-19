@@ -15,7 +15,7 @@ from tai42_skeleton.template import ContentNotLoadableError
 from tai42_skeleton.tools.builtin import file_loader as builtin_file_loader
 
 from ..._fakes.content_fixtures import FILES_INSTALL_LINE, LOCKED_PDF_MESSAGE, locked_pdf
-from ..._fakes.recording_storage import RecordingStorage
+from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._fakes.resource_loader import ScriptedResourceLoader
 from ..._fakes.stored_use import EveryStoredIdUsable
 from ..._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -85,10 +85,10 @@ async def test_file_loader_rejects_traversal_id(bind_app) -> None:
         await builtin_file_loader.file_loader("../x")
 
 
-def _bind_recording(bind_app, objects: dict[str, bytes]) -> RecordingStorage:
+def _bind_recording(bind_app, objects: dict[str, bytes]) -> InMemoryBytesStorage:
     from tai42_skeleton.template import ResourceManager
 
-    provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
+    provider = InMemoryBytesStorage(objects)
     manager = ResourceManager(
         provider,
         on_evicted=lambda _eviction: None,

@@ -12,7 +12,7 @@ from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.jq_library import StoredJqLibrary
 
 from .._fakes.gated_stored_files import stage_gated_stored_files
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 
 
@@ -21,7 +21,7 @@ class GatedLibrary:
     """The app's library holder, the provider its files are stored on and the stored files' records."""
 
     holder: StoredJqLibrary
-    provider: RecordingStorage
+    provider: InMemoryBytesStorage
     records: MemoryStoredFileOwnership
 
     def store_library_file(self, file_id: str, text: str) -> None:
@@ -38,7 +38,7 @@ def gated_library(monkeypatch: pytest.MonkeyPatch, process_app_bound: TaiMCP) ->
     """The app's library, bound as the kit's library provider, over the gated store."""
     records = stage_gated_stored_files(monkeypatch)
     provider = process_app_bound.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     holder = process_app_bound._jq_library
     replaced: JqLibraryProvider = bind_library_provider(holder)
     try:

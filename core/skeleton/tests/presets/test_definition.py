@@ -226,13 +226,13 @@ async def test_an_admin_s_restore_of_a_preset_whose_inline_map_computes_its_incl
 
     from .._fakes.caller_identity import bound_caller_identity
     from .._fakes.gated_stored_files import stage_stored_file
-    from .._fakes.recording_storage import RecordingStorage
+    from .._fakes.memory_storage import InMemoryBytesStorage
 
     _patch_seams(monkeypatch)
     stage_stored_file(gated, "x/part", ".", owner="x", **sharing)
     raw = _body(input_schema={"type": "object"}, input_map={"content": '{% include "x/pa" ~ "rt" %}'})
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     reads_before = len(provider.calls)
 
     with bound_caller_identity("root", is_admin=True):

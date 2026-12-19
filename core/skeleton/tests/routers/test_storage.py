@@ -17,7 +17,7 @@ from typing import cast
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.storage import Storage
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.settings import NotConfiguredError
 
@@ -44,7 +44,6 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
@@ -62,16 +61,6 @@ from .._fakes.template_holders import (
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
 from ..states.fake_service_store import FakeStatesStore
-
-
-class _StoredTypeStorage(InMemoryBytesStorage):
-    """Answers only the type an object was stored with: one stored with none has none, whatever its path."""
-
-    async def stat(self, path: str) -> ObjectStat:
-        path_typed = await super().stat(path)
-        if path in self.content_types:
-            return path_typed
-        return ObjectStat(content_type=None, size=path_typed.size)
 
 
 @pytest.fixture
@@ -109,9 +98,9 @@ def _body_req(body: bytes) -> Request:
 
 async def _with(install, files, objects: dict[str, tuple[bytes, str | None]]) -> InMemoryBytesStorage:
     """Install a store holding each of ``objects`` with its stored type, each a stored file of the deployment."""
-    fake = cast(InMemoryBytesStorage, install(_StoredTypeStorage()))
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
     for staged, (data, content_type) in objects.items():
-        await fake.upload_bytes(staged, data, content_type)
+        fake.put(staged, data, content_type)
         files.own(staged)
     return fake
 
@@ -204,7 +193,8 @@ async def test_download_octet_stream_fallback(files, install):
 
 
 async def test_download_is_one_provider_read(files, install):
-    store = cast(RecordingStorage, install(RecordingStorage({"docs/report.pdf": (b"%PDF-bytes", "application/pdf")})))
+    store = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    store.put("docs/report.pdf", b"%PDF-bytes", "application/pdf")
     files.own("docs/report.pdf")
     resp = await router.download_resource(path_params_request(resource_id="docs/report.pdf"))
     assert resp.headers["content-type"] == "application/pdf"
@@ -402,7 +392,7 @@ async def test_download_provider_valueerror_is_400(files, install, monkeypatch):
     async def boom(path: str):
         raise ValueError("path escapes the storage root")
 
-    monkeypatch.setattr(fake, "load_bytes", boom)
+    monkeypatch.setattr(fake, "load_object", boom)
     resp = await router.download_resource(path_params_request(resource_id="ok.txt"))
     assert resp.status_code == 400
     assert "escapes" in response_error(resp)

@@ -259,9 +259,9 @@ async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
 
 async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_backend(monkeypatch):
     from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
-    from tests._fakes.recording_storage import MappedStorage
+    from tests._fakes.memory_storage import InMemoryTextStorage
 
-    install_held_stored_files(monkeypatch, MappedStorage({"jq/held": "."}))
+    install_held_stored_files(monkeypatch, InMemoryTextStorage({"jq/held": "."}))
     tools = _FakeTools({"backend_import_schedules": _EMPTY_REPORT})
     _install(monkeypatch, tools)
     missing = {"name": "bad", "kwargs": {"tool": "cleanup", SCHEDULE_CONTRACT_ARG: {"start_expr": {"id": "jq/start"}}}}

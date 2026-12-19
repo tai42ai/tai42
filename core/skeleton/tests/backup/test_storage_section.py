@@ -34,7 +34,6 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     FailingClaimOrHoldLandings,
     HeldMemoryRecords,
@@ -53,7 +52,7 @@ _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 class _FailingStorage(InMemoryBytesStorage):
     """A store whose reads fail the way an unreachable backend does."""
 
-    async def load_bytes(self, path: str) -> bytes:
+    def stored(self, path: str) -> bytes:
         raise ConnectionError(f"store unreachable reading {path!r}")
 
 
@@ -100,7 +99,9 @@ def _row(**content: object) -> dict[str, object]:
 async def test_export_reads_each_stored_file_with_its_type_in_one_provider_read(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    store = RecordingStorage({"greeting.j2": (b"hello", "text/plain"), "assets/logo": (_PNG, "image/png")})
+    store = InMemoryBytesStorage()
+    store.put("greeting.j2", b"hello", "text/plain")
+    store.put("assets/logo", _PNG, "image/png")
     records.own("greeting.j2")
     records.own("assets/logo")
 
@@ -132,7 +133,9 @@ async def test_export_carries_text_as_text_and_other_bytes_as_base64_with_the_st
 async def test_export_leaves_out_an_object_with_no_record_without_reading_it(
     records: MemoryStoredFileOwnership,
 ) -> None:
-    store = RecordingStorage({"inbound-media/a": (_PNG, "image/png"), "notes/b.txt": (b"kept", "text/plain")})
+    store = InMemoryBytesStorage()
+    store.put("inbound-media/a", _PNG, "image/png")
+    store.put("notes/b.txt", b"kept", "text/plain")
     records.own("notes/b.txt")
 
     with _bound(_manager(store)):

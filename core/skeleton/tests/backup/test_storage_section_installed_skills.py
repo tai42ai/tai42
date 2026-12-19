@@ -20,7 +20,7 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -40,7 +40,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
     return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
-def _serving(store: RecordingStorage, monkeypatch: pytest.MonkeyPatch):
+def _serving(store: InMemoryBytesStorage, monkeypatch: pytest.MonkeyPatch):
     """Make ``store`` the app's provider and bind its resource manager for the block."""
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     manager = ResourceManager(
@@ -55,8 +55,9 @@ def _serving(store: RecordingStorage, monkeypatch: pytest.MonkeyPatch):
 
 
 async def _exported_installed_skill(records: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch) -> dict:
-    source = RecordingStorage(_INSTALLED)
-    for key in _INSTALLED:
+    source = InMemoryBytesStorage()
+    for key, (data, content_type) in _INSTALLED.items():
+        source.put(key, data, content_type)
         records.own(key, "deployment", visibility="shared", shared_with="*")
     with _serving(source, monkeypatch):
         return await storage_section._export_storage()
@@ -85,7 +86,8 @@ async def test_a_restore_writes_an_installed_skill_s_rows_again_or_leaves_them_p
     live_record = StoredFileOwnership(owner="deployment")
     records.records.clear()
     records.own(_SKILL_MD, "deployment")
-    target = RecordingStorage({_SKILL_MD: (b"live", "text/markdown")})
+    target = InMemoryBytesStorage()
+    target.put(_SKILL_MD, b"live", "text/markdown")
     reserved = f"{STORED_FILE_RECORDS_PREFIX}{_SKILL_MD}"
     payload[reserved] = payload[_SKILL_MD]
 
@@ -95,14 +97,14 @@ async def test_a_restore_writes_an_installed_skill_s_rows_again_or_leaves_them_p
     assert report.errors == [
         f"template {reserved!r}: key {reserved} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}"
     ]
-    assert target.objects[_SKILL_SCRIPT][0] == _INSTALLED[_SKILL_SCRIPT][0]
+    assert target.items[_SKILL_SCRIPT] == _INSTALLED[_SKILL_SCRIPT][0]
     assert records.records[_SKILL_SCRIPT] == _INSTALLED_RECORD
     if kept:
         assert (report.created, report.updated, report.details["skipped_existing"]) == (1, 0, 1)
-        assert target.objects[_SKILL_MD][0] == b"live"
+        assert target.items[_SKILL_MD] == b"live"
         assert records.records[_SKILL_MD] == live_record
     else:
         assert (report.created, report.updated) == (1, 1)
-        assert target.objects[_SKILL_MD][0] == _INSTALLED[_SKILL_MD][0]
+        assert target.items[_SKILL_MD] == _INSTALLED[_SKILL_MD][0]
         assert records.records[_SKILL_MD] == _INSTALLED_RECORD
-    assert reserved not in target.objects
+    assert reserved not in target.items

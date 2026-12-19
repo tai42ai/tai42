@@ -18,7 +18,7 @@ from tai42_skeleton.operations import templates as templates_ops
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 
 _ITEM_DIR = f"{INSTALLED_SKILLS_DIR_ID}/notes-skill"
@@ -53,10 +53,10 @@ def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
     return records
 
 
-def _objects() -> dict[str, tuple[bytes, str | None]]:
+def _objects() -> dict[str, bytes]:
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
-    return dict(provider.objects)
+    assert isinstance(provider, InMemoryBytesStorage)
+    return dict(provider.items)
 
 
 async def _as_deployment(act: Callable[[], Awaitable[Any]]) -> Any:

@@ -586,7 +586,7 @@ async def test_a_restored_binding_whose_inline_slot_computes_its_include_name_re
 
     from .._fakes.caller_identity import bound_caller_identity
     from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-    from .._fakes.recording_storage import RecordingStorage
+    from .._fakes.memory_storage import InMemoryBytesStorage
 
     with tai42_app.bound(instance.build_app()):
         records = stage_gated_stored_files(monkeypatch)
@@ -598,7 +598,7 @@ async def test_a_restored_binding_whose_inline_slot_computes_its_include_name_re
             states=[StateAttach(state="status", subject_expr=TemplatedText(content='{% include "x/pa" ~ "rt" %}'))]
         )
         provider = instance.app.storage.provider
-        assert isinstance(provider, RecordingStorage)
+        assert isinstance(provider, InMemoryBytesStorage)
 
         with bound_caller_identity("root", is_admin=True):
             await validate_restored_binding(app, binding, holder=None)

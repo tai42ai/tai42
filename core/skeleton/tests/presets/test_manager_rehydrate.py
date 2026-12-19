@@ -14,8 +14,8 @@ from tai42_contract.presets import PresetBody, PresetSpec
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS, store_preset_body
-from .._fakes.recording_storage import RecordingStorage
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _live_tool_names, _manifest
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
@@ -332,7 +332,7 @@ def test_rehydrate_quarantines_a_stored_body_its_input_or_output_rules_refuse(
     # A stored body (a restored backup, say) the preset's input and output rules refuse is
     # quarantined with the rule's own text, never bound. The store is empty, so a by-id map
     # names a template that is not stored.
-    monkeypatch.setattr(app._storage_registry, "_provider", RecordingStorage({}))
+    monkeypatch.setattr(app._storage_registry, "_provider", InMemoryBytesStorage({}))
 
     async def run():
         async with app.app_context(_manifest()):

@@ -52,7 +52,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> _CountingRecords:
     counting = install_stored_file_ownership(monkeypatch, _CountingRecords())
     store = StoredFilesStorage(counting)
     for path, text in _TEMPLATES.items():
-        store.put(path, text.encode(), "text/plain")
+        store.stage_stored_file(path, text.encode(), "text/plain")
     registry = StorageRegistry()
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
     monkeypatch.setattr(app, "_storage_registry", registry)

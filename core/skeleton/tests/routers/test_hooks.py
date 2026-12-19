@@ -31,7 +31,7 @@ from tai42_skeleton.routers import hooks
 from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from .._fakes.access_control_gate import set_access_control
-from .._fakes.recording_storage import MappedStorage
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.webhook_verifier import RecordingVerifier
 from .._http_responses import response_data, response_error, response_json
 from ..hooks._multipart_bodies import MULTIPART_CONTENT_TYPE, MULTIPART_WITH_FILE
@@ -381,7 +381,7 @@ async def test_register_hook_refuses_a_condition_id_the_store_lacks(
     monkeypatch: pytest.MonkeyPatch, serve_tools: Callable[..., None]
 ) -> None:
     serve_tools("notify")
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({}))
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryTextStorage({}))
     manager = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr(hooks_ops, "get_hooks_manager", lambda: manager)
     payload = {

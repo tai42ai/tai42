@@ -34,8 +34,8 @@ from tai42_kit.settings import reset_all_settings
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._identity_provider import install_sole_identity_provider
@@ -804,7 +804,7 @@ def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
 
     ``jq/acl`` is no stored file until a test records it.
     """
-    files = install_held_stored_files(monkeypatch, MappedStorage({}))
+    files = install_held_stored_files(monkeypatch, InMemoryTextStorage({}))
     set_ownership_gate(monkeypatch, enable=True)
     return files
 
@@ -917,8 +917,8 @@ def bumps(monkeypatch) -> list[int]:
 def store_holding(monkeypatch: pytest.MonkeyPatch):
     """Install a template storage holding exactly the given stored ids."""
 
-    def _install(*ids: str) -> MappedStorage:
-        storage = MappedStorage(dict.fromkeys(ids, ".ok"))
+    def _install(*ids: str) -> InMemoryTextStorage:
+        storage = InMemoryTextStorage(dict.fromkeys(ids, ".ok"))
         install_held_stored_files(monkeypatch, storage)
         return storage
 

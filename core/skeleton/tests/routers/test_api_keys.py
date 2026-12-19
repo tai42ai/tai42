@@ -43,8 +43,8 @@ from tai42_skeleton.operations import api_keys as operations_api_keys
 from tai42_skeleton.routers import api_keys
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.memory_versioned_store import MemoryVersionedStore
-from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._http_responses import response_data, response_error
 from ..access_control.conftest import (
@@ -1109,7 +1109,7 @@ async def test_create_non_dict_policy_data_400(store: _Fakes) -> None:
 
 
 async def test_edit_condition_by_stored_id_written(
-    store: _Fakes, pg_store: MemoryVersionedStore, acl_store: MappedStorage
+    store: _Fakes, pg_store: MemoryVersionedStore, acl_store: InMemoryTextStorage
 ) -> None:
     acl_store.items["quota"] = ".context.used < 3"
     await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/a"}))
@@ -1587,13 +1587,15 @@ _ACL_LINE = "stored id 'jq/acl' at condition is not a stored template"
 
 
 @pytest.fixture
-def acl_store(monkeypatch: pytest.MonkeyPatch) -> MappedStorage:
-    storage = MappedStorage({})
+def acl_store(monkeypatch: pytest.MonkeyPatch) -> InMemoryTextStorage:
+    storage = InMemoryTextStorage({})
     install_held_stored_files(monkeypatch, storage)
     return storage
 
 
-async def test_create_naming_a_condition_id_the_store_lacks_is_400(store: _Fakes, acl_store: MappedStorage) -> None:
+async def test_create_naming_a_condition_id_the_store_lacks_is_400(
+    store: _Fakes, acl_store: InMemoryTextStorage
+) -> None:
     resp = await api_keys.create_api_key(
         _req(body={"user_id": "u1", "description": "d", "scopes": [], "condition": {"id": "jq/acl"}})
     )
@@ -1602,7 +1604,7 @@ async def test_create_naming_a_condition_id_the_store_lacks_is_400(store: _Fakes
     assert store.pg.policy("u1") is None
 
 
-async def test_edit_naming_a_condition_id_the_store_lacks_is_400(store: _Fakes, acl_store: MappedStorage) -> None:
+async def test_edit_naming_a_condition_id_the_store_lacks_is_400(store: _Fakes, acl_store: InMemoryTextStorage) -> None:
     await _seed_key(store, condition="a")
     resp = await api_keys.edit_api_key(_req(path_params={"user_id": "u1"}, body={"condition": {"id": "jq/acl"}}))
     assert resp.status_code == 400
@@ -1611,7 +1613,7 @@ async def test_edit_naming_a_condition_id_the_store_lacks_is_400(store: _Fakes, 
 
 
 async def test_rollback_to_a_version_naming_an_id_the_store_lacks_is_400(
-    store: _Fakes, pg_store: MemoryVersionedStore, acl_store: MappedStorage
+    store: _Fakes, pg_store: MemoryVersionedStore, acl_store: InMemoryTextStorage
 ) -> None:
     acl_store.items["jq/acl"] = ".ok"
     await api_keys.add_scope_url(_req(body={"scope_id": "scope-a", "url": "/a"}))

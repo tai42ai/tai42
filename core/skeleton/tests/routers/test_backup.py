@@ -28,7 +28,6 @@ from starlette.requests import Request
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
-from tai42_contract.storage import ObjectStat, StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.app import instance, template_delete_referees
@@ -41,6 +40,7 @@ from .._fakes.access_control_gate import set_access_control, set_execution_gate
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
+from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
@@ -126,56 +126,57 @@ class _FakeConfigManager(ExclusiveWriteStore):
 
 
 class _FakeResourceManager:
-    """The content store as the ``storage`` section reaches it: each object is its bytes and
-    the content type it was written with. ``text_only`` models a store that holds text only,
-    whose bytes write strict-decodes UTF-8 exactly as the contract's text bridge does."""
+    """The content store as the ``storage`` section reaches it, over ``provider``: by default a bytes store
+    holding each of ``templates`` as UTF-8 text typed ``text/plain; charset=utf-8``."""
 
     has_provider = True
 
-    def __init__(self, templates=None, *, text_only: bool = False):
-        self.objects: dict[str, tuple[bytes, str | None]] = {
-            path: (content.encode("utf-8"), "text/plain; charset=utf-8") for path, content in (templates or {}).items()
-        }
-        self.text_only = text_only
+    def __init__(
+        self,
+        templates: dict[str, str] | None = None,
+        *,
+        provider: InMemoryBytesStorage | InMemoryTextStorage | None = None,
+    ) -> None:
+        if provider is None:
+            provider = InMemoryBytesStorage()
+            for path, content in (templates or {}).items():
+                provider.put(path, content.encode("utf-8"), "text/plain; charset=utf-8")
+        self.provider = provider
         self.cleared = 0
 
     def texts(self) -> dict[str, str]:
-        return {path: data.decode("utf-8") for path, (data, _) in self.objects.items()}
+        return {path: self.provider.stored_bytes(path).decode("utf-8") for path in self.provider.items}
 
     def clear_cache(self) -> None:
         # A template restore drops the compiled cache fleet-wide; the router import
         # broadcasts ``clear_template_cache`` and this local apply runs the self entry.
         self.cleared += 1
 
-    @property
-    def provider(self) -> _FakeResourceManager:
-        return self
-
-    async def load_object(self, path: str) -> StoredObject:
-        data, content_type = self.objects[path]
-        return StoredObject(data=data, content_type=content_type)
-
-    async def stat(self, path: str) -> ObjectStat:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        data, content_type = self.objects[path]
-        return ObjectStat(content_type=content_type, size=len(data))
-
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        if self.text_only:
-            data.decode("utf-8")
-            content_type = None
-        self.objects[path] = (data, content_type)
+        await self.provider.upload_bytes(path, data, content_type)
 
     async def render_templated_text(self, text, locale=None) -> str:
         """The condition render, resolving a stored ``id`` against the SAME store
-        ``upload_bytes`` writes into — so a condition template that has not been
+        the restore writes into — so a condition template that has not been
         restored yet raises exactly as the real manager does."""
         if text.id is None:
             return text.content
-        if text.id not in self.objects:
+        if text.id not in self.provider.items:
             raise TemplateNotFoundError(text.id)
-        return self.objects[text.id][0].decode("utf-8")
+        return self.provider.stored_bytes(text.id).decode("utf-8")
+
+
+async def _wipe(manager: _FakeResourceManager) -> None:
+    """Delete every object of ``manager``'s store."""
+    for path in list(manager.provider.items):
+        await manager.provider.delete(path)
+
+
+def _stored(manager: _FakeResourceManager) -> dict[str, tuple[bytes, str | None]]:
+    """Each object of ``manager``'s bytes store: its bytes and its stored type."""
+    provider = manager.provider
+    assert isinstance(provider, InMemoryBytesStorage)
+    return {path: (data, provider.content_types.get(path)) for path, data in provider.items.items()}
 
 
 class _FakeRouteConfig:
@@ -232,7 +233,7 @@ def records(monkeypatch) -> MemoryStoredFileOwnership:
 
 def _own_every_object(records: MemoryStoredFileOwnership, manager: _FakeResourceManager) -> None:
     """Stage each object ``manager`` holds as a stored file of the deployment."""
-    for path in manager.objects:
+    for path in manager.provider.items:
         records.own(path)
 
 
@@ -745,7 +746,7 @@ async def test_storage_roundtrip(monkeypatch, records):
         "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8")
     }
 
-    manager.objects = {}  # wipe
+    await _wipe(manager)
     records.records.clear()
     data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is True
@@ -757,7 +758,7 @@ async def test_storage_roundtrip(monkeypatch, records):
     del expected["fanout"]
     assert storage_report == expected
     assert manager.cleared == 1
-    assert manager.objects == {"greeting.j2": (b"hello {{ name }}", "text/plain; charset=utf-8")}
+    assert _stored(manager) == {"greeting.j2": (b"hello {{ name }}", "text/plain; charset=utf-8")}
 
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -766,8 +767,10 @@ _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monkeypatch, records):
     # One object that is not UTF-8 text never empties the section: it travels base64-encoded
     # beside the text template and both restore byte-equal with their content types.
-    manager = _FakeResourceManager({"greeting.j2": "hello {{ name }}"})
-    manager.objects["logo.png"] = (_PNG, "image/png")
+    provider = InMemoryBytesStorage()
+    provider.put("greeting.j2", b"hello {{ name }}", "text/plain; charset=utf-8")
+    provider.put("logo.png", _PNG, "image/png")
+    manager = _FakeResourceManager(provider=provider)
     _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
 
@@ -778,13 +781,13 @@ async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monke
         "logo.png": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
     }
 
-    stored = dict(manager.objects)
-    manager.objects = {}  # wipe
+    stored = _stored(manager)
+    await _wipe(manager)
     records.records.clear()
     data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is True
     assert data["sections"]["storage"]["created"] == 2
-    assert manager.objects == stored
+    assert _stored(manager) == stored
 
 
 async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypatch):
@@ -807,11 +810,11 @@ async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypa
         "template 'both.j2': entry must carry exactly one of content_text or content_base64",
         "template 'badb64.bin': content_base64 is not valid base64 (Only base64 data is allowed)",
     ]
-    assert manager.objects == {"ok.j2": (b"fine", "text/plain")}
+    assert _stored(manager) == {"ok.j2": (b"fine", "text/plain")}
 
 
 async def test_storage_import_binary_onto_a_text_only_store_is_a_per_path_rejection(monkeypatch):
-    manager = _FakeResourceManager(text_only=True)
+    manager = _FakeResourceManager(provider=InMemoryTextStorage())
     _install(monkeypatch, storage=_storage(manager))
 
     entries = {

@@ -399,13 +399,13 @@ def make_app(monkeypatch: pytest.MonkeyPatch):
 
     The ``by_id`` resources are also what the storage provider holds, so the register
     door's stored-id check finds them."""
-    from tests._fakes.recording_storage import MappedStorage
+    from tests._fakes.memory_storage import InMemoryTextStorage
 
     with ExitStack() as stack:
 
         def _make(*, by_id: dict | None = None, raise_tools: set[str] | None = None) -> _FakeApp:
             app = _FakeApp(by_id=by_id, raise_tools=raise_tools)
-            install_held_stored_files(monkeypatch, MappedStorage(dict(by_id or {})))
+            install_held_stored_files(monkeypatch, InMemoryTextStorage(dict(by_id or {})))
             stack.enter_context(tai42_app.bound(app))
             return app
 

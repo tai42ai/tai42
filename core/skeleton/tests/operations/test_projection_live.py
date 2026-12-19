@@ -283,19 +283,20 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
     """``read_resource`` projects at the tier of ``stat_resource``; ``get_template`` keeps its
     projection and its tool result is the ``TemplateEntry``: the content and the inferred
     schema side by side."""
+    from .._fakes.memory_storage import InMemoryBytesStorage
     from .._fakes.ownership_check import set_ownership_gate
-    from .._fakes.recording_storage import RecordingStorage
     from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
     read_op = faced_operation(operation_registry, "read_resource")
     stat_op = faced_operation(operation_registry, "stat_resource")
     assert (is_tier1(read_op), is_tier2(read_op)) == (is_tier1(stat_op), is_tier2(stat_op)) == (False, False)
-    store = RecordingStorage({"greet.txt": (b"Hello {{ name }}", "text/plain")})
+    store = InMemoryBytesStorage()
+    store.put("greet.txt", b"Hello {{ name }}", "text/plain")
 
     async def run():
         async with app.app_context(_manifest()):
             monkeypatch.setattr(app._storage_registry, "_provider", store)
-            install_stored_file_ownership(monkeypatch, records_of(store.objects))
+            install_stored_file_ownership(monkeypatch, records_of(store.items))
             set_ownership_gate(monkeypatch, enable=False)
             live = await app.tools.get_tools()
             for name in ("read_resource", "stat_resource", "get_template"):

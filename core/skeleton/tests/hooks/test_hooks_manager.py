@@ -12,7 +12,7 @@ import re
 import pytest
 from tai42_contract.hooks import HookParams, HooksManager, HookSubject
 from tai42_contract.template import TemplatedText
-from tests._fakes.recording_storage import MappedStorage
+from tests._fakes.memory_storage import InMemoryTextStorage
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
@@ -83,8 +83,8 @@ _STORED_JQ = "jq/x"
 
 
 @pytest.fixture
-def stored(monkeypatch: pytest.MonkeyPatch) -> MappedStorage:
-    storage = MappedStorage({_STORED_JQ: ".a"})
+def stored(monkeypatch: pytest.MonkeyPatch) -> InMemoryTextStorage:
+    storage = InMemoryTextStorage({_STORED_JQ: ".a"})
     install_held_stored_files(monkeypatch, storage)
     return storage
 
@@ -112,7 +112,7 @@ _HOOK_SITES = ["condition", "subject.key_expr", "start_expr", "cancel_expr", "re
 
 
 @pytest.mark.parametrize("site", _HOOK_SITES)
-async def test_register_refuses_a_stored_id_the_store_lacks(stored: MappedStorage, site: str) -> None:
+async def test_register_refuses_a_stored_id_the_store_lacks(stored: InMemoryTextStorage, site: str) -> None:
     manager = InMemoryHooksManager(_settings())
     line = f"stored id 'jq/missing' at {site} is not a stored template"
     with pytest.raises(ValueError, match="^" + re.escape(line) + "$"):
@@ -121,13 +121,13 @@ async def test_register_refuses_a_stored_id_the_store_lacks(stored: MappedStorag
 
 
 @pytest.mark.parametrize("site", _HOOK_SITES)
-async def test_register_stores_a_hook_whose_stored_ids_exist(stored: MappedStorage, site: str) -> None:
+async def test_register_stores_a_hook_whose_stored_ids_exist(stored: InMemoryTextStorage, site: str) -> None:
     manager = InMemoryHooksManager(_settings())
     assert await manager.register(_hook_naming(site, TemplatedText(id=_STORED_JQ))) is True
     assert set(await manager.list_hooks()) == {"h"}
 
 
-async def test_register_refuses_a_non_canonical_id_with_the_guard_line(stored: MappedStorage) -> None:
+async def test_register_refuses_a_non_canonical_id_with_the_guard_line(stored: InMemoryTextStorage) -> None:
     manager = InMemoryHooksManager(_settings())
     prefix = "stored id './x' at subject.key_expr: non-canonical store key './x'"
     with pytest.raises(ValueError, match="^" + re.escape(prefix)):
@@ -145,7 +145,7 @@ async def test_a_restored_hook_whose_inline_condition_computes_its_include_name_
 
     from .._fakes.caller_identity import bound_caller_identity
     from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-    from .._fakes.recording_storage import RecordingStorage
+    from .._fakes.memory_storage import InMemoryBytesStorage
 
     with tai42_app.bound(instance.build_app()):
         records = stage_gated_stored_files(monkeypatch)
@@ -160,7 +160,7 @@ async def test_a_restored_hook_whose_inline_condition_computes_its_include_name_
             condition=TemplatedText(content='{% include "x/pa" ~ "rt" %}'),
         )
         provider = instance.app.storage.provider
-        assert isinstance(provider, RecordingStorage)
+        assert isinstance(provider, InMemoryBytesStorage)
 
         with bound_caller_identity("root", is_admin=True):
             assert await manager.restore(hook) is True

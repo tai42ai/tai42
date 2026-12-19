@@ -92,8 +92,8 @@ from tai42_skeleton.utils import redis_lease as redis_lease_module
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.configuration_race import Pause
 from .._fakes.in_process_compute_pool import InProcessComputePool
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import admit_every_use
-from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._interactions_store import configure_interactions_store
@@ -403,7 +403,7 @@ class _OpsFakeTools:
 
 
 class _FakeStorage:
-    def __init__(self, resource_manager: FakeTemplateRenderer, provider: MappedStorage) -> None:
+    def __init__(self, resource_manager: FakeTemplateRenderer, provider: InMemoryTextStorage) -> None:
         self.resource_manager = resource_manager
         self.provider = provider
 
@@ -447,7 +447,7 @@ class _OpsFakeApp:
         self._target_validator_registry = TargetBindValidatorRegistry()
         self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
         # The provider holds what the resource manager serves, so the stored-id check finds it.
-        self.storage = _FakeStorage(FakeTemplateRenderer(by_id or {}), MappedStorage(dict(by_id or {})))
+        self.storage = _FakeStorage(FakeTemplateRenderer(by_id or {}), InMemoryTextStorage(dict(by_id or {})))
         # The ``app.states`` seam the widened thread/person delete ops reach to forget a
         # forgotten subject's declared state. Inert while the states feature is unconfigured
         # (the delete's state-erase step no-ops then); a test that wires the fake state store

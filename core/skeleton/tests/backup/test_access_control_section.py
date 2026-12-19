@@ -27,8 +27,8 @@ from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.backup import import_backup
 
 from .._deployment_settings import turn_default_database_on
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     FailingHolds,
     MemoryStoredFileOwnership,
@@ -628,9 +628,9 @@ _ACL_LINE = "stored id 'jq/acl' at condition is not a stored template"
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
+def store(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
     """An empty content store installed as the app's provider, serving the store section and the id check."""
-    storage = RecordingStorage()
+    storage = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
     install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
@@ -654,7 +654,7 @@ def _gated_token(user_id: str) -> dict[str, Any]:
 
 
 async def test_import_reports_a_token_naming_an_id_the_store_lacks(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     report = await ac_backup.import_access_control({"tokens": [_gated_token("k-gated")]}, "skip")
     assert report.errors == [f"token 'k-gated': {_ACL_LINE}"]
@@ -664,7 +664,7 @@ async def test_import_reports_a_token_naming_an_id_the_store_lacks(
 
 
 async def test_import_reports_a_principal_naming_an_id_the_store_lacks(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     report = await ac_backup.import_access_control({"principals": [_gated_principal("owner-2")]}, "skip")
     assert report.errors == [f"principal 'owner-2': {_ACL_LINE}"]
@@ -713,7 +713,7 @@ def local_evict(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.usefixtures("process_app_bound")
 @pytest.mark.usefixtures("local_evict")
 async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_the_rows_naming_it(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     document = _archive_with_acl({"owner": "owner-1", "visibility": "shared", "shared_with": "*"})
     result = await import_backup(document, ["access_control", "storage"])
@@ -733,7 +733,7 @@ async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_
     monkeypatch: pytest.MonkeyPatch,
     pg: FakeAccessControlPg,
     provider: SpyApiKeyProvider,
-    store: RecordingStorage,
+    store: InMemoryBytesStorage,
     ownership: dict[str, Any],
 ) -> None:
     set_ownership_gate(monkeypatch, enable=True)
@@ -751,7 +751,7 @@ async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_
 @pytest.mark.usefixtures("process_app_bound")
 @pytest.mark.usefixtures("local_evict")
 async def test_with_access_control_off_a_restored_principal_naming_the_one_principal_s_private_file_restores(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     result = await import_backup(_archive_with_acl({"owner": "deployment"}), ["access_control", "storage"])
     assert result.sections["storage"].errors == []

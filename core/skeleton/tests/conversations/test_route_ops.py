@@ -29,8 +29,8 @@ from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import MappedStorage
 from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
 from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
@@ -1762,7 +1762,7 @@ async def test_create_rejects_a_start_expr_that_cannot_be_rendered(wired, monkey
 
     resources = {"broken-payload": "{{ oops"}
     monkeypatch.setattr(instance.app.storage, "resource_manager", resource_manager_holding(resources))
-    held = MappedStorage(resources)
+    held = InMemoryTextStorage.sharing(resources)
     monkeypatch.setattr(instance.app.storage, "provider", held)
     install_stored_file_ownership(monkeypatch, HeldStoredFiles(held))
     with pytest.raises(BadRequestError, match=message):

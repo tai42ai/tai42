@@ -825,7 +825,7 @@ async def test_an_install_whose_skill_write_fails_part_way_leaves_no_folder_behi
         with pytest.raises(OSError, match="disk full"):
             await world.h.installer().install("tai42/toolbox")
 
-    assert world.provider.objects == {}
+    assert world.provider.items == {}
     assert world.records.records == {}
     assert world.h.cm._manifest.get("skills", []) == []
     assert world.h.store.record_calls == []
@@ -844,7 +844,7 @@ async def test_an_install_whose_skill_folder_holds_no_file_is_refused_and_unwind
             await world.h.installer().install("tai42/toolbox")
 
     assert str(refused.value) == "plugin item notes: skill path skills/notes holds no file in the installed package"
-    assert world.provider.objects == {}
+    assert world.provider.items == {}
     assert world.h.svc.writes == []
     assert world.h.store.record_calls == []
     assert layer_inputs(world.h) is None

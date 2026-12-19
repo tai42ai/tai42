@@ -82,7 +82,7 @@ def _manifest() -> Manifest:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> StoredFilesStorage:
     provider = StoredFilesStorage(install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()))
-    provider.put("schemas/out", b'{"type": "object"}', "application/json")
+    provider.stage_stored_file("schemas/out", b'{"type": "object"}', "application/json")
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     return provider
 
@@ -150,7 +150,7 @@ def test_a_missing_schema_id_is_refused_at_save_version_and_validate(versioning_
 
 def test_a_rollback_to_a_version_whose_schema_id_is_gone_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
-        store.put("schemas/missing", b'{"type": "object"}', "application/json")
+        store.stage_stored_file("schemas/missing", b'{"type": "object"}', "application/json")
         await _create("p", output_schema={"id": "schemas/missing"})
         await _save("p", output_schema=None)
         await store.delete("schemas/missing")
@@ -176,7 +176,7 @@ def test_a_declared_extractor_names_its_ids_at_its_sites(versioning_pg, store) -
         )
         assert not await preset_stored("p")
         assert not await preset_stored("q")
-        store.put("jq/missing", b".")
+        store.stage_stored_file("jq/missing", b".")
         await _create("p", base_tool="jq_refs_tool")
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -252,7 +252,7 @@ def test_an_agent_preset_naming_a_missing_prompt_is_refused(versioning_pg, store
 
 def test_an_agent_preset_rollback_to_a_gone_prompt_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
-        store.put("prompts/missing", b"be brief")
+        store.stage_stored_file("prompts/missing", b"be brief")
         await _create("p", base_tool="tools_agent", fixed_kwargs={"system_prompt": {"id": "prompts/missing"}})
         await _save("p", fixed_kwargs={})
         await store.delete("prompts/missing")
@@ -274,9 +274,9 @@ def test_a_subagent_prompt_is_read_at_its_place(versioning_pg, store) -> None:
 def test_a_prompt_stored_only_as_a_locale_variant_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
         missing = {"system_prompt": {"id": "prompts/missing"}}
-        store.put("prompts/missing@he", b"shalom")
+        store.stage_stored_file("prompts/missing@he", b"shalom")
         assert await _refused(_create("p", base_tool="tools_agent", fixed_kwargs=missing)) == _PROMPT_MISS
-        store.put("prompts/missing", b"hello")
+        store.stage_stored_file("prompts/missing", b"hello")
         await _create("p", base_tool="tools_agent", fixed_kwargs=missing)
         await _create("q", base_tool="tools_agent", fixed_kwargs={"system_prompt": {"content": "inline"}})
 
@@ -319,7 +319,7 @@ def test_a_branch_tools_own_template_field_is_read_at_every_door(
             name="p", base_tool="echo_jqpass", description="d", fixed_kwargs=blob
         )
         assert verdict == {"valid": False, "error": _JQ_MISS}
-        store.put("jq/missing", b".")
+        store.stage_stored_file("jq/missing", b".")
         await hooks_ops.register_hook(
             name="h", topic="events", target_kind="tool", target_name="echo_jqpass", runs_as=None, tool_kwargs=blob
         )
@@ -335,7 +335,7 @@ def test_a_branch_preset_save_version_and_rollback_read_its_own_field(versioning
         blob = {"jq_expression": {"id": "jq/missing"}}
         await _create("p", base_tool="echo_jqpass")
         assert await _refused(_save("p", fixed_kwargs=blob)) == _JQ_MISS
-        store.put("jq/missing", b".")
+        store.stage_stored_file("jq/missing", b".")
         await _save("p", fixed_kwargs=blob)
         await _save("p", fixed_kwargs={})
         await store.delete("jq/missing")
@@ -356,7 +356,7 @@ def test_the_reader_answers_an_agents_ids_in_walk_order_stored_or_not(versioning
             TemplateRef(id="prompts/b", site="subagents[0].system_prompt"),
         ]
         assert await tools.kwargs_template_refs("tools_agent", blob) == expected
-        store.put("prompts/a", b"a")
+        store.stage_stored_file("prompts/a", b"a")
         assert await tools.kwargs_template_refs("tools_agent", blob) == expected
         assert await tools.kwargs_template_refs("tools_agent", {"system_prompt": {"content": "x"}}) == []
         assert await tools.kwargs_template_refs("tools_agent", {}) == []

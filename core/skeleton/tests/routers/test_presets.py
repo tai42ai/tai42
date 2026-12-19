@@ -53,8 +53,8 @@ from tai42_skeleton.tools.binding import UnknownToolError
 from .._fakes.binding_save_seam import patch_binding_save, patch_saved_binding
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
-from .._fakes.recording_storage import RecordingStorage
 from .._http_requests import json_request, raw_json_request
 from .._http_responses import response_data, response_error, response_json
 from .._writer_exit_edge import stand_in_edge
@@ -2955,7 +2955,7 @@ def test_create_and_save_version_thread_the_state_binding_over_http(versioning_p
 
 
 def test_create_refuses_a_state_binding_naming_an_id_the_store_lacks(versioning_pg, emit, monkeypatch):
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", RecordingStorage())
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     binding = {"states": [{"state": "status", "subject_expr": {"id": "jq/subject"}}]}
 
     async def run():

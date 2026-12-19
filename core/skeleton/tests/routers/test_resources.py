@@ -19,7 +19,7 @@ from .._fakes.content_fixtures import (
     RAGGED_CSV_MESSAGE,
     locked_pdf,
 )
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -85,8 +85,8 @@ async def test_render_media_is_400(bind):
     assert "Cannot render media" in response_error(resp)
 
 
-def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> RecordingStorage:
-    provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
+def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> InMemoryBytesStorage:
+    provider = InMemoryBytesStorage(objects)
     manager = ResourceManager(
         provider,
         on_evicted=lambda _eviction: None,

@@ -22,11 +22,10 @@ from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as ops
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
-from .._fakes.recording_storage import MappedStorage
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -49,13 +48,6 @@ _STORED_BASE = {
 _STORED: dict[str, str] = {}
 
 
-class _Store(MappedStorage):
-    """Serves ``_STORED`` itself, so a test edits a stored body in place."""
-
-    def __init__(self) -> None:
-        super().__init__(_STORED)
-
-
 class _App:
     def __init__(self, manager: ResourceManager) -> None:
         self.storage = type("_S", (), {"resource_manager": manager})()
@@ -65,13 +57,11 @@ class _App:
 def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
     _STORED.clear()
     _STORED.update(_STORED_BASE)
-    registry = StorageRegistry()
-    registry.register_storage(_Store)
-    provider = registry.provider
-    assert provider is not None
+    # The store serves ``_STORED`` itself, so a test edits a stored body in place.
+    provider = InMemoryTextStorage.sharing(_STORED)
     install_held_stored_files(monkeypatch, provider)
     return ResourceManager(
-        registry.provider,
+        provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
         held_through_store=app_held_through_store,
@@ -117,10 +107,10 @@ async def test_a_stored_program_body_that_fails_while_rendering_is_refused_at_sa
 async def test_a_store_outage_while_rendering_a_stored_program_propagates_at_save(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _down(self: _Store, path: str) -> str:
+    async def _down(self: InMemoryTextStorage, path: str) -> str:
         raise ConnectionError("store down")
 
-    monkeypatch.setattr(_Store, "load", _down)
+    monkeypatch.setattr(InMemoryTextStorage, "load", _down)
     with pytest.raises(ConnectionError, match="store down"):
         await _put("t", {"template_jq": {"any_due": {"purpose": "input", "jq": {"id": "stored-any-due.jq"}}}})
 

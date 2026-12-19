@@ -12,7 +12,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.backup import webhooks_section
 from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 
-from .._fakes.recording_storage import MappedStorage
+from .._fakes.memory_storage import InMemoryTextStorage
 from .conftest import _link_record
 
 # -- per-item malformations ---------------------------------------------------
@@ -302,7 +302,7 @@ async def test_hook_with_non_compiling_jq_per_record_rest_restored(store) -> Non
 
 
 async def test_hook_naming_a_stored_id_the_store_lacks_per_record_rest_restored(store, monkeypatch) -> None:
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({}))
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryTextStorage({}))
     doc = {
         "hooks": [
             {

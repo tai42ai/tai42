@@ -57,8 +57,8 @@ from tai42_skeleton.versioning.backup import import_versioned_documents
 from .._env_gated_tiers import require_real_pg
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import lowering_reads_the_configurations
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
 
 pytestmark = pytest.mark.integration
@@ -314,7 +314,7 @@ async def _no_write_referee(_path: str, _content: str | bytes) -> WriteJudgment:
     return _refusing_no_write
 
 
-def _store_writes(objects: RecordingStorage, held_templates) -> StoreWrites:
+def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:
     """The store writes over ``objects``, every delete's holders read from ``held_templates``."""
     return StoreWrites(
         lambda: objects,
@@ -328,11 +328,11 @@ def _store_writes(objects: RecordingStorage, held_templates) -> StoreWrites:
 
 
 @pytest.fixture
-def objects() -> RecordingStorage:
-    return RecordingStorage()
+def objects() -> InMemoryBytesStorage:
+    return InMemoryBytesStorage()
 
 
-async def _deletes(objects: RecordingStorage, resource_id: str, maker: str) -> None:
+async def _deletes(objects: InMemoryBytesStorage, resource_id: str, maker: str) -> None:
     """The maker's delete of ``resource_id``, its holders read from the configuration referees."""
     writes = _store_writes(objects, _configuration_holders)
     with bound_caller_identity(maker):
@@ -341,7 +341,7 @@ async def _deletes(objects: RecordingStorage, resource_id: str, maker: str) -> N
 
 @pytest.mark.parametrize("first", ["policy", "delete"])
 async def test_a_policy_write_and_the_file_s_delete_raced_end_with_one_refusal_and_no_deadlock(
-    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, objects: RecordingStorage, first: str
+    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, objects: InMemoryBytesStorage, first: str
 ) -> None:
     maker, governed = people
     for race in range(RACES):
@@ -363,7 +363,7 @@ async def test_a_policy_write_and_the_file_s_delete_raced_end_with_one_refusal_a
             assert isinstance(refused["policy"], ValueError)
             assert str(refused["policy"]) == f"stored id {resource_id!r} at condition is not a stored template"
             assert await records.get(resource_id) is None
-            assert resource_id not in objects.objects
+            assert resource_id not in objects.items
         else:
             assert isinstance(refused["delete"], StoredObjectHeldError)
             assert str(refused["delete"]) == (
@@ -371,7 +371,7 @@ async def test_a_policy_write_and_the_file_s_delete_raced_end_with_one_refusal_a
             )
             assert policy["condition"] == {"id": resource_id}
             assert await records.get(resource_id) is not None
-            assert resource_id in objects.objects
+            assert resource_id in objects.items
             await management.restore_policy_body(governed, {**policy, "condition": None})
 
 
@@ -442,7 +442,7 @@ async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_
     people: tuple[str, str],
     token: str,
     role_ids: list[int],
-    objects: RecordingStorage,
+    objects: InMemoryBytesStorage,
     kind: str,
 ) -> None:
     set_ownership_gate(monkeypatch, enable=False)
@@ -695,7 +695,11 @@ async def test_as_many_assignments_as_the_pool_holds_all_complete(
 
 @pytest.mark.usefixtures("pool_size")
 async def test_a_delete_whose_gather_runs_while_guarded_writes_arrive_deletes_and_every_write_completes(
-    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, objects: RecordingStorage, pool_size: int
+    records: PostgresStoredFileOwnership,
+    people: tuple[str, str],
+    token: str,
+    objects: InMemoryBytesStorage,
+    pool_size: int,
 ) -> None:
     maker, governed = people
     resource_id = f"{token}/deleted.txt"

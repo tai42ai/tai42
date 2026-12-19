@@ -34,18 +34,6 @@ _DATA_PNG = f"data:image/png;base64,{base64.b64encode(_PNG).decode()}"
 _NOT_FOUND = "stored media not found"
 
 
-class _CountingStorage(InMemoryBytesStorage):
-    """Records every ``load_bytes`` call."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.loads: list[str] = []
-
-    async def load_bytes(self, path: str) -> bytes:
-        self.loads.append(path)
-        return await super().load_bytes(path)
-
-
 @pytest.fixture
 def outbound(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx):
     # The outbound Redis store, configured; no conversations store, so no inbound record exists.
@@ -60,11 +48,11 @@ def outbound(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx):
 
 @pytest.fixture
 async def inbound(outbound):
-    # The inbound blob store too: a ``fakeredis[lua]`` metadata store and a counting blob provider.
+    # The inbound blob store too: a ``fakeredis[lua]`` metadata store and a blob provider logging its reads.
     monkeypatch = outbound.monkeypatch
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     async with media_meta_on_fakeredis(monkeypatch):
-        provider = _CountingStorage()
+        provider = InMemoryBytesStorage()
         monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
         yield SimpleNamespace(
             provider=provider,
@@ -116,7 +104,7 @@ async def test_a_malformed_id_is_not_found(inbound):
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media("too-short", max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_an_unknown_id_is_not_found(inbound):
@@ -131,7 +119,7 @@ async def test_a_pending_inbound_item_is_not_found_and_its_bytes_are_never_loade
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media(media_id, max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_an_inbound_record_whose_blob_is_absent_is_not_found(inbound):
@@ -181,7 +169,7 @@ async def test_an_inbound_item_over_max_bytes_is_refused_from_its_record_alone(i
     with pytest.raises(MediaTooLargeError) as caught:
         await load_served_media(media_id, max_bytes=len(_PNG) - 1)
     assert str(caught.value) == f"stored media is {len(_PNG)} bytes, over the {len(_PNG) - 1}-byte limit"
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_an_outbound_item_over_max_bytes_is_refused(outbound):
@@ -225,7 +213,7 @@ async def test_the_held_ids_are_those_either_store_holds_a_pending_inbound_item_
     held = await held_media_ids({bound, pending, outbound_id, "u" * 43, "too-short"})
 
     assert held == {bound, outbound_id}
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_no_media_store_configured_holds_no_id(outbound):

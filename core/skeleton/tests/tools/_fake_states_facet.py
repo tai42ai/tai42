@@ -38,7 +38,7 @@ from tai42_kit.states.template_jq import select_template_jq
 
 from tai42_skeleton.states.service.subjects import _SubjectMixin
 
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_renderer import FakeTemplateRenderer
 
 DECL = StateDeclaration(
@@ -222,7 +222,7 @@ class FakeStates(_SubjectMixin):
 
 
 # The stored files the by-id slots of the binding tests name; the stored-id check asks their records.
-BY_ID_PROVIDER = RecordingStorage(dict.fromkeys(("subj", "scope", "inj", "upd", "op", "broken-expr"), (b".", None)))
+BY_ID_PROVIDER = InMemoryBytesStorage(dict.fromkeys(("subj", "scope", "inj", "upd", "op", "broken-expr"), b"."))
 
 
 def fake_storage(resource_manager: Any) -> SimpleNamespace:

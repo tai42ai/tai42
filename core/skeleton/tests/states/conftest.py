@@ -57,7 +57,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.client_ctx import serve_fake_postgres
-from .._fakes.recording_storage import MappedStorage
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
 
@@ -1786,7 +1786,7 @@ def svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
 def check_resources_held(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake store's check resources served by the app's storage provider as held stored files, so a
     by-id body naming one renders."""
-    install_held_stored_files(monkeypatch, MappedStorage(_CHECK_RESOURCES))
+    install_held_stored_files(monkeypatch, InMemoryTextStorage.sharing(_CHECK_RESOURCES))
 
 
 @pytest.fixture

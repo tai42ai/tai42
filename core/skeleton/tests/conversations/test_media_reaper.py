@@ -31,7 +31,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
 from .._fakes.access_control_gate import set_execution_gate
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_holders import fresh_referees
 from .conftest import media_blob, media_meta_on_fakeredis, put_media_meta
 
@@ -54,11 +54,12 @@ def store(lua_redis: aioredis.FakeRedis) -> InboundMediaMetaStore:
     return InboundMediaMetaStore(ConversationsSettings())
 
 
-class _FakeProvider:
-    """A blob provider whose ``delete`` raises ``FileNotFoundError`` on a miss, like every implementer."""
+class _FakeProvider(InMemoryBytesStorage):
+    """A blob store holding ``existing``; it records each delete's state context and each delete it lands, and
+    fails a delete of a path in ``fault_on`` as a store connection error."""
 
     def __init__(self, existing: set[str]) -> None:
-        self.existing = set(existing)
+        super().__init__(dict.fromkeys(existing, b""))
         self.deleted: list[str] = []
         self.fault_on: set[str] = set()
         self.contexts: list[StateContext | None] = []
@@ -67,13 +68,8 @@ class _FakeProvider:
         self.contexts.append(current_state_context())
         if path in self.fault_on:
             raise RuntimeError("store connection error")
-        if path not in self.existing:
-            raise FileNotFoundError(path)
-        self.existing.discard(path)
+        await super().delete(path)
         self.deleted.append(path)
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(self.existing, directory)
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +106,7 @@ async def test_reaps_expired_bound_blob_and_meta(store, lua_redis, monkeypatch, 
     assert await store.get("due") is None
     assert await store.score("due") is None
     # The not-yet-due member is untouched: blob, hash and expiry member all survive.
-    assert media_blob("live") in provider.existing
+    assert media_blob("live") in provider.items
     assert await store.get("live") is not None
     assert await store.score("live") == 9000.0
 
@@ -144,7 +140,7 @@ async def test_media_reaper_reaps_abandoned_pending(store, lua_redis, monkeypatc
     assert await store.get("abandoned") is None
     # A pending upload still inside its window is untouched.
     assert await store.get("fresh") is not None
-    assert media_blob("fresh") in provider.existing
+    assert media_blob("fresh") in provider.items
 
 
 async def test_media_reaper_bound_rescored_survives_pending_horizon(store, lua_redis, monkeypatch, fixed_now):
@@ -224,7 +220,7 @@ async def test_media_reaper_is_sole_deleter(store, lua_redis, monkeypatch, fixed
     # A pass over a surface with nothing due deletes nothing.
     assert await media_reaper.reap_expired_media_once() == 0
     assert await store.get("kept") is not None
-    assert media_blob("kept") in provider.existing
+    assert media_blob("kept") in provider.items
 
     # Only when a member is past its horizon does the reaper delete it.
     await put_media_meta(store, "due", pending=False, bound_record_id="msg-2", expiry_at=1000.0)
@@ -297,7 +293,7 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     referees.register(_referee)
 
     assert await media_reaper.reap_expired_media_once() == 0
-    assert provider.existing == {media_blob("held")}
+    assert set(provider.items) == {media_blob("held")}
     assert await store.get("held") is not None
     assert await store.score("held") == 1000.0
     assert events == [(media_reaper.MEDIA_REAP_FAILED_EVENT_TOPIC, {"media_id": "held"})]

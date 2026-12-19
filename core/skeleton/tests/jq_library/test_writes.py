@@ -299,4 +299,4 @@ async def test_a_library_file_whose_include_its_writer_cannot_read_is_the_422_na
         await put_jq_library_files({"x.jq": 'def x: "{% include "a/secret" %}";'})
     assert excinfo.value.status == 422
     assert str(excinfo.value).startswith("jq library file 'jq-library/files/x.jq' does not render: ")
-    assert "jq-library/files/x.jq" not in gated_library.provider.objects
+    assert "jq-library/files/x.jq" not in gated_library.provider.items

@@ -33,8 +33,8 @@ from .._fakes.content_fixtures import (
     SQL_LATIN1,
     locked_pdf,
 )
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     StoredFilesStorage,
@@ -60,7 +60,7 @@ from ._json_body_stand_in import json_body_stand_in
 @pytest.fixture(autouse=True)
 def files(monkeypatch) -> MemoryStoredFileOwnership:
     """The stored files' records in memory, access control off, a provider registered: each test stages its own."""
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", RecordingStorage())
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     set_ownership_gate(monkeypatch, enable=False)
     return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
@@ -157,7 +157,7 @@ async def test_upload_beneath_a_file_id_is_409_naming_the_file_without_placing_i
 )
 @pytest.mark.usefixtures("admin_caller")
 async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handler, path, refusal):
-    provider = RecordingStorage({"jq/gate": (b".a", None)})
+    provider = InMemoryBytesStorage({"jq/gate": b".a"})
     files.own("jq/gate")
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
@@ -177,7 +177,7 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
     resp = await handler(json_body_stand_in({"path": path}))
     assert resp.status_code == 409
     assert response_json(resp) == {"error": refusal, "holders": HELD_HOLDERS}
-    assert list(provider.objects) == ["jq/gate"]
+    assert list(provider.items) == ["jq/gate"]
 
 
 _POLICY_ROWS = [
@@ -186,11 +186,11 @@ _POLICY_ROWS = [
 ]
 
 
-def _identities_name_jq_gate(monkeypatch) -> RecordingStorage:
+def _identities_name_jq_gate(monkeypatch) -> InMemoryBytesStorage:
     """A stored ``jq/gate`` that principal ``alice`` and api key ``key-1`` name, read by the
     platform's access-control referee as the only template-delete referee."""
-    provider = RecordingStorage({"jq/gate": (b".a", None)})
-    install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    provider = InMemoryBytesStorage({"jq/gate": b".a"})
+    install_stored_file_ownership(monkeypatch, records_of(provider.items))
     fake_app = SimpleNamespace(
         storage=SimpleNamespace(
             resource_manager=ResourceManager(
@@ -230,7 +230,7 @@ async def test_a_role_member_refused_delete_counts_the_identities_and_reads_who_
         "ask someone with access to 'access-control' to remove those references first"
     )
     assert not any(user in json.dumps(body) for user in ("alice", "key-1"))
-    assert list(provider.objects) == ["jq/gate"]
+    assert list(provider.items) == ["jq/gate"]
 
 
 def test_with_access_control_off_a_refused_delete_over_http_names_the_identities(monkeypatch):
@@ -253,7 +253,7 @@ def test_with_access_control_off_a_refused_delete_over_http_names_the_identities
         "- api key 'key-1' names 'jq/gate' at condition\n"
         "remove those references first"
     )
-    assert list(provider.objects) == ["jq/gate"]
+    assert list(provider.items) == ["jq/gate"]
 
 
 async def test_delete_traversal_rejected(manager):
@@ -445,7 +445,7 @@ async def _entry(template_id: str):
 
 
 async def test_get_answers_the_template_entry_shape(real_manager):
-    real_manager.put("a.j2", b"Hello {{ name }}", "text/plain")
+    real_manager.stage_stored_file("a.j2", b"Hello {{ name }}", "text/plain")
     resp = await _entry("a.j2")
     assert resp.status_code == 200
     body = response_data(resp)
@@ -503,8 +503,8 @@ async def test_get_a_stored_file_whose_object_is_missing_is_404(real_manager):
 
 
 async def test_get_sql_and_javascript_are_text_entries(real_manager):
-    real_manager.put("queries/lookup.sql", SQL)
-    real_manager.put("app/greet.js", JAVASCRIPT)
+    real_manager.stage_stored_file("queries/lookup.sql", SQL)
+    real_manager.stage_stored_file("app/greet.js", JAVASCRIPT)
     sql = response_data(await _entry("queries/lookup.sql"))
     assert (sql["kind"], sql["content"]) == ("text", SQL.decode())
     assert list(sql["schema"]["properties"]) == ["account_id"]
@@ -513,13 +513,13 @@ async def test_get_sql_and_javascript_are_text_entries(real_manager):
 
 
 async def test_get_empty_object_is_empty_text(real_manager):
-    real_manager.put("empty.j2", b"")
+    real_manager.stage_stored_file("empty.j2", b"")
     body = response_data(await _entry("empty.j2"))
     assert (body["kind"], body["content"]) == ("text", "")
 
 
 async def test_get_pdf_is_a_document_with_a_null_schema(real_manager):
-    real_manager.put("docs/notes.pdf", NOTES_PDF, "application/pdf")
+    real_manager.stage_stored_file("docs/notes.pdf", NOTES_PDF, "application/pdf")
     body = response_data(await _entry("docs/notes.pdf"))
     assert body["kind"] == "document"
     assert "Quarterly notes" in body["content"]
@@ -527,9 +527,9 @@ async def test_get_pdf_is_a_document_with_a_null_schema(real_manager):
 
 
 async def test_get_refusals_answer_400_with_their_text(real_manager):
-    real_manager.put("queries/latin.sql", SQL_LATIN1)
-    real_manager.put("docs/locked.pdf", locked_pdf())
-    real_manager.put("data/scores.csv", RAGGED_CSV)
+    real_manager.stage_stored_file("queries/latin.sql", SQL_LATIN1)
+    real_manager.stage_stored_file("docs/locked.pdf", locked_pdf())
+    real_manager.stage_stored_file("data/scores.csv", RAGGED_CSV)
     latin = await _entry("queries/latin.sql")
     assert latin.status_code == 400
     assert response_error(latin).startswith("resource 'queries/latin.sql' cannot be loaded: ")
@@ -547,7 +547,7 @@ async def test_get_refusals_answer_400_with_their_text(real_manager):
 
 @pytest.mark.usefixtures("files_extra_missing")
 async def test_get_without_the_files_extra_is_501_while_a_by_id_render_still_renders(real_manager):
-    real_manager.put("greet.j2", b"Hello {{ name }}")
+    real_manager.stage_stored_file("greet.j2", b"Hello {{ name }}")
     resp = await _entry("greet.j2")
     assert resp.status_code == 501
     assert response_json(resp) == {"error": FILES_INSTALL_LINE, "code": "files-not-configured"}

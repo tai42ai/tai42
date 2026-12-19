@@ -33,8 +33,8 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .._http_requests import http_request, path_params_request
@@ -168,7 +168,7 @@ async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_choos
     assert ownership_module._choice is None
 
 
-class _WritesRecorded(RecordingStorage):
+class _WritesRecorded(InMemoryBytesStorage):
     """A provider recording each write and delete it is asked for in ``calls``."""
 
     async def upload(self, path: str, content: str) -> None:

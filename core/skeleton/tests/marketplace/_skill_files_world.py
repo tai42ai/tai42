@@ -23,7 +23,7 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.gated_stored_files import stage_gated_stored_files
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._fakes.template_holders import fresh_referees, held_records_shared_with_everyone
 from ._installer_fakes import Harness
@@ -49,7 +49,7 @@ def version_folder(version: str, item: str = "notes") -> str:
 class SkillWorld:
     """The harness, the content store's provider and the stored files' records a skill test reads."""
 
-    def __init__(self, h: Harness, provider: RecordingStorage, records: MemoryStoredFileOwnership) -> None:
+    def __init__(self, h: Harness, provider: InMemoryBytesStorage, records: MemoryStoredFileOwnership) -> None:
         self.h = h
         self.provider = provider
         self.records = records
@@ -69,9 +69,7 @@ class SkillWorld:
     def stored(self, folder: str) -> dict[str, bytes]:
         """The objects the provider holds under ``folder``, by their path under it."""
         prefix = f"{folder}/"
-        return {
-            key[len(prefix) :]: data for key, (data, _type) in self.provider.objects.items() if key.startswith(prefix)
-        }
+        return {key[len(prefix) :]: data for key, data in self.provider.items.items() if key.startswith(prefix)}
 
     def stored_records(self, folder: str) -> dict[str, StoredFileOwnership]:
         """The stored files' records under ``folder``, by their path under it."""
@@ -109,6 +107,6 @@ def skill_world(monkeypatch: pytest.MonkeyPatch, **harness_kwargs: Any) -> Itera
     )
     records = stage_gated_stored_files(monkeypatch)
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     with tai42_app.bound(instance.app):
         yield SkillWorld(h, provider, records)

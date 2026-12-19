@@ -769,11 +769,11 @@ class _RecordingTools(_FakeTools):
 @pytest.mark.parametrize("field", ["start_expr", "cancel_expr", "resume_expr", "extras_expr"])
 async def test_create_refuses_a_contract_naming_an_id_the_store_lacks(install, monkeypatch, field: str) -> None:
     from tai42_contract.template import TemplatedText
-    from tests._fakes.recording_storage import MappedStorage
+    from tests._fakes.memory_storage import InMemoryTextStorage
 
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({}))
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryTextStorage({}))
     tools = install(_RecordingTools(set(_MARKERS) | {"mytool", "mytool_schedule_task"}))
     exprs: dict[str, Any] = {field: TemplatedText(id="jq/start")}
     with pytest.raises(BadRequestError) as caught:

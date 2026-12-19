@@ -41,7 +41,7 @@ from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 
 from .._fakes.bus import FakeBus
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._http_requests import json_request
@@ -650,7 +650,7 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
         storage = type("_S", (), {"resource_manager": _ProgramResourceManager()})()
 
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    stored = RecordingStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), (b".", None)))
+    stored = InMemoryBytesStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), b"."))
     install_held_stored_files(monkeypatch, stored)
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]

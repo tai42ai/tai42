@@ -30,9 +30,9 @@ from tai42_skeleton.operations import ConflictError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.no_identity_provider import NoIdentityProvider
 from .._fakes.ownership_check import set_ownership_gate
-from .._fakes.recording_storage import MappedStorage
 from .._fakes.stored_file_ownership import (
     HeldMemoryRecords,
     HeldStoredFiles,
@@ -617,7 +617,7 @@ class _ReleaseFails(HeldStoredFiles):
     """The records over an empty content store, whose hold's exit — its connection's commit — raises after the block."""
 
     def __init__(self) -> None:
-        super().__init__(MappedStorage({}))
+        super().__init__(InMemoryTextStorage({}))
         self.versions: list[tuple[int, int]] = []
         self.redis: FakeRedis | None = None
 

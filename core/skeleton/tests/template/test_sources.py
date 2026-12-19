@@ -25,8 +25,11 @@ _PNG = base64.b64decode(
 
 
 def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
+    return _manager_over(InMemoryBytesStorage(items))
+
+
+def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
     registry = StorageRegistry()
-    store = InMemoryBytesStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
     return ResourceManager(
         registry.provider,
@@ -59,8 +62,9 @@ async def test_load_data_uri_is_decoded() -> None:
 
 
 async def test_load_storage_id_reads_bytes_and_mime() -> None:
-    manager = _manager({"docs/note.txt": b"body"})
-    data, mime = await manager.load("docs/note.txt")
+    store = InMemoryBytesStorage()
+    store.put("docs/note.txt", b"body", "text/plain")
+    data, mime = await _manager_over(store).load("docs/note.txt")
     assert data == b"body"
     assert mime == "text/plain"
 
@@ -128,8 +132,9 @@ async def test_resolve_image_non_image_data_uri_raises() -> None:
 
 
 async def test_resolve_image_storage_id_emits_base64_data_uri() -> None:
-    manager = _manager({"logo.png": _PNG})
-    ref = await manager.resolve_image("logo.png")
+    store = InMemoryBytesStorage()
+    store.put("logo.png", _PNG, "image/png")
+    ref = await _manager_over(store).resolve_image("logo.png")
     expected = "data:image/png;base64," + base64.b64encode(_PNG).decode("ascii")
     assert ref == ImageReference(url=expected, mime="image/png")
 

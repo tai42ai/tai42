@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from tai42_contract.template import TemplatedText
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall
-from tests._fakes.recording_storage import MappedStorage
+from tests._fakes.memory_storage import InMemoryTextStorage
 
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.reference_check import RegistryReference
@@ -85,7 +85,7 @@ def test_a_hook_s_tool_call_on_its_tool_s_own_fields_resolves_its_tool_and_refus
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def body() -> None:
-        install_held_stored_files(monkeypatch, MappedStorage({"t/one": "a"}))
+        install_held_stored_files(monkeypatch, InMemoryTextStorage({"t/one": "a"}))
         stored = {"tool": "render_items", "tool_kwargs": {"items": [{"id": "t/one"}]}}
         refs = await assert_blob_references_resolve(
             RegistryReference("hook tool", "call_with"), "call_with", stored, "tool_kwargs"

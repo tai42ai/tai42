@@ -42,7 +42,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
-from .._fakes.recording_storage import MappedStorage
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -91,7 +91,7 @@ _DECL = StateDeclaration(
 
 @pytest.fixture(autouse=True)
 def _stored(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_held_stored_files(monkeypatch, MappedStorage(_STORED))
+    install_held_stored_files(monkeypatch, InMemoryTextStorage.sharing(_STORED))
 
 
 @pytest.fixture

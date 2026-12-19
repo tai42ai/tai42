@@ -48,7 +48,7 @@ from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .fake_service_store import FakeStatesStore, _subject
 
@@ -76,13 +76,13 @@ class _Staged:
         self.records = records
 
     @property
-    def provider(self) -> RecordingStorage:
+    def provider(self) -> InMemoryBytesStorage:
         provider = instance.app.storage.provider
-        assert isinstance(provider, RecordingStorage)
+        assert isinstance(provider, InMemoryBytesStorage)
         return provider
 
     def text(self, resource_id: str) -> str:
-        return self.provider._data(resource_id).decode("utf-8")
+        return self.provider.stored(resource_id).decode("utf-8")
 
 
 @contextmanager
@@ -220,7 +220,7 @@ async def test_a_library_write_breaking_a_template_its_writer_reaches_is_refused
         await staged.service.delete_template("reached")
         await put_jq_library_files({})
 
-    assert _LIBRARY_FILE not in staged.provider.objects
+    assert _LIBRARY_FILE not in staged.provider.items
 
 
 async def _store_private_fragment_template(staged: _Staged) -> None:
@@ -282,7 +282,7 @@ async def test_a_library_write_over_a_template_whose_reached_fragment_is_no_json
     with bound_caller_identity("a"), pytest.raises(SchemaBodyError, match=r"rendered to a list, not a JSON object"):
         await put_jq_library_files({"base.jq": "def g: 1;"})
 
-    assert _LIBRARY_FILE not in staged.provider.objects
+    assert _LIBRARY_FILE not in staged.provider.items
 
 
 async def test_a_principal_whose_role_reads_no_stored_file_renders_a_template_calling_a_library_def(

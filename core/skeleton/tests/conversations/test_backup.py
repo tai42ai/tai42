@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.target_validators import TargetBindValidatorRe
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import RoutingRowsManager, _EchoInput
 
@@ -638,11 +638,11 @@ async def test_a_states_refusal_inside_the_bind_check_is_a_per_row_skip(wired, m
 
 
 async def test_a_restored_route_naming_an_id_the_store_lacks_is_refused_per_row(wired, monkeypatch):
-    from tests._fakes.recording_storage import MappedStorage
+    from tests._fakes.memory_storage import InMemoryTextStorage
 
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage({}))
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryTextStorage({}))
     bad = _api_route("bad", "x").model_dump(mode="json") | _TOOL_TARGET | {"reply_expr": {"id": "jq/reply"}}
     good = _api_route("good", "x").model_dump(mode="json")
 
@@ -676,7 +676,7 @@ async def test_an_admin_s_restore_of_a_route_naming_another_maker_s_private_prog
     stored = wired.rows["held"]
     assert (stored.start_expr.id, stored.reply_expr.id) == ("x/start", "x/reply")
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     assert [call for call in provider.calls if call[0] != "stat"] == []
 
 
@@ -726,7 +726,7 @@ async def test_an_admin_s_restore_of_a_route_whose_inline_body_computes_its_incl
         | {"reply_expr": {"content": '{% include "x/pa" ~ "rt" %}'}}
     )
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     reads_before = len(provider.calls)
 
     with bound_caller_identity("root", is_admin=True):

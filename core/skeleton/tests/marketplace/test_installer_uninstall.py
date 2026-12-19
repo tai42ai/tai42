@@ -224,7 +224,7 @@ async def test_an_uninstall_deletes_every_version_s_folder_as_its_first_removing
         await installer.uninstall("tai42/toolbox")
 
     assert seen == [{}]
-    assert world.provider.objects == {}
+    assert world.provider.items == {}
     assert world.records.records == {}
     assert world.h.cm._manifest["skills"] == []
     assert "tai42/toolbox" not in world.h.store.rows
@@ -235,14 +235,14 @@ async def test_an_uninstall_a_holder_refuses_removes_nothing(monkeypatch: pytest
         _installed_skill(world)
         held = f"{version_folder('1.0.0')}/SKILL.md"
         head = world.hold(monkeypatch, held)
-        stored_before = dict(world.provider.objects)
+        stored_before = dict(world.provider.items)
 
         with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as refused:
             await world.h.installer().uninstall("tai42/toolbox")
 
     assert refused.value.message == f"{head} — held by:\n- hook 'h' names {held!r}\nremove those references first"
     assert [holder["name"] for holder in cast("list[dict[str, Any]]", refused.value.extra["holders"])] == ["h"]
-    assert world.provider.objects == stored_before
+    assert world.provider.items == stored_before
     assert len(world.records.records) == 2 * len(NOTES_FILES)
     assert world.h.svc.writes == []
     assert "tai42/toolbox" in world.h.store.rows
@@ -256,7 +256,7 @@ async def test_an_uninstall_failing_after_the_delete_lands_when_run_again(monkey
 
         with pytest.raises(RuntimeError, match="row delete failed"):
             await world.h.installer().uninstall("tai42/toolbox")
-        assert world.provider.objects == {}
+        assert world.provider.items == {}
         assert "tai42/toolbox" in world.h.store.rows
 
         world.h.store.delete_error = None

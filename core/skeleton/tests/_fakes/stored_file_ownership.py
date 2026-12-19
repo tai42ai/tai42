@@ -31,8 +31,8 @@ from tai42_skeleton.storage.ownership import (
     StoredFileRecordHomeRefusalError,
 )
 
+from .memory_storage import InMemoryBytesStorage
 from .ownership_check import set_ownership_gate
-from .recording_storage import RecordingStorage
 
 
 class MemoryStoredFileOwnership:
@@ -178,8 +178,8 @@ class HomeRefusedClaimLandings(FailingClaimOrHoldLandings):
         return StoredFileRecordHomeRefusalError(self.HOME_REFUSAL)
 
 
-class StoredFilesStorage(RecordingStorage):
-    """A recording store whose every object put is staged as a stored file of the deployment, with its record.
+class StoredFilesStorage(InMemoryBytesStorage):
+    """A bytes store that stages an object as a stored file of the deployment, with its record.
 
     A delete of the object deletes its record with it, as the storage door does.
     """
@@ -188,8 +188,9 @@ class StoredFilesStorage(RecordingStorage):
         super().__init__()
         self.records = records
 
-    def put(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        super().put(path, data, content_type)
+    def stage_stored_file(self, path: str, data: bytes, content_type: str | None = None) -> None:
+        """Stage ``data`` at ``path`` with ``content_type``, and the deployment's record of it."""
+        self.put(path, data, content_type)
         self.records.own(path)
 
     async def delete(self, path: str) -> None:

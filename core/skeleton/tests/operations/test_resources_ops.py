@@ -36,7 +36,6 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
-from .._fakes.recording_storage import RecordingStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
@@ -191,10 +190,10 @@ async def test_over_cap_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:
         await get_resource_by_id("notes.txt")
 
 
-def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) -> RecordingStorage:
+def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) -> InMemoryBytesStorage:
     from tai42_skeleton.template import ResourceManager
 
-    provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
+    provider = InMemoryBytesStorage(objects)
     manager = ResourceManager(
         provider,
         on_evicted=lambda _eviction: None,

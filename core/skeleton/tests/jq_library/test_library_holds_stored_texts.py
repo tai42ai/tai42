@@ -41,7 +41,7 @@ from tai42_skeleton.template.errors import StoredObjectHeldError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_json
@@ -68,14 +68,14 @@ def records(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnersh
             bind_library_provider(replaced)
 
 
-def _provider() -> RecordingStorage:
+def _provider() -> InMemoryBytesStorage:
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     return provider
 
 
 def _text(resource_id: str) -> str:
-    return _provider()._data(resource_id).decode("utf-8")
+    return _provider().stored(resource_id).decode("utf-8")
 
 
 def _library_reading(body: str) -> None:
@@ -150,7 +150,7 @@ async def test_a_delete_of_a_text_a_library_file_includes_is_refused_naming_the_
 
     assert [holder.summary for holder in refused.value.holders] == [_HOLDS_MARK]
     assert [holder.kind for holder in refused.value.holders] == ["jq library"]
-    assert set(_provider().objects) >= {"b/mark", "b/other"}
+    assert set(_provider().items) >= {"b/mark", "b/other"}
 
 
 async def test_a_library_write_removing_a_file_another_includes_and_rewriting_that_one_commits(
@@ -162,7 +162,7 @@ async def test_a_library_write_removing_a_file_another_includes_and_rewriting_th
     with bound_caller_identity("b"):
         await put_jq_library_files({"base.jq": "def x: 2;"})
 
-    assert "jq-library/files/part.jq" not in _provider().objects
+    assert "jq-library/files/part.jq" not in _provider().items
     assert _text(_LIBRARY_FILE) == "def x: 2;"
 
 
@@ -189,7 +189,7 @@ async def test_a_storage_restore_row_breaking_the_library_the_same_restore_makes
     assert _text("b/other") == "free"
     assert len(library_report.errors) == 1
     assert f"jq library file '{_LIBRARY_FILE}'" in library_report.errors[0]
-    assert _LIBRARY_FILE not in _provider().objects
+    assert _LIBRARY_FILE not in _provider().items
 
 
 _UNSET = "storage is not configured: set STORAGE_ROOT."
@@ -289,7 +289,7 @@ async def test_a_delete_lists_the_library_s_place_once_and_reads_each_library_fi
         await tai42_app.storage.resource_manager.delete_object("b/loose", standing=nullcontext())
 
     calls = _provider().calls
-    assert "b/loose" not in _provider().objects
+    assert "b/loose" not in _provider().items
     assert calls.count(("list", "jq-library")) == 1
     assert [calls.count(("load", file_id)) for file_id in (_LIBRARY_FILE, "jq-library/files/other.jq")] == [1, 1]
 

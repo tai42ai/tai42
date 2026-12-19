@@ -35,7 +35,7 @@ from tai42_skeleton.tools import binding_save
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore, _template_doc
@@ -88,9 +88,9 @@ def _rows(svc: StatesService) -> FakeStatesStore:
     return store
 
 
-def _provider() -> RecordingStorage:
+def _provider() -> InMemoryBytesStorage:
     provider = instance.app.storage.provider
-    assert isinstance(provider, RecordingStorage)
+    assert isinstance(provider, InMemoryBytesStorage)
     return provider
 
 

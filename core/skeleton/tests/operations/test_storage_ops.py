@@ -55,8 +55,8 @@ from .._fakes.content_fixtures import (
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.partial_delete_storage import PartialDeleteStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
-from .._fakes.recording_storage import PartialDeleteStorage, RecordingStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
@@ -262,7 +262,7 @@ async def test_delete_resource_of_no_stored_file_is_out_of_reach(install) -> Non
 @pytest.fixture
 def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A real manager over ``jq/gate`` and ``jq/free``, recording its evictions, behind a fleet bus."""
-    provider = RecordingStorage({"jq/gate": (b".a", None), "jq/free": (b".b", None)})
+    provider = InMemoryBytesStorage({"jq/gate": b".a", "jq/free": b".b"})
     evicted: list[object] = []
     bus = FakeBus(remotes=["serve-w1"])
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
@@ -279,7 +279,7 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ),
     )
     monkeypatch.setattr(instance.app, "_bus", bus)
-    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.items))
     set_ownership_gate(monkeypatch, enable=False)
     return SimpleNamespace(provider=provider, records=records, evicted=evicted, bus=bus)
 
@@ -300,7 +300,7 @@ async def test_a_held_delete_is_refused_and_changes_nothing(
         await delete()
     assert str(excinfo.value) == refusal
     assert excinfo.value.extra == {"holders": HELD_HOLDERS}
-    assert sorted(held_store.provider.objects) == ["jq/free", "jq/gate"]
+    assert sorted(held_store.provider.items) == ["jq/free", "jq/gate"]
     assert held_store.evicted == []
     assert held_store.bus.publish_calls == []
 
@@ -308,7 +308,7 @@ async def test_a_held_delete_is_refused_and_changes_nothing(
 async def test_an_unheld_delete_succeeds(monkeypatch: pytest.MonkeyPatch, held_store: SimpleNamespace) -> None:
     hold_jq_gate(monkeypatch)
     assert await delete_resource("jq/free") == {"id": "jq/free", "deleted": True}
-    assert sorted(held_store.provider.objects) == ["jq/gate"]
+    assert sorted(held_store.provider.items) == ["jq/gate"]
     assert len(held_store.bus.publish_calls) == 1
 
 
@@ -316,10 +316,10 @@ async def test_an_unheld_directory_delete_succeeds(
     monkeypatch: pytest.MonkeyPatch, held_store: SimpleNamespace
 ) -> None:
     fresh_referees(monkeypatch).register(hook_referee)
-    held_store.provider.objects.pop("jq/gate")
+    held_store.provider.items.pop("jq/gate")
     held_store.records.records.pop("jq/gate")
     assert await delete_dir("jq") == {"dir": "jq", "deleted": True}
-    assert held_store.provider.objects == {}
+    assert held_store.provider.items == {}
 
 
 @pytest.mark.parametrize(("delete", "refusal", "head"), _DELETES)
@@ -333,7 +333,7 @@ async def test_a_referee_fault_fails_the_delete_and_changes_nothing(
     assert isinstance(excinfo.value.__cause__, HolderUnreadableError)
     assert isinstance(excinfo.value.__cause__.__cause__, ValueError)
     assert "'x'" not in str(excinfo.value)
-    assert sorted(held_store.provider.objects) == ["jq/free", "jq/gate"]
+    assert sorted(held_store.provider.items) == ["jq/free", "jq/gate"]
     assert held_store.bus.publish_calls == []
 
 
@@ -358,7 +358,7 @@ async def test_a_referees_own_operation_error_propagates_unchanged(
     with pytest.raises(OperationError) as excinfo:
         await delete()
     assert excinfo.value is fault
-    assert sorted(held_store.provider.objects) == ["jq/free", "jq/gate"]
+    assert sorted(held_store.provider.items) == ["jq/free", "jq/gate"]
     assert held_store.bus.publish_calls == []
 
 
@@ -368,10 +368,10 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     # evict costs one re-render) and the error propagates wrapped in a ``FleetBroadcastError``
     # carrying the fleet report. The self entry carries the failed local apply.
     fresh_referees(monkeypatch)
-    provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
+    provider = PartialDeleteStorage({"prompts/archive/a": b".a", "prompts/archive/b": b".b"})
     evicted: list[object] = []
     bus = FakeBus(remotes=["serve-w1"])
-    install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    install_stored_file_ownership(monkeypatch, records_of(provider.items))
     set_ownership_gate(monkeypatch, enable=False)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     monkeypatch.setattr(
@@ -403,7 +403,7 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     assert targets is None
     assert local is not None
     assert local.outcome == OpOutcome.failed
-    assert sorted(provider.objects) == ["prompts/archive/b"]
+    assert sorted(provider.items) == ["prompts/archive/b"]
     assert evicted == [TemplateEviction(path="prompts/archive", prefix=True)]
 
 
@@ -451,9 +451,9 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fresh_referees(monkeypatch)
-    provider = PartialDeleteStorage({"prompts/archive/a": (b".a", None), "prompts/archive/b": (b".b", None)})
+    provider = PartialDeleteStorage({"prompts/archive/a": b".a", "prompts/archive/b": b".b"})
     bus = FakeBus(remotes=["serve-w1"])
-    records = install_stored_file_ownership(monkeypatch, records_of(provider.objects))
+    records = install_stored_file_ownership(monkeypatch, records_of(provider.items))
     set_ownership_gate(monkeypatch, enable=False)
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     monkeypatch.setattr(
@@ -572,7 +572,8 @@ async def test_upload_resource_path_conflict_maps_to_409(install) -> None:
 
 async def test_read_resource_answers_a_text_entry(install, files) -> None:
     provider = install(InMemoryBytesStorage())
-    _stage(provider, files, {"notes/todo.txt": b"buy milk\n"})
+    provider.put("notes/todo.txt", b"buy milk\n", "text/plain")
+    files.own("notes/todo.txt")
     assert await read_resource("notes/todo.txt") == {
         "kind": "text",
         "id": "notes/todo.txt",
@@ -594,7 +595,8 @@ async def test_read_resource_answers_a_document_entry_with_the_extracted_text(in
 async def test_read_resource_answers_a_binary_entry_with_no_schema(install, files) -> None:
     provider = install(InMemoryBytesStorage())
     image = png()
-    _stage(provider, files, {"img/a.png": image})
+    provider.put("img/a.png", image, "image/png")
+    files.own("img/a.png")
     assert await read_resource("img/a.png") == {
         "kind": "binary",
         "id": "img/a.png",
