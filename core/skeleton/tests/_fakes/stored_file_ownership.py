@@ -209,9 +209,17 @@ def records_of(resource_ids: Iterable[str], owner: str = "deployment") -> Memory
 def install_stored_file_ownership[S: MemoryStoredFileOwnership | PostgresStoredFileOwnership | FailingHolds](
     monkeypatch: pytest.MonkeyPatch, store: S
 ) -> S:
-    """Make ``store`` the stored files' ownership store, chosen as the skeleton database's."""
+    """Make ``store`` the stored files' ownership store, chosen as the skeleton database's.
+
+    A stored file needs a storage provider: where the app registers none, an in-memory one is
+    registered beside the store.
+    """
+    from tai42_skeleton.app import instance
+
     chosen = ownership_module._Choice(cast("StoredFileOwnershipStore", store))
     monkeypatch.setattr(ownership_module, "_choice", chosen)
+    if instance.app.storage.provider is None:
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     return store
 
 

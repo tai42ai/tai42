@@ -152,6 +152,23 @@ async def test_delete_dir_501_when_absent(install):
     assert resp.status_code == 501
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["record-left", "no-record"])
+@pytest.mark.parametrize("door", ["share", "unshare"])
+async def test_share_and_unshare_501_when_absent_whatever_the_records_hold(
+    files: MemoryStoredFileOwnership, install, door: str, recorded: bool
+) -> None:
+    if recorded:
+        files.own("x")
+    before = dict(files.records)
+    install(None)
+    request = http_request(
+        "POST", f"/api/storage/resources/x/{door}", body=b'{"share_with": "*"}', path_params={"resource_id": "x"}
+    )
+    resp = await (router.share_resource if door == "share" else router.unshare_resource)(request)
+    assert (resp.status_code, response_json(resp)) == (501, {"error": "storage needs a storage-provider plugin"})
+    assert files.records == before
+
+
 # -- list / stat -------------------------------------------------------------
 
 

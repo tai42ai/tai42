@@ -22,6 +22,7 @@ from tai42_skeleton.storage.references import (
     assert_templates_usable,
     template_reference_faults,
 )
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
@@ -77,6 +78,16 @@ async def test_a_restore_naming_another_maker_s_private_file_passes_and_an_absen
         with pytest.raises(LookupError) as caught:
             await assert_templates_recorded(_at("x/private", "x/absent"), LookupError)
     assert str(caught.value) == "stored id 'x/absent' at condition is not a stored template"
+
+
+@pytest.mark.parametrize("check", ["use", "record"])
+async def test_with_no_storage_provider_a_reference_to_a_recorded_file_answers_the_provider_501(
+    files: MemoryStoredFileOwnership, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+    asserted = assert_templates_usable if check == "use" else assert_templates_recorded
+    with bound_caller_identity("q"), pytest.raises(NoStorageProviderError):
+        await asserted(_at("q/own"), LookupError)
 
 
 async def test_a_non_canonical_id_answers_the_guard_line_without_asking_the_records(

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_contract.ownership import RecordOutOfReachError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
@@ -27,14 +28,17 @@ from tai42_skeleton.storage.ownership import (
     StoredFileOwnershipStore,
     choose_stored_file_store,
     stored_file_ownership,
+    stored_file_registration,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
 from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.template.errors import NoStorageProviderError
 
 from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 from .._http_requests import http_request, path_params_request
@@ -292,3 +296,40 @@ async def test_every_door_of_the_family_answers_the_501_with_no_database_beyond_
     response = await _DOORS[door]()
 
     assert (response.status_code, response_json(response)) == (501, {"error": _NOT_CONFIGURED})
+
+
+# -- no storage provider: no stored file, whichever store keeps the records ----------------------------------------
+
+_NO_PROVIDER = "storage needs a storage-provider plugin"
+
+
+def _records_kept_in(monkeypatch: pytest.MonkeyPatch, store: str) -> None:
+    """The records kept in ``store``, ``a.txt`` alice's in the database's; no storage provider registered."""
+    if store == "database":
+        install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership()).own("a.txt", "alice")
+    else:
+        monkeypatch.setattr(ownership_module, "_choice", ownership_module._Choice(ProviderStoredFileOwnership()))
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+
+
+@pytest.mark.parametrize("store", ["database", "provider"])
+def test_with_no_storage_provider_the_records_store_answers_the_provider_501_whichever_store_keeps_them(
+    monkeypatch: pytest.MonkeyPatch, store: str
+) -> None:
+    _records_kept_in(monkeypatch, store)
+
+    with pytest.raises(NoStorageProviderError, match=f"^{_NO_PROVIDER}$"):
+        stored_file_ownership()
+
+
+@pytest.mark.parametrize("store", ["database", "provider"])
+async def test_with_no_storage_provider_the_stored_file_kind_holds_no_file_for_the_ownership_acts(
+    monkeypatch: pytest.MonkeyPatch, store: str
+) -> None:
+    _records_kept_in(monkeypatch, store)
+    registration = stored_file_registration()
+
+    assert await registration.list_by_owner("alice") == []
+    assert await registration.records_named(["a.txt"]) == []
+    with pytest.raises(RecordOutOfReachError):
+        await registration.write_enabled("a.txt", False)

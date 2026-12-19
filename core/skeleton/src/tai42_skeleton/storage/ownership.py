@@ -40,7 +40,7 @@ from tai42_skeleton.app.reload_gate import hold_recorded
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.db.dedicated_pools import dedicated_pool
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.operations.storage_provider import storage_provider
+from tai42_skeleton.operations.storage_provider import require_storage_provider, storage_provider
 from tai42_skeleton.ownership import check_act, check_acts
 
 logger = logging.getLogger(__name__)
@@ -363,8 +363,15 @@ def _chosen() -> _Choice:
 
 
 def stored_file_ownership() -> StoredFileOwnershipStore:
-    """The stored files' ownership store the process chose; none (no database, more than one writer) is a ``501``."""
-    store = _chosen().store
+    """The stored files' ownership store the process chose, the one seam every read of a stored file's record passes.
+
+    A stored file needs the storage provider: with none registered this is the provider's ``501``,
+    whichever store the process chose. With one, no store chosen (no database, more than one
+    writer) is the store's ``501``.
+    """
+    choice = _chosen()
+    require_storage_provider()
+    store = choice.store
     if store is None:
         raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN))
     return _RecordedLockWaits(store)
@@ -433,11 +440,17 @@ async def _rewrite(resource_id: str, as_read: StoredFileOwnership, ownership: St
 
 
 async def _read_all() -> list[tuple[str, StoredFileOwnership]]:
+    if storage_provider() is None:
+        return []
     return await stored_file_ownership().read_all()
 
 
 def stored_file_registration() -> OwnedKindRegistration:
-    """The stored file kind's ownership registration, over the ownership store."""
+    """The stored file kind's ownership registration, over the ownership store.
+
+    With no storage provider registered the kind holds no stored file: it lists none, and an act
+    naming one finds it out of reach.
+    """
     return whole_store_registration(FILE_KIND, read_all=_read_all, rewrite=_rewrite)
 
 

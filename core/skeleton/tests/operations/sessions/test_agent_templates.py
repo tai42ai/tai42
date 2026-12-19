@@ -326,6 +326,22 @@ def test_each_save_door_over_http_pins_a_folder_its_body_gives_as_name_and_sourc
     _in_app(body)
 
 
+@pytest.mark.parametrize("door", list(_HTTP_SAVES))
+def test_with_no_storage_provider_each_save_door_pinning_a_recorded_folder_answers_the_provider_501(
+    door: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def body() -> None:
+        await _create("alice", "assistant")
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+        refused = await _http_save(door, {"skills": [{"name": "a", "source": "guides"}]})
+        assert (refused.status_code, response_json(refused)) == (
+            501,
+            {"error": "storage needs a storage-provider plugin"},
+        )
+
+    _in_app(body)
+
+
 def test_the_versions_read_and_the_kinds_listing_answer_over_http() -> None:
     async def body() -> None:
         await _create("alice", "assistant", skills=[{"name": "a", "source": "guides"}])

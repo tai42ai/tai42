@@ -23,7 +23,6 @@ from tai42_contract.storage import directory_prefix
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.marketplace.errors import SkillPathEmptyError
 from tai42_skeleton.marketplace.installed_specs import installed_plugin
-from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import delete_stored_files, put_stored_file
@@ -70,7 +69,6 @@ def require_skill_store(spec: PluginSpec) -> None:
     """
     if not _skill_items(spec):
         return
-    require_storage_provider()
     stored_file_ownership()
 
 

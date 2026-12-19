@@ -444,7 +444,7 @@ async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedR
 @operation(
     summary="Share a stored file",
     tags=["storage"],
-    errors=[BadRequestError, ConflictError, NotSupportedError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=ShareRequest,
     response_model=SharedRecordView,
 )
@@ -462,7 +462,7 @@ async def share_resource(resource_id: str, share_with: ShareWith) -> SharedRecor
 @operation(
     summary="Unshare a stored file",
     tags=["storage"],
-    errors=[BadRequestError, ConflictError, NotSupportedError, *OWNER_ACT_ERRORS],
+    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, *OWNER_ACT_ERRORS],
     response_model=SharedRecordView,
 )
 async def unshare_resource(resource_id: str) -> SharedRecordView:
