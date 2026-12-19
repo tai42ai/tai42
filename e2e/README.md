@@ -230,8 +230,9 @@ a change to a shared root, sets `run_e2e`):
   `tai42-marketplace` and booting it as harness processes.
 - `ui-e2e` — needs `e2e`; boots redis + postgres, clones `tai-studio`, builds the
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
-  `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui`, or a manual
-  `workflow_dispatch`) it also
+  `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui`, a manual
+  `workflow_dispatch` of the `full` or `ui-e2e` lane, or the weekly schedule; a
+  dispatch with `browsers=chromium` keeps it off) it also
   widens the matrix onto firefox + webkit. With the token it also runs the Studio's
   marketplace spec (`marketplace.spec.ts`) over the registry, under
   `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site
