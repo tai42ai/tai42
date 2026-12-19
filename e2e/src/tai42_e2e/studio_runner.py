@@ -400,7 +400,7 @@ def _resolve_web_repo() -> Path:
     if not (web / "package.json").is_file():
         raise RuntimeError(
             f"marketplace web workspace not found at {web} (no package.json); "
-            "clone tai-marketplace as a sibling of tai-e2e for the marketplace browser leg."
+            "clone tai-marketplace beside e2e/ for the marketplace browser leg."
         )
     return web
 

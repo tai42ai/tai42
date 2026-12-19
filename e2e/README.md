@@ -11,7 +11,7 @@ FakeRedis-backed by design, and stays that way. That leaves a whole class of
 bug invisible: the ones that live in the seam between processes — env-var
 ordering across a spawn boundary, a registry mutated on one worker and read on
 another, a socket flipped process-wide, a counter written in one process and
-scraped from another. `tai-e2e` is the only suite that can catch them, because
+scraped from another. This suite is the only one that can catch them, because
 it is the only one that runs the real multi-process topology.
 
 ## Quickstart
