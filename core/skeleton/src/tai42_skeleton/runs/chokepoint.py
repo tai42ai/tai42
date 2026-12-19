@@ -342,8 +342,9 @@ async def record_outermost_run(
     appends its resumed/taken interaction ids to the ONE collector armed here, because a nested
     dispatch opens no runs-index row of its own; the row records the whole span's list at its
     terminal write. Usage rolls up the same way: every report under the span reaches the one collector
-    armed here, a nested dispatch's as that dispatch ends. So do the nested calls: the entry of each, at
-    every depth, is added to the one list armed here as the call ends, and written once.
+    armed here as it is made, a nested dispatch's and one of a task that outlives that dispatch among
+    them. So do the nested calls: the entry of each, at every depth, is added to the one list armed here
+    as the call ends, and written once.
     """
     if not component_store_configured(SKELETON_COMPONENT):
         yield RunRecord()

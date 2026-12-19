@@ -286,6 +286,42 @@ async def test_a_call_s_cost_holds_its_own_calls_and_its_connection_is_the_one_i
     assert platform.terminal["usage"].cost_usd == 0.25
 
 
+@pytest.mark.parametrize("depth", [1, 2])
+async def test_usage_a_call_s_task_reports_after_the_call_ended_is_on_the_row_once_and_not_in_its_entry(
+    platform: _Platform, depth: int
+) -> None:
+    run_tool = platform.app.tools.run_tool
+    ended = asyncio.Event()
+    tasks: list[asyncio.Task[None]] = []
+
+    async def report_late() -> None:
+        await ended.wait()
+        report_dispatch_usage(TokenUsage(input_tokens=30, output_tokens=6, cost_usd=0.5))
+
+    @platform.app.tools.tool(force=True)
+    async def start_a_report() -> str:
+        """Report usage, and start a task that reports more once every call ended."""
+        report_dispatch_usage(TokenUsage(input_tokens=10, output_tokens=4, cost_usd=0.25))
+        tasks.append(asyncio.create_task(report_late()))
+        return "started"
+
+    @platform.app.tools.tool(force=True)
+    async def outlast() -> str:
+        """Call the tool at its depth, then wait for its task's report."""
+        if depth == 1:
+            await run_tool("start_a_report", {})
+        else:
+            await run_tool("relay", {"tool": "start_a_report"})
+        ended.set()
+        await asyncio.gather(*tasks)
+        return "outlasted"
+
+    await run_tool("outlast", {})
+    usage = platform.terminal["usage"]
+    assert (usage.input_tokens, usage.output_tokens, usage.cost_usd) == (40, 10, 0.75)
+    assert [entry["cost_usd"] for entry in platform.calls] == [0.25] * depth
+
+
 async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_on_the_row(platform: _Platform) -> None:
     assert await platform.app.tools.run_tool("recover", {"tool": "broken"}) == "recovered: it broke"
     [entry] = platform.calls

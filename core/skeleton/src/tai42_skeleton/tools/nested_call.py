@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SECRET_PLACEHOLDER
-from tai42_contract.tools import collect_dispatch_usage, report_dispatch_usage
+from tai42_contract.tools import collect_nested_dispatch_usage
 
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import noting_call_connection
@@ -24,18 +22,6 @@ from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, record
 from tai42_skeleton.tools.door_run import outermost_run
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_return_value
-
-
-@contextmanager
-def _usage_of_the_call() -> Iterator[list[TokenUsage]]:
-    """Collect the usage the body reports, then report it to the dispatch around it, however the body ends."""
-    usage: list[TokenUsage] = []
-    try:
-        with collect_dispatch_usage() as usage:
-            yield usage
-    finally:
-        for reported in usage:
-            report_dispatch_usage(reported)
 
 
 def _run_value(key: str, result: Any) -> Any:
@@ -64,7 +50,7 @@ async def recording_a_nested_call(key: str, arguments: dict[str, Any], dispatch:
         with (
             collecting_call_attempts() as attempts,
             noting_call_connection() as used,
-            _usage_of_the_call() as usage,
+            collect_nested_dispatch_usage() as usage,
         ):
             try:
                 result = await dispatch()

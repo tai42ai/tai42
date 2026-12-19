@@ -27,7 +27,11 @@ from tai42_contract.tools.call_frame import (
     run_delivery,
     tool_call_frame,
 )
-from tai42_contract.tools.dispatch_usage import collect_dispatch_usage, report_dispatch_usage
+from tai42_contract.tools.dispatch_usage import (
+    collect_dispatch_usage,
+    collect_nested_dispatch_usage,
+    report_dispatch_usage,
+)
 from tai42_contract.tools.invocation import (
     ToolInvocation,
     current_tool_invocation,
@@ -614,6 +618,7 @@ __all__ = [
     "UndeclarableRunKindError",
     "UndeclaredPauseError",
     "collect_dispatch_usage",
+    "collect_nested_dispatch_usage",
     "current_call_chain",
     "current_extras",
     "current_tool_invocation",
