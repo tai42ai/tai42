@@ -127,8 +127,8 @@ async def test_a_file_elsewhere_that_is_no_image_fails_the_turn_before_any_model
     record, model = await line.turn([image(_OUTSIDE), MediaItem(kind=kind, url=url)])
 
     assert record.error == (
-        f"attachment '{url}' (kind {kind.value}) is not held by the platform: a model call takes an uploaded file, or an "
-        "image by its URL; a start_expr can leave it out"
+        f"attachment '{url}' (kind {kind.value}) is not held by the platform: a model call takes an uploaded file, or "
+        "an image by its URL; a start_expr can leave it out"
     )
     assert (record.answer_status, record.target_action) == ("error", "none")
     assert model.sent == []
