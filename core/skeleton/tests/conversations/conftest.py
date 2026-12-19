@@ -540,10 +540,13 @@ AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
 
 
 @pytest.fixture(autouse=True)
-def _templates_and_no_record_key_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The template store holds :data:`AGENT_TEMPLATES`, and no agent route's address has opened a session."""
+def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session, and none owes
+    an address a reply."""
     monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
     monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
+    monkeypatch.setattr(thread_sessions_module, "route_unanswered_input_messages", _areturn({}))
+    monkeypatch.setattr(thread_sessions_module, "pending_engine_turn_sessions", _areturn(frozenset()))
 
 
 @pytest.fixture

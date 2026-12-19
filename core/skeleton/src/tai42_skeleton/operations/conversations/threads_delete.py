@@ -319,11 +319,12 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     an in-flight turn take, and a session's turn on the thread's message holds), so an operator
     send already in flight on the thread within this worker drains BEFORE the delete rather than
     half-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is
-    torn down. What a session still owes the thread's address — the line of a turn ``force``
+    torn down. What any session still owes the thread's address — the one the address goes to now or
+    an ended one it moved on from, each read from its commands not done: the line of a turn ``force``
     stopped or that failed, a dropped input's, each final of a turn its engine opened that the close
     stops — is waited for under the FIFO before the teardown, so the forgotten thread takes no late
-    reply; one not sent within ``sync_door_wait_seconds`` is the retriable 503 naming the session, and
-    a retry finishes the delete. As a live-caller sync door the
+    reply, on a retry as on a first delete; one not sent within ``sync_door_wait_seconds`` is the
+    retriable 503 naming the session, and a retry finishes the delete. As a live-caller sync door the
     acquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly
     HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a
     block past the proxy timeout. A session ``force`` closed stays closed where the delete is then
@@ -669,8 +670,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     — behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's
     thread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of
     an absorbed id — is the loud, retriable 503 ``ThreadBusyError`` rather than a block past the
-    proxy timeout, and a wait past it behind a reply a thread's session still owes its address is the
-    retriable 503 naming the session. A blank ``person_id`` is a 400; no backend is a loud 501.
+    proxy timeout, and a wait past it behind a reply any session still owes a thread's address is
+    the retriable 503 naming the session. A blank ``person_id`` is a 400; no backend is a loud 501.
 
     Returns ``{"person_id", "removed", "erased", "states_erased", "absorbed_person_ids"}``, where
     ``removed`` counts the answer records this call deleted across the person's routes, in every

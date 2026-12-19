@@ -8,7 +8,7 @@ import time
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.sessions import SessionRecord
+from tai42_contract.sessions import SessionOrigin, SessionRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
@@ -615,19 +615,17 @@ def _closes(
         closed.append((record.id, force))
         return {}
 
-    async def unanswered_input_messages(session_id: str) -> frozenset[str]:
-        return frozenset()
+    async def route_unanswered_input_messages(route_name: str) -> dict[str, frozenset[str]]:
+        return {}
 
-    async def until_owed_replies_sent(
-        session_id: str, message_ids: frozenset[str], *, engine_turns: bool, bound_seconds: float
-    ) -> None:
-        return None
+    async def pending_engine_turn_sessions(origin: SessionOrigin) -> frozenset[str]:
+        return frozenset()
 
     monkeypatch.setattr(thread_sessions_module, "map_entry", map_entry)
     monkeypatch.setattr(thread_sessions_module, "reached_session", reached_session)
     monkeypatch.setattr(thread_sessions_module, "close_reached", close_reached)
-    monkeypatch.setattr(thread_sessions_module, "unanswered_input_messages", unanswered_input_messages)
-    monkeypatch.setattr(thread_sessions_module, "until_owed_replies_sent", until_owed_replies_sent)
+    monkeypatch.setattr(thread_sessions_module, "route_unanswered_input_messages", route_unanswered_input_messages)
+    monkeypatch.setattr(thread_sessions_module, "pending_engine_turn_sessions", pending_engine_turn_sessions)
     return closed
 
 

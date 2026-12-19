@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.errors import UnavailableError
-from tai42_contract.sessions import SessionRecord
+from tai42_contract.sessions import SessionOrigin, SessionRecord
 from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import session_replies as session_replies_module
@@ -64,12 +64,15 @@ class _Sessions(FakeSessions):
 
     An ended turn owes its address a line, and a stopped engine turn its final, where the test says so: ``line_delay``
     seconds after the end it is sent, or with ``None`` only by the test's own ``send_line`` or ``send_engine_final``.
-    Each wait for what a session owes is recorded with whether it read the engine's turns.
+    Each wait for what a session owes is recorded with whether it read the engine's turns. The map's open passes over
+    an ended session, as the real one does; what a session owes is listed from the fake's owed lines and finals, by
+    route and by origin.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.entries: dict[tuple[str, str], str] = {}
+        self.origins: dict[str, tuple[str, str]] = {}
         self.states: dict[str, str] = {}
         self.closed: list[tuple[str, bool]] = []
         self.state_after_close = "closed"
@@ -87,11 +90,20 @@ class _Sessions(FakeSessions):
 
     def entry(self, route_name: str, key: str) -> str:
         """The session the key of ``route_name`` goes to, opened idle where it had none."""
-        session_id = self.entries.setdefault((route_name, key), f"s-{len(self.entries) + 1}")
-        self.states.setdefault(session_id, "idle")
-        return session_id
+        if (route_name, key) not in self.entries:
+            self._open((route_name, key))
+        return self.entries[route_name, key]
+
+    def _open(self, origin: tuple[str, str]) -> None:
+        """Point the key's entry at a new session, idle and opened for it."""
+        session_id = f"s-{len(self.origins) + 1}"
+        self.entries[origin] = session_id
+        self.origins[session_id] = origin
+        self.states[session_id] = "idle"
 
     async def record_key_session_opened(self, agent: str, claim: RecordKeyClaim) -> str:
+        if self.states[self.entry(claim.name, claim.key)] in {"closing", "closed"}:
+            self._open((claim.name, claim.key))
         return self.entry(claim.name, claim.key)
 
     async def deliver_input(self, session_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -128,8 +140,16 @@ class _Sessions(FakeSessions):
         self.end(record.id)
         return {}
 
-    async def unanswered_input_messages(self, session_id: str) -> frozenset[str]:
-        return frozenset(self.owed.get(session_id, ()))
+    async def route_unanswered_input_messages(self, route_name: str) -> dict[str, frozenset[str]]:
+        return {
+            session_id: frozenset(messages)
+            for session_id, messages in self.owed.items()
+            if messages and self._taken[session_id][1]["route"] == route_name
+        }
+
+    async def pending_engine_turn_sessions(self, origin: SessionOrigin) -> frozenset[str]:
+        key = (origin.record.name, origin.key)
+        return frozenset(session_id for session_id in self.engine_final_owed if self.origins[session_id] == key)
 
     async def until_owed_replies_sent(
         self, session_id: str, message_ids: frozenset[str], *, engine_turns: bool, bound_seconds: float
@@ -194,7 +214,7 @@ class _Sessions(FakeSessions):
         await self.send_engine_final(session_id, text)
 
     async def send_engine_final(self, session_id: str, text: str) -> None:
-        ((route_name, key),) = [entry for entry, entered in self.entries.items() if entered == session_id]
+        route_name, key = self.origins[session_id]
         await session_replies_module.send_session_reply(
             SessionReply(
                 reply_id=self.engine_final_id(session_id),
@@ -219,7 +239,8 @@ def sessions(world, monkeypatch) -> _Sessions:
         "map_entry",
         "reached_session",
         "close_reached",
-        "unanswered_input_messages",
+        "route_unanswered_input_messages",
+        "pending_engine_turn_sessions",
         "until_owed_replies_sent",
     ):
         monkeypatch.setattr(thread_sessions_module, name, getattr(fake, name))
@@ -363,7 +384,7 @@ async def test_a_forced_delete_waits_for_the_line_the_stopped_turn_owes_and_forg
     await _all_settled(sessions)
     assert await standing_records(world, [message_id, line_id]) == []
     assert result["removed"] == 2
-    assert sessions.waits == [("s-1", True)]
+    assert sessions.waits == [("s-1", False)]
     assert {session_id for session_id, _force in sessions.closed} == {"s-1"}
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
     assert again["removed"] == 0
@@ -417,11 +438,81 @@ async def test_a_message_accepted_while_a_forced_delete_waits_is_the_409_and_a_r
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
 
     await _all_settled(sessions)
-    second_line = sessions.line_id("s-1")
+    second_line = sessions.line_id("s-2")
     assert sessions.line_sent == [first_line, second_line]
+    assert sessions.closed[2:] == [("s-2", True), ("s-2", True)]
     assert again["removed"] == 4
     assert await standing_records(world, [first, first_line, second, second_line]) == []
     assert await _listed_threads(world) == []
+
+
+async def _second_message_turned_by_a_new_session(sessions: _Sessions) -> str:
+    """The stranger's next message, taken by the new session ``s-2``, its turn ended; its id."""
+    second = await _accepted(_STRANGER, "are you there?", "PID-second")
+    await poll_until(lambda: record_is(second, DeliveryStatus.SILENT))
+    assert sessions.entries[LINE.route_name, _STRANGER] == "s-2"
+    sessions.end("s-2")
+    sessions.states["s-2"] = "idle"
+    return second
+
+
+@in_virtual_time
+async def test_a_forced_delete_retried_after_the_address_moved_to_a_new_session_waits_for_the_first_session_s_line(
+    world, sessions
+):
+    sessions.stopped_turn_owes_a_line = True
+    sessions.line_delay = None
+    await world.routes(LINE)
+    first = await _waiting_message(_STRANGER)
+    with pytest.raises(UnavailableError, match="session s-1 still owes its address a reply"):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+    second = await _second_message_turned_by_a_new_session(sessions)
+
+    with pytest.raises(UnavailableError, match="session s-1 still owes its address a reply"):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert await standing_records(world, [first, second]) == [first, second]
+    assert await _listed_threads(world) == [_THREAD]
+    assert sessions.waits == [("s-1", False), ("s-1", False)]
+    assert sessions.closed == [("s-1", True), ("s-1", True), ("s-2", True), ("s-2", True)]
+    await sessions.send_line("s-1")
+
+    again = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert again["removed"] == 3
+    assert await standing_records(world, [first, second, sessions.line_id("s-1")]) == []
+    assert await _listed_threads(world) == []
+    await _all_settled(sessions)
+
+
+@in_virtual_time
+async def test_a_forced_delete_retried_after_the_address_moved_waits_for_the_first_session_s_engine_final(
+    world, sessions
+):
+    sessions.stopped_engine_turn_owes_a_final = True
+    sessions.line_delay = None
+    await world.routes(LINE)
+    first = await _waiting_message(_STRANGER)
+    sessions.end_turns()
+    await _settle()
+    sessions.states["s-1"] = "running"
+    with pytest.raises(UnavailableError, match="session s-1 still owes its address a reply"):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+    second = await _second_message_turned_by_a_new_session(sessions)
+
+    with pytest.raises(UnavailableError, match="session s-1 still owes its address a reply"):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert await standing_records(world, [first, second]) == [first, second]
+    assert sessions.waits == [("s-1", True), ("s-1", True)]
+    await sessions.send_engine_final("s-1", "build finished")
+
+    again = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    assert again["removed"] == 3
+    assert await standing_records(world, [first, second, sessions.engine_final_id("s-1")]) == []
+    assert await _listed_threads(world) == []
+    await _all_settled(sessions)
 
 
 @pytest.mark.parametrize("delay", [0, 0.05])
@@ -553,7 +644,32 @@ async def test_an_erase_waits_for_the_line_a_thread_s_session_owes(world, sessio
     assert (result["removed"], result["erased"]) == (2, True)
     message_id = sessions.inputs[0][2]["message_id"]
     assert await standing_records(world, [message_id, sessions.line_id("s-1")]) == []
-    assert sessions.waits == [("s-1", True)]
+    assert sessions.waits == [("s-1", False)]
+
+
+@in_virtual_time
+async def test_an_erase_waits_for_the_line_a_session_the_address_moved_on_from_owes(world, sessions):
+    sessions.line_delay = 0.05
+    await world.routes(LINE)
+    await world.seed(person(P, channel_address(LINE, P1), channel_address(LINE, P2), age_days=1), state=False)
+    await _own_thread_waiting(world)
+    sessions.owe_line("s-1")
+    sessions.end_turns()
+    sessions.states["s-1"] = "closed"
+    second = await _accepted(P1, "are you there?", "PID-second")
+    await poll_until(lambda: record_is(second, DeliveryStatus.SILENT))
+    assert sessions.entries[LINE.route_name, thread_address(person_thread_id(P))] == "s-2"
+    sessions.end("s-2")
+    sessions.states["s-2"] = "idle"
+
+    result = await ops.delete_conversation_person(P)
+
+    await _all_settled(sessions)
+    assert (result["removed"], result["erased"]) == (3, True)
+    first = sessions.inputs[0][2]["message_id"]
+    assert await standing_records(world, [first, second, sessions.line_id("s-1")]) == []
+    assert sessions.waits == [("s-1", False)]
+    assert sessions.closed == [("s-2", False)]
 
 
 @in_virtual_time
