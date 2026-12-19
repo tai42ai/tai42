@@ -88,9 +88,6 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(2) + backend + metrics — the metrics round-trip / import-order
     home. Auth off."""
     probe_tools = _probe_tools_entry(with_backend_branches=True)
-    # The fields agent's run tool runs on the backend worker; an agents entry carries no
-    # extensions, so its branch is attached through the probe tools entry's map.
-    probe_tools["extensions"]["e2e_fields_agent"] = [["sync_task"]]
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -107,10 +104,13 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
             # each via the tool's per-call ``base_url``.
             *_TOOLBOX_EXTRA_TOOL_ENTRIES,
             {"title": "builtin-file-loader", "module": "tai42_skeleton.tools.builtin.file_loader"},
+            # The fields probe runs on the backend worker through its ``sync_task`` branch.
+            {
+                "title": "e2e-fields",
+                "module": "tai42_e2e_fixtures.fields_tool",
+                "extensions": {"e2e_fields": [["sync_task"]]},
+            },
             *_builtin_entries(),
-        ],
-        "agents": [
-            {"title": "e2e-fields-agent", "module": "tai42_e2e_fixtures.fields_agent", "include": ["e2e_fields_agent"]}
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],

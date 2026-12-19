@@ -13,9 +13,7 @@ from tai42_e2e.manifests.agent_templates import (
     with_fake_kinds,
 )
 from tai42_e2e.manifests.agents import (
-    build_agent_async_park_stack,
     build_agent_route_park_stack,
-    build_agents_redis_stack,
     build_agents_stack,
 )
 from tai42_e2e.manifests.auth import (
@@ -193,7 +191,6 @@ from tai42_e2e.manifests.ownership import (
 from tai42_e2e.manifests.projection import build_projection_authz_stack, build_projection_stack
 from tai42_e2e.manifests.routers import build_api_router_stack, build_default_router_stack, build_router_merge_stack
 from tai42_e2e.manifests.sandbox import (
-    _DEEP_AGENT_ENTRY,
     _SANDBOX_FAKE_MODULE,
     _STUB_SESSION_IMAGE,
     CLAUDE_CODE,
@@ -201,7 +198,6 @@ from tai42_e2e.manifests.sandbox import (
     build_claude_agent_stack,
     build_claude_docker_stack,
     build_claude_gateway_stack,
-    build_deep_agent_durable_stack,
     build_sandbox_local_claude_stack,
     build_sandbox_local_stack,
     build_sandbox_stack,
@@ -318,7 +314,6 @@ __all__ = [
     "WEB_MAX_STREAMS_PER_VISITOR",
     "WIDGETS_CONNECTOR",
     "_CORE_ROUTERS",
-    "_DEEP_AGENT_ENTRY",
     "_EXTENSION_MODULES",
     "_PROJECTED_API_TOOLS",
     "_SANDBOX_FAKE_MODULE",
@@ -336,10 +331,8 @@ __all__ = [
     "build_access_controlled_doors_stack",
     "build_accounts_fresh_stack",
     "build_accounts_stack",
-    "build_agent_async_park_stack",
     "build_agent_route_park_stack",
     "build_agent_templates_stack",
-    "build_agents_redis_stack",
     "build_agents_stack",
     "build_api_router_stack",
     "build_async_park_authz_stack",
@@ -357,7 +350,6 @@ __all__ = [
     "build_connections_stack",
     "build_core_stack",
     "build_dead_collector_monitoring_stack",
-    "build_deep_agent_durable_stack",
     "build_default_router_stack",
     "build_discovered_connectors_stack",
     "build_doors_stack",

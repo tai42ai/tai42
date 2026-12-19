@@ -10,7 +10,6 @@ import pytest
 
 from tai42_e2e import Infra, StackConfig, StackResources, ports
 from tai42_e2e.manifests import (
-    build_agents_redis_stack,
     build_agents_stack,
     build_auth_stack,
     build_bare_stack,
@@ -48,7 +47,6 @@ _ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_schedule_stack,
     build_auth_stack,
     build_agents_stack,
-    build_agents_redis_stack,
     build_studio_stack,
     build_connections_stack,
     build_discovered_connectors_stack,

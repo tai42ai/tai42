@@ -26,10 +26,6 @@ count is the speed budget. The profiles:
   `schedule_task` probe branch. The scheduling spec's home, held apart from the
   reload-heavy `replicas` profile (see `build_schedule_stack` for why).
 - `agents_stack` — MULTIWORKER(1) + metrics + the in-process `memory` checkpoint/store provider.
-- `agents_redis_stack` — REPLICAS + metrics + the scripted LLM stub, with the langgraph `redis`
-  checkpoint/store provider on the module-capable checkpoint Redis. Two replicas,
-  so "checkpoint via A, resume via B" is real. Skips when
-  `TAI_E2E_CHECKPOINT_REDIS_URL` is unset.
 - `extensions_stack` — MULTIWORKER(1), no backend, loading the cache / chain /
   output_schema / monitor / ask_external tool extensions with the fixture
   monitoring backend. One worker, because the `cache` store is process-local.

@@ -253,8 +253,7 @@ REAL_SERVICES: dict[str, RealService] = {
         required_env=("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"),
         inbound=True,
     ),
-    # The Anthropic key serves the ``claude_code`` legs that call Anthropic and the
-    # ``langchain_deep_agent`` ones.
+    # The Anthropic key serves the ``claude_code`` legs that call Anthropic.
     "claude_agent": RealService(required_env=("ANTHROPIC_API_KEY",), inbound=False),
     # The gateway key serves the ``claude_code`` leg that reaches its model through a gateway;
     # it toggles independently of ``claude_agent``.

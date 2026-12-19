@@ -182,7 +182,7 @@ def _redis_agent_state_env(res: StackResources) -> dict[str, str]:
     namespaces do not collide)."""
     if res.checkpoint_redis_url is None:
         raise RuntimeError(
-            "build_agents_redis_stack requires resources.checkpoint_redis_url; allocate_resources must run "
+            "the redis agent state requires resources.checkpoint_redis_url; allocate_resources must run "
             "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
         )
     return {

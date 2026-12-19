@@ -1,6 +1,7 @@
 """An optional argument the caller leaves out of a backend branch never ships to the worker.
 
-A branch over a synthesized signature (an agent run tool, a preset whose input is an authored
+A branch over a tool's own signature runs the tool with its own default for an optional argument
+the caller left out. A branch over a synthesized signature (a preset whose input is an authored
 schema) receives every optional parameter the caller left out as the omitted-value marker. On a
 real backend worker, each leg's job serializer must encode the job and the worker must run the
 named tool with its own handling of the omitted argument.
@@ -34,11 +35,11 @@ async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> str:
 
 
 @pytest.mark.timeout(345)
-async def test_an_agent_run_tool_left_without_an_optional_field_runs_with_its_default_on_the_worker(
+async def test_a_tool_branch_left_without_an_optional_argument_runs_with_its_default_on_the_worker(
     core_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     marker = uniq("fields")
-    assert await _call(core_stack, "e2e_fields_agent_sync_task", {"text": marker}) == f"{marker}:3"
+    assert await _call(core_stack, "e2e_fields_sync_task", {"text": marker}) == f"{marker}:3"
 
 
 @pytest.mark.timeout(345)

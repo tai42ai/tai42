@@ -38,9 +38,6 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
-  # The e2e sets of every plugins/agents agent but claude_code: out of the e2e member's
-  # collection and of the e2e job's run, as plugins/agents is out of the member matrix.
-  E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_deep_durable
   # The shards each backend leg's e2e suite is split into.
   E2E_SHARDS: 10
 
@@ -115,6 +112,7 @@ jobs:
             cli: [core/cli/**]
             skeleton: [core/skeleton/**]
             accounts-postgres: [plugins/accounts-postgres/**]
+            agents: [plugins/agents/**]
             backend-arq: [plugins/backend-arq/**]
             backend-celery: [plugins/backend-celery/**]
             backend-rq: [plugins/backend-rq/**]
@@ -242,6 +240,7 @@ jobs:
           cli|core/cli|tai42-cli||--extra dev --extra api-gate|arq,celery,rq|cov|
           skeleton|core/skeleton|tai42-skeleton||--extra dev|arq,celery,rq|cov|
           accounts-postgres|plugins/accounts-postgres|tai42-accounts-postgres|tai42_accounts_postgres|--extra dev|arq|cov|
+          agents|plugins/agents|tai42-agents|tai42_agents|--extra dev|arq|cov|
           backend-arq|plugins/backend-arq|tai42-backend-arq|tai42_backend_arq||arq|cov|
           backend-celery|plugins/backend-celery|tai42-backend-celery|tai42_backend_celery||celery|cov|
           backend-rq|plugins/backend-rq|tai42-backend-rq|tai42_backend_rq||rq|cov|
@@ -478,7 +477,7 @@ jobs:
           TAI_TEST_CELERY_BROKER: redis://localhost:6379/0
           TAI_TEST_RQ_REDIS: redis://localhost:6379/15
         run: >-
-          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && format('--collect-only -q {0}', env.E2E_IGNORED_SETS) || '-m "not process_namespace" --cov --cov-report=term-missing' }}
+          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && '--collect-only -q' || '-m "not process_namespace" --cov --cov-report=term-missing' }}
       - name: Served-document schema freshness
         # The committed served-document schema bundle must describe the contract's
         # models exactly; a shape change that forgets to regenerate it reds here.
@@ -1059,7 +1058,7 @@ jobs:
         if: matrix.sets == 'suite'
         working-directory: e2e
         run: >-
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true ${{ env.E2E_IGNORED_SETS }}
+          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
           --splits ${{ env.E2E_SHARDS }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
