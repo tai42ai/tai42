@@ -4,7 +4,8 @@ Over ``model_call_stack``: a media id the media door minted is bound to the call
 second call is read again as a bound media, its served reference the same media; another principal's pending id is
 refused with the spine's text; a stored file is read through the storage's one check and another principal's is
 refused with that check's text; an image by an ``https`` URL, by an ``http`` one and by a ``data:`` URI each reaches
-the model as given; an attachment with no text is a whole input.
+the model as given, the provider's refusal of one ending the call with its ``502``; an attachment with no text is a
+whole input.
 """
 
 from __future__ import annotations
@@ -20,9 +21,9 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import person, uploaded_media
 from tai42_e2e.stack import TaiStack
 
-from ._model_call_support import SCRIPTED_MODEL, called, image_urls, refused, sent_messages
+from ._model_call_support import called, image_urls, refused, sent_messages
 
-pytestmark = [SCRIPTED_MODEL, pytest.mark.needs("helper:llm", "store:redis", "setting:checkpoint:redis")]
+pytestmark = pytest.mark.needs("helper:llm", "store:redis", "setting:checkpoint:redis")
 
 _PNG_DATA = "data:image/png;base64,"
 
@@ -115,4 +116,18 @@ async def test_an_image_by_its_url_reaches_the_model_as_given(
     assert (await called(model_call_stack.api(), {"input": {"text": "what", "attachments": [{"url": url}]}}))[
         "answer"
     ] == "a cat"
+    assert _user_images(llm_stub) == [url]
+
+
+async def test_the_provider_s_refusal_of_a_link_is_a_502_with_its_text(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    url, refusal = "https://images.example.com/gone.png", uniq("could not download the image")
+    llm_stub.reset()
+    llm_stub.script([{"refusal": {"status": 400, "type": "invalid_request_error", "message": refusal}}])
+
+    status, error = await refused(model_call_stack.api(), {"input": {"text": "what", "attachments": [{"url": url}]}})
+
+    assert status == 502
+    assert refusal in error
     assert _user_images(llm_stub) == [url]

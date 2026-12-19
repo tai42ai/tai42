@@ -4,15 +4,24 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit, urlunsplit
 
 from tai42_e2e.manifests.feature_env import _llm_env, _memory_agent_state_env, _redis_agent_state_env
 from tai42_e2e.manifests.ownership import build_ownership_stack
 from tai42_e2e.topology import StackConfig, StackResources
 
 if TYPE_CHECKING:
+    from tai42_e2e.tcprelay import TcpRelay
     from tai42_e2e.variants import Variants
 
+#: The redelivery horizon of the bounds stack: how long a resume, a give-up, a kill and a call's wait on a paused
+#: thread are each tried for.
+MODEL_CALL_HORIZON_SECONDS = 12
+
 _MODEL_CALL_ROUTER = "tai42_skeleton.routers.model_call"
+
+#: The tools entry of the hundred-tool reach and the tool named as a loop's own search.
+_REACH_TOOLS_ENTRY = {"title": "e2e-reach", "module": "tai42_e2e_fixtures.reach_tools"}
 
 
 def build_model_call_memory_stack(res: StackResources, variants: Variants) -> StackConfig:
@@ -22,12 +31,13 @@ def build_model_call_memory_stack(res: StackResources, variants: Variants) -> St
     Two replicas, access control on (a thread and a pending media are their principal's), the conversation routes
     and the recording channels; the projected ``model_call`` carries a ``schedule_task`` branch beside
     ``session_input``'s, so a schedule fires a model call; the pause index on the stack's Redis; the expiry reaper
-    passes every second."""
+    passes every second; the hundred-tool reach of ``tai42_e2e_fixtures.reach_tools`` is loaded."""
     base = build_ownership_stack(res, variants)
     api_tools = base.manifest["api_tools"]
     manifest = {
         **base.manifest,
         "routers_modules": [*base.manifest["routers_modules"], _MODEL_CALL_ROUTER],
+        "tools": [*base.manifest["tools"], _REACH_TOOLS_ENTRY],
         "api_tools": {
             **api_tools,
             "extensions": {**api_tools.get("extensions", {}), "model_call": [["schedule_task"]]},
@@ -55,4 +65,23 @@ def build_model_call_stack(res: StackResources, variants: Variants) -> StackConf
     return replace(base, name="model-call", env={**base.env, **_redis_agent_state_env(res)})
 
 
-__all__ = ["build_model_call_memory_stack", "build_model_call_stack"]
+def build_model_call_bounds_stack(res: StackResources, variants: Variants, relay: TcpRelay) -> StackConfig:
+    """The model-call stack whose platform tries an owed resume or kill again within a second and gives it up after
+    ``MODEL_CALL_HORIZON_SECONDS``, its pause index reached through ``relay`` on the stack's own Redis DB."""
+    base = build_model_call_stack(res, variants)
+    url = urlunsplit(urlsplit(res.redis_url)._replace(netloc=f"{relay.listen_host}:{relay.port}"))
+    env = {
+        **base.env,
+        "TAI_MODEL_CALL_REDIS_URL": url,
+        "INTERACTIONS_IDLE_TTL_SECONDS": str(MODEL_CALL_HORIZON_SECONDS),
+        "INTERACTIONS_REDELIVERY_DELAY_SECONDS": "1",
+    }
+    return replace(base, name="model-call-bounds", env=env)
+
+
+__all__ = [
+    "MODEL_CALL_HORIZON_SECONDS",
+    "build_model_call_bounds_stack",
+    "build_model_call_memory_stack",
+    "build_model_call_stack",
+]

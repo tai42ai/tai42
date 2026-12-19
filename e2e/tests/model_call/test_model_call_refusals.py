@@ -14,9 +14,9 @@ import pytest
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.stack import TaiStack
 
-from ._model_call_support import SCRIPTED_MODEL, refused, text_input
+from ._model_call_support import refused, text_input
 
-pytestmark = [SCRIPTED_MODEL, pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")]
+pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")
 
 _TITLED = {"title": "Answer", "type": "object", "properties": {"value": {"type": "string"}}}
 

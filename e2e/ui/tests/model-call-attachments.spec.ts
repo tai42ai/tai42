@@ -1,11 +1,12 @@
 /**
  * The run panel's attach control on the `model_call` tool's `input.attachments` field.
  *
- * An image uploaded through "Attach" runs `model_call` with it: the scripted model receives the
- * image as an image part. A file of a type the media door refuses shows its chip failed, and both
- * run buttons stay disabled. An image URL and a stored file's id typed into "Image URL or stored
- * file" are added after the uploaded image as chips saying which is which, and the run sends them
- * as `{url}` and `{file}` after the uploaded id. An `ftp://` link is refused with its line, the run
+ * The Tools page lists `model_call` and opens its run panel. An image uploaded through "Attach" runs
+ * `model_call` with it: the scripted model receives the image as an image part. A file of a type the
+ * media door refuses shows its chip failed, the door's refusal as the chip's alert, and both run
+ * buttons stay disabled. An image URL and a stored file's id typed into "Image URL or stored file"
+ * are added after the uploaded image as chips saying which is which, and the run sends them as
+ * `{url}` and `{file}` after the uploaded id. An `ftp://` link is refused with its line, the run
  * buttons disabled while it shows. Both run buttons are disabled while an upload is in flight.
  */
 import { expect, type Page } from '@playwright/test';
@@ -52,12 +53,27 @@ async function attach(page: Page, name: string, mimeType: string, buffer: Buffer
   await (await chooser).setFiles({ name, mimeType, buffer });
 }
 
+function chip(page: Page, name: string) {
+  return page.getByRole('listitem').filter({ has: page.getByTitle(name, { exact: true }) });
+}
+
 function runButtons(page: Page) {
   return [
     page.getByRole('button', { name: 'Run', exact: true }),
     page.getByRole('button', { name: 'Run in background' }),
   ];
 }
+
+test('the Tools page lists model_call and opens it', async ({ page }) => {
+  await seedCredential(page);
+  await page.goto('/tools');
+
+  await page.getByPlaceholder('Filter by name').fill('model_call');
+  await page.getByRole('link', { name: 'Open tool model_call', exact: true }).click();
+
+  await expect(page).toHaveURL(/[?&]tool=model_call(&|$)/);
+  await expect(page.getByRole('button', { name: 'Attach' })).toBeVisible();
+});
 
 test('an uploaded image runs model_call with it', async ({ page }) => {
   const answer = uniq('a-pixel');
@@ -66,7 +82,7 @@ test('an uploaded image runs model_call with it', async ({ page }) => {
   await page.goto('/tools?tool=model_call');
 
   await attach(page, 'pixel.png', 'image/png', PIXEL);
-  await expect(page.getByTitle('pixel.png')).toBeVisible();
+  await expect(chip(page, 'pixel.png')).toContainText('image');
   await page.getByRole('button', { name: 'Run', exact: true }).click();
 
   await expect(page.getByText(answer)).toBeVisible();
@@ -79,7 +95,9 @@ test('a refused type shows its chip failed and the run buttons disabled', async 
 
   await attach(page, 'blob.bin', 'application/x-e2e-blob', Buffer.from(Array.from({ length: 63 }, (_, i) => i + 1)));
 
-  await expect(page.getByText('application/x-e2e-blob is not an accepted media type')).toBeVisible();
+  await expect(chip(page, 'blob.bin').getByRole('alert')).toHaveText(
+    'application/x-e2e-blob is not an accepted media type',
+  );
   for (const button of runButtons(page)) await expect(button).toBeDisabled();
 });
 
@@ -112,8 +130,9 @@ test('typed entries follow the upload as {url} and {file}, and an ftp link is re
   await entry.fill(resourceId);
   await entry.press('Enter');
   await expect(entry).toBeFocused();
-  await expect(page.getByTitle(imageUrl)).toContainText('Image URL');
-  await expect(page.getByTitle(resourceId)).toContainText('Stored file');
+  await expect(chip(page, imageUrl)).toContainText('Image URL');
+  await expect(chip(page, resourceId)).toContainText('Stored file');
+  await expect(page.getByRole('button', { name: `Remove ${imageUrl}` })).toBeVisible();
 
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.getByText(answer)).toBeVisible();
@@ -137,6 +156,7 @@ test('both run buttons are disabled while an upload is in flight', async ({ page
   await page.goto('/tools?tool=model_call');
 
   await attach(page, 'pixel.png', 'image/png', PIXEL);
+  await expect(chip(page, 'pixel.png')).toContainText('Uploading…');
   for (const button of runButtons(page)) await expect(button).toBeDisabled();
 
   release();

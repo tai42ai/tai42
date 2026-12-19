@@ -14,15 +14,37 @@ A REAL FastMCP server, never a mock. It carries no connector auth glue: the inje
 token (via ``_meta``) and no-auth ``config_values`` (via env) are handled engine-side of the
 wire contract. ``reflect_env`` exposes the injected ``config_values`` so a scenario can read
 one back. ``ping`` advertises a display title and a read-only hint, so a scenario can read
-them back from the fleet's own MCP listing of the bound tool."""
+them back from the fleet's own MCP listing of the bound tool. ``media`` answers MCP content
+holding media in the form its argument names, so a scenario reads what the fleet made of it."""
 
 from __future__ import annotations
 
 import argparse
 import os
+from typing import Literal
 
 from fastmcp import FastMCP
+from fastmcp.tools.base import ToolResult
 from mcp.types import ToolAnnotations
+
+from tai42_e2e_fixtures.media_results import (
+    CAPTION,
+    IMAGE_ANNOTATIONS,
+    PDF_BASE64,
+    PDF_URI,
+    PLAIN_BASE64,
+    PLAIN_URI,
+    PNG_BASE64,
+    PNG_URI,
+    STRUCTURED,
+    WAV_BASE64,
+    WAV_URI,
+    audio_content,
+    blob_resource,
+    image_content,
+    text_content,
+    text_resource,
+)
 
 mcp = FastMCP("e2e-managed-mcp")
 
@@ -58,6 +80,59 @@ def reflect_env(key: str) -> dict:
     the stdio transport, so a scenario reads an injected config value back through
     this tool."""
     return {"value": os.environ.get(key, "")}
+
+
+MountedMediaForm = Literal[
+    "image",
+    "text-and-image",
+    "audio",
+    "structured-and-image",
+    "structured-image-and-text",
+    "text-resource-and-image",
+    "annotated-image",
+    "blob-pdf",
+    "blob-png",
+    "blob-text",
+    "blob-audio",
+    "error-image",
+    "error-audio",
+]
+
+
+def _media_result(form: MountedMediaForm) -> ToolResult:
+    match form:
+        case "image":
+            return ToolResult(content=[image_content()])
+        case "text-and-image":
+            return ToolResult(content=[text_content(CAPTION), image_content()])
+        case "audio":
+            return ToolResult(content=[audio_content()])
+        case "structured-and-image":
+            return ToolResult(content=[image_content()], structured_content=STRUCTURED)
+        case "structured-image-and-text":
+            return ToolResult(content=[image_content(), text_content(CAPTION)], structured_content=STRUCTURED)
+        case "text-resource-and-image":
+            return ToolResult(content=[text_resource(), image_content()])
+        case "annotated-image":
+            return ToolResult(content=[image_content(IMAGE_ANNOTATIONS)])
+        case "blob-pdf":
+            return ToolResult(content=[blob_resource(PDF_URI, "application/pdf", PDF_BASE64)])
+        case "blob-png":
+            return ToolResult(content=[blob_resource(PNG_URI, "image/png", PNG_BASE64)])
+        case "blob-text":
+            return ToolResult(content=[blob_resource(PLAIN_URI, "text/plain", PLAIN_BASE64)])
+        case "blob-audio":
+            return ToolResult(content=[blob_resource(WAV_URI, "audio/wav", WAV_BASE64)])
+        case "error-image":
+            return ToolResult(content=[image_content()], is_error=True)
+        case "error-audio":
+            return ToolResult(content=[audio_content()], is_error=True)
+
+
+@mcp.tool
+def media(form: MountedMediaForm) -> ToolResult:
+    """Answer MCP content holding media in the form ``form`` names."""
+    return _media_result(form)
 
 
 if __name__ == "__main__":

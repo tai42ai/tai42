@@ -2,13 +2,14 @@
 call's ends that are no answer.
 
 Over ``model_call_stack`` as the root key, the scripted stub the model: a call with text alone answers the stub's
-text with its row (``kind: model-call``, door ``api:model-call``) and its usage; a tool of the reach called by the
-model is recorded under the row's ``calls`` and its result reaches the model's next request; a tool's failure and a
-tool name the loop does not bind each reach the model as a tool message and the loop goes on; a preset of
-``presets`` is a tool of its own name; ``response_format`` answers the validated object; the step bound ends the
-call with its ``422`` after exactly ``max_steps`` requests; the provider's refusal is a ``502`` and a response with no
-usage figures a ``502`` of its own; and a saved model call, a preset over ``model_call``, answers through
-``POST /api/run-tool`` with the preset on its row.
+text with its row (``kind: model-call``, door ``api:model-call``) and its usage; a stored template is a whole
+``input.text``; a tool of the reach called by the model is recorded under the row's ``calls`` and its result reaches
+the model's next request; a tool's failure and a tool name the loop does not bind each reach the model as a tool
+message and the loop goes on; a preset of ``presets`` is deferred, listed in the prompt's block and found by
+``tool_search``; ``response_format`` answers the validated object; the step bound ends the call with its ``422`` after
+exactly ``max_steps`` requests; the provider's refusal is a ``502`` and a response with no usage figures a ``502`` of
+its own; a saved model call, a preset over ``model_call``, answers through ``POST /api/run-tool`` with the preset on
+its row; and a synchronous call past the turn budget is a ``504``.
 """
 
 from __future__ import annotations
@@ -16,14 +17,15 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from tai42_kit.llm.tools_on_demand import TOOL_SEARCH_NAME
 
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
-    SCRIPTED_MODEL,
     called,
     ended_row,
     holds,
@@ -33,7 +35,7 @@ from ._model_call_support import (
     tool_messages,
 )
 
-pytestmark = [SCRIPTED_MODEL, pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")]
+pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")
 
 
 async def test_a_call_with_text_alone_answers_the_model_s_text(
@@ -57,6 +59,21 @@ async def test_a_call_with_text_alone_answers_the_model_s_text(
         "success",
     )
     assert (row["inputTokens"], row["outputTokens"]) == (11, 7)
+
+
+async def test_a_stored_template_is_the_input_s_text(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    api = model_call_stack.api()
+    template_id, name = f"{uniq('question')}.txt", uniq("name")
+    await api.post("/api/upload-template", json={"path": template_id, "content": "who is {{ name }}?"})
+    llm_stub.reset()
+    llm_stub.script([{"content": "rendered"}])
+
+    body = await called(api, {"input": {"text": {"id": template_id, "kwargs": {"name": name}}}})
+
+    assert body["answer"] == "rendered"
+    assert holds(sent_messages(llm_stub), f"who is {name}?")
 
 
 async def test_a_tool_the_model_calls_is_recorded_on_the_row_and_its_result_reaches_the_model(
@@ -104,13 +121,19 @@ async def test_a_tool_name_the_loop_does_not_bind_is_answered_by_the_library_and
     assert answered.startswith(f"Error: {unbound} is not a valid tool, try one of ["), answered
 
 
-async def test_a_preset_of_presets_is_a_tool_of_its_own_name(
+async def test_a_preset_of_presets_is_deferred_listed_in_the_prompt_s_block_and_found_by_tool_search(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     preset = uniq("echo_preset")
     payload = uniq("fixed")
     llm_stub.reset()
-    llm_stub.script([{"tool_call": {"name": preset, "arguments": {}}}, {"content": "preset ran"}])
+    llm_stub.script(
+        [
+            {"tool_call": {"name": TOOL_SEARCH_NAME, "arguments": {"query": preset}}},
+            {"tool_call": {"name": preset, "arguments": {}}},
+            {"content": "preset ran"},
+        ]
+    )
 
     body = await called(
         model_call_stack.api(),
@@ -128,8 +151,12 @@ async def test_a_preset_of_presets_is_a_tool_of_its_own_name(
     )
 
     assert body["answer"] == "preset ran"
-    tool_names = [tool["function"]["name"] for tool in llm_stub.requests[0]["tools"]]
-    assert preset in tool_names, tool_names
+    first, second = (
+        [tool["function"]["name"] for tool in request.get("tools") or []] for request in llm_stub.requests[:2]
+    )
+    assert first == [TOOL_SEARCH_NAME]
+    assert holds(sent_messages(llm_stub, 0), f"- {preset}: echoes its fixed payload")
+    assert preset in second, second
     assert any(payload in text for text in tool_messages(sent_messages(llm_stub)))
 
 
@@ -214,3 +241,16 @@ async def test_a_saved_model_call_answers_through_the_tools_door_with_its_preset
     assert holds(sent_messages(llm_stub), instructions)
     (row,) = await listed(api, preset=name)
     assert (row["kind"], row["door"], row["preset"]) == ("model-call", "api:tools", name)
+
+
+@pytest.mark.needs("process:restart", "mutable")
+async def test_a_synchronous_call_past_the_turn_budget_is_a_504(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    llm_stub.reset()
+    llm_stub.script([{"tool_call": {"name": "e2e_sleep", "arguments": {"seconds": 6}}}, {"content": "too late"}])
+
+    with deployment_settings(model_call_stack, {"TAI_TURN_TIMEOUT_SECONDS": "2"}):
+        answer = await refused(model_call_stack.api(), {"input": text_input(uniq("take long")), "tools": ["e2e_sleep"]})
+
+    assert answer == (504, "turn exceeded the 2s turn timeout")

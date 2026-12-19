@@ -25,15 +25,12 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import empty_checkpoint
-from tai42_contract.app import tai42_app
-from tai42_skeleton.monitoring.noop import NoOpMonitoring
 
+from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
 from tai42_e2e.stack import TaiStack
 
 from ._checkpoint_support import (  # pyright: ignore[reportMissingImports]
@@ -55,12 +52,8 @@ async def _harness_store(
 
     The harness process carries the stack's retention and shared-value settings, so a thread it
     writes on the ``redis`` provider carries the same waiting TTL the SUT's writes do, and every
-    write stores its values as the SUT's do. The kit's saver reads the app's monitoring on every
-    store call, so the store is open under an app whose monitoring records nothing.
+    write stores its values as the SUT's do.
     """
-    from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
-    from tai42_kit.settings import reset_all_settings
-
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES", str(WAITING_MINUTES))
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES", str(FINISHED_MINUTES))
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", str(SHARED_VALUE_BYTES))
@@ -68,19 +61,8 @@ async def _harness_store(
         monkeypatch.delenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUES", raising=False)
     else:
         monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUES", "true" if shared_values else "false")
-    reset_all_settings()
-    app = SimpleNamespace(monitoring=SimpleNamespace(active=NoOpMonitoring()))
-    with tai42_app.bound(app):
-        resource, close = await create_checkpoint_resource(provider, conn_string)
-        try:
-            yield get_saver_from_resource(provider, resource), resource.ledger, resource
-        finally:
-            await close()
-            reset_all_settings()
-
-
-def _thread_config(thread_id: str) -> RunnableConfig:
-    return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+    async with opened_checkpoint_store(provider, conn_string) as opened:
+        yield opened
 
 
 async def _write_thread(saver: Any, thread_id: str, ts: datetime) -> None:
@@ -91,8 +73,8 @@ async def _write_thread(saver: Any, thread_id: str, ts: datetime) -> None:
     checkpoint["channel_values"] = {"document": _DOCUMENT}
     checkpoint["channel_versions"] = {"document": "1"}
     metadata: Any = {"source": "input", "step": 0, "parents": {}}
-    await saver.aput(_thread_config(thread_id), checkpoint, metadata, {"document": "1"})
-    tup = await saver.aget_tuple(_thread_config(thread_id))
+    await saver.aput(thread_config(thread_id), checkpoint, metadata, {"document": "1"})
+    tup = await saver.aget_tuple(thread_config(thread_id))
     assert tup is not None
     assert tup.checkpoint["channel_values"]["document"] == _DOCUMENT
 
@@ -132,7 +114,7 @@ async def test_sweep_deletes_threads_past_each_horizon(
         assert await _shared_values(resource, stale_id) == expected
         await ledger.mark([finished_id], aged)
         for thread_id in (stale_id, finished_id, fresh_id):
-            assert await saver.aget_tuple(_thread_config(thread_id)) is not None
+            assert await saver.aget_tuple(thread_config(thread_id)) is not None
 
         result = await _sweep(stack)
         assert result["provider"] == provider, result
@@ -144,9 +126,9 @@ async def test_sweep_deletes_threads_past_each_horizon(
         assert result["swept_count"] >= 2, result
         assert result["skipped"] is None, result
 
-        assert await saver.aget_tuple(_thread_config(stale_id)) is None, "stale thread survived the sweep"
-        assert await saver.aget_tuple(_thread_config(finished_id)) is None, "finished thread survived the sweep"
-        assert await saver.aget_tuple(_thread_config(fresh_id)) is not None, "fresh thread was wrongly swept"
+        assert await saver.aget_tuple(thread_config(stale_id)) is None, "stale thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(finished_id)) is None, "finished thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(fresh_id)) is not None, "fresh thread was wrongly swept"
         assert await _shared_values(resource, stale_id) == 0, "a swept thread kept its shared value"
         assert await _shared_values(resource, finished_id) == 0, "a swept thread kept its shared value"
         assert finished_id not in await ledger.finished_before(now, limit=10_000)
@@ -181,8 +163,8 @@ async def test_redis_sweep_deletes_finished_threads_and_leaves_waiting_ones_to_t
         assert result["waiting_swept"] == [], result
         assert result["skipped"] == "waiting horizon: provider 'redis' expires threads by their key TTL", result
 
-        assert await saver.aget_tuple(_thread_config(finished_id)) is None, "finished thread survived the sweep"
-        assert await saver.aget_tuple(_thread_config(waiting_id)) is not None, "waiting thread was wrongly swept"
+        assert await saver.aget_tuple(thread_config(finished_id)) is None, "finished thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(waiting_id)) is not None, "waiting thread was wrongly swept"
         assert await _shared_values(resource, finished_id) == 0, "a swept thread kept its shared value"
         assert await _shared_values(resource, waiting_id) == 1, "a waiting thread lost its shared value"
         # The sweep left the waiting thread to its TTL: still set, never extended.
@@ -222,9 +204,9 @@ async def test_sweep_applies_a_thread_declared_retention(
         assert result["waiting_minutes"] == WAITING_MINUTES, result
         assert result["finished_minutes"] == FINISHED_MINUTES, result
 
-        assert await saver.aget_tuple(_thread_config(declared_id)) is None, "declared thread survived the sweep"
-        assert await saver.aget_tuple(_thread_config(finished_id)) is None, "finished thread survived the sweep"
-        assert await saver.aget_tuple(_thread_config(undeclared_id)) is not None, "undeclared thread was swept"
+        assert await saver.aget_tuple(thread_config(declared_id)) is None, "declared thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(finished_id)) is None, "finished thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(undeclared_id)) is not None, "undeclared thread was swept"
         assert await ledger.declared_waiting([declared_id, finished_id]) == {}
 
 
@@ -261,5 +243,5 @@ async def test_redis_a_declared_waiting_is_every_key_ttl_and_a_due_mark_is_swept
         await ledger.mark([declared_id], now - timedelta(seconds=1))
         result = await _sweep(stack)
         assert declared_id in result["finished_swept"], result
-        assert await saver.aget_tuple(_thread_config(declared_id)) is None, "declared thread survived the sweep"
+        assert await saver.aget_tuple(thread_config(declared_id)) is None, "declared thread survived the sweep"
         await saver.adelete_thread(undeclared_id)

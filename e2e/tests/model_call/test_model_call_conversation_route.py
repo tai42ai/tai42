@@ -23,7 +23,6 @@ from tai42_e2e.stack import TaiStack
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
-    SCRIPTED_MODEL,
     holds,
     image_urls,
     new_ended_row,
@@ -32,10 +31,7 @@ from ._model_call_support import (
     slug,
 )
 
-pytestmark = [
-    SCRIPTED_MODEL,
-    pytest.mark.needs("helper:llm", "store:redis", "setting:conversations:redis", "setting:checkpoint:redis"),
-]
+pytestmark = pytest.mark.needs("helper:llm", "store:redis", "setting:conversations:redis", "setting:checkpoint:redis")
 
 _WAIT_SECONDS = 20
 

@@ -22,12 +22,9 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
 
-from ._model_call_support import SCRIPTED_MODEL, streamed, text_input
+from ._model_call_support import streamed, text_input
 
-pytestmark = [
-    SCRIPTED_MODEL,
-    pytest.mark.needs("helper:llm", "process", "files", "probe-tools", "setting:MODEL_REPLAY_MODE"),
-]
+pytestmark = pytest.mark.needs("helper:llm", "process", "files", "probe-tools", "setting:MODEL_REPLAY_MODE")
 
 
 def _replaying(mode: str, recordings: Path) -> Callable[[StackResources, Variants], StackConfig]:

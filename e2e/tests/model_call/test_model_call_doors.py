@@ -4,18 +4,21 @@ Over ``model_call_stack``, each door driven as the door-registry set drives it, 
 door's run is its own runs-index row of kind ``model-call`` on that door, ended ``success``, and the model was sent
 the input the door handed. ``api:model-call`` is the answers set's; ``api:conversations-messages`` the conversation
 route set's; ``continuation`` the pause set's. Here: ``api:tools`` (a run, and the tool face answering ``answer``
-alone), ``mcp``, ``sub-mcp``, the recording channel's door, ``schedule``, ``hook`` and ``trigger-link``; and the door
+alone), ``mcp``, ``sub-mcp``, the recording channel's door, ``schedule`` (a stored file as its image), ``hook``
+and ``trigger-link``; and the door
 table serves ``api:model-call`` as the model call's own door.
 """
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from tai42_e2e.channel_recordings import post_channel_message, recording_route, wait_channel_acts
+from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import person_key
@@ -24,8 +27,8 @@ from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
-    SCRIPTED_MODEL,
     holds,
+    image_urls,
     new_ended_row,
     seen_runs,
     sent_messages,
@@ -33,7 +36,7 @@ from ._model_call_support import (
     text_input,
 )
 
-pytestmark = [SCRIPTED_MODEL, pytest.mark.needs("helper:llm", "store:redis", "setting:checkpoint:redis")]
+pytestmark = pytest.mark.needs("helper:llm", "store:redis", "setting:checkpoint:redis")
 
 # A whole-second schedule interval: a scheduler re-arms on integer seconds.
 _SCHEDULE_INTERVAL_SECONDS = 2
@@ -136,6 +139,10 @@ async def test_through_a_schedule_fire(
 ) -> None:
     api = model_call_stack.api()
     text, name = uniq("schedule-door"), slug(uniq, "mc-schedule")
+    resource_id = f"{uniq('scheduled-photo')}.png"
+    await api.post(
+        "/api/storage/resources", json={"id": resource_id, "content_base64": base64.b64encode(TINY_PNG).decode()}
+    )
     seen = await seen_runs(api)
     llm_stub.reset()
     llm_stub.script([{"content": "fired"} for _ in range(3)])
@@ -144,13 +151,15 @@ async def test_through_a_schedule_fire(
         json={
             "target_kind": "tool",
             "target_name": MODEL_CALL_TOOL,
-            "tool_kwargs": {"input": text_input(text)},
+            "tool_kwargs": {"input": {"text": text, "attachments": [{"file": resource_id}]}},
             "cadence": {"kind": "interval", "every": _SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": name,
         },
     )
     try:
         await _assert_a_model_call_on(api, llm_stub, seen, "schedule", text)
+        users = [message for message in sent_messages(llm_stub, 0) if message["role"] == "user"]
+        assert len(image_urls(users[-1])) == 1, users
     finally:
         await api.delete(f"/api/schedules/{name}")
 

@@ -173,7 +173,12 @@ from tai42_e2e.manifests.marketplace import (
     build_marketplace_supervised_stack,
 )
 from tai42_e2e.manifests.memory import build_memory_stack
-from tai42_e2e.manifests.model_call import build_model_call_memory_stack, build_model_call_stack
+from tai42_e2e.manifests.model_call import (
+    MODEL_CALL_HORIZON_SECONDS,
+    build_model_call_bounds_stack,
+    build_model_call_memory_stack,
+    build_model_call_stack,
+)
 from tai42_e2e.manifests.monitoring import build_dead_collector_monitoring_stack, build_monitoring_stack
 from tai42_e2e.manifests.off import build_off_stack
 from tai42_e2e.manifests.ownership import (
@@ -268,6 +273,7 @@ __all__ = [
     "MCP_DOOR_STATIC_TOKEN",
     "MCP_DOOR_USER_ID",
     "MISBEHAVING_MCP_TITLE",
+    "MODEL_CALL_HORIZON_SECONDS",
     "NOAUTH_ALPHA_CONNECTOR",
     "NOAUTH_BETA_CONNECTOR",
     "NOAUTH_MULTI_CONNECTOR",
@@ -378,6 +384,7 @@ __all__ = [
     "build_memory_stack",
     "build_minimal_stack",
     "build_misbehaving_mcp_stack",
+    "build_model_call_bounds_stack",
     "build_model_call_memory_stack",
     "build_model_call_stack",
     "build_monitoring_stack",

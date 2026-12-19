@@ -10,24 +10,15 @@ import json
 from collections.abc import Callable, Iterable
 from typing import Any
 
-import pytest
-
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
 from tai42_e2e.session_driving import SESSION_DEADLINE
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.sse import sse_frames
 from tai42_e2e.waiting import wait_for_async
 
 MODEL_CALL_ROUTE = "/api/model-call"
 MODEL_CALL_TOOL = "model_call"
-
-#: The set drives the scripted stub, the ``llm`` mock leg; the real leg runs under ``TAI_E2E_REAL``.
-SCRIPTED_MODEL = pytest.mark.skipif(
-    HarnessSettings().is_real("llm"),
-    reason="scripted llm_stub is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-)
 
 #: The header a caller asks for the run's events with.
 STREAM_ACCEPT = {"Accept": "text/event-stream"}
@@ -59,6 +50,16 @@ async def streamed(api: ApiClient, body: dict[str, Any]) -> list[tuple[str, Any]
     async with api.post_stream(MODEL_CALL_ROUTE, json=body, headers=STREAM_ACCEPT, timeout=CALL_TIMEOUT) as response:
         assert response.status_code == 200, await response.aread()
         return [named_frame(raw) async for raw in sse_frames(response)]
+
+
+async def left_at(api: ApiClient, body: dict[str, Any], frame: str) -> None:
+    """Stream ``body``'s call and leave the stream once ``frame`` arrives."""
+    async with api.post_stream(MODEL_CALL_ROUTE, json=body, headers=STREAM_ACCEPT, timeout=CALL_TIMEOUT) as response:
+        assert response.status_code == 200
+        async for raw in sse_frames(response):
+            if named_frame(raw)[0] == frame:
+                return
+    raise AssertionError(f"the stream ended before {frame}")
 
 
 def text_input(text: str) -> dict[str, Any]:
@@ -97,6 +98,48 @@ def holds(messages: Iterable[dict[str, Any]], text: str) -> bool:
 def tool_messages(messages: Iterable[dict[str, Any]]) -> list[str]:
     """The texts of the tool results among ``messages``, in order."""
     return [message_text(message) for message in messages if message["role"] == "tool"]
+
+
+def tool_blocks(message: dict[str, Any]) -> list[Any]:
+    """A tool message's content as the model was sent it, block by block: a text block as its text, or as its JSON
+    where the text is a JSON object; an image block as ``("image", <url>)``; a file block as ``("file", <data>)``.
+    """
+    content = message.get("content")
+    if isinstance(content, str):
+        return [_text_or_json(content)]
+    blocks: list[Any] = []
+    for part in content or []:
+        if part["type"] == "text":
+            blocks.append(_text_or_json(part["text"]))
+        elif part["type"] == "image_url":
+            blocks.append(("image", part["image_url"]["url"]))
+        else:
+            blocks.append(("file", part["file"]["file_data"]))
+    return blocks
+
+
+def _text_or_json(text: str) -> Any:
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return text
+    return decoded if isinstance(decoded, dict) else text
+
+
+def last_tool_message(llm_stub: LlmStub) -> dict[str, Any]:
+    """The last tool message of the last model request the scripted stub recorded."""
+    return [message for message in sent_messages(llm_stub) if message["role"] == "tool"][-1]
+
+
+async def registered_preset(
+    api: ApiClient, name: str, base_tool: str, fixed_kwargs: dict[str, Any], description: str = "a fixture preset"
+) -> str:
+    """Register the preset ``name`` over ``base_tool`` with ``fixed_kwargs`` and answer its name."""
+    await api.post(
+        "/api/presets",
+        json={"name": name, "base_tool": base_tool, "description": description, "fixed_kwargs": fixed_kwargs},
+    )
+    return name
 
 
 async def model_call_rows(api: ApiClient) -> list[dict[str, Any]]:
@@ -142,21 +185,24 @@ __all__ = [
     "CALL_TIMEOUT",
     "MODEL_CALL_ROUTE",
     "MODEL_CALL_TOOL",
-    "SCRIPTED_MODEL",
     "STREAM_ACCEPT",
     "called",
     "ended_row",
     "holds",
     "image_urls",
+    "last_tool_message",
+    "left_at",
     "message_text",
     "model_call_rows",
     "named_frame",
     "new_ended_row",
     "refused",
+    "registered_preset",
     "seen_runs",
     "sent_messages",
     "slug",
     "streamed",
     "text_input",
+    "tool_blocks",
     "tool_messages",
 ]
