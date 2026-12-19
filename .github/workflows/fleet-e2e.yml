@@ -171,7 +171,12 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SRC_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha: $SRC_REF"; exit 1; }
-          git clone "https://github.com/${STUDIO_OWNER}/tai-studio"
+          if ! git clone "https://github.com/${STUDIO_OWNER}/tai-studio"; then
+            # A dispatched tai-studio is read from this repository's owner, not the variable's.
+            [ "$SRC_REPO" = "tai-studio" ] ||
+              echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
+            exit 1
+          fi
           if [ "$SRC_REPO" = "tai-studio" ]; then
             # Fetch the commit itself: a clone carries only what its refs reach, so a
             # dispatched sha whose branch has since moved on or gone is absent from the

@@ -1127,7 +1127,7 @@ jobs:
         # git source and runs under TAI_E2E_MARKETPLACE=1; both need the
         # RELEASE_PLEASE_TOKEN secret, absent on fork PRs. Skip loudly then. The
         # registry's public site stays off here (TAI_E2E_MARKETPLACE_SITE): its specs
-        # run where the site itself is under test, in fleet-e2e.yml.
+        # run where the site itself is under test.
         id: mp
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -1169,7 +1169,10 @@ jobs:
           STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
         run: |
           set -euo pipefail
-          git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"
+          if ! git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"; then
+            echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
+            exit 1
+          fi
           if [ "$STUDIO_REF" != "main" ]; then
             # Fetch the declared ref explicitly — a branch that has since moved on,
             # or a bare sha, is not reachable from the default clone — and fail
