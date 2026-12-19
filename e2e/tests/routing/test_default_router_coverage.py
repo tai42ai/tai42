@@ -72,6 +72,9 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # non-404 is the mounted verdict: on this bare stack the request answers (auth off ->
     # 200; a pinned/guarded stack -> 401/403) rather than 404, proving it is mounted.
     "tai42_skeleton.routers.metrics": ("GET", "/metrics", None),
+    # A step bound below one is rejected (400) before any model is called, so this proves the door
+    # is mounted without a model call.
+    "tai42_skeleton.routers.model_call": ("POST", "/api/model-call", {"max_steps": 0}),
     "tai42_skeleton.routers.notifications": ("GET", "/api/notifications", None),
     # The capabilities answer reads no trace: every backend, the noop one included, answers it.
     "tai42_skeleton.routers.observability": ("GET", "/api/observability/capabilities", None),
