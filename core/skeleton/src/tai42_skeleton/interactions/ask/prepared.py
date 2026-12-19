@@ -147,13 +147,16 @@ class AskDraft:
     async def persist(self) -> PreparedAsk:
         """Persist the question: from here on it may be read, answered and expired.
 
-        The media the question names are taken first, for the record of its channel send: a pending upload of the
-        acting principal is claimed, and refused on a question no such record is written for (one for the inbox or a
-        caller, or on an address with no conversation route).
+        The media the question names, its form's pictures among them, are taken first, for the record of its channel
+        send: a pending upload of the acting principal is claimed, and refused on a question no such record is written
+        for (one for the inbox or a caller, or on an address with no conversation route).
         """
+        from tai42_skeleton.conversations.turn.message_media import form_pictures
+
         shape = self.shape
         media = None if shape.media is None else [MediaItem.model_validate(item) for item in shape.media]
-        claim = await open_send_claim(media or [], channel=self.channel, address=self._send_address())
+        named = [*(media or []), *form_pictures(delivery.form_pages(self.validation.fmt, self.format_payload))]
+        claim = await open_send_claim(named, channel=self.channel, address=self._send_address())
         try:
             stored_media = await self._persist_question(media)
         except BaseException:

@@ -9,6 +9,7 @@ refused with the media's text.
 from __future__ import annotations
 
 import base64
+import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -35,7 +36,7 @@ from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ..._fakes.template_holders import fresh_referees
 from ..._interactions_store import configure_interactions_store
-from ...conversations.conftest import media_meta_on_fakeredis
+from ...conversations.conftest import media_meta_on_fakeredis, put_media_meta
 from ._rig import RigStores, bind_rig_stores
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
@@ -111,9 +112,18 @@ async def test_a_pending_upload_of_the_callers_is_bound_to_the_runs_row_and_read
         assert image["mime_type"] == "image/png"
 
 
-@pytest.mark.parametrize("case", ["another principal's", "unknown"])
+@pytest.mark.parametrize("case", ["another principal's", "a visitor's", "expired", "unknown"])
 async def test_a_media_not_the_callers_is_refused_before_any_model_request(stores: RigStores, case: str) -> None:
-    media_id = await _upload("bob") if case == "another principal's" else "u" * 43
+    store = InboundMediaMetaStore(ConversationsSettings())
+    if case == "unknown":
+        media_id = "u" * 43
+    elif case == "a visitor's":
+        media_id = "v" * 43
+        await put_media_meta(store, media_id, pending=True, bound_record_id=None, expiry_at=time.time() + 600)
+    else:
+        media_id = await _upload("alice" if case == "expired" else "bob")
+    if case == "expired":
+        await store.make_due(media_id, now=time.time() - 1)
     model = stores.script()
 
     with pytest.raises(BadRequestError) as refused:

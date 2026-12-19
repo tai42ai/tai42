@@ -13,7 +13,7 @@ from contextlib import AbstractAsyncContextManager
 from typing import Final
 
 from tai42_contract.conversations import AnswerPart, ConversationRoute
-from tai42_contract.interactions import MediaItem
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, FormPage, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryRole
@@ -25,13 +25,27 @@ ROUTE_RECORD_MEDIA_KIND: Final = "route-record"
 
 
 def parts_media(parts: Sequence[AnswerPart] | None) -> list[MediaItem]:
-    """The media the answer ``parts`` carry: each part's files and its header."""
+    """The media the answer ``parts`` carry: each part's files, its header and the stored pictures of its form."""
     items: list[MediaItem] = []
     for part in parts or []:
         items += part.media or []
         if part.header is not None:
             items.append(part.header)
+        items += form_pictures(part.pages)
     return items
+
+
+def form_pictures(pages: Sequence[FormPage] | None) -> list[MediaItem]:
+    """The pictures of a form's ``pages`` that name a media of this platform, each by its relative served reference.
+
+    A picture by value or by another url names no media, and neither does one a reaction fills while the form is open.
+    """
+    return [
+        MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{media_id}")
+        for page in pages or []
+        for block in page.display_blocks
+        if block.src is not None and (media_id := deployment_media_id(block.src)) is not None
+    ]
 
 
 def record_media(record: ConversationRecord, role: MemoryRole) -> list[MediaItem]:
@@ -69,7 +83,7 @@ def claimed_message_media(
 
 
 async def record_names_media(message_id: str, media_id: str) -> bool:
-    """Whether the written route record ``message_id`` names ``media_id``: an attachment, or a file of its answer."""
+    """Whether the written route record ``message_id`` names ``media_id``: an attachment, or a media of its answer."""
     record = await cache.get_conversations_manager().records.get_record(message_id)
     if record is None:
         return False
@@ -80,6 +94,7 @@ async def record_names_media(message_id: str, media_id: str) -> bool:
 __all__ = [
     "ROUTE_RECORD_MEDIA_KIND",
     "claimed_message_media",
+    "form_pictures",
     "message_media_ids",
     "named_media_ids",
     "parts_media",

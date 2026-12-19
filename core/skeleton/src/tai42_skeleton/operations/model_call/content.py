@@ -22,13 +22,13 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.messages.content import create_file_block, create_image_block
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import MediaNotFoundError, MediaOrigin, served_media_id
+from tai42_contract.interactions import MediaNotFoundError, PrincipalMediaOrigin, served_media_id
 from tai42_contract.ownership import OwnershipAct
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
-from tai42_skeleton.interactions.media_claims import read_settled_media
+from tai42_skeleton.interactions.media_claims import own_pending_upload, read_settled_media
 from tai42_skeleton.interactions.served_media import held_media_ids, load_served_media
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.model_call.input import (
@@ -100,7 +100,7 @@ async def _servable_media(media_id: str) -> InboundMediaMeta | None:
         if media_id not in await held_media_ids([media_id]):
             raise _unknown_media(media_id)
         return None
-    if meta.retiring or (meta.pending and meta.owner_principal != acting_principal()):
+    if meta.pending and not await own_pending_upload(meta, principal=acting_principal()):
         raise _unknown_media(media_id)
     return meta
 
@@ -110,9 +110,10 @@ async def _bind_media(media_id: str) -> None:
     meta = await _servable_media(media_id)
     if meta is None or not meta.pending:
         return
-    origin = MediaOrigin(
-        channel_id=meta.owner_channel_id, participant_identity=meta.owner_participant_identity, message_id=_run_row()
-    )
+    principal = acting_principal()
+    if principal is None:
+        raise _unknown_media(media_id)
+    origin = PrincipalMediaOrigin(principal=principal, record_id=_run_row())
     try:
         await tai42_app.media.bind_media(media_id, origin=origin)
     except MediaNotFoundError as exc:

@@ -18,7 +18,15 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import AnswerPart, Person, PersonAddress
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, LocationElement, MediaItem, MediaKind
+from tai42_contract.interactions import (
+    MEDIA_ROUTE_PREFIX,
+    DisplayBlock,
+    FieldElement,
+    FormPage,
+    LocationElement,
+    MediaItem,
+    MediaKind,
+)
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
@@ -555,6 +563,21 @@ async def test_a_sent_message_s_files_are_its_assistant_line_s_attachments_on_ev
         ("c3", "assistant", "done", (_DOC_ID,)),
     ]
     assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_a_sent_form_s_stored_picture_is_among_its_assistant_line_s_attachments(thread, hold, caplog):
+    await hold(_PHOTO_ID)
+    pictures = [DisplayBlock(kind="image", src=src) for src in ("https://cdn.example/p.png", _PHOTO.url)]
+    filled = DisplayBlock(kind="image", slot="preview")
+    form = AnswerPart(
+        message="fill this in",
+        schema={"type": "object", "properties": {"name": {"type": "string"}}},
+        pages=[FormPage(title="Step one", elements=[*pictures, filled, FieldElement(kind="field", name="name")])],
+    )
+    await seed(_operator("op1", THREAD_BASE_EPOCH + 1, answer="fill this in", answer_parts=[form]))
+
+    assert _lines(await _read()) == [("op1", "assistant", "fill this in", (_PHOTO_ID,))]
+    assert "no medium the platform serves" not in caplog.text
 
 
 async def test_a_sent_file_not_served_or_no_longer_held_is_left_out_of_its_line_logged(thread, hold, caplog):

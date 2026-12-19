@@ -73,7 +73,14 @@ if TYPE_CHECKING:
     from tai42_contract.channels import SendOutcome
     from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
-    from tai42_contract.interactions.models import IngestedMedia, LocationElement, MediaItem, MediaOrigin, StoredMedia
+    from tai42_contract.interactions.models import (
+        IngestedMedia,
+        LocationElement,
+        MediaItem,
+        MediaOrigin,
+        PrincipalMediaOrigin,
+        StoredMedia,
+    )
     from tai42_contract.presets import PresetStore
     from tai42_contract.tool_meta import ToolMetaStore
 
@@ -690,7 +697,9 @@ class TaiMCP(TaiMCPLifecycleMixin):
             origin=origin,
         )
 
-    async def _media_bind_media(self, media_id: str, *, origin: "MediaOrigin") -> "IngestedMedia":
+    async def _media_bind_media(
+        self, media_id: str, *, origin: "MediaOrigin | PrincipalMediaOrigin"
+    ) -> "IngestedMedia":
         from tai42_skeleton.interactions.media_ingest import bind_media
 
         return await bind_media(media_id, origin=origin)

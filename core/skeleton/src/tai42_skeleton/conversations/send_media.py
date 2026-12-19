@@ -94,17 +94,16 @@ async def open_send_claim(
     media_ids = named_media_ids(media)
     if not media_ids:
         return claim
+    principal = acting_principal()
     route = None
     if channel is not None and address is not None and not conversations_settings().in_memory:
         route = await send_route(channel, address.our_identity)
     if route is None:
         for media_id in media_ids:
-            await admit_held_media(media_id)
+            await admit_held_media(media_id, principal=principal)
         return claim
     claim.route = route
-    claim.standing = await claim_record_media(
-        ROUTE_RECORD_MEDIA_KIND, claim.message_id, media_ids, principal=acting_principal()
-    )
+    claim.standing = await claim_record_media(ROUTE_RECORD_MEDIA_KIND, claim.message_id, media_ids, principal=principal)
     return claim
 
 

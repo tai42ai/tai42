@@ -151,6 +151,14 @@ async def media_horizon(media_id: str) -> float | None:
     return await get_conversations_manager().media_meta.score(media_id)
 
 
+async def own_pending_upload(meta: InboundMediaMeta, *, principal: str | None) -> bool:
+    """Whether the media is ``principal``'s own pending upload, its horizon ahead: one its claim or its bind takes."""
+    if not meta.pending or meta.retiring or principal is None or meta.owner_principal != principal:
+        return False
+    horizon = await media_horizon(meta.media_id)
+    return horizon is not None and horizon >= time.time()
+
+
 async def settle_written_claims(meta: InboundMediaMeta) -> bool:
     """Settle a pending media to the first claiming record that names it; whether one did."""
     if not meta.pending or meta.retiring:
@@ -179,6 +187,7 @@ __all__ = [
     "drop_media_claim",
     "media_horizon",
     "media_refusal",
+    "own_pending_upload",
     "read_settled_media",
     "register_claiming_kind",
     "release_owned_media",

@@ -61,7 +61,7 @@ async def claim_record_media(
 
 async def _claim_or_hold(media_id: str, *, kind: str, record_id: str, principal: str | None) -> MediaClaimed:
     if principal is None:
-        await admit_held_media(media_id)
+        await admit_held_media(media_id, principal=None)
         return MediaClaimed.HELD
     try:
         return await claim_media(media_id, kind=kind, record_id=record_id, principal=principal)

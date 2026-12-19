@@ -17,20 +17,25 @@ from tai42_skeleton.interactions.media_claims import (
     MediaRefusedError,
     media_horizon,
     media_refusal,
+    own_pending_upload,
     read_settled_media,
 )
 from tai42_skeleton.interactions.served_media import outbound_media_ids
 
+_STEP_ADDS = "a start program and a state binding add only a media a record holds"
 
-async def admit_held_media(media_id: str) -> MediaKind:
+
+async def admit_held_media(media_id: str, *, principal: str | None) -> MediaKind:
     """Admit a media a write with no record of its own names; its kind.
 
-    Any pending upload, the caller's own among them, and an id the platform does not hold raise the write's refusal
-    (:func:`media_refusal`).
+    Raises the pending-upload refusal for ``principal``'s own pending upload before its horizon, and the write's
+    refusal (:func:`media_refusal`) for any other id not held.
     """
     meta = await read_settled_media(media_id) if get_conversations_manager().durable else None
     if meta is not None and meta.pending:
-        raise media_refusal(media_id)
+        raise await _pending_refusal(
+            meta, principal, "a send no record is written for names only a media a record holds"
+        )
     return await _held_kind(media_id, meta)
 
 
@@ -43,7 +48,7 @@ async def admit_added_media(media_id: str, *, principal: str) -> MediaKind:
     """
     meta = await read_settled_media(media_id)
     if meta is not None and meta.pending:
-        raise await _pending_refusal(meta, principal)
+        raise await _pending_refusal(meta, principal, _STEP_ADDS)
     return await _held_kind(media_id, meta)
 
 
@@ -54,7 +59,7 @@ async def refuse_added_pending_media(media_id: str, *, principal: str) -> None:
     """
     meta = await read_settled_media(media_id)
     if meta is not None and meta.pending:
-        raise await _pending_refusal(meta, principal)
+        raise await _pending_refusal(meta, principal, _STEP_ADDS)
 
 
 async def _held_kind(media_id: str, owned: InboundMediaMeta | None) -> MediaKind:
@@ -69,16 +74,11 @@ async def _held_kind(media_id: str, owned: InboundMediaMeta | None) -> MediaKind
     raise media_refusal(media_id)
 
 
-async def _pending_refusal(meta: InboundMediaMeta, principal: str) -> MediaRefusedError:
-    if meta.retiring or meta.owner_principal != principal:
-        return media_refusal(meta.media_id)
-    horizon = await media_horizon(meta.media_id)
-    if horizon is None or horizon < time.time():
+async def _pending_refusal(meta: InboundMediaMeta, principal: str | None, rule: str) -> MediaRefusedError:
+    if not await own_pending_upload(meta, principal=principal):
         return media_refusal(meta.media_id)
     return MediaRefusedError(
-        f"media {meta.media_id} is a pending upload no record holds: "
-        "a start program and a state binding add only a media a record holds "
-        "or an image an ask or a notification stored"
+        f"media {meta.media_id} is a pending upload no record holds: {rule} or an image an ask or a notification stored"
     )
 
 

@@ -56,8 +56,8 @@ class MediaNotFoundError(MediaError):
     """No media matches the ``media_id`` for a bind or a read.
 
     For :meth:`~tai42_contract.app.facets.media.AppMedia.bind_media`: the ONE uniform error for an
-    unknown id, an expired-pending id, OR an id not owned by the caller's
-    ``(channel_id, participant_identity)`` — the three are indistinguishable to the caller, so there
+    unknown id, an expired-pending id, OR an id not owned by the owner the bind's origin
+    names — the three are indistinguishable to the caller, so there
     is no ownership oracle. For :meth:`~tai42_contract.app.facets.media.AppMedia.read_media`: the
     one uniform error for a malformed, unknown or still-pending id, an id whose media is removed,
     an inbound record whose bytes are absent, and a deployment with no media store configured.

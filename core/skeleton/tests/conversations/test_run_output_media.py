@@ -30,7 +30,17 @@ from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import caller_identity, executing_as
 from .conftest import FakeManager, _channel_route, _settle, _store, _tool_channel_route, _wire, _wire_tool
-from .fetched_media import PICTURE, FetchingChannel, Uploads, media_id, served, stored_ask_image, uploads_of
+from .fetched_media import (
+    FORM_SCHEMA,
+    PICTURE,
+    FetchingChannel,
+    Uploads,
+    media_id,
+    picture_pages,
+    served,
+    stored_ask_image,
+    uploads_of,
+)
 from .pairing_harness import pairing_channel_route, seed_target_config, wire_pairing
 
 _BASE = "https://box.example/tai"
@@ -73,6 +83,11 @@ def _parts(*parts: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _file(named: str, *, base: str = "") -> dict[str, str]:
     return {"kind": "image", "url": f"{base}{MEDIA_ROUTE_PREFIX}{named}"}
+
+
+def _form(named: str) -> dict[str, Any]:
+    pages = picture_pages(f"{MEDIA_ROUTE_PREFIX}{named}")
+    return {"schema": FORM_SCHEMA, "pages": [page.model_dump(mode="json") for page in pages]}
 
 
 async def _turn_answer(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
@@ -134,8 +149,8 @@ async def _written(
 
 @_DOORS
 async def test_an_upload_of_the_run_s_principal_is_served_to_the_channel_that_fetches_it(line, monkeypatch, answering):
-    picture, second, banner = media_id("p"), media_id("s"), media_id("b")
-    for named in (picture, second, banner):
+    picture, second, banner, drawn = media_id("p"), media_id("s"), media_id("b"), media_id("d")
+    for named in (picture, second, banner, drawn):
         await line.uploads.upload(named, _RAN_AS)
 
     record = await _written(
@@ -144,20 +159,21 @@ async def test_an_upload_of_the_run_s_principal_is_served_to_the_channel_that_fe
         _parts(
             {"media": [_file(picture)]},
             {"media": [_file(second, base=_BASE)], "header": _file(banner), "options": _OK},
+            _form(drawn),
         ),
     )
 
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert line.channel.fetched == [PICTURE, PICTURE, PICTURE]
+    assert line.channel.fetched == [PICTURE, PICTURE, PICTURE, PICTURE]
     pending_ends = time.time() + media_ingest_settings().pending_ttl_seconds
     assert conversations_settings().answer_retention_ttl_seconds > media_ingest_settings().pending_ttl_seconds
-    for named in (picture, second, banner):
+    for named in (picture, second, banner, drawn):
         assert await line.uploads.owner(named) == (False, ROUTE_RECORD_MEDIA_KIND, record.message_id)
         assert (await line.uploads.store.score(named) or 0) > pending_ends
 
 
 @_DOORS
-@pytest.mark.parametrize("place", ["media", "header"])
+@pytest.mark.parametrize("place", ["media", "header", "form"])
 @pytest.mark.parametrize("case", ["another's", "expired", "unknown"])
 async def test_an_id_the_run_may_not_take_makes_the_answer_the_turn_s_error_outcome(
     line, monkeypatch, answering, case, place
@@ -165,7 +181,11 @@ async def test_an_id_the_run_may_not_take_makes_the_answer_the_turn_s_error_outc
     mine, refused = media_id("m"), media_id("r")
     await line.uploads.upload(mine, _RAN_AS)
     await line.uploads.refused(case, refused, _RAN_AS)
-    named = {"media": [_file(refused)]} if place == "media" else {"header": _file(refused), "options": _OK}
+    named = {
+        "media": {"media": [_file(refused)]},
+        "header": {"header": _file(refused), "options": _OK},
+        "form": _form(refused),
+    }[place]
 
     record = await _written(answering, monkeypatch, _parts({"media": [_file(mine)]}, named))
 

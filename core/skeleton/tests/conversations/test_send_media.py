@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelAddress, ChannelAddressError, ChannelNotification, ReplyOption
 from tai42_contract.conversations import AnswerPart
-from tai42_contract.interactions import InteractionResponse, MediaItem
+from tai42_contract.interactions import FormData, InteractionResponse, MediaItem
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.channels import notify as notify_module
@@ -24,6 +24,7 @@ from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import sends as sends_module
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.sends import send_recorded
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
@@ -39,7 +40,18 @@ from .._fakes.caller_identity import caller_identity, executing_as
 from .._fakes.principal_rows import principal_rows
 from .._interactions_store import await_add_event
 from .conftest import LuaEnv, _channel_route, send_records
-from .fetched_media import PICTURE, FetchingChannel, Uploads, media_id, served, stored_ask_image, uploads_of
+from .fetched_media import (
+    FORM_SCHEMA,
+    PICTURE,
+    FetchingChannel,
+    Uploads,
+    image,
+    media_id,
+    picture_pages,
+    served,
+    stored_ask_image,
+    uploads_of,
+)
 
 pytestmark = pytest.mark.usefixtures("_acting")
 
@@ -47,6 +59,10 @@ _CHANNEL = "twilio"
 _ADDRESS = "+15550002222"
 _IDENTITY = "+15550001111"
 _ACTING = "alice"
+_NO_RECORD = (
+    "is a pending upload no record holds: a send no record is written for names only a media a record holds "
+    "or an image an ask or a notification stored"
+)
 
 
 @pytest.fixture
@@ -100,49 +116,83 @@ async def _feed(media: Sequence[MediaItem]) -> None:
     await notify_user(ChannelNotification(message="here it is", media=list(media)))
 
 
-async def _ask(media: Sequence[MediaItem], channel: str | None = _CHANNEL) -> None:
-    async def answer() -> None:
+async def _answered_ask(channel: str | None, answer: Any, **question: Any) -> None:
+    async def answering() -> None:
         store = InteractionStore(interactions_settings().key_prefix)
         async with helper_module.client_ctx(RedisClient, interactions_settings().redis) as redis:
             interaction_id, group_id = await await_add_event(redis, store)
             response = InteractionResponse(
-                interaction_id=interaction_id, answer="yes", answered_by="alice", answered_at=datetime.now(UTC)
+                interaction_id=interaction_id, answer=answer, answered_by="alice", answered_at=datetime.now(UTC)
             )
             assert await store.record_answer(redis, response, group_id, reply_ttl=60) is True
 
-    answerer = asyncio.create_task(answer())
+    answerer = asyncio.create_task(answering())
     try:
-        await ask(
-            "proceed?", channel=channel, recipient=None if channel is None else _ADDRESS, timeout=5, media=list(media)
-        )
+        await ask("proceed?", channel=channel, recipient=None if channel is None else _ADDRESS, timeout=5, **question)
         await answerer
     finally:
         answerer.cancel()
 
 
+async def _ask(media: Sequence[MediaItem]) -> None:
+    await _answered_ask(_CHANNEL, "yes", media=list(media))
+
+
 async def _ask_inbox(media: Sequence[MediaItem]) -> None:
-    await _ask(media, channel=None)
+    await _answered_ask(None, "yes", media=list(media))
+
+
+async def _form_notification(media: Sequence[MediaItem]) -> None:
+    pages = picture_pages(*(item.url for item in media))
+    await notify_user(
+        ChannelNotification(message="fill this in", recipient=_ADDRESS, schema=FORM_SCHEMA, pages=pages),
+        channel=_CHANNEL,
+    )
+
+
+async def _form_ask(media: Sequence[MediaItem], channel: str | None = _CHANNEL) -> None:
+    pages = picture_pages(*(item.url for item in media))
+    await _answered_ask(channel, {"name": "Acme"}, answer_format="form", schema=FORM_SCHEMA, pages=pages)
+
+
+async def _form_ask_inbox(media: Sequence[MediaItem]) -> None:
+    await _form_ask(media, channel=None)
 
 
 async def _plugin_send(media: Sequence[MediaItem]) -> None:
-    content = AnswerPart(message="here it is", media=list(media))
+    await _recorded({"message": "here it is", "media": list(media)})
+
+
+async def _plugin_form(media: Sequence[MediaItem]) -> None:
+    pages = picture_pages(*(item.url for item in media))
+    await _recorded({"message": "fill this in", "schema": FORM_SCHEMA, "pages": pages})
+
+
+async def _recorded(content: dict[str, Any]) -> None:
     channel = sends_module.resolve_channel(_CHANNEL)
 
     await send_recorded(
         channel=_CHANNEL,
         our_identity=_IDENTITY,
         client_address=_ADDRESS,
-        content=content,
-        send=lambda: channel.notify(ChannelNotification(message="here it is", recipient=_ADDRESS, media=list(media))),
+        content=AnswerPart(**content),
+        send=lambda: channel.notify(ChannelNotification(recipient=_ADDRESS, **content)),
     )
 
 
 type _Sending = Callable[[Sequence[MediaItem]], Awaitable[None]]
 
+_FORM_SENDS = [
+    pytest.param(_form_notification, id="a notification's form"),
+    pytest.param(_form_ask, id="an ask's form"),
+    pytest.param(_plugin_form, id="a channel's own form"),
+]
+
 _CHANNEL_SENDS = [
     pytest.param(_notify, id="a notification"),
     pytest.param(_ask, id="an ask"),
     pytest.param(_plugin_send, id="a channel's own send"),
+    *_FORM_SENDS,
 ]
 
 
@@ -193,7 +243,13 @@ async def test_an_id_the_send_may_not_take_refuses_it_with_nothing_written_or_se
 
 @pytest.mark.parametrize("case", ["the principal's own", "another's", "expired", "unknown"])
 @pytest.mark.parametrize(
-    "sending", [*_CHANNEL_SENDS, pytest.param(_feed, id="the in-app feed"), pytest.param(_ask_inbox, id="the inbox")]
+    "sending",
+    [
+        *_CHANNEL_SENDS,
+        pytest.param(_feed, id="the in-app feed"),
+        pytest.param(_ask_inbox, id="the inbox"),
+        pytest.param(_form_ask_inbox, id="the inbox's form"),
+    ],
 )
 async def test_a_send_no_record_is_written_for_refuses_a_media_the_platform_does_not_hold(
     world: _World, sending: _Sending, case: str
@@ -203,8 +259,9 @@ async def test_a_send_no_record_is_written_for_refuses_a_media_the_platform_does
         await world.uploads.upload(named, _ACTING)
     else:
         await world.uploads.refused(case, named, _ACTING)
+    refusal = _NO_RECORD if case == "the principal's own" else "is unknown, expired or not yours"
 
-    with pytest.raises(BadRequestError, match=f"^media {named} is unknown, expired or not yours$"):
+    with pytest.raises(BadRequestError, match=f"^media {named} {refusal}$"):
         await sending([served(named)])
 
     assert await world.nothing_written()
@@ -252,6 +309,58 @@ async def test_with_no_conversations_store_a_send_names_only_an_ask_s_stored_ima
 
     assert channel.fetched == [PICTURE]
     assert len(channel.sends) == len(await read_notifications(_ACTING, deployment_wide=True)) == 1
+
+
+async def test_an_ask_s_record_carries_the_form_its_channel_was_sent(world: _World) -> None:
+    await world.routed()
+    pages = picture_pages("https://cdn.example/p.png")
+    data = FormData(values={"name": "Acme"})
+
+    await _answered_ask(_CHANNEL, {"name": "Acme"}, answer_format="form", schema=FORM_SCHEMA, pages=pages, data=data)
+
+    [record] = await send_records(world.lua)
+    assert record.answer_parts == [AnswerPart(message="proceed?", schema=FORM_SCHEMA, data=data, pages=pages)]
+
+
+@pytest.mark.parametrize("sending", _CHANNEL_SENDS)
+async def test_a_claim_its_settle_missed_is_settled_by_the_channel_s_fetch(
+    world: _World, monkeypatch: pytest.MonkeyPatch, sending: _Sending
+) -> None:
+    await world.routed()
+    picture = media_id("p")
+    await world.uploads.upload(picture, _ACTING)
+    settle = InboundMediaMetaStore.settle
+    missed: list[str] = []
+
+    async def missing_the_first(self: InboundMediaMetaStore, named: str, **claim: Any) -> int:
+        if not missed:
+            missed.append(named)
+            raise ConnectionError("the media store is gone")
+        return await settle(self, named, **claim)
+
+    monkeypatch.setattr(InboundMediaMetaStore, "settle", missing_the_first)
+
+    await sending([served(picture)])
+
+    assert missed == [picture]
+    assert world.channel.fetched == [PICTURE]
+    [record] = await send_records(world.lua)
+    assert await world.uploads.owner(picture) == (False, ROUTE_RECORD_MEDIA_KIND, record.message_id)
+
+
+@pytest.mark.parametrize("routed", [True, False], ids=["on a route", "off every route"])
+@pytest.mark.parametrize("sending", _FORM_SENDS)
+async def test_a_form_s_picture_by_value_or_by_an_outside_url_is_sent_as_it_is(
+    world: _World, sending: _Sending, routed: bool
+) -> None:
+    if routed:
+        await world.routed()
+    sources = ["data:image/png;base64,iVBORw0KGgo=", "https://cdn.example/p.png"]
+
+    await sending([image(source) for source in sources])
+
+    [sent] = [*world.channel.sends, *world.channel.delivered]
+    assert sent.pages == picture_pages(*sources)
 
 
 @pytest.mark.parametrize("sending", _CHANNEL_SENDS)

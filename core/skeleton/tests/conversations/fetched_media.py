@@ -13,7 +13,15 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind, MediaNotFoundError
+from tai42_contract.interactions import (
+    MEDIA_ROUTE_PREFIX,
+    DisplayBlock,
+    FieldElement,
+    FormPage,
+    MediaItem,
+    MediaKind,
+    MediaNotFoundError,
+)
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
@@ -34,6 +42,9 @@ from .conftest import FakeChannel, media_blob, media_meta_on_fakeredis
 
 PICTURE = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 24
 
+FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+"""The schema of a form asking one name."""
+
 
 def media_id(letter: str) -> str:
     """The media id made of ``letter`` alone."""
@@ -50,11 +61,23 @@ def served(named: str) -> MediaItem:
     return image(f"{MEDIA_ROUTE_PREFIX}{named}")
 
 
+def picture_pages(*sources: str) -> list[FormPage]:
+    """The one page of :data:`FORM_SCHEMA`'s form, a picture from each of ``sources`` above its field."""
+    pictures = [DisplayBlock(kind="image", src=source) for source in sources]
+    return [FormPage(title="Step one", elements=[*pictures, FieldElement(kind="field", name="name")])]
+
+
+def _page_sources(pages: Sequence[FormPage] | None) -> list[str]:
+    return [block.src for page in pages or [] for block in page.display_blocks if block.src is not None]
+
+
 class FetchingChannel(FakeChannel):
-    """A channel that fetches each served file of a message by its url as it sends it."""
+    """A channel that fetches each served file of a message, its form's pictures too, by its url as it sends it."""
 
     supports_media_notifications = True
     supports_interactive_notifications = True
+    supports_form_notifications = True
+    supports_form_delivery = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -62,17 +85,18 @@ class FetchingChannel(FakeChannel):
         self.delivered: list[ChannelDelivery] = []
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        await self._fetch([*(notification.media or []), *([notification.header] if notification.header else [])])
+        items = [*(notification.media or []), *([notification.header] if notification.header else [])]
+        await self._fetch([*(item.url for item in items), *_page_sources(notification.pages)])
         return await super().notify(notification)
 
     async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
-        await self._fetch(delivery.media or [])
+        await self._fetch([*(item.url for item in delivery.media or []), *_page_sources(delivery.pages)])
         self.delivered.append(delivery)
         return self.outcome(delivery, [f"ask-{len(self.delivered)}"])
 
-    async def _fetch(self, items: Sequence[MediaItem]) -> None:
-        for item in items:
-            _, prefix, named = item.url.rpartition(MEDIA_ROUTE_PREFIX)
+    async def _fetch(self, urls: Sequence[str]) -> None:
+        for url in urls:
+            _, prefix, named = url.rpartition(MEDIA_ROUTE_PREFIX)
             if not prefix:
                 continue
             try:
@@ -169,12 +193,14 @@ async def stored_ask_image(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fak
 
 
 __all__ = [
+    "FORM_SCHEMA",
     "PICTURE",
     "FetchingChannel",
     "Uploads",
     "image",
     "media_door",
     "media_id",
+    "picture_pages",
     "served",
     "stored_ask_image",
     "uploads_of",

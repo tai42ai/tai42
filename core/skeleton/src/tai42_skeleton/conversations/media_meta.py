@@ -164,12 +164,13 @@ redis.call('HSET', KEYS[1], 'retiring', '1')
 return 1
 """
 
-# Atomic bind of a media to a channel's message. Codes: -1 unknown / retiring / expired / not-owned (one
+# Atomic bind of a media to the record its owner names. Codes: -1 unknown / retiring / expired / not-owned (one
 # uniform code, no ownership oracle); -3 pending and claimed by records, not yet resolved (the caller asks
-# their readers, then runs it again resolved); 0 already bound to the SAME message (re-scored, idempotent);
+# their readers, then runs it again resolved); 0 already bound to the SAME record (re-scored, idempotent);
 # 1 a pending media just bound; 2 owned by another record, whatever its pending owner or horizon (the
-# message holds its id, nothing written). ARGV = message_id, channel_id, participant_identity, now,
-# expiry_at, media_id, resolved ('1' or '0').
+# record named holds its id, nothing written). The owner is a channel's visitor (the pair, principal '') or a
+# principal (the pair ''), matched whole. ARGV = record_id, channel_id, participant_identity, now,
+# expiry_at, media_id, resolved ('1' or '0'), principal.
 _MEDIA_BIND_LUA = (
     _CLAIM_FIELDS_LUA
     + """
@@ -194,7 +195,8 @@ end
 if ARGV[7] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
 if lapsed then return -1 end
 if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
-   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3] then
+   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3]
+   or redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[8] then
   return -1
 end
 redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_id', ARGV[1])
@@ -215,7 +217,7 @@ class MediaClaim:
 class InboundMediaMeta(BaseModel):
     """One ingested media's stored metadata plus its ownership state — a skeleton-internal shape.
 
-    ``pending`` is ``True`` until a record owns it: a channel's message bound to it (``bound_record_kind``
+    ``pending`` is ``True`` until a record owns it: the record it was bound to (``bound_record_kind``
     ``None``), or the record of a settled claim (``bound_record_kind`` its kind); ``bound_record_id`` is that
     record's id, ``None`` while pending. ``claims`` are the records claiming a pending media, first claim
     first. The pending owner is a channel's visitor (``owner_channel_id``, ``owner_participant_identity``),
@@ -344,24 +346,29 @@ class InboundMediaMetaStore:
         self,
         media_id: str,
         *,
-        message_id: str,
+        record_id: str,
         channel_id: str,
         participant_identity: str,
         now: float,
         expiry_at: float,
         resolved: bool,
+        principal: str | None = None,
     ) -> int:
-        """Run the atomic bind check + flip; return the code the wrapper maps to a typed result."""
+        """Run the atomic bind check + flip; return the code the wrapper maps to a typed result.
+
+        The owner is the channel pair, or ``principal`` with the two channel fields empty.
+        """
         return await self._run(
             _MEDIA_BIND_LUA,
             media_id,
-            message_id,
+            record_id,
             channel_id,
             participant_identity,
             str(now),
             str(expiry_at),
             media_id,
             "1" if resolved else "0",
+            principal or "",
         )
 
     async def get(self, media_id: str) -> InboundMediaMeta | None:

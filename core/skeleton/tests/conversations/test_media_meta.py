@@ -53,7 +53,7 @@ async def test_put_get_bind_delete_and_expiry_index(store: InboundMediaMetaStore
     # bind flips pending and re-scores the expiry member to the record horizon.
     code = await store.bind(
         "m1",
-        message_id="msg-A",
+        record_id="msg-A",
         channel_id="web",
         participant_identity="sess-1",
         now=now,
@@ -115,7 +115,7 @@ async def test_bind_rescores_the_same_message_and_writes_nothing_for_another_mes
     assert (
         await store.bind(
             "m3",
-            message_id="A",
+            record_id="A",
             channel_id="web",
             participant_identity="sess-1",
             now=now,
@@ -128,7 +128,7 @@ async def test_bind_rescores_the_same_message_and_writes_nothing_for_another_mes
     assert (
         await store.bind(
             "m3",
-            message_id="A",
+            record_id="A",
             channel_id="web",
             participant_identity="sess-1",
             now=now,
@@ -142,7 +142,7 @@ async def test_bind_rescores_the_same_message_and_writes_nothing_for_another_mes
     assert (
         await store.bind(
             "m3",
-            message_id="B",
+            record_id="B",
             channel_id="web",
             participant_identity="other",
             now=now,
@@ -163,7 +163,7 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
     assert (
         await store.bind(
             "nope",
-            message_id="A",
+            record_id="A",
             channel_id="web",
             participant_identity="s",
             now=now,
@@ -177,7 +177,7 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
     assert (
         await store.bind(
             "old",
-            message_id="A",
+            record_id="A",
             channel_id="web",
             participant_identity="sess-1",
             now=now,
@@ -191,7 +191,7 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
     assert (
         await store.bind(
             "owned",
-            message_id="A",
+            record_id="A",
             channel_id="web",
             participant_identity="other",
             now=now,

@@ -283,7 +283,7 @@ async def ask(
     channel shows it alongside the question text. Media is an ENHANCEMENT, not
     structure, so it rides no capability flag: a channel that renders only text simply
     ignores ``delivery.media`` and shows the question, never refusing the send.
-    An item naming a stored media by its served reference may be the asking principal's
+    An item, or a form page's image, naming a stored media by its served reference may be the asking principal's
     pending upload where the question is delivered into a conversation, whose record then
     owns it; any other question takes only a media the platform already holds.
 

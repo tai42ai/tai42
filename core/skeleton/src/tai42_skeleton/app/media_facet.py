@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
     from tai42_contract.conversations import InboundMediaKind
-    from tai42_contract.interactions.models import IngestedMedia, MediaOrigin, StoredMedia
+    from tai42_contract.interactions.models import IngestedMedia, MediaOrigin, PrincipalMediaOrigin, StoredMedia
 
     from tai42_skeleton.app.server import TaiMCP
 
@@ -49,8 +49,8 @@ class MediaFacet:
             origin=origin,
         )
 
-    async def bind_media(self, media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
-        """Promote a PENDING ingested media to the owning conversation record's retention horizon."""
+    async def bind_media(self, media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigin) -> IngestedMedia:
+        """Promote a PENDING ingested media of the owner ``origin`` names to the retention horizon of its record."""
         return await self._app._media_bind_media(media_id, origin=origin)
 
     async def read_media(self, media_id: str, *, max_bytes: int) -> StoredMedia:

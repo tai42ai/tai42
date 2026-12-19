@@ -145,6 +145,12 @@ async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: 
     )
 
 
+def form_pages(fmt: AnswerFormat, format_payload: dict[str, Any] | None) -> list[FormPage] | None:
+    """The stepped pages of a form ask's payload, ``None`` where it carries none or the ask is no form."""
+    pages = (format_payload or {}).get("pages") if fmt is AnswerFormat.FORM else None
+    return None if pages is None else [FormPage.model_validate(page) for page in pages]
+
+
 def build_delivery_frame(
     *,
     interaction_id: str,
@@ -186,11 +192,7 @@ def build_delivery_frame(
         # re-parsed from the payload the request already validated — the channel plugin
         # renders them into its own form surface. None for every other format.
         data=(FormData.model_validate(fields["data"]) if is_form and fields.get("data") is not None else None),
-        pages=(
-            [FormPage.model_validate(page) for page in fields["pages"]]
-            if is_form and fields.get("pages") is not None
-            else None
-        ),
+        pages=form_pages(fmt, format_payload),
         # A reacting form's triggers ride the delivery too, re-parsed from the payload the
         # request already validated, so the channel renders the reactive controls and routes
         # each trigger back through the reaction door. None for a static form / non-form.
@@ -317,6 +319,13 @@ async def deliver_with_retry(
         await report_delivery_over(store, interaction_id, window)
 
 
+def _sent_part(question: str, frame: ChannelDelivery) -> AnswerPart:
+    """The part an ask's send record carries: its question, and the media and the form ``frame`` sends with it."""
+    if frame.answer_format != AnswerFormat.FORM:
+        return AnswerPart(message=question, media=frame.media)
+    return AnswerPart(message=question, media=frame.media, schema=frame.schema, data=frame.data, pages=frame.pages)
+
+
 async def _deliver(
     channel_obj: Channel,
     frames: DeliveryFrames,
@@ -353,7 +362,7 @@ async def _deliver(
         return
     attempts = SendAttempts()
     ask = AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive)
-    part = AnswerPart(message=question, media=frames.first.media)
+    part = _sent_part(question, frames.first)
 
     async def send_frame(frame: ChannelDelivery) -> SendOutcome | None:
         return await _attempt_loop(
