@@ -10,8 +10,9 @@ program and run under the route's state binding, and the input it leaves and tha
 record in the ``turn.started`` write; one its start program built none for is dropped ``no input`` in that write
 instead. An input its door shaped at its fire is handed the input written with it, under the binding written with
 it. A shaping, or a step after it, that fails writes its ``error`` and ends the turn failed before the kind runs, and a
-turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked
-against the vocabulary; a live-only event, a delta of the message or of the reasoning, reaches the live stream alone.
+turn stopped by then ends as its stop ends it, the kind never called. Every event the kind yields is checked against the
+vocabulary and for what the log can hold; a live-only event, a delta of the message or of the reasoning, reaches the
+live stream alone.
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from tai42_contract.agent_kinds import (
     KindEvent,
     ResolvedInput,
     ToolBridge,
-    kind_event_refusal,
 )
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.interactions.start_program import StartProgramError
@@ -48,6 +48,7 @@ from tai42_skeleton.sessions.actor.bridge import (
     BridgeEndWriter,
     BridgeEventWriter,
     SessionBridge,
+    unstored_result,
 )
 from tai42_skeleton.sessions.actor.compute import StepFailedError, wake_compute
 from tai42_skeleton.sessions.actor.engine import place_credentials, resolve_credentials
@@ -69,6 +70,7 @@ from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnBin
 from tai42_skeleton.sessions.actor.inbox import resolve_attachments
 from tai42_skeleton.sessions.actor.input_drop import NO_INPUT_CAUSE, dropping
 from tai42_skeleton.sessions.actor.input_stop import execute_input_stop, superseded_at_turn_start
+from tai42_skeleton.sessions.actor.kind_events import event_refusal
 from tai42_skeleton.sessions.actor.route_turns import (
     TurnShaping,
     end_turn_binding,
@@ -415,7 +417,7 @@ async def _run_turn(
         events = held.kind.turn(holder.runtime, resolved)
         try:
             async for event in events:
-                refusal = kind_event_refusal(held.kind.name, event)
+                refusal = event_refusal(held.kind.name, event)
                 if refusal is not None:
                     failure = await _write_failure(holder, turn, "event_refused", refusal)
                     break
@@ -613,10 +615,12 @@ async def execute_stop(holder: Holder, command: Command) -> None:
 
 
 async def logged_bridge_result(holder: Holder, call_id: str) -> BridgeCallResult | None:
-    """The result the log already holds for ``call_id``, if any."""
+    """The result the log already holds for ``call_id``, if any; a failed one where it left the result out."""
     event = await bridge_result_of(holder.held.session_id, call_id)
     if event is None:
         return None
+    if event.data["ok"] and "result" not in event.data:
+        return unstored_result(call_id)
     return BridgeCallResult(
         ok=bool(event.data.get("ok")),
         result=event.data.get("result"),
@@ -701,7 +705,7 @@ async def emit_for_work(holder: Holder, work_id: str, event: KindEvent) -> None:
     if turn is None:
         await write_error(holder.held, 0, "no_work", f"work {work_id} is not open")
         return
-    refusal = kind_event_refusal(held.kind.name, event)
+    refusal = event_refusal(held.kind.name, event)
     if refusal is not None:
         await write_error(holder.held, turn, "event_refused", refusal, work_id=work_id)
         return

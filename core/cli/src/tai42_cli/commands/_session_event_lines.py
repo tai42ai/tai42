@@ -76,14 +76,16 @@ def _turn_ended(data: Mapping[str, Any], _columns: int) -> str:
 
 
 def _call(data: Mapping[str, Any], _columns: int) -> str:
-    return f"{_text(data['name'])} {_text(data['arguments'])}"
+    arguments = _text(data["arguments"]) if "arguments" in data else "(arguments not stored)"
+    return f"{_text(data['name'])} {arguments}"
 
 
 def _call_result(data: Mapping[str, Any], columns: int) -> str:
     name = _text(data["name"])
     if not data["ok"]:
         return f"{name} error: {_text(data['error'])}"
-    return f"{name} ok\n{_result_line(data['result'], columns)}"
+    result = _result_line(data["result"], columns) if "result" in data else "(result not stored)"
+    return f"{name} ok\n{result}"
 
 
 def _ask(data: Mapping[str, Any], _columns: int) -> str:

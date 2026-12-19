@@ -249,6 +249,22 @@ def test_an_attach_that_fails_leaves_nothing_once_its_hold_ends() -> None:
     asyncio.run(asyncio.wait_for(main(), DEADLINE_SECONDS))
 
 
+def test_an_engine_turn_whose_origin_kind_is_refused_at_its_end_ends_with_the_refusal_as_its_error() -> None:
+    async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(holder, rt)
+        turn = await opened(rt, relay, None)
+        turn.end_refusal = RuntimeRefused("the turn's origin kind cannot be recorded")
+        send(relay, TurnDoneFrame(seq=2, turn=1, origin_kind="peer"))
+        assert await read(relay) == {"type": "ack", "seq": 2}
+        [reported, failure] = turn.events
+        assert reported == usage("life/2")
+        assert isinstance(failure, ErrorEvent)
+        assert failure.data.message == "the turn's origin kind cannot be recorded"
+        assert (turn.ended, rt.failures) == ([None], [])
+
+    run(scenario)
+
+
 # --- The ends of the relays inside an engine turn -------------------------------------------
 
 

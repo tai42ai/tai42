@@ -88,6 +88,7 @@ _ORIGIN = {"source": "engine", "kind": None}
         ),
         ("tool.call", {"call_id": "c1", "name": "read", "arguments": {"path": "a"}}, 'read {"path": "a"}'),
         ("bridge.call", {"call_id": "c1", "name": "status", "arguments": {}}, "status {}"),
+        ("bridge.call", {"call_id": "c1", "name": "status"}, "status (arguments not stored)"),
         (
             "tool.result",
             {"call_id": "c1", "name": "read", "ok": True, "result": "one\ntwo", "error": None},
@@ -99,6 +100,8 @@ _ORIGIN = {"source": "engine", "kind": None}
             "read error: no such file",
         ),
         ("bridge.result", {"call_id": "c1", "name": "status", "ok": True, "result": [1, 2]}, "status ok\n[1, 2]"),
+        ("bridge.result", {"call_id": "c1", "name": "status", "ok": True, "result": None}, "status ok\nnull"),
+        ("bridge.result", {"call_id": "c1", "name": "status", "ok": True}, "status ok\n(result not stored)"),
         (
             "bridge.result",
             {"call_id": "c1", "name": "status", "ok": False, "error": "stopped"},

@@ -403,9 +403,7 @@ async def test_a_result_the_row_cannot_hold_is_logged_and_left_out_of_its_entry(
     [entry] = platform.calls
     assert (entry["name"], entry["ok"]) == ("echo", True)
     assert "result" not in entry
-    assert [record.getMessage() for record in caplog.records] == [
-        "runs-index: the result of nested call 'echo' cannot be recorded"
-    ]
+    assert [record.getMessage() for record in caplog.records] == ["the result of nested call 'echo' cannot be recorded"]
 
 
 async def test_a_call_that_paused_is_an_entry_holding_its_pause(platform: _Platform) -> None:

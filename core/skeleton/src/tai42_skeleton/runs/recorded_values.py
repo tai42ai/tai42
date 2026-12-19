@@ -55,7 +55,7 @@ def recordable[V](owner: str, part: str, encode: Callable[[V], Any], value: V) -
         return {part: encode(value)}
     except Exception:
         # The record must never fail the run it records.
-        logger.warning("runs-index: the %s of %s cannot be recorded", part, owner, exc_info=True)
+        logger.warning("the %s of %s cannot be recorded", part, owner, exc_info=True)
         return {}
 
 

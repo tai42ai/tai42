@@ -10,11 +10,13 @@ written. A call is its task's from its presentation to its end: a presented ``ca
 runs, else registered with a new task before anything is awaited; the task reads the log before it writes anything and
 answers an id the log already holds from it, so an id is run once; else it writes its ``bridge.call``, runs its
 dispatch and writes its end — its own result, or ``stopped`` where its turn's stop ended it — and the kind's awaiting
-``call`` returns what the task returns, once that end is written. The caller's own cancel ends its wait and nothing of
-the call. Only ``end_call`` and a second cancel of the hold's end cancel a call's task: the hold's end waits for the
-tasks through its first cancel, so there a call's end once begun is written and answered to its caller. A call whose
-hold ends while it runs ends with it, its dispatch cancelled and nothing written, the next holder's take-over writing
-its end; a call whose end the hold could not write is answered as that take-over writes it.
+``call`` returns what the task returns, once that end is written. Arguments or a result Postgres refuses are left out of
+the record: the tool and the kind get the real ones, and an id whose result was left out is answered as failed. The
+caller's own cancel ends its wait and nothing of the call. Only ``end_call`` and a second cancel of the hold's end
+cancel a call's task: the hold's end waits for the tasks through its first cancel, so there a call's end once begun is
+written and answered to its caller. A call whose hold ends while it runs ends with it, its dispatch cancelled and
+nothing written, the next holder's take-over writing its end; a call whose end the hold could not write is answered as
+that take-over writes it.
 """
 
 from __future__ import annotations
@@ -36,10 +38,11 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import CallConnection, noting_call_connection, noting_connections
-from tai42_skeleton.runs.nested_calls import arguments_digest, collecting_nested_calls, nested_call_entry
-from tai42_skeleton.runs.recorded_values import failure_text
+from tai42_skeleton.runs.nested_calls import collecting_nested_calls, nested_call_entry, recorded_digest
+from tai42_skeleton.runs.recorded_values import failure_text, recordable, row_value
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
+from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
 from tai42_skeleton.tools.door_run import nested_in_open_run
 from tai42_skeleton.tools.reach_search import rank_reach, tool_line
@@ -64,11 +67,11 @@ def _out_of_reach(tool: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class BridgeCallMade:
-    """A bridge call as its ``bridge.call`` names it: its id, its tool and its arguments' digest."""
+    """A bridge call: its id, its tool and its arguments' digest, ``None`` where they have none on record."""
 
     call_id: str
     name: str
-    arguments_digest: str
+    arguments_digest: str | None
 
 
 @dataclass
@@ -117,6 +120,16 @@ def lost_result(call_id: str) -> BridgeCallResult:
     return BridgeCallResult(ok=False, error=f"call {call_id} was lost with its worker")
 
 
+def unstored_result(call_id: str) -> BridgeCallResult:
+    """The result, read from the log, of a call that ran and whose result the log left out."""
+    return BridgeCallResult(ok=False, error=f"call {call_id} ran, and its result could not be stored")
+
+
+def _stored(made: BridgeCallMade, part: str, value: Any) -> dict[str, Any]:
+    """``part`` of the record of ``made``; left out, and logged, where Postgres refuses ``value``."""
+    return recordable(f"call {made.call_id!r} of {made.name!r}", part, row_value, value)
+
+
 def end_call(call: InFlightCall, end: CallEnd) -> None:
     """End ``call`` with ``end`` where it is not writing its own end yet.
 
@@ -156,17 +169,18 @@ async def end_bridge_call(
     """End a call: its ``bridge.result`` in the log and its entry on the ``calls`` of its turn's row, in one write.
 
     ``nested`` is the entries of the calls its tool made, written before its own. A figure the call never reported is
-    the entry's absent value: no attempts, no cost, no connection. An error is written in both as a failure's text is
-    stored.
+    the entry's absent value: no attempts, no cost, no connection. A result Postgres refuses is left out of both; an
+    error and the tool's name are written in both as a failure's text is stored.
     """
+    name = failure_text(made.name)
     error = None if result.error is None else failure_text(result.error)
-    outcome = {"ok": True, "result": result.result} if result.ok else {"ok": False, "error": error}
-    data: dict[str, Any] = {"call_id": made.call_id, "name": made.name, **outcome}
+    outcome = {"ok": True, **_stored(made, "result", result.result)} if result.ok else {"ok": False, "error": error}
+    data: dict[str, Any] = {"call_id": made.call_id, "name": name, **outcome}
     if result.cost_usd is not None:
         data["cost_usd"] = result.cost_usd
     entry = nested_call_entry(
         call_id=made.call_id,
-        name=made.name,
+        name=name,
         arguments_digest=made.arguments_digest,
         outcome=outcome,
         attempts=attempts if attempts is not None else [],
@@ -220,8 +234,10 @@ class SessionBridge:
     async def call(self, call_id: str, tool: str, arguments: Mapping[str, Any]) -> BridgeCallResult:
         """Run ``tool`` once for the engine's call ``call_id``.
 
-        A call in flight is joined; the task answers one the log already holds from the log.
+        A call in flight is joined; the task answers one the log already holds from the log. A ``call_id`` the log
+        cannot hold is refused, the tool not run.
         """
+        refuse_unrecordable("the call's id", call_id)
         call = self._acting.in_flight.get(call_id)
         if call is None:
             call = self._presented(call_id, tool, arguments)
@@ -236,7 +252,7 @@ class SessionBridge:
         """Register the call and start its task; one presented on a stopped turn ends ``stopped`` undispatched."""
         stopped = self._acting.stopped()
         call = InFlightCall(
-            made=BridgeCallMade(call_id=call_id, name=tool, arguments_digest=arguments_digest(arguments)),
+            made=BridgeCallMade(call_id=call_id, name=tool, arguments_digest=recorded_digest(tool, arguments)),
             turn=None if self._work_id is not None else self._acting.number,
         )
         call.task = asyncio.create_task(self._run(call, dict(arguments)))
@@ -260,8 +276,8 @@ class SessionBridge:
             if logged is not None:
                 return logged
             if call.ended_with != "lost":
-                data = {"call_id": made.call_id, "name": made.name, "arguments": to_jsonable_python(arguments)}
-                await self._write("bridge.call", data)
+                data = {"call_id": made.call_id, "name": failure_text(made.name)}
+                await self._write("bridge.call", {**data, **_stored(made, "arguments", arguments)})
             result = await self._dispatched(call, arguments, collected)
             call.stage = "ending"
             if call.ended_with == "lost":
@@ -370,4 +386,5 @@ __all__ = [
     "end_calls_with_the_hold",
     "lost_result",
     "stopped_result",
+    "unstored_result",
 ]

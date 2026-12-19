@@ -118,9 +118,8 @@ async def _answer_lost_calls(holder: Holder) -> None:
     held = holder.held
     for event in await unanswered_bridge_calls(held.session_id):
         call_id = str(event.data["call_id"])
-        made = BridgeCallMade(
-            call_id=call_id, name=str(event.data["name"]), arguments_digest=arguments_digest(event.data["arguments"])
-        )
+        digest = arguments_digest(event.data["arguments"]) if "arguments" in event.data else None
+        made = BridgeCallMade(call_id=call_id, name=str(event.data["name"]), arguments_digest=digest)
         async with held.fenced() as write:
             await withdraw_call_asks(held, write, event.turn, call_id, "worker lost")
         await end_bridge_call(bridge_end_writer(holder, event.turn, event.work_id), made, lost_result(call_id))
