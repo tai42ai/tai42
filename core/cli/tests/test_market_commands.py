@@ -184,7 +184,7 @@ def test_install_mount_without_a_base_names_its_form(monkeypatch) -> None:
     handler, captured = _capture()
     result = run_cli(monkeypatch, handler, ["marketplace", "install", "acme/relay", "--mount", "relay"])
     assert result.exit_code == 2
-    assert "expected item=base" in result.output
+    assert "expected item=base" in visible(result.output)
     assert captured == {}
 
 
