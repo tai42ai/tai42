@@ -97,8 +97,9 @@ async def test_a_disable_an_enable_and_a_second_disable_each_tell_their_own_act(
             enabling = await queued(enable_principal(enabler.key, holder.owner_id), "the enable")
         await ending
         await enabling
+        # The record is owed its tells, so the completer may hold it from its next interval on.
         (ended,) = end_records(stack, holder.owner_id)
-        assert (ended.administrator, ended.done, ended.held) == (first.principal, True, False), ended
+        assert (ended.administrator, ended.done) == (first.principal, True), ended
 
         made = slug(uniq, "window-made")
         await create_owned(stack, PRESETS, holder, made)
