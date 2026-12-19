@@ -94,6 +94,7 @@ MANAGEMENT_DOORS = frozenset(
         "api:states",
         "api:templates",
         "api:storage",
+        "api:jq-library",
         "api:manifest",
         "api:config",
         "api:marketplace",

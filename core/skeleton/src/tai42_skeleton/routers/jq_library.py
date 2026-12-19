@@ -23,12 +23,13 @@ async def _extract_files(request: Request) -> dict[str, Any]:
     return {"files": (await read_json_object(request)).get("files")}
 
 
-#: The jq library family's door.
+#: The jq library family's door: a write removing a file reads the template-delete referees, whose backend reads
+#: dispatch their tools.
 API_JQ_LIBRARY_DOOR = DoorDeclaration(
     name="api:jq-library",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page=None,
     owner=__name__,
 )
