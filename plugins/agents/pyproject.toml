@@ -31,9 +31,8 @@ dependencies = [
     # imports (the ambient trace-context carrier lands with contract 5.10.0).
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=37.0,<38",
-    # Leaf helpers: the settings machinery and the sandbox support the kinds run on. The
-    # ``llm`` extra: a kind reads the kit's model settings, whose package imports LangChain.
-    "tai42-kit[llm]>=34.0,<35",
+    # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
+    "tai42-kit>=34.0,<35",
     # The model layer the kinds describe their declarations and settings with. Declared
     # directly rather than relied on as a transitive.
     "pydantic>=2",

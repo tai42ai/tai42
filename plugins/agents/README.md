@@ -45,8 +45,8 @@ provider, e.g. `tai marketplace install tai42/sandbox-docker`.
 
 ## Import rule
 
-The shipped `tai42_agents` package imports `tai42-contract`, `tai42-kit` (with its `llm`
-extra), `pydantic` and `pydantic-settings` — the declared dependencies **and their resolved dependency closure** — plus
+The shipped `tai42_agents` package imports `tai42-contract`, `tai42-kit`, `pydantic` and
+`pydantic-settings` — the declared dependencies **and their resolved dependency closure** — plus
 the standard library. It never imports `tai42-skeleton`, which sits a layer above, and never
 reaches for a package that is not a dependency of the shipped wheel. The rule is
 enforced twice: ruff (`flake8-tidy-imports` bans) fails lint on a skeleton

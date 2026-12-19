@@ -2,8 +2,8 @@
 
 Two complementary walks assert the same rule: every import root reachable from
 ``tai42_agents`` on the server is on the allowlist. The rule (see the README): the shipped
-package imports ``tai42-contract`` + ``tai42-kit`` (with its ``llm`` extra) + ``pydantic`` /
-``pydantic-settings`` and their dependency closure ONLY, plus the Python standard library. Anything else --
+package imports ``tai42-contract`` + ``tai42-kit`` + ``pydantic`` / ``pydantic-settings`` and
+their dependency closure ONLY, plus the Python standard library. Anything else --
 ``tai42-skeleton`` (which sits a layer above and must never be pulled in) or any
 package that is not a declared dependency of the shipped wheel -- is absent from
 the allowlist and fails the test loudly.
@@ -56,44 +56,24 @@ ALLOWED_THIRD_PARTY = frozenset(
         "attr",
         "attrs",
         "cachetools",
-        "certifi",
-        "charset_normalizer",
-        "distro",
         "dotenv",
-        "filetype",
-        "httpx",
         "idna",
-        "jsonpatch",
         "jsonpointer",
         "jsonschema",
         "jsonschema_specifications",
-        "langchain_core",
-        "langchain_protocol",
-        "langgraph",
-        "langsmith",
-        "orjson",
-        "ormsgpack",
-        "packaging",
         # tai42_kit's compute pool, which runs the kit's jq evaluation in worker processes.
         "pebble",
         "pydantic",
         "pydantic_core",
         "pydantic_settings",
         "referencing",
-        "requests",
-        "requests_toolbelt",
         "rfc3339_validator",
         "rpds",
         "ruamel",
         "six",
-        "sniffio",
         "typing_extensions",
         "typing_inspection",
-        "urllib3",
-        "uuid_utils",
-        "xxhash",
         "yaml",
-        "zstandard",
     }
 )
 
