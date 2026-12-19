@@ -18,6 +18,7 @@ import tai42_skeleton.access_control.store as ac_store_module
 import tai42_skeleton.operations.templates as templates_ops
 import tai42_skeleton.routers.templates as router
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
@@ -563,7 +564,7 @@ _NO_PROVIDER = "storage needs a storage-provider plugin"
 
 @pytest.fixture
 def no_provider(monkeypatch) -> None:
-    """The route wired to a REAL ResourceManager with no storage provider registered (dead by default)."""
+    """The route wired to a REAL ResourceManager and use check with no storage provider registered (dead by default)."""
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
     tm = ResourceManager(
         None,
@@ -571,7 +572,7 @@ def no_provider(monkeypatch) -> None:
         held_templates=app_held_templates,
         held_through_store=app_held_through_store,
         write_referee=app_write_referee,
-        stored_uses=EveryStoredIdUsable,
+        stored_uses=StoredFileUses,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

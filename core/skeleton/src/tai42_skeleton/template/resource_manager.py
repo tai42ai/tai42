@@ -52,7 +52,7 @@ from tai42_skeleton.template.render_locale import compiled_for_locale, list_form
 from tai42_skeleton.template.settings import template_cache_settings
 from tai42_skeleton.template.sources import SourceLoader
 from tai42_skeleton.template.store_writes import HeldThroughStore, StoreWrites, WriteJudgment
-from tai42_skeleton.template.stored_uses import StoredUses
+from tai42_skeleton.template.stored_uses import ProviderFirstUses, StoredUses
 
 #: The process-wide source of :attr:`ResourceManager.epoch`: never reset, so every manager built in
 #: this process (at boot or after a reload) carries a value no earlier manager had.
@@ -113,7 +113,8 @@ class ResourceManager:
     Every stored id a render, a fetch, a schema read or a source load reads is checked by a
     :class:`StoredUses` from ``stored_uses`` first, before any cache or shared read answers it: its
     check raises ``FileNotFoundError`` for an id the reader may not use, which then answers as one
-    not stored, and is never remembered absent. A render reads, before its first check, what the
+    not stored, and is never remembered absent. With no provider registered the check of any stored id
+    raises :class:`NoStorageProviderError` before any record is read. A render reads, before its first check, what the
     checks of its locale probes and of the closure they name by literal names need in one read,
     and once its dependencies are loaded the part of that closure not read yet in one more.
     """
@@ -144,7 +145,7 @@ class ResourceManager:
         self._held_templates = held_templates
         self._held_through_store = held_through_store
         self._write_referee = write_referee
-        self._stored_uses = stored_uses
+        self._new_stored_uses = stored_uses
         self.epoch: int = next(_EPOCHS)
         self.generation: int = 0
         self._env = _engine(self._sync_loader, self._check_dependency)
@@ -188,6 +189,10 @@ class ResourceManager:
     def has_provider(self) -> bool:
         """Whether a Storage provider is registered, so stored resources exist to read."""
         return self._provider is not None
+
+    def _stored_uses(self) -> StoredUses:
+        """The use check of one render or one read of a stored id as a source, needing the provider first."""
+        return ProviderFirstUses(self._new_stored_uses(), lambda: self.provider)
 
     @property
     def provider(self) -> Storage:
