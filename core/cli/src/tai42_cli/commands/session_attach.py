@@ -72,6 +72,11 @@ class _Stop:
         self._last_turn_over = math.inf if event in _NO_TURN_AFTER else max(self._last_turn_over, over)
 
     @property
+    def confirmed(self) -> bool:
+        """Whether the server answered with the turn it stops, or the session was seen to run no turn any more."""
+        return self._turn is not None or self._last_turn_over == math.inf
+
+    @property
     def ended(self) -> bool:
         """Whether the turn the server stops is over."""
         return self._turn is not None and self._turn <= self._last_turn_over
@@ -142,6 +147,7 @@ class _Attach:
         self._attempts = 0
         self._closed = False
         self._stop: _Stop | None = None
+        self._leaving = False
 
     def run(self) -> NoReturn:
         """Print the session's events and serve the terminal; the exit is raised."""
@@ -220,7 +226,7 @@ class _Attach:
         self._closed = self._closed or frame["event"] == "session.closed"
         if self._stop is not None:
             self._stop.printed(frame["event"], frame["turn"])
-            self._drop_if_ended(self._stop)
+            self._settle(self._stop)
         self._frame_taken.release()
 
     def _finish(self) -> NoReturn:
@@ -250,11 +256,17 @@ class _Attach:
                 self._acts.put(partial(self._say, str(exc)))
 
     def _interrupted(self) -> None:
-        """One Ctrl-C: the stop where none is open, else the detach."""
-        if self._stop is not None:
-            raise typer.Exit
-        self._stop = _Stop()
-        self._start(partial(self._write_stop, self._stop))
+        """One Ctrl-C: the stop where none is open, else the detach, which waits until the stop is confirmed."""
+        if self._stop is None:
+            self._stop = _Stop()
+            self._start(partial(self._write_stop, self._stop))
+        elif self._leaving:
+            self._say("left before the stop was confirmed; the turn may still be running")
+            raise typer.Exit(1)
+        else:
+            self._leaving = True
+            self._settle(self._stop)
+            self._say("waiting for the stop to be confirmed; press Ctrl-C again to leave now")
 
     def _write_stop(self, stop: _Stop) -> None:
         try:
@@ -270,9 +282,14 @@ class _Attach:
 
     def _stop_answered(self, stop: _Stop, turn: int) -> None:
         stop.answered(turn)
-        self._drop_if_ended(stop)
+        self._settle(stop)
 
-    def _drop_if_ended(self, stop: _Stop) -> None:
+    def _settle(self, stop: _Stop) -> None:
+        """Act on what ``stop`` has come to: a detach that waits for it leaves, and a stop that ended is dropped."""
+        if self._leaving and stop.confirmed:
+            if self._closed:
+                self._finish()
+            raise typer.Exit
         if stop.ended:
             self._stop = None
 

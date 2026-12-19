@@ -31,6 +31,7 @@ _DATA: dict[str, dict[str, object]] = {
     "turn.ended": {"duration_ms": 5, "stopped": True},
     "session.closed": {"by": "alice", "forced": False},
     "message.delta": {"text": "partial"},
+    "message.final": {"text": "whole"},
 }
 
 
@@ -569,7 +570,7 @@ def test_a_stop_ends_at_an_event_that_can_only_follow_it(
         _frame(4, "turn.started", 2),
     ],
 )
-def test_a_press_while_the_stop_is_open_detaches(monkeypatch: pytest.MonkeyPatch, other: bytes) -> None:
+def test_a_press_after_the_stop_is_answered_detaches_at_once(monkeypatch: pytest.MonkeyPatch, other: bytes) -> None:
     server = _Server()
     server.connections.append(_sse(_pressed_stream(monkeypatch, server, other)))
 
@@ -579,32 +580,146 @@ def test_a_press_while_the_stop_is_open_detaches(monkeypatch: pytest.MonkeyPatch
     assert server.stops == 1
 
 
-def test_a_press_before_the_stop_is_answered_detaches(monkeypatch: pytest.MonkeyPatch, cursor: SessionCursor) -> None:
-    left = threading.Event()
-    asked = threading.Event()
+_WAITING = "waiting for the stop to be confirmed; press Ctrl-C again to leave now\n"
+_LEFT = "left before the stop was confirmed; the turn may still be running\n"
 
-    def stop() -> httpx.Response:
-        asked.set()
-        left.wait(timeout=10)
-        return data_response({"turn": 1})
+
+def _waiting_stream(
+    monkeypatch: pytest.MonkeyPatch, *, presses: int, then: Callable[[], Iterator[bytes]]
+) -> Iterator[bytes]:
+    """A stream in whose running turn 1 Ctrl-C is pressed ``presses`` times at once, each taken in before ``then``."""
+    pressed = threading.Semaphore(0)
+    interrupted = session_attach._Attach._interrupted
+
+    def counted(self: session_attach._Attach) -> None:
+        try:
+            interrupted(self)
+        finally:
+            pressed.release()
+
+    monkeypatch.setattr(session_attach._Attach, "_interrupted", counted)
 
     def chunks() -> Iterator[bytes]:
         yield _frame(1, "turn.started", 1)
         yield _frame(None, "message.delta", 1)
-        _press()
-        _wait(asked)
-        _press()
+        for _ in range(presses):
+            _press()
+            assert pressed.acquire(timeout=10)
+        yield from then()
+
+    return chunks()
+
+
+def test_a_press_before_the_stop_is_answered_waits_for_the_answer_and_detaches(
+    monkeypatch: pytest.MonkeyPatch, cursor: SessionCursor
+) -> None:
+    left, may_answer = threading.Event(), threading.Event()
+
+    def stop() -> httpx.Response:
+        _wait(may_answer)
+        return data_response({"turn": 1})
+
+    def then() -> Iterator[bytes]:
+        yield _frame(2, "message.final", 1)
+        may_answer.set()
         left.wait(timeout=10)
 
-    server = _Server(_sse(chunks()))
+    server = _Server(_sse(_waiting_stream(monkeypatch, presses=2, then=then)))
     server.stop = stop
     result = _attach(monkeypatch, server)
     left.set()
 
-    assert (result.exit_code, result.stderr) == (0, "")
-    assert result.stdout.endswith("message.delta partial\n")
+    assert (result.exit_code, result.stderr) == (0, _WAITING)
+    assert "#1 message.final" in result.stdout
+    assert "turn.ended" not in result.stdout
     assert server.stops == 1
-    assert cursor.read() == "1"
+    assert cursor.read() == "2"
+
+
+def test_a_further_press_leaves_before_the_stop_is_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    left = threading.Event()
+
+    def stop() -> httpx.Response:
+        left.wait(timeout=10)
+        return data_response({"turn": 1})
+
+    def then() -> Iterator[bytes]:
+        left.wait(timeout=10)
+        yield b""
+
+    server = _Server(_sse(_waiting_stream(monkeypatch, presses=3, then=then)))
+    server.stop = stop
+    result = _attach(monkeypatch, server)
+    left.set()
+
+    assert (result.exit_code, result.stderr) == (1, _WAITING + _LEFT)
+
+
+@pytest.mark.parametrize(
+    ("answer", "exit_code", "text"),
+    [
+        (error_response("no turn is running or waiting", 409), 0, "no turn is running or waiting"),
+        (error_response("not yours", 404), 1, "not yours"),
+        (httpx.ReadError("no answer came"), 1, "no answer came"),
+    ],
+)
+def test_the_stop_s_refusal_or_silence_ends_a_waiting_detach(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception, exit_code: int, text: str
+) -> None:
+    left, may_answer = threading.Event(), threading.Event()
+
+    def stop() -> httpx.Response:
+        _wait(may_answer)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def then() -> Iterator[bytes]:
+        may_answer.set()
+        left.wait(timeout=10)
+        yield b""
+
+    server = _Server(_sse(_waiting_stream(monkeypatch, presses=2, then=then)))
+    server.stop = stop
+    result = _attach(monkeypatch, server)
+    left.set()
+
+    assert result.exit_code == exit_code
+    assert result.stderr.startswith(_WAITING)
+    assert text in result.stderr
+
+
+@pytest.mark.parametrize("over_before_the_second_press", [True, False])
+@pytest.mark.parametrize(("end", "kept"), [("session.expired", "2"), ("session.closed", None)])
+def test_a_session_that_ends_before_the_stop_is_answered_lets_the_detach_go(
+    monkeypatch: pytest.MonkeyPatch,
+    cursor: SessionCursor,
+    end: str,
+    kept: str | None,
+    over_before_the_second_press: bool,
+) -> None:
+    left = threading.Event()
+
+    def stop() -> httpx.Response:
+        left.wait(timeout=10)
+        return data_response({"turn": 1})
+
+    def then() -> Iterator[bytes]:
+        yield _frame(2, end)
+        if over_before_the_second_press:
+            _press()
+        left.wait(timeout=10)
+
+    presses = 1 if over_before_the_second_press else 2
+    server = _Server(_sse(_waiting_stream(monkeypatch, presses=presses, then=then)))
+    server.stop = stop
+    result = _attach(monkeypatch, server)
+    left.set()
+
+    assert (result.exit_code, result.stderr) == (0, "" if over_before_the_second_press else _WAITING)
+    assert cursor.read() == kept
 
 
 def _pressed_once(left: threading.Event) -> Iterator[bytes]:
