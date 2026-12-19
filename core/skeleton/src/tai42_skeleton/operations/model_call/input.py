@@ -14,8 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, RootModel, Strin
 from tai42_contract.presets import PresetSpec
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
-
-from tai42_skeleton.template.data_uri import data_uri_type
+from tai42_kit.data_uri import data_uri_type
 
 #: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
 ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"

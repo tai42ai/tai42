@@ -123,7 +123,8 @@ async def target_thread(target_name: str, principal: str, thread: str) -> CallTh
 async def delete_call_thread(thread: CallThread) -> None:
     """Delete ``thread``'s stored conversation through the kit's one delete of a checkpoint thread.
 
-    A drive running on the thread is waited for first, as a later call waits for it.
+    A drive running on the thread is waited for first, as a later call waits for it; one the delete itself runs inside
+    refuses it.
     """
     async with held_for_delete(thread):
         saver = await thread_saver(thread.provider)

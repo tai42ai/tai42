@@ -1,7 +1,7 @@
-"""A call's arguments read from what a face was handed, each refusal of their shape worded once for every face.
+"""A call's arguments read from what a face was handed, every refusal of their shape named.
 
-An unknown key is refused as ``unknown field <place>``, its place the path to it; any other refusal names each field
-and its rule.
+Unknown keys alone are refused as ``unknown field <place>`` each, the place the path to the key; any other refusal
+opens with this module's prefix.
 """
 
 from __future__ import annotations
@@ -10,8 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from pydantic import ValidationError
-from tai42_kit.model_refusals import refusals_text, unknown_field_text
-from tai42_kit.undeclared_keys import undeclared_key
+from tai42_kit.model_refusals import read_refusals
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
@@ -22,11 +21,9 @@ def read_arguments[M: ModelCallArguments](model: type[M], given: Mapping[str, An
     try:
         return model.model_validate(given)
     except ValidationError as exc:
-        for error in exc.errors():
-            unknown = undeclared_key(model, given, error)
-            if unknown is not None:
-                raise BadRequestError(unknown_field_text(unknown)) from exc
-        raise BadRequestError(f"invalid model call: {refusals_text(model, exc)}") from exc
+        refusals = read_refusals(model, exc, given)
+        prefix = "" if refusals.unknown_fields_alone else "invalid model call: "
+        raise BadRequestError(prefix + refusals.text) from exc
 
 
 __all__ = ["read_arguments"]

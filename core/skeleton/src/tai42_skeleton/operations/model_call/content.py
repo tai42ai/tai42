@@ -22,6 +22,7 @@ from langchain_core.messages.content import create_file_block, create_image_bloc
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import MediaNotFoundError, PrincipalMediaOrigin, served_media_id
 from tai42_contract.ownership import OwnershipAct
+from tai42_kit.data_uri import data_uri_type
 from tai42_kit.llm.image_blocks import ImageLinkRefusedError, check_image_links
 from tai42_kit.utils.state_context import current_state_context
 
@@ -39,7 +40,6 @@ from tai42_skeleton.operations.model_call.input import (
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.storage.ownership import reached_file
-from tai42_skeleton.template.data_uri import data_uri_type
 
 _UNLABELLED_BYTES = "application/octet-stream"
 

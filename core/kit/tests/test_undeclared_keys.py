@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, TypedDict, cast
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, with_config
 
-from tai42_kit.model_refusals import refusals_text
+from tai42_kit.model_refusals import read_refusals, refusals_text
 from tai42_kit.undeclared_keys import undeclared_key
 
 
@@ -103,3 +103,18 @@ def test_refusals_text_names_the_undeclared_keys_of_the_value_it_is_given() -> N
     assert refusals_text(signature, exc) == (
         "item.name: Field required; item: Extra inputs are not permitted; Unexpected keyword argument"
     )
+
+
+@pytest.mark.parametrize(
+    ("given", "text", "unknown_fields_alone"),
+    [
+        ({"shade": 1, "item": {"name": "n", "colour": 1}}, "unknown field item.colour; unknown field shade", True),
+        ({"item": {"colour": 1}}, "item.name: Field required; unknown field item.colour", False),
+        ({"item": {}}, "item.name: Field required", False),
+    ],
+)
+def test_refusals_say_whether_unknown_keys_are_all_they_name(
+    given: dict[str, Any], text: str, unknown_fields_alone: bool
+) -> None:
+    refusals = read_refusals(inspect.signature(_call, eval_str=True), _refused(_call, given), given)
+    assert (refusals.text, refusals.unknown_fields_alone) == (text, unknown_fields_alone)

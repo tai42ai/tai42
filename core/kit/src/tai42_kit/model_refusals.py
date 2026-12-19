@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 from inspect import Parameter, Signature
 from types import UnionType
 from typing import Annotated, Any, TypeGuard, Union, get_args, get_origin
@@ -32,6 +33,30 @@ def unknown_field_text(place: str) -> str:
     return f"unknown field {place}"
 
 
+@dataclass(frozen=True)
+class Refusals:
+    """What a refused value is refused for: its refusals' text, and whether keys nothing declares are all of them."""
+
+    text: str
+    unknown_fields_alone: bool
+
+
+def read_refusals(annotation: Any, exc: ValidationError, given: Any) -> Refusals:
+    """Each refusal ``exc`` makes of ``given``, as :func:`refusals_text` words them with the refused value."""
+    errors = exc.errors()
+    unknown_keys = [undeclared_key(annotation, given, error) for error in errors]
+    holders = {key.rpartition(".")[0] for key in unknown_keys if key is not None} - {""}
+    refusals: dict[str, None] = {}
+    unknown_fields_alone = True
+    for error, unknown in zip(errors, unknown_keys, strict=True):
+        if unknown is not None:
+            refusals[unknown_field_text(unknown)] = None
+        elif (path := _declared_path(annotation, error["loc"])) not in holders:
+            unknown_fields_alone = False
+            refusals[_refusal(path, error)] = None
+    return Refusals(text="; ".join(refusals), unknown_fields_alone=unknown_fields_alone)
+
+
 def refusals_text(annotation: Any, exc: ValidationError, *, given: Any = None) -> str:
     """Each refusal of ``exc`` as ``<declared field path>: <rule>``, joined by ``"; "``.
 
@@ -46,20 +71,21 @@ def refusals_text(annotation: Any, exc: ValidationError, *, given: Any = None) -
     UUID's first invalid character).
 
     With ``given``, the refused value, a key nothing declares is named with its place, as
-    ``unknown field <place>``, and a refusal every form of a union makes alike is told once.
+    ``unknown field <place>``, a refusal every form of a union makes alike is told once, and a value
+    holding such a key is refused for the key alone, not for the forms it does not have.
     """
     if given is None:
-        return "; ".join(_refusal(annotation, error["loc"], _rule_text(error)) for error in exc.errors())
-    refusals: dict[str, None] = {}
-    for error in exc.errors():
-        unknown = undeclared_key(annotation, given, error)
-        text = _refusal(annotation, error["loc"], _rule_text(error)) if unknown is None else unknown_field_text(unknown)
-        refusals[text] = None
-    return "; ".join(refusals)
+        return "; ".join(_refusal(_declared_path(annotation, error["loc"]), error) for error in exc.errors())
+    return read_refusals(annotation, exc, given).text
 
 
-def _refusal(annotation: Any, loc: tuple[int | str, ...], msg: str) -> str:
-    """``<declared field path>: <rule>``, or the rule alone when the path names no declared field."""
+def _refusal(path: str, error: ErrorDetails) -> str:
+    """``<path>: <rule>``, or the rule alone when the path names no declared field."""
+    return f"{path}: {_rule_text(error)}" if path else _rule_text(error)
+
+
+def _declared_path(annotation: Any, loc: tuple[int | str, ...]) -> str:
+    """The dotted path of ``loc`` through declared fields, empty where it names none."""
     path: list[str] = []
     discriminator: Any = None
     for part in loc:
@@ -72,7 +98,7 @@ def _refusal(annotation: Any, loc: tuple[int | str, ...], msg: str) -> str:
         shown, annotation, discriminator = step
         if shown:
             path.append(str(part))
-    return f"{'.'.join(path)}: {msg}" if path else msg
+    return ".".join(path)
 
 
 def _parameter_step(signature: Signature, part: int | str) -> tuple[bool, Any, Any] | None:
@@ -153,4 +179,4 @@ def _rule_text(error: ErrorDetails) -> str:
     return error["msg"]
 
 
-__all__ = ["refusals_text", "unknown_field_text", "validation_error_fields"]
+__all__ = ["Refusals", "read_refusals", "refusals_text", "unknown_field_text", "validation_error_fields"]

@@ -2,9 +2,9 @@
 
 The body is the model call's arguments and the ``subject`` a pause is indexed under; an unknown key is refused. The
 call dispatches the ``model_call`` tool under the door, as every tool door dispatches. ``Accept: text/event-stream``
-streams the run's events once the call has passed its refusals and its wait on a paused thread, each frame
-``event: <name>`` and ``data: <json>``, and ends on one ``result`` or ``error`` frame; a client that leaves the stream
-ends the run. The JSON form answers once the run has ended or paused.
+streams the run's events once the call has passed its refusals and its wait on a busy thread, a running call's or a
+paused run's, each frame ``event: <name>`` and ``data: <json>``, and ends on one ``result`` or ``error`` frame; a
+client that leaves the stream ends the run. The JSON form answers once the run has ended or paused.
 """
 
 from __future__ import annotations

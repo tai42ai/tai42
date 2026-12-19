@@ -10,14 +10,16 @@ thread's among them, and the messages themselves stay as they were written.
 import base64
 import mimetypes
 from collections.abc import AsyncIterator, Iterator
-from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote_to_bytes, urlsplit
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, convert_to_openai_image_block, is_data_content_block
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 
+from tai42_kit.data_uri import is_data_uri, read_data_uri
 from tai42_kit.llm._vendor_class import with_hooks
 
 if TYPE_CHECKING:
@@ -110,14 +112,14 @@ class _GoogleBlocks(_ImageBlocksMixin):
         kept = {key: value for key, value in block.items() if key not in ("image_url", "url", "source_type")}
         if in_chat_completions_shape:
             kept["type"] = "image"
-        if not _is_data_uri(url):
+        if not is_data_uri(url):
             mime = None if "mime_type" in block or kept["type"] != "image" else _image_type_of_link(url)
             return {**kept, "file_id": url, **({"mime_type": mime} if mime else {})}
         if in_chat_completions_shape:
             # The vendor's class reads this one itself, with the signature Gemini gave an image it drew.
             return block
-        mime, data = _read_data_uri(url)
-        return {**kept, "base64": base64.b64encode(data).decode("ascii"), "mime_type": mime}
+        read = read_data_uri(url)
+        return {**kept, "base64": base64.b64encode(read.content()).decode("ascii"), "mime_type": read.mime}
 
 
 class _OllamaBlocks(_ImageBlocksMixin):
@@ -132,9 +134,10 @@ class _OllamaBlocks(_ImageBlocksMixin):
             return block
         url = _url_of(block)
         if url is not None:
-            if not _is_data_uri(url):
-                raise ImageLinkRefusedError("ollama")
-            return {"type": "image", "base64": _read_data_uri(url)[1]}
+            if not is_data_uri(url):
+                check_image_links("ollama")
+                return block
+            return {"type": "image", "base64": read_data_uri(url).content()}
         encoded = block.get("base64") or block.get("data")
         return {"type": "image", "base64": base64.b64decode(encoded)} if isinstance(encoded, str) else block
 
@@ -159,47 +162,48 @@ def _url_of(block: dict[str, Any]) -> str | None:
     return url if isinstance(url, str) else None
 
 
-def _is_data_uri(url: str) -> bool:
-    return urlsplit(url).scheme == "data"
-
-
-def _read_data_uri(uri: str) -> tuple[str, bytes]:
-    """The type and the bytes of a ``data:`` URI."""
-    header, comma, payload = uri.partition(",")
-    if not comma:
-        raise ValueError(f"a data: URI needs a ',' before its content: {uri[:64]!r}")
-    mime, *parameters = header.partition(":")[2].split(";")
-    return mime, base64.b64decode(payload) if "base64" in parameters else unquote_to_bytes(payload)
-
-
 def _image_type_of_link(url: str) -> str | None:
     """The image type the link's own name tells, ``None`` where it tells none."""
     mime, _ = mimetypes.guess_type(urlsplit(url).path)
     return mime if mime is not None and mime.startswith("image/") else None
 
 
+@dataclass(frozen=True)
+class _ImageIntake:
+    """How a provider takes an image: the hooks its vendor's class needs, if any, and whether its API takes a link."""
+
+    hooks: type[_ImageBlocksMixin] | None
+    takes_link: bool = True
+
+
+_INTAKES: Final = {
+    "openai": _ImageIntake(hooks=None),
+    "xai": _ImageIntake(hooks=None),
+    "anthropic": _ImageIntake(hooks=None),
+    "google": _ImageIntake(hooks=_GoogleBlocks),
+    "mistral": _ImageIntake(hooks=_ChatCompletionsBlocks),
+    "huggingface": _ImageIntake(hooks=_ChatCompletionsBlocks),
+    "ollama": _ImageIntake(hooks=_OllamaBlocks, takes_link=False),
+}
+
+
+def _intake(provider: str) -> _ImageIntake:
+    intake = _INTAKES.get(provider)
+    if intake is None:
+        raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    return intake
+
+
 def image_handing_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[M]:
     """The class to build ``provider``'s models from: ``vendor``, handed each image in the form its API takes."""
-    match provider:
-        case "openai" | "xai" | "anthropic":
-            return vendor
-        case "google":
-            return with_hooks(vendor, _GoogleBlocks)
-        case "mistral" | "huggingface":
-            return with_hooks(vendor, _ChatCompletionsBlocks)
-        case "ollama":
-            return with_hooks(vendor, _OllamaBlocks)
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    hooks = _intake(provider).hooks
+    return vendor if hooks is None else with_hooks(vendor, hooks)
 
 
 def check_image_links(provider: str) -> None:
     """Refuse an image by its link for a ``provider`` whose API takes none, with :class:`ImageLinkRefusedError`."""
-    match provider:
-        case "openai" | "xai" | "anthropic" | "google" | "mistral" | "huggingface":
-            return
-        case "ollama":
-            raise ImageLinkRefusedError(provider)
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    if not _intake(provider).takes_link:
+        raise ImageLinkRefusedError(provider)
 
 
 __all__ = ["ImageLinkRefusedError", "check_image_links", "image_handing_class"]

@@ -26,6 +26,7 @@ from tai42_contract.tools import get_run_delivery_id
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.operations.model_call.errors import (
     ModelCallEndError,
+    OwnCallsThreadDeleteError,
     OwnCallsThreadError,
     ThreadBusyError,
     ThreadDeleteLostError,
@@ -158,13 +159,18 @@ _NONE_HELD: Final[Mapping[str, str | None]] = MappingProxyType({})
 _held_around: ContextVar[Mapping[str, str | None]] = ContextVar("tai42_model_call_threads_held", default=_NONE_HELD)
 
 
-def refuse_own_calls_thread(thread: CallThread) -> None:
-    """Refuse a call on the thread of a call it runs inside, whose lease ends only after it.
+def _held_by_own_call(thread: CallThread) -> bool:
+    """Whether a call this one runs inside holds ``thread``, a hold that ends only after this one.
 
     A run of its own started under that call, a background submit among them, is no part of it.
     """
     held = _held_around.get()
-    if thread.key in held and held[thread.key] == get_run_delivery_id():
+    return thread.key in held and held[thread.key] == get_run_delivery_id()
+
+
+def refuse_own_calls_thread(thread: CallThread) -> None:
+    """Refuse a call on the thread of a call it runs inside."""
+    if _held_by_own_call(thread):
         raise OwnCallsThreadError(thread.spoken_name)
 
 
@@ -189,8 +195,11 @@ async def held_for_drive(thread: CallThread, bound: WaitBound) -> AsyncIterator[
 async def held_for_delete(thread: CallThread) -> AsyncIterator[None]:
     """Hold ``thread`` for the delete of its stored conversation, so no drive writes it back.
 
-    Where the process holds no thread, every call naming one is refused and there is no drive to wait for.
+    A delete made from inside a call that holds the thread is refused. Where the process holds no thread, every call
+    naming one is refused and there is no drive to wait for.
     """
+    if _held_by_own_call(thread):
+        raise OwnCallsThreadDeleteError(thread.spoken_name)
     hold = _chosen().hold
     if hold is None:
         yield

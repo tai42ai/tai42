@@ -13,7 +13,6 @@ from tai42_contract.template import ImageReference
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
-from tai42_skeleton.template.data_uri import data_uri_type, decode_data_uri
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_use import EveryStoredIdUsable
@@ -158,23 +157,3 @@ async def test_resolve_image_non_image_bytes_raises() -> None:
     manager = _manager()
     with pytest.raises(ValueError, match="requires an image"):
         await manager.resolve_image(b"just some plain text bytes, not an image")
-
-
-@pytest.mark.parametrize(
-    ("uri", "declared"),
-    [
-        ("data:image/png;base64,eA==", "image/png"),
-        ("data:image/svg+xml;charset=utf-8,x", "image/svg+xml"),
-        ("data:text/plain,a;b", "text/plain"),
-        ("data:;base64,eA==", None),
-        ("data:,x", None),
-        ("DATA:image/png;base64,eA==", "image/png"),
-    ],
-)
-def test_a_data_uris_type_is_its_declared_one_without_parameters(uri: str, declared: str | None) -> None:
-    assert data_uri_type(uri) == declared
-    assert decode_data_uri(uri)[1] == declared
-
-
-def test_a_uri_of_another_scheme_declares_no_type() -> None:
-    assert data_uri_type("https://example.com/a.png") is None

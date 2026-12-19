@@ -110,7 +110,7 @@ def test_a_presets_refused_arguments_read_the_same(door: _Door) -> None:
     [
         ({"limit": 1, "units": "a-given-value"}, "unknown field units"),
         ({"limit": 1, "rows": [{"count": 1, "units": "a-given-value"}]}, "unknown field rows.0.units"),
-        ({"limit": 1, "note": {"name": "n", "units": 2}}, "note: Field required; unknown field note.units"),
+        ({"limit": 1, "note": {"name": "n", "units": 2}}, "unknown field note.units"),
         ({"units": 1}, "limit: Missing required argument; unknown field units"),
     ],
     ids=["an argument", "a nested key", "a key no form takes", "beside another refusal"],
@@ -121,7 +121,7 @@ def test_a_key_nothing_declares_is_named_with_its_place(
     text, ran = _text(door, tool, arguments)
     assert ran == 0
     assert text.startswith(f"Error calling tool {tool!r}: invalid arguments: ")
-    assert set(refusals.split("; ")) <= set(text.split(": invalid arguments: ")[1].split("; "))
+    assert set(text.split(": invalid arguments: ")[1].split("; ")) == set(refusals.split("; "))
     assert "a-given-value" not in text
 
 

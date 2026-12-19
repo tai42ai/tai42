@@ -12,11 +12,15 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.routers.model_call import call_model
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 from ..._http_requests import http_request
 from ._rig import on_the_platform
 
 _SUBJECT = {"target_kind": "tool", "target_name": "t", "kind": "person", "key": "k"}
+
+_ROUTE_PREFIX = "invalid model call: "
+_TOOL_PREFIX = "Error calling tool 'model_call': invalid arguments: "
 
 
 def _refusal(body: dict[str, Any]) -> str:
@@ -30,8 +34,6 @@ def _refusal(body: dict[str, Any]) -> str:
     [
         ({"colour": 1}, "colour"),
         ({"input": {"text": "a", "colour": 1}}, "input.colour"),
-        ({"input": {"text": {"id": "t", "colour": 1}}}, "input.text.colour"),
-        ({"input": {"attachments": ["m1", {"file": "r", "colour": 1}]}}, "input.attachments.1.colour"),
         ({"input": {"unseen": [{"role": "user", "colour": 1}]}}, "input.unseen.0.colour"),
         ({"instructions": {"content": "a", "colour": 1}}, "instructions.colour"),
         ({"presets": [{"name": "p", "base_tool": "send", "fixed_kwarg": {"to": "me"}}]}, "presets.0.fixed_kwarg"),
@@ -58,16 +60,63 @@ def test_the_keys_of_a_value_the_caller_shapes_are_its_own() -> None:
     assert _refusal({**body, "max_steps": 0}) == "invalid model call: max_steps: Input should be greater than 0"
 
 
-@pytest.mark.usefixtures("preset_use_admitted", "door_context", "preset_manager_restored")
-async def test_the_operation_refuses_through_the_tool_face_in_the_routes_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    arguments = {"input": {"text": "hi"}, "thread": " "}
+_AT_BOTH_FACES = [
+    pytest.param({"colour": 1}, "", "unknown field colour", id="an unknown key"),
+    pytest.param({"colour": 1, "size": 2}, "", "unknown field colour; unknown field size", id="two unknown keys"),
+    pytest.param(
+        {"input": {"text": "a", "colour": 1}, "max_steps": 0},
+        _ROUTE_PREFIX,
+        "unknown field input.colour; max_steps: Input should be greater than 0",
+        id="an unknown key beside a broken rule",
+    ),
+    pytest.param({"max_steps": 0}, _ROUTE_PREFIX, "max_steps: Input should be greater than 0", id="a broken rule"),
+    pytest.param(
+        {"input": {"text": {"id": "t", "colour": 1}}},
+        "",
+        "unknown field input.text.colour",
+        id="an unknown key in one form of a value",
+    ),
+    pytest.param(
+        {"input": {"attachments": ["m1", {"file": "r", "colour": 1}]}},
+        "",
+        "unknown field input.attachments.1.colour",
+        id="an unknown key in one of several forms of a value",
+    ),
+    pytest.param(
+        {"llm_provider": 5}, _ROUTE_PREFIX, "llm_provider: Input should be a valid string", id="a value of a wrong type"
+    ),
+]
+
+
+async def _route_refusal(arguments: dict[str, Any]) -> str:
     response = await call_model(
         http_request(
             "POST", "/api/model-call", body=json.dumps(arguments).encode(), headers={"content-type": "application/json"}
         )
     )
+    assert response.status_code == 400
+    return json.loads(bytes(response.body))["error"]
+
+
+async def _tool_refusal(monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any]) -> str:
     async with on_the_platform(monkeypatch) as app:
-        with pytest.raises(ToolError) as raised:
+        with pytest.raises((ToolError, ToolArgumentsRefusedError)) as raised:
             await app.tools.run_tool("model_call", arguments)
-    assert str(raised.value) == json.loads(bytes(response.body))["error"]
-    assert str(raised.value) == "invalid model call: thread: String should match pattern '\\S'"
+    return str(raised.value)
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "door_context", "preset_manager_restored")
+@pytest.mark.parametrize(("arguments", "route_prefix", "refusals"), _AT_BOTH_FACES)
+async def test_both_faces_name_every_refusal_of_the_arguments_in_the_same_words(
+    monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any], route_prefix: str, refusals: str
+) -> None:
+    assert await _route_refusal(arguments) == route_prefix + refusals
+    assert await _tool_refusal(monkeypatch, arguments) == _TOOL_PREFIX + refusals
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "door_context", "preset_manager_restored")
+async def test_a_blank_thread_is_refused_at_both_faces_in_the_same_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    arguments = {"input": {"text": "hi"}, "thread": " "}
+    refusal = "invalid model call: thread: String should match pattern '\\S'"
+    assert await _route_refusal(arguments) == refusal
+    assert await _tool_refusal(monkeypatch, arguments) == refusal

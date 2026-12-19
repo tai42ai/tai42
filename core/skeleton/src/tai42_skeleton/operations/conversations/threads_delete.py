@@ -223,11 +223,15 @@ async def _delete_thread_checkpoint(thread_id: str) -> None:
 
 
 async def _delete_thread_memories(thread_id: str) -> None:
-    """Delete every checkpoint thread ``thread_id``'s turns were kept in, read from the thread's own record of them.
+    """Delete every checkpoint thread ``thread_id``'s own record names, on the store recorded with it.
 
     The record is the only evidence: the route may since be gone, point at another target or be another owner's. It
-    stands until the thread's indexes are dropped, so a retry finds every memory again. A store that cannot forget, or
-    that the deployment no longer registers, is a loud 501.
+    names the store the route's target kept, never one a turn's ``start_expr`` chose: such a turn's thread stands
+    until that store's retention ends. It stands until the thread's indexes are dropped, so a retry finds every memory
+    again. A store that cannot forget, or that the deployment no longer registers, is a loud 501.
+
+    A model call still running on a memory is waited for up to the platform's redelivery horizon, then refused as a
+    409 ``still busy``; one this delete runs inside is a 409 at once; a hold lost while deleting is a 503.
     """
     from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, UnknownCheckpointProviderError
 
@@ -299,8 +303,10 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     nothing: the delete waits for that session's turn on the thread's message.
 
     The conversations the thread's model-call turns were kept in are deleted from the thread's own record of
-    them, whatever the route targets now, each on the store it was kept on; a store that cannot forget, or that
-    the deployment no longer registers, is a loud 501 and the record stands for a retry.
+    them, whatever the route targets now, each on the store the route's target kept at that turn. A turn whose
+    ``start_expr`` chose another store keeps its conversation there until that store's retention ends. A store
+    that cannot forget, or that the deployment no longer registers, is a loud 501 and the record stands for a
+    retry.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -337,11 +343,15 @@ async def delete_conversation_thread(route_name: str, thread_id: str, force: boo
     line of a turn ``force`` stopped or that failed, a dropped input's, a final of a turn its engine
     opened — is sent to the address after the turn's end as every reply is, and its record is a record
     of the address's conversation from then on, as a later message's is: the thread the address goes by
-    at the send holds it, and nothing of what was forgotten. As a live-caller sync door the
-    acquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly
-    HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a
-    block past the proxy timeout. A session ``force`` closed stays closed where the delete is then
-    refused, and a retry finishes the delete.
+    at the send holds it, and nothing of what was forgotten. The wait for the thread's slot is
+    bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on
+    another worker — is the loud, retriable 503 ``ThreadBusyError``. A session ``force`` closed stays
+    closed where the delete is then refused, and a retry finishes the delete.
+
+    A model call still running on the thread's memory once the slot is held is waited for as a later
+    call waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. A delete
+    that loses its hold on that memory is a 503 that says to delete again. A delete made by a tool of
+    a call on that thread is refused with a 409: delete it once that call has ended.
 
     Returns ``{"removed", "route_name", "thread_id", "states_erased"}``, where ``removed`` counts
     the answer records this call deleted (0 when a prior run already cleared them, when their rows
@@ -640,7 +650,9 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
       answered before any thread is waited for, since a session's turn holds its thread. A route whose target is
       an existing session closes nothing: the erase waits for that session's turn on the thread's message;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
-      the conversations its model-call turns were kept in, and across EVERY route the person wrote
+      the conversations its model-call turns were kept in, each on the store the route's target kept
+      (a turn whose ``start_expr`` chose another store keeps its conversation there until that
+      store's retention ends), and across EVERY route the person wrote
       under (its addresses' routes and the routes its thread's writes recorded) its answer records,
       per-thread transcript indexes, route-thread index memberships and per-thread mode override (the
       thread-delete machinery, reused);
@@ -679,12 +691,17 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     ``/link`` absorbed into another person is a 409 naming that person (``absorbed_into_person_id``), whose
     erase clears it. A turn IN FLIGHT on a thread the erase clears is a 409 (retry once it drains),
     re-checked under the thread's FIFO before its sessions' close and its teardown, so an admitted
-    turn cannot re-create memory behind the erase; a full queue is the retriable 503. As a
-    live-caller sync door every acquisition is bounded by ``sync_door_wait_seconds``: a wait past it
+    turn cannot re-create memory behind the erase; a full queue is the retriable 503. Every wait
+    for a thread's slot is bounded by ``sync_door_wait_seconds``: a wait past it
     — behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's
     thread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of
-    an absorbed id — is the loud, retriable 503 ``ThreadBusyError`` rather than a block past the
-    proxy timeout. A blank ``person_id`` is a 400; no backend is a loud 501.
+    an absorbed id — is the loud, retriable 503 ``ThreadBusyError``. A blank ``person_id`` is a 400;
+    no backend is a loud 501.
+
+    A model call still running on the memory of a thread the erase clears is waited for as a later
+    call waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. An erase
+    that loses its hold on that memory is a 503 that says to delete again. An erase made by a tool of
+    a call on such a thread is refused with a 409: erase once that call has ended.
 
     Returns ``{"person_id", "removed", "erased", "states_erased", "absorbed_person_ids"}``, where
     ``removed`` counts the answer records this call deleted across the person's routes, in every

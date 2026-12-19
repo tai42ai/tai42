@@ -86,6 +86,18 @@ class OwnCallsThreadError(ModelCallEndError, ConflictError):
         )
 
 
+class OwnCallsThreadDeleteError(ModelCallEndError, ConflictError):
+    """The thread a delete names is held by a call the delete runs inside."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(
+            f"thread {thread} is the thread of the call this delete runs inside: delete it once that call has ended"
+        )
+
+
 class ThreadDriveLostError(ModelCallEndError, UnavailableError):
     """A drive lost its hold on its thread while it ran."""
 
@@ -141,6 +153,7 @@ __all__ = [
     "BudgetSpentError",
     "CallerAskRefusedError",
     "ModelCallEndError",
+    "OwnCallsThreadDeleteError",
     "OwnCallsThreadError",
     "ProviderRefusalError",
     "StepBoundReachedError",
