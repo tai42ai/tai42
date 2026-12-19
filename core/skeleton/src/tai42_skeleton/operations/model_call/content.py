@@ -6,9 +6,8 @@ file is read through the storage's one check. An image by its URL is handed on a
 image block, any other file its file block. A ``user`` line's attachments are content of its message; an ``assistant``
 line names each in its text.
 
-An input is read in two steps. Its check reads every attachment but a media, whose state alone it reads, and writes
-nothing, so a call refused for any reason binds no upload; its messages are made once the call goes on, each pending
-media bound then.
+An input is read in two steps. Its check reads every attachment, a pending media's bytes among them, and writes
+nothing, so a refused input binds no upload; each pending media is bound once the call goes on.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from __future__ import annotations
 import base64
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import islice
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -27,9 +25,8 @@ from tai42_contract.ownership import OwnershipAct
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.access_control.user import acting_principal
-from tai42_skeleton.conversations.media_meta import InboundMediaMeta
-from tai42_skeleton.interactions.media_claims import own_pending_upload, read_settled_media
-from tai42_skeleton.interactions.served_media import held_media_ids, load_served_media
+from tai42_skeleton.interactions.media_claims import media_refusal, read_settled_media
+from tai42_skeleton.interactions.served_media import load_own_pending_upload, load_served_media
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations.model_call.input import (
     Attachment,
@@ -41,10 +38,11 @@ from tai42_skeleton.operations.model_call.input import (
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.operations.store_keys import checked_store_key
 from tai42_skeleton.storage.ownership import reached_file
+from tai42_skeleton.template.data_uri import data_uri_type
 
 _UNLABELLED_BYTES = "application/octet-stream"
 
-#: The mime an image by its URL is named with, the platform reading nothing of it.
+#: The mime an image by its web URL is named with, the platform reading nothing of it.
 _IMAGE_BY_URL = "image/*"
 
 
@@ -58,16 +56,13 @@ class ReadAttachment:
 
 @dataclass(frozen=True)
 class CheckedInput:
-    """An input whose content passed every refusal, its text rendered.
+    """An input whose content passed every refusal: the messages the call writes, the lines handed first.
 
-    ``attachments`` are the lines' in their order, then the input's own: each read, or the id of a media still to bind
-    and read.
+    ``uploads`` are the pending media still to bind, each with the owner its bind names.
     """
 
-    text: str | None
-    content_kwargs: dict[str, Any] | None
-    unseen: list[UnseenLine]
-    attachments: list[ReadAttachment | str]
+    messages: list[BaseMessage]
+    uploads: dict[str, PrincipalMediaOrigin]
 
 
 def _block_of(data: bytes, mime: str) -> dict[str, Any]:
@@ -75,10 +70,6 @@ def _block_of(data: bytes, mime: str) -> dict[str, Any]:
     if mime.startswith("image/"):
         return dict(create_image_block(base64=encoded, mime_type=mime))
     return dict(create_file_block(base64=encoded, mime_type=mime))
-
-
-def _unknown_media(media_id: str) -> BadRequestError:
-    return BadRequestError(f"media {media_id} is unknown, expired or not yours")
 
 
 def _run_row() -> str:
@@ -90,44 +81,17 @@ def _run_row() -> str:
     return run
 
 
-async def _servable_media(media_id: str) -> InboundMediaMeta | None:
-    """The record of a bound media or of a pending one of the caller's, ``None`` for a media the outbound store holds.
-
-    Any other is refused.
-    """
-    meta = await read_settled_media(media_id)
-    if meta is None:
-        if media_id not in await held_media_ids([media_id]):
-            raise _unknown_media(media_id)
-        return None
-    if meta.pending and not await own_pending_upload(meta, principal=acting_principal()):
-        raise _unknown_media(media_id)
-    return meta
-
-
-async def _bind_media(media_id: str) -> None:
-    """Bind a pending media of the caller's to the run's row; any other the platform serves stays as it is."""
-    meta = await _servable_media(media_id)
-    if meta is None or not meta.pending:
-        return
+async def _read_media(media_id: str, uploads: dict[str, PrincipalMediaOrigin]) -> ReadAttachment:
+    """The media's block; a pending upload of the caller's is added to ``uploads``, any other not served is refused."""
     principal = acting_principal()
-    if principal is None:
-        raise _unknown_media(media_id)
-    origin = PrincipalMediaOrigin(principal=principal, record_id=_run_row())
     try:
-        await tai42_app.media.bind_media(media_id, origin=origin)
+        media = await load_own_pending_upload(media_id, principal=principal)
+        if media is not None and principal is not None:
+            uploads[media_id] = PrincipalMediaOrigin(principal=principal, record_id=_run_row())
+        else:
+            media = await load_served_media(media_id, max_bytes=None)
     except MediaNotFoundError as exc:
-        again = await read_settled_media(media_id)
-        if again is None or again.pending or again.retiring:
-            raise _unknown_media(media_id) from exc
-
-
-async def _read_media(media_id: str) -> ReadAttachment:
-    await _bind_media(media_id)
-    try:
-        media = await load_served_media(media_id, max_bytes=None)
-    except MediaNotFoundError as exc:
-        raise _unknown_media(media_id) from exc
+        raise media_refusal(media_id) from exc
     return ReadAttachment(block=_block_of(media.data, media.mime), mime=media.mime)
 
 
@@ -144,20 +108,17 @@ async def _read_stored_file(resource_id: str) -> ReadAttachment:
 
 
 def _image_by_url(url: str) -> ReadAttachment:
-    mime = url[len("data:") :].partition(",")[0].split(";", 1)[0] if url.startswith("data:") else _IMAGE_BY_URL
-    return ReadAttachment(block=dict(create_image_block(url=url)), mime=mime)
+    return ReadAttachment(block=dict(create_image_block(url=url)), mime=data_uri_type(url) or _IMAGE_BY_URL)
 
 
-async def _checked_attachment(attachment: Attachment) -> ReadAttachment | str:
-    """``attachment`` read through its form's seam; a media as its id alone, its state checked."""
+async def _read_attachment(attachment: Attachment, uploads: dict[str, PrincipalMediaOrigin]) -> ReadAttachment:
+    """``attachment`` read through its form's seam, a pending upload it names added to ``uploads``."""
     value = attachment.root
     if isinstance(value, StoredFile):
         return await _read_stored_file(value.file)
     if isinstance(value, ImageUrl):
         return _image_by_url(value.url)
-    media_id = served_media_id(value) or value
-    await _servable_media(media_id)
-    return media_id
+    return await _read_media(served_media_id(value) or value, uploads)
 
 
 def _text_block(text: str, content_kwargs: dict[str, Any] | None) -> dict[str, Any]:
@@ -185,7 +146,7 @@ def _unseen_message(line: UnseenLine, attachments: Sequence[ReadAttachment]) -> 
     if line.role == "user":
         return _user_message(line.content or None, attachments)
     named = [
-        f"Attached file: {given.as_given()} ({read.mime})"
+        f"Attached file: {given.name_in_text()} ({read.mime})"
         for given, read in zip(line.attachments, attachments, strict=True)
     ]
     return AIMessage(content="\n".join([line.content, *named]) if line.content else "\n".join(named))
@@ -194,22 +155,26 @@ def _unseen_message(line: UnseenLine, attachments: Sequence[ReadAttachment]) -> 
 async def check_input(
     given: ModelCallInputBody, text: str | None, content_kwargs: dict[str, Any] | None
 ) -> CheckedInput:
-    """Refuse an attachment of ``given`` the caller may not have the model read; nothing is written."""
-    attachments = [*(attachment for line in given.unseen for attachment in line.attachments), *given.attachments]
-    return CheckedInput(
-        text=text,
-        content_kwargs=content_kwargs,
-        unseen=given.unseen,
-        attachments=[await _checked_attachment(attachment) for attachment in attachments],
-    )
+    """Read ``given``, refusing an attachment the caller may not have the model read; nothing is written."""
+    uploads: dict[str, PrincipalMediaOrigin] = {}
+    messages = [
+        _unseen_message(line, [await _read_attachment(attachment, uploads) for attachment in line.attachments])
+        for line in given.unseen
+    ]
+    read = [await _read_attachment(attachment, uploads) for attachment in given.attachments]
+    messages.append(_user_message(text, read, content_kwargs))
+    return CheckedInput(messages=messages, uploads=uploads)
 
 
-async def input_messages(checked: CheckedInput) -> list[BaseMessage]:
-    """The messages the call writes, the lines handed first, each media bound and read."""
-    read = iter([await _read_media(item) if isinstance(item, str) else item for item in checked.attachments])
-    messages = [_unseen_message(line, list(islice(read, len(line.attachments)))) for line in checked.unseen]
-    messages.append(_user_message(checked.text, list(read), checked.content_kwargs))
-    return messages
+async def bind_uploads(checked: CheckedInput) -> None:
+    """Bind each pending media of the input to the run's row; one a record took meanwhile stays that record's."""
+    for media_id, origin in checked.uploads.items():
+        try:
+            await tai42_app.media.bind_media(media_id, origin=origin)
+        except MediaNotFoundError as exc:
+            again = await read_settled_media(media_id)
+            if again is None or again.pending or again.retiring:
+                raise media_refusal(media_id) from exc
 
 
-__all__ = ["CheckedInput", "ReadAttachment", "check_input", "input_messages", "refuse_unseen_line"]
+__all__ = ["CheckedInput", "ReadAttachment", "bind_uploads", "check_input", "refuse_unseen_line"]

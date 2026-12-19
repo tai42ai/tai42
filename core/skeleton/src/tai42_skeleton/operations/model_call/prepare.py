@@ -136,8 +136,11 @@ async def _resolved_response_format(arguments: ModelCallArguments) -> dict[str, 
     return body
 
 
-def _call_thread(arguments: ModelCallArguments, pausable: bool) -> CallThread | None:
-    """The thread the call runs on: the caller's, else one minted where a tool of its reach may pause and it can."""
+def _call_thread(arguments: ModelCallArguments, pausable: bool) -> tuple[CallThread | None, bool]:
+    """The thread the call runs on, and whether the call can pause there.
+
+    The thread is the caller's, else one minted where a tool of the call's reach may pause and the thread can.
+    """
     provider = arguments.checkpoint_provider or llm_provider_settings().checkpoint
     if arguments.checkpoint_provider is not None:
         try:
@@ -148,16 +151,20 @@ def _call_thread(arguments: ModelCallArguments, pausable: bool) -> CallThread | 
     if principal is None:
         if arguments.thread is not None:
             raise OperationFailedError("a model call's thread is its acting principal's, and none is bound")
-        return None
+        return None, False
     if arguments.thread is not None:
-        return CallThread(
+        thread = CallThread(
             provider=provider,
             stored_name=stored_thread_name(principal, arguments.thread),
             given=arguments.thread,
             checkpoint=arguments.checkpoint,
         )
-    minted = CallThread(provider=provider, stored_name=minted_thread_name(principal), given=None)
-    return minted if pausable and minted.can_pause() and pause_index_configured() else None
+    else:
+        thread = CallThread(provider=provider, stored_name=minted_thread_name(principal), given=None)
+    can_pause = thread.can_pause() and pause_index_configured()
+    if thread.minted and not (pausable and can_pause):
+        return None, False
+    return thread, can_pause
 
 
 def refuse_caller_ask_without_landing(tools: ToolsReach | None) -> None:
@@ -190,12 +197,11 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
         raise BadRequestError(f"unknown tool {exc.tool_name}") from exc
     except (ValueError, StructuredOutputUnsupportedError) as exc:
         raise BadRequestError(str(exc)) from exc
-    thread = _call_thread(arguments, parts.tools.pausable)
+    thread, can_pause = _call_thread(arguments, parts.tools.pausable)
     refuse_caller_ask_without_landing(arguments.tools)
     if thread is not None:
         await refuse_foreign_checkpoint(thread)
     checked = await check_input(given, text, arguments.user_content_kwargs)
-    can_pause = thread is not None and thread.can_pause() and pause_index_configured()
     return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, input=checked)
 
 

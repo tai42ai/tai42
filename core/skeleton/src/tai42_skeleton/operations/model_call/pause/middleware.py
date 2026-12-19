@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import Any, Final, cast
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import AIMessage, AnyMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AnyMessage, BaseMessage, ToolMessage
 from langgraph.prebuilt.tool_node import msg_content_output
 from langgraph.types import interrupt
 from tai42_contract.interactions import MalformedParkMarkerError, NestedParkOwnershipError
@@ -62,12 +62,9 @@ def _trailing_tool_messages(messages: Sequence[BaseMessage]) -> list[ToolMessage
     """
     trailing: list[ToolMessage] = []
     for message in reversed(messages):
-        if isinstance(message, ToolMessage):
-            trailing.append(message)
-        elif isinstance(message, AIMessage):
+        if not isinstance(message, ToolMessage):
             break
-        else:
-            break
+        trailing.append(message)
     trailing.reverse()
     return trailing
 

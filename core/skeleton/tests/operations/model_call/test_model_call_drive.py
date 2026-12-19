@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import HumanMessage
+from tai42_kit.llm.stream_projection import LoopEvent
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import (
@@ -127,3 +128,17 @@ async def test_a_model_request_that_fails_ends_with_provider_error(rig: Rig) -> 
         await rig.call(input={"text": "hi"})
     assert raised.value.code == "provider_error"
     assert "the provider is down" in raised.value.message
+
+
+@pytest.mark.parametrize("thread", [None, "notes"])
+async def test_an_error_of_the_event_sink_comes_out_of_the_call_which_reports_no_end(
+    rig: Rig, thread: str | None
+) -> None:
+    async def broken(_event: LoopEvent) -> None:
+        raise RuntimeError("the sink broke")
+
+    rig.script(answer("hello there"))
+    report = CallReport(sink=broken)
+    with reporting_call(report), pytest.raises(RuntimeError, match=r"^the sink broke$"):
+        await rig.call(input={"text": "hi"}, **({"thread": thread} if thread is not None else {}))
+    assert (report.run_id, report.end) == ("run-1", None)

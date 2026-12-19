@@ -15,8 +15,13 @@ from tai42_contract.presets import PresetSpec
 from tai42_contract.states import StateSubject
 from tai42_contract.template import TemplatedText
 
+from tai42_skeleton.template.data_uri import data_uri_type
+
 #: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
 ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
+
+#: What a line's text names an image given in a ``data:`` URI.
+INLINE_IMAGE_NAME: Final = "inline image"
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, pattern=r"\S")]
 
@@ -45,9 +50,9 @@ class ImageUrl(BaseModel):
                 raise ValueError("an image URL needs a host")
             return value
         if parts.scheme == "data":
-            mime = value[len("data:") :].partition(",")[0].split(";", 1)[0]
+            mime = data_uri_type(value) or "no type"
             if not mime.startswith("image/"):
-                raise ValueError(f"a data: URI attachment must be an image, got {mime or 'no type'!r}")
+                raise ValueError(f"a data: URI attachment must be an image, got {mime!r}")
             return value
         raise ValueError("an image URL is an absolute http or https URL or a data: URI of an image")
 
@@ -57,13 +62,13 @@ class Attachment(RootModel[NonBlank | StoredFile | ImageUrl]):
 
     model_config = ConfigDict(json_schema_extra={ATTACHMENT_ANNOTATION_KEY: True})
 
-    def as_given(self) -> str:
-        """The attachment as its caller wrote it, for a line that names it."""
+    def name_in_text(self) -> str:
+        """The name a line's text gives the attachment, an image in a ``data:`` URI having none of its own."""
         value = self.root
         if isinstance(value, StoredFile):
             return value.file
         if isinstance(value, ImageUrl):
-            return value.url
+            return value.url if data_uri_type(value.url) is None else INLINE_IMAGE_NAME
         return value
 
 

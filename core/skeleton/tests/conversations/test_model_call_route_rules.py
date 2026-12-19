@@ -11,6 +11,7 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations.target_validators import (
     caller_ask_landing_for_tool_route,
     target_bind_refusal_lines,
@@ -109,5 +110,22 @@ async def test_a_baked_store_is_the_one_the_delete_reaches(wired: Any, monkeypat
                 )
 
     monkeypatch.setattr(threads_delete.instance.app, "presets", _Presets, raising=False)
+    monkeypatch.setattr(target_validators, "component_store_configured", lambda _component: True)
     thread = await thread_store.target_thread("call-preset", "alice", "t1")
     assert (thread.provider, thread.stored_name) == ("kept", stored_thread_name("alice", "t1"))
+
+
+async def test_with_no_preset_store_a_targets_thread_is_on_the_deployments_store(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Presets:
+        class store:
+            @staticmethod
+            async def get_active_body(name: str) -> PresetBody:
+                raise AssertionError("the preset store was read with no database configured")
+
+    monkeypatch.setattr(threads_delete.instance.app, "presets", _Presets, raising=False)
+    monkeypatch.setattr(target_validators, "component_store_configured", lambda _component: False)
+    thread = await thread_store.target_thread("call-preset", "alice", "t1")
+    deployment = thread_store.llm_provider_settings().checkpoint
+    assert (thread.provider, thread.stored_name) == (deployment, stored_thread_name("alice", "t1"))

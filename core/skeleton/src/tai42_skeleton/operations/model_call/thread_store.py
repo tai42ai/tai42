@@ -13,7 +13,6 @@ from datetime import datetime
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.llm.checkpoint import (
     delete_checkpoint_thread,
     durable_checkpoint_providers,
@@ -24,6 +23,7 @@ from tai42_kit.llm.checkpoint import (
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.llm.settings import llm_provider_settings
 
+from tai42_skeleton.conversations.target_validators import active_target_candidate_body
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, pause_thread_key, stored_thread_name
 from tai42_skeleton.presets.baked import baked_closest_to_base
@@ -108,15 +108,8 @@ async def target_thread(target_name: str, principal: str, thread: str) -> CallTh
 
     Its store is the ``checkpoint_provider`` the target's preset chain bakes, else the deployment's.
     """
-    from tai42_skeleton.app import instance
-
-    body = None
-    if target_name != MODEL_CALL_TOOL:
-        try:
-            body = await instance.app.presets.store.get_active_body(target_name)
-        except PresetNotFoundError:
-            body = None
-    baked = await baked_closest_to_base(body, "checkpoint_provider", MODEL_CALL_TOOL) if body is not None else None
+    body = await active_target_candidate_body("tool", target_name)
+    baked = await baked_closest_to_base(body, "checkpoint_provider", MODEL_CALL_TOOL)
     provider = baked if isinstance(baked, str) else llm_provider_settings().checkpoint
     return CallThread(provider=provider, stored_name=stored_thread_name(principal, thread), given=thread)
 

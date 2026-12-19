@@ -33,7 +33,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.model_call.arguments import read_arguments
-from tai42_skeleton.operations.model_call.content import input_messages
+from tai42_skeleton.operations.model_call.content import bind_uploads
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 from tai42_skeleton.operations.model_call.pause.thread_wait import end_waiting_run
@@ -96,7 +96,7 @@ async def run_model_call(arguments: ModelCallArguments) -> Any:
         if thread is not None and not thread.minted:
             await end_waiting_run(thread)
             await mark_thread_active(thread)
-        messages = await input_messages(prepared.input)
+        await bind_uploads(prepared.input)
         if report is not None:
             context = current_state_context()
             report.run_id = context.run if context is not None else None
@@ -107,7 +107,7 @@ async def run_model_call(arguments: ModelCallArguments) -> Any:
                 prepared.parts,
                 thread,
                 can_pause=prepared.can_pause,
-                messages=messages,
+                messages=prepared.input.messages,
                 sink=report.sink if report is not None else None,
                 written=receipt.mark if receipt is not None else None,
             )

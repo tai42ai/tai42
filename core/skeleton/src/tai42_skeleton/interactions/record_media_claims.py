@@ -72,9 +72,16 @@ async def _claim_or_hold(media_id: str, *, kind: str, record_id: str, principal:
 
 
 async def drop_record_claims(kind: str, record_id: str, claims: RecordClaims) -> None:
-    """Drop each claim the write made: its record was not written."""
+    """Drop each claim the write made, its record not written; a drop that fails is logged and the others are tried."""
     for media_id in claims.made:
-        await drop_media_claim(media_id, kind=kind, record_id=record_id)
+        try:
+            await drop_media_claim(media_id, kind=kind, record_id=record_id)
+        except Exception:
+            # The claim left names a record that does not name the media: no read settles it, it keeps no other record
+            # from claiming the media, and it goes with the media at the horizon the claim set.
+            logger.exception(
+                "media: the %s %s is not written; the drop of its claim on media %s failed", kind, record_id, media_id
+            )
 
 
 async def settle_record_claims(kind: str, record_id: str, claims: RecordClaims) -> None:

@@ -105,12 +105,12 @@ async def caller_ask_landing_for_tool_route(route: ConversationRoute) -> CallerA
     from tai42_skeleton.app import instance
 
     base = await _resolve_base_tool_name(route.target_name)
-    if base in instance.app.agents.all_agents() or await _runs_model_call(route.target_name):
+    if base in instance.app.agents.all_agents() or await runs_model_call(route.target_name):
         return caller_ask_landing_for_route(route)
     return None
 
 
-async def _runs_model_call(target_name: str) -> bool:
+async def runs_model_call(target_name: str) -> bool:
     """Whether a dispatch of ``target_name`` starts a model call, its run kind read through its base chain."""
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
@@ -153,7 +153,7 @@ async def _resolve_target_owner(create: ConversationRouteCreate) -> tuple[str, s
     ``parent_tool`` chain to its base tool; when that base is a registered agent's run tool the target
     resolves to that agent (every agent is also a tool, and a preset can sit over an agent base),
     otherwise to the base tool itself. This is the owner the registered validator — and the platform's
-    asking-agent rule — key on, so a second name for the same thing cannot bind around a check.
+    asking-run rule — key on, so a second name for the same thing cannot bind around a check.
     """
     from tai42_skeleton.app import instance
 
@@ -213,7 +213,7 @@ async def _platform_target_lines(
                 f"preset {create.target_name!r} runs agent {name!r}, which can ask its caller", "tool_names", missing
             )
         ]
-    if kind == "tool" and create.target_name != name and await _runs_model_call(name):
+    if kind == "tool" and create.target_name != name and await runs_model_call(name):
         missing = _ask_reply_resume_gaps(
             await baked_closest_to_base(candidate_body, "tools", name),
             reply_expr=create.reply_expr,
@@ -229,7 +229,7 @@ async def target_bind_refusal_lines(create: ConversationRouteCreate, candidate_b
     """The blocking refusal lines forbidding a route to bind its target — platform rules plus the owner's.
 
     Resolves the route's target to its registered owner, runs the platform's own rules (the
-    asking-agent reply/resume rule, by resolution) plus the one validator registered for that owner,
+    asking run's reply/resume rule, by resolution) plus the one validator registered for that owner,
     and returns the joined refusal lines (empty = allow). ``candidate_body`` is the target's stored
     body (a preset's body, or ``None`` when the target is not a preset); it lets the owner — and the
     platform rule — judge a not-yet-active version of the target. The target's existence is asserted before

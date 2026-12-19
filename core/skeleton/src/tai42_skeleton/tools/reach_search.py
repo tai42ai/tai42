@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from tai42_contract.agent_kinds import BridgeTool
 
-from tai42_skeleton.sessions.settings import tool_search_settings
+from tai42_skeleton.settings.tool_search import tool_search_settings
 
 
 def tool_line(description: str | None) -> str:

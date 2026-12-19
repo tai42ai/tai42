@@ -126,12 +126,12 @@ async def _drive_visit(
         # delivery id and reads the bound completion as its out-of-band address (so a park
         # captures the route's real address, never None) and pushes no chain entry, for a start
         # AND a resume turn alike. The declared caller-ask landing wraps the dispatch so a caller
-        # ask an AGENT the run resolves (a direct agent run tool, or one beneath a preset) is
-        # judged by THIS route's reply/resume fact — the run-tool face's fail-fast reads the same
-        # fact. A plain or composed tool target makes NO claim (``None``): it binds its own resume
+        # ask of an AGENT's run or a MODEL CALL's (the target itself, or the base beneath a preset)
+        # is judged by THIS route's reply/resume fact — each one's fail-fast at its start reads the
+        # same fact. Any other tool target makes NO claim (``None``): it binds its own resume
         # continuation and delivers back through the park-completion binding, so a missing
         # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
-        # bind check, which governs only an agent target.
+        # bind check, which governs the same two targets.
         with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
             return await hand_over(
                 ToolHandOver(

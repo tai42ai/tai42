@@ -100,7 +100,7 @@ async def test_a_result_that_is_no_text_reaches_the_model_as_its_json_text() -> 
         ),
         ([{"type": "file", "id": 7}], '[{"type": "file", "id": 7}]'),
         ([{"type": "text", "text": "é"}], '[{"type": "text", "text": "é"}]'),
-        ([{"type": "order"}], '[{"type": "order"}]'),
+        ([{"type": "event"}], '[{"type": "event"}]'),
         (["one", "two"], ["one", "two"]),
         ([], []),
     ],

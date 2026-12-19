@@ -4,6 +4,17 @@ import base64
 from urllib.parse import unquote_to_bytes
 
 
+def data_uri_type(uri: str) -> str | None:
+    """The media type a ``data:`` URI declares, its parameters left out.
+
+    ``None`` where it declares none, and for a URI of another scheme.
+    """
+    scheme, _, rest = uri.partition(":")
+    if scheme.lower() != "data":
+        return None
+    return rest.partition(",")[0].split(";", 1)[0] or None
+
+
 def decode_data_uri(uri: str) -> tuple[bytes, str | None]:
     """Decode a ``data:`` URI into ``(bytes, mime)``.
 
@@ -15,10 +26,8 @@ def decode_data_uri(uri: str) -> tuple[bytes, str | None]:
     if not sep:
         raise ValueError(f"Malformed data URI (missing ','): {uri[:64]!r}")
     is_base64 = header.endswith(";base64")
-    mediatype = header[: -len(";base64")] if is_base64 else header
     data = base64.b64decode(payload) if is_base64 else unquote_to_bytes(payload)
-    mime = mediatype.split(";", 1)[0] or None
-    return data, mime
+    return data, data_uri_type(uri)
 
 
 def data_uri(data: bytes, mime: str) -> str:

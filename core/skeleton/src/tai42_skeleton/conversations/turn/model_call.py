@@ -19,6 +19,7 @@ from tai42_contract.conversations import HandOverReceipt, reset_hand_over_receip
 from tai42_contract.interactions import MediaKind
 from tai42_kit.interactions.door_contract import DOOR_START_DEFAULT
 
+from tai42_skeleton.conversations.target_validators import runs_model_call
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn.hand_over import hand_turn, take_back_turn
 from tai42_skeleton.interactions.served_reference import deployment_media_id
@@ -52,10 +53,9 @@ class ModelCallFace:
 
 async def model_call_face(target_name: str) -> ModelCallFace | None:
     """The model call's arguments ``target_name`` exposes; ``None`` where its tool does not declare ``model-call``."""
-    tools = accessors._tools()
-    if await tools.run_kind(target_name) != "model-call":
+    if not await runs_model_call(target_name):
         return None
-    tool = await tools.get_tool(target_name)
+    tool = await accessors._tools().get_tool(target_name)
     properties = cast("dict[str, object]", tool.parameters.get("properties") or {})
     return ModelCallFace(input=MODEL_CALL_INPUT in properties, thread=MODEL_CALL_THREAD in properties)
 

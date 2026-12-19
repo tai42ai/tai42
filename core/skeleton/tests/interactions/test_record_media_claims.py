@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -16,6 +17,7 @@ from tai42_skeleton.operations.errors import BadRequestError
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"held": set(), "refused": set(), "standing": set(), "outbound": set(), "calls": []}
     state["settle_fails"] = False
+    state["drop_fails"] = {}
 
     async def outbound(media_ids: list[str]) -> frozenset[str]:
         return frozenset(state["outbound"].intersection(media_ids))
@@ -30,6 +32,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def drop(media_id: str, *, kind: str, record_id: str) -> None:
         state["calls"].append(("drop", media_id, kind, record_id))
+        if media_id in state["drop_fails"]:
+            raise state["drop_fails"][media_id]
 
     async def settle(media_id: str, *, kind: str, record_id: str) -> None:
         state["calls"].append(("settle", media_id, kind, record_id))
@@ -110,3 +114,26 @@ async def test_a_settle_that_fails_after_the_write_is_logged_under_the_record_s_
         async with _claimed(["m1"]):
             pass
     assert "media: the schedule morning is written; the settle of its claim on media m1 failed" in caplog.text
+
+
+async def test_a_drop_that_fails_is_logged_the_writes_error_raised_and_the_other_claims_dropped(
+    world: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    world["drop_fails"]["m1"] = ConnectionError("the media store is gone")
+    world["refused"].add("m3")
+    with caplog.at_level(logging.ERROR, logger=record_media_claims.__name__):
+        with pytest.raises(BadRequestError, match=r"^media m3 is unknown, expired or not yours$"):
+            async with _claimed(["m1", "m2", "m3"]):
+                pass
+        with pytest.raises(ValueError, match=r"^the write failed$"):
+            async with _claimed(["m1", "m2"]):
+                raise ValueError("the write failed")
+    assert [call[:2] for call in world["calls"] if call[0] == "drop"] == [("drop", "m1"), ("drop", "m2")] * 2
+    assert caplog.text.count("the schedule morning is not written; the drop of its claim on media m1 failed") == 2
+
+
+async def test_a_cancel_while_a_claim_is_dropped_cancels(world: dict[str, Any]) -> None:
+    world["drop_fails"]["m1"] = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        async with _claimed(["m1"]):
+            raise ValueError("the write failed")

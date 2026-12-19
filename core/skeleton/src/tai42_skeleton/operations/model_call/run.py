@@ -45,7 +45,7 @@ from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
 from tai42_skeleton.operations.model_call.tools import CallReach
-from tai42_skeleton.sessions.settings import tool_search_settings
+from tai42_skeleton.settings.tool_search import tool_search_settings
 
 #: Receives each event of a streamed drive, as the kit's projection names it.
 EventSink = Callable[[LoopEvent], Awaitable[None]]

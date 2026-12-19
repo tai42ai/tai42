@@ -21,7 +21,7 @@ from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.media import store_data_image
-from tai42_skeleton.interactions.served_media import held_media_ids, load_served_media
+from tai42_skeleton.interactions.served_media import held_media_ids, load_own_pending_upload, load_served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -120,6 +120,62 @@ async def test_a_pending_inbound_item_is_not_found_and_its_bytes_are_never_loade
         await load_served_media(media_id, max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
     assert inbound.provider.calls == []
+
+
+@pytest.fixture
+async def own_upload(inbound):
+    media_id = "o" * 43
+    await inbound.store.put(
+        media_id,
+        mime="image/png",
+        size=len(_PNG),
+        sha256="abc",
+        filename="pic.png",
+        kind=MediaKind.IMAGE,
+        storage_path=f"inbound-media/{media_id}",
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + 1000,
+        owner_principal="alice",
+    )
+    inbound.provider.items[f"inbound-media/{media_id}"] = _PNG
+    return media_id
+
+
+async def test_a_principals_own_pending_upload_is_read_for_its_bind_and_stays_pending(inbound, own_upload):
+    record = await load_own_pending_upload(own_upload, principal="alice")
+    assert record is not None
+    assert (record.mime, record.data) == ("image/png", _PNG)
+    with pytest.raises(MediaNotFoundError):
+        await load_served_media(own_upload, max_bytes=None)
+
+
+@pytest.mark.parametrize("case", ["another principal", "no principal", "expired", "bound", "unknown", "no store"])
+async def test_a_media_that_is_not_the_principals_pending_upload_is_not_read(inbound, own_upload, case):
+    media_id, principal = own_upload, "alice"
+    if case == "another principal":
+        principal = "bob"
+    elif case == "no principal":
+        principal = None
+    elif case == "expired":
+        await inbound.store.make_due(own_upload, now=time.time() - 1)
+    elif case == "bound":
+        media_id = "b" * 43
+        await _seed_inbound(inbound, media_id)
+    elif case == "unknown":
+        media_id = "u" * 43
+    else:
+        inbound.monkeypatch.setattr(served_media, "get_conversations_manager", lambda: SimpleNamespace(durable=False))
+    assert await load_own_pending_upload(media_id, principal=principal) is None
+    assert inbound.provider.calls == []
+
+
+async def test_a_pending_upload_whose_blob_is_absent_is_not_found(inbound, own_upload):
+    inbound.provider.items.clear()
+    with pytest.raises(MediaNotFoundError):
+        await load_own_pending_upload(own_upload, principal="alice")
 
 
 async def test_an_inbound_record_whose_blob_is_absent_is_not_found(inbound):

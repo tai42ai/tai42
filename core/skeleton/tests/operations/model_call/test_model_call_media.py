@@ -59,10 +59,12 @@ async def _media_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredi
 
 
 @pytest.fixture(autouse=True)
-def _storage(monkeypatch: pytest.MonkeyPatch) -> None:
+def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
     fresh_referees(monkeypatch)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
+    provider = InMemoryBytesStorage()
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
+    return provider
 
 
 @pytest.fixture
@@ -133,12 +135,32 @@ async def test_a_media_not_the_callers_is_refused_before_any_model_request(store
     assert model.sent == []
 
 
-@pytest.mark.parametrize("refusal", ["caller ask", "checkpoint", "another attachment", "waiting run"])
-async def test_a_refused_call_binds_no_upload(stores: RigStores, monkeypatch: pytest.MonkeyPatch, refusal: str) -> None:
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "caller ask",
+        "checkpoint",
+        "another attachment",
+        "a bound media's bytes gone",
+        "its own bytes gone",
+        "a line's media's bytes gone",
+        "waiting run",
+    ],
+)
+async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_waiting_run(
+    stores: RigStores, monkeypatch: pytest.MonkeyPatch, storage: InMemoryBytesStorage, refusal: str
+) -> None:
     media_id = await _upload("alice")
+    ended: list[str | None] = []
+
+    async def _ended(thread: CallThread) -> None:
+        ended.append(thread.given)
+
+    monkeypatch.setattr(operation, "end_waiting_run", _ended)
     stores.script()
     arguments: dict[str, Any] = {"thread": "t"}
     attachments = [media_id]
+    unseen: list[dict[str, Any]] = []
     if refusal == "caller ask":
 
         def _refused(_tools: Any) -> None:
@@ -149,6 +171,21 @@ async def test_a_refused_call_binds_no_upload(stores: RigStores, monkeypatch: py
         arguments["checkpoint"] = "c1"
     elif refusal == "another attachment":
         attachments.append("u" * 43)
+    elif refusal == "its own bytes gone":
+        storage.items.clear()
+    elif refusal.endswith("bytes gone"):
+        gone = "g" * 43
+        await put_media_meta(
+            InboundMediaMetaStore(ConversationsSettings()),
+            gone,
+            pending=False,
+            bound_record_id="msg-1",
+            expiry_at=time.time() + 600,
+        )
+        if refusal.startswith("a line's"):
+            unseen.append({"role": "user", "content": "earlier", "attachments": [media_id, gone]})
+        else:
+            attachments.append(gone)
     else:
 
         async def _still_resumed(thread: CallThread) -> None:
@@ -157,10 +194,32 @@ async def test_a_refused_call_binds_no_upload(stores: RigStores, monkeypatch: py
         monkeypatch.setattr(operation, "end_waiting_run", _still_resumed)
 
     with pytest.raises(OperationError):
-        await stores.call(input={"text": "what is it?", "attachments": attachments}, **arguments)
+        await stores.call(
+            input={"text": "what is it?", "attachments": attachments, "unseen": unseen},
+            **arguments,
+        )
 
     assert await _bound_to(media_id) == (True, None)
+    assert ended == []
     assert all(not list(saver.list(None)) for saver in stores.savers.values())
+
+
+async def test_one_upload_named_twice_is_bound_once_and_read_in_both_places(stores: RigStores) -> None:
+    media_id = await _upload("alice")
+    model = stores.script(answer("twice"))
+    line = {"role": "user", "content": "earlier", "attachments": [media_id]}
+
+    await stores.call(thread="t", input={"text": "now", "unseen": [line], "attachments": [media_id]})
+
+    assert await _bound_to(media_id) == (False, "run-1")
+    images = [
+        block["base64"]
+        for message in model.sent[0]
+        if isinstance(message, HumanMessage)
+        for block in message.content
+        if isinstance(block, dict) and block["type"] == "image"
+    ]
+    assert images == [base64.b64encode(_PICTURE).decode("ascii")] * 2
 
 
 async def test_a_picture_the_outbound_store_holds_is_read_in_a_line_and_in_the_attachments(
@@ -180,3 +239,16 @@ async def test_a_picture_the_outbound_store_holds_is_read_in_a_line_and_in_the_a
     assert sent == [f"the picture sent\nAttached file: {media_id} (image/png)"]
     [image] = [block for block in model.sent[0][-1].content if isinstance(block, dict) and block["type"] == "image"]
     assert image["base64"] == encoded
+
+
+async def test_an_assistant_line_names_an_inline_image_and_a_media_in_the_order_given(stores: RigStores) -> None:
+    media_id = await _upload("alice")
+    model = stores.script(answer("seen"))
+    attachments = [{"url": "data:image/gif;base64,AAAA"}, media_id]
+    line = {"role": "assistant", "content": "the pictures", "attachments": attachments}
+
+    await stores.call(thread="t", input={"text": "which?", "unseen": [line]})
+
+    assert [message.text for message in model.sent[0] if isinstance(message, AIMessage)] == [
+        f"the pictures\nAttached file: inline image (image/gif)\nAttached file: {media_id} (image/png)"
+    ]

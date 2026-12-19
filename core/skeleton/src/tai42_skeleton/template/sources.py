@@ -15,7 +15,7 @@ from tai42_contract.template import ImageReference
 from tai42_kit.media import MediaBlock
 from tai42_kit.net import fetch_url
 
-from tai42_skeleton.template.data_uri import assert_image, data_uri, decode_data_uri
+from tai42_skeleton.template.data_uri import assert_image, data_uri, data_uri_type, decode_data_uri
 from tai42_skeleton.template.path_guard import safe_template_path
 
 
@@ -145,8 +145,7 @@ class SourceLoader:
                 )
             return ImageReference(url=source, mime=mime)
         if scheme == "data":
-            mediatype = source[len("data:") :].partition(",")[0]
-            mime = mediatype.split(";", 1)[0] or None
+            mime = data_uri_type(source)
             assert_image(mime, source)
             return ImageReference(url=source, mime=mime)
 

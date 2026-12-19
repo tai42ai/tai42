@@ -21,12 +21,14 @@ from tai42_contract.interactions import (
     declare_caller_ask_landing,
 )
 from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.llm.stream_projection import LoopEvent
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.interactions import answer_interaction
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.operation import CallReport, reporting_call
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ..._deployment_settings import set_public_base_url
@@ -163,6 +165,21 @@ async def test_a_call_stopped_after_it_stored_a_question_withdraws_it(platform: 
     with pytest.raises(asyncio.CancelledError):
         await running
 
+    [question] = await platform.questions()
+    await _assert_withdrawn(platform, question)
+
+
+async def test_a_call_ended_by_its_event_sinks_error_withdraws_the_question_it_stored(platform: AskingPlatform) -> None:
+    async def broken(event: LoopEvent) -> None:
+        if event.name == "tool.result":
+            raise RuntimeError("the sink broke")
+
+    platform.stores.script(step(ask_call("c1")))
+    report = CallReport(sink=broken)
+    with reporting_call(report), pytest.raises(RuntimeError, match="the sink broke"):
+        await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+
+    assert report.end is None
     [question] = await platform.questions()
     await _assert_withdrawn(platform, question)
 
