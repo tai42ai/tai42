@@ -35,6 +35,7 @@ from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerL
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack
 from tai42_kit.compute.pool import ComputePool
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
+from tai42_kit.utils.byte_text import byte_count_text
 
 logger = logging.getLogger(__name__)
 
@@ -233,7 +234,7 @@ async def _read_exactly(loop: asyncio.AbstractEventLoop, connection: socket.sock
     while received < size:
         count = await loop.sock_recv_into(connection, view[received:])
         if count == 0:
-            raise EOFError(f"the peer closed after {received} of {size} byte{'' if size == 1 else 's'}")
+            raise EOFError(f"the peer closed after {received} of {byte_count_text(size)}")
         received += count
     return bytes(data)
 

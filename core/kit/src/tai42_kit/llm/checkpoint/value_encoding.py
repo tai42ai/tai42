@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Final
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, ZLIB_LEVEL, envelope_reference, reference_envelope
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
+from tai42_kit.utils.byte_text import byte_count_text
 
 if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef
@@ -66,9 +67,8 @@ class MsgpackValueEncoding:
                 ) from exc
             type_ = _MSGPACK
         if len(data) != ref.size:
-            size = len(data)
             raise CheckpointReferenceError(
-                f"checkpoint thread {thread_id!r} value {ref.digest} is {size} byte{'' if size == 1 else 's'},"
-                f" its reference records {ref.size}; the thread cannot be read — delete it"
+                f"checkpoint thread {thread_id!r} value {ref.digest} is {byte_count_text(len(data))}, its reference"
+                f" records {ref.size}; the thread cannot be read — delete it"
             )
         return self._serde.loads_typed((type_, data))

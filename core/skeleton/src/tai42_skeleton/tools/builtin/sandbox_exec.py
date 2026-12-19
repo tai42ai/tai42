@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_kit.utils.byte_text import byte_count_text
 
 # The base-tool argument a preset's validated structured input is delivered under.
 _PAYLOAD_ARG = "payload"
@@ -109,9 +110,8 @@ async def sandbox_exec(
         # The destroy that keeps the disks: a persistent workspace outlives the call.
         await session.destroy(remove_workspace=False)
     if result.output_truncated:
-        dropped = result.output_bytes_dropped
         raise SandboxError(
-            f"the command's output passed the exec output bound: {dropped} byte{'' if dropped == 1 else 's'} dropped"
+            f"the command's output passed the exec output bound: {byte_count_text(result.output_bytes_dropped)} dropped"
         )
     return result
 

@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
+from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_sandbox_docker.attach_carrier import AttachCarrier, PlainCarrier
 from tai42_sandbox_docker.attach_tls import TlsCarrier
@@ -249,10 +250,8 @@ class ExecAttachment:
         elif not isinstance(error, OSError) and error is not None:
             self._error = error
         elif self._buffer and not self._closed_here:
-            left = len(self._buffer)
             self._error = SandboxError(
-                "the sandbox exec stream ended inside an output frame"
-                f" ({left} byte{'' if left == 1 else 's'} left over)"
+                f"the sandbox exec stream ended inside an output frame ({byte_count_text(len(self._buffer))} left over)"
             )
         self._wake_reader()
 

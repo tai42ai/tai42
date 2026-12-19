@@ -28,6 +28,7 @@ from tai42_contract.storage import (
     directory_prefix,
 )
 from tai42_kit.settings import NotConfiguredError
+from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_storage_github.client import GithubHttpxClient
 from tai42_storage_github.settings import GithubStorageSettings, github_storage_settings
@@ -245,9 +246,7 @@ class GithubStorage(Storage):
                 async for chunk in resp.aiter_bytes():
                     received += len(chunk)
                     if received > length:
-                        raise RuntimeError(
-                            f"GitHub answered more than the {length} byte{'' if length == 1 else 's'} asked of {url}."
-                        )
+                        raise RuntimeError(f"GitHub answered more than the {byte_count_text(length)} asked of {url}.")
                     chunks.append(chunk)
                 return b"".join(chunks)
 

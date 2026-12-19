@@ -15,6 +15,7 @@ from typing import Final
 
 from tai42_contract.agent_kinds import SessionRuntime
 from tai42_contract.sandbox import SessionSandbox
+from tai42_kit.utils.byte_text import byte_count_text
 
 from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.commands import EXIT_FAILED, WHOLE_CONVERSATION, Command
@@ -168,10 +169,8 @@ async def _read_piece(
         # Not quoted: it may be a piece of the conversation.
         raise ForkError(f"the piece of the conversation's copy at byte {offset} is not base64: {error}") from error
     if len(piece) != length:
-        size = len(piece)
         raise ForkError(
-            f"the piece of the conversation's copy at byte {offset} holds {size} byte{'' if size == 1 else 's'}"
-            f" of {length}"
+            f"the piece of the conversation's copy at byte {offset} holds {byte_count_text(len(piece))} of {length}"
         )
     return piece
 

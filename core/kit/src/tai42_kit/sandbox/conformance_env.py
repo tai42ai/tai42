@@ -50,6 +50,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.conformance_key import drop_key
+from tai42_kit.utils.byte_text import byte_count_text
 
 _SHORT_TIMEOUT_SECONDS = 0.6
 _PREPARE_FAILURE = SandboxError("the conformance suite failed this prepare")
@@ -193,10 +194,9 @@ async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, confi
         finally:
             await holder.kill()
         if listing.output_truncated:
-            dropped = listing.output_bytes_dropped
             raise AssertionError(
-                f"the process listing passed the exec output bound ({dropped} byte{'' if dropped == 1 else 's'}"
-                " dropped), so it proves nothing"
+                "the process listing passed the exec output bound"
+                f" ({byte_count_text(listing.output_bytes_dropped)} dropped), so it proves nothing"
             )
         if listing.exit_code != 0:
             raise AssertionError(f"the process listing exited {listing.exit_code}: {listing.stderr.strip()}")

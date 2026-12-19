@@ -31,6 +31,7 @@ from tai42_kit.llm.checkpoint.envelope import (
 )
 from tai42_kit.llm.checkpoint.reads import decode_failures, open_failures, raise_failures
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
+from tai42_kit.utils.byte_text import byte_count_text
 from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_MIN, find_oversized_int
 
 if TYPE_CHECKING:
@@ -111,10 +112,9 @@ class RedisJsonValueEncoding:
                 f"checkpoint thread {thread_id!r} value {ref.digest} has an unknown type {blob.type!r}"
             )
         if len(data) != ref.size:
-            size = len(data)
             raise CheckpointReferenceError(
-                f"checkpoint thread {thread_id!r} value {ref.digest} is {size} byte{'' if size == 1 else 's'},"
-                f" its reference records {ref.size}; the thread cannot be read — delete it"
+                f"checkpoint thread {thread_id!r} value {ref.digest} is {byte_count_text(len(data))}, its reference"
+                f" records {ref.size}; the thread cannot be read — delete it"
             )
         failures, token = open_failures()
         try:

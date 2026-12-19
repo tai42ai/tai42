@@ -34,6 +34,7 @@ from typing import Any, cast
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 
 from tai42_kit.sandbox.anchored_exec import PipeFeed, bootstrap_argv, encode_env, read_to_eof, spawn_failure
+from tai42_kit.utils.byte_text import byte_count_text
 
 logger = logging.getLogger(__name__)
 
@@ -214,8 +215,8 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         if unwritten and not self._killed and _has_a_reader(stdin):
             self._stdin_cut = SandboxError(
                 f"sandbox exec stdin was cut: the exec exited with code {self._transport.get_returncode()} "
-                f"while a process it started still held its stdin, with {unwritten} byte{'' if unwritten == 1 else 's'}"
-                " of its input unwritten"
+                f"while a process it started still held its stdin, with {byte_count_text(unwritten)} of its input"
+                " unwritten"
             )
         if not stdin.is_closing() or unwritten:
             stdin.abort()

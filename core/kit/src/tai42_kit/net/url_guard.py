@@ -26,6 +26,7 @@ from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.utils.byte_text import byte_count_text
 
 
 class UrlGuardError(Exception):
@@ -162,6 +163,6 @@ def enforce_size(nbytes: int) -> None:
         return
     if nbytes > settings.max_response_bytes:
         raise UrlGuardError(
-            f"SSRF guard: response body of {nbytes} byte{'' if nbytes == 1 else 's'} exceeds"
+            f"SSRF guard: response body of {byte_count_text(nbytes)} exceeds"
             f" max_response_bytes={settings.max_response_bytes}."
         )
