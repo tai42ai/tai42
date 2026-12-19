@@ -35,6 +35,7 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media, release_input_media
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.listing import keys_under
 from .._fakes.template_holders import fresh_referees
 from .conftest import SESSIONS_DOOR, SessionWorld, conversations_on_the_real_redis, until_commands_done
 
@@ -56,6 +57,9 @@ class _Blobs:
         if path not in self.blobs:
             raise FileNotFoundError(path)
         del self.blobs[path]
+
+    async def list(self, directory: str | None = None) -> list[str]:
+        return keys_under(self.blobs, directory)
 
 
 @pytest.fixture
