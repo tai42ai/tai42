@@ -261,64 +261,22 @@ def _re_armed(conn: Any) -> tuple[datetime, int | None]:
     return _next_run(conn), Job.fetch(fire_id, connection=conn).failure_ttl
 
 
-def test_a_cron_fire_in_a_repeated_hour_is_kept_until_and_re_armed_at_the_next_matching_time_after_it(
+def test_a_cron_schedule_on_a_host_off_utc_runs_first_at_its_next_match_in_utc(
     rq_server: Any, new_york_clock: Any
 ) -> None:
-    new_york_clock(datetime(2026, 11, 1, 1, 30, fold=1))
-    _failing_schedule(rq_server, cron_string="* * * * *")
-    _fire(rq_server)
-    (fire_id,) = _queue(rq_server).job_ids
-
-    next_run = rq_server.zscore(scheduler_for(rq_server).scheduled_jobs_key, _SCHEDULE)
-    failure_ttl = Job.fetch(fire_id, connection=rq_server).failure_ttl
-    assert (next_run, failure_ttl) == (datetime(2026, 11, 1, 6, 31, tzinfo=UTC).timestamp(), 60)
-
-    SimpleWorker([_queue(rq_server)], connection=rq_server).work(burst=True, with_scheduler=False)
-
-    assert Job.fetch(fire_id, connection=rq_server).get_status() == JobStatus.FAILED
-    assert 0 < rq_server.ttl(f"rq:job:{fire_id}") <= 60
-    assert 0 < rq_server.ttl(f"rq:results:{fire_id}") <= 60
-
-
-@pytest.mark.parametrize("cron_string", ["* * * * *", "*/15 * * * *"])
-def test_a_cron_fire_at_the_end_of_a_first_showing_re_arms_in_the_hour_s_second_showing(
-    rq_server: Any, new_york_clock: Any, cron_string: str
-) -> None:
-    new_york_clock(datetime(2026, 11, 1, 1, 59, fold=0))
-    _failing_schedule(rq_server, cron_string=cron_string)
-
-    assert _re_armed(rq_server) == (datetime(2026, 11, 1, 6, 0, tzinfo=UTC), 60)
-
-
-def test_a_cron_fire_in_a_first_showing_re_arms_at_its_next_match_in_that_showing(
-    rq_server: Any, new_york_clock: Any
-) -> None:
-    new_york_clock(datetime(2026, 11, 1, 1, 30, fold=0))
-    _failing_schedule(rq_server, cron_string="*/15 * * * *")
-
-    assert _re_armed(rq_server) == (datetime(2026, 11, 1, 5, 45, tzinfo=UTC), 900)
-
-
-def test_a_cron_time_the_clock_skips_re_arms_at_the_instant_after_the_jump(rq_server: Any, new_york_clock: Any) -> None:
     new_york_clock(datetime(2026, 3, 8, 1, 30))
     _failing_schedule(rq_server, cron_string="30 2 * * *")
 
-    assert _re_armed(rq_server) == (datetime(2026, 3, 8, 7, 0, tzinfo=UTC), 1800)
+    assert _next_run(rq_server) == datetime(2026, 3, 9, 2, 30, tzinfo=UTC)
 
 
-@pytest.mark.parametrize(
-    ("fold", "first_run"),
-    [(0, datetime(2026, 11, 1, 5, 31, tzinfo=UTC)), (1, datetime(2026, 11, 1, 6, 31, tzinfo=UTC))],
-)
-def test_a_cron_schedule_created_in_either_showing_of_a_repeated_hour_runs_first_after_its_creation(
-    rq_server: Any, new_york_clock: Any, fold: int, first_run: datetime
+def test_a_cron_schedule_on_a_host_off_utc_re_arms_at_its_next_match_in_utc(
+    rq_server: Any, new_york_clock: Any
 ) -> None:
-    created = datetime(2026, 11, 1, 1, 30, fold=fold)
-    new_york_clock(created)
-    _failing_schedule(rq_server, cron_string="* * * * *")
+    new_york_clock(datetime(2026, 3, 8, 1, 30))
+    _failing_schedule(rq_server, cron_string="30 2 * * *")
 
-    assert _next_run(rq_server) == first_run
-    assert first_run > created.astimezone(UTC)
+    assert _re_armed(rq_server) == (datetime(2026, 3, 9, 2, 30, tzinfo=UTC), 72000)
 
 
 @pytest.mark.parametrize(

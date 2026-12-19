@@ -79,8 +79,8 @@ async def test_apply_crontab_mirrors_meta():
     assert call["meta"] == {"cron_string": "30 6 * * *"}
     assert call["interval"] is None
     assert call["id"] == "s2"
-    # No first run given: the crontab runs first at its next matching time on the host's clock, 06:30.
-    first_run = call["scheduled_time"].astimezone()
+    # No first run given: the crontab runs first at its next matching time in UTC, 06:30.
+    first_run = call["scheduled_time"].astimezone(UTC)
     assert (first_run.hour, first_run.minute) == (6, 30)
     assert datetime.now(UTC) < first_run <= datetime.now(UTC) + timedelta(days=1)
 

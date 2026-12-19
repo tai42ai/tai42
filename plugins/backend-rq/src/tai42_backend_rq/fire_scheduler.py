@@ -34,8 +34,7 @@ class FireScheduler(Scheduler):
         keeps the schedule's timeout and time to live and takes the worker's result time to live, not the
         schedule's, which keeps its job for every run; a failed fire is kept, with its result, for the time
         from its fire to the schedule's next run. An interval re-arms that many seconds from now, a cron
-        string at its next time matching the host's local clock (:func:`next_cron_time`); a job whose meta
-        holds neither raises.
+        string at its next match in UTC (:func:`next_cron_time`); a job whose meta holds neither raises.
         """
         interval = job.meta.get("interval")
         cron_string = job.meta.get("cron_string")

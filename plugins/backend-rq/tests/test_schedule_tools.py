@@ -270,10 +270,10 @@ async def test_update_schedule_switch_to_cron_drops_stale_interval(monkeypatch):
     # schedule reads back as exactly one kind.
     assert "interval" not in store["sched-1"].meta
     assert store["sched-1"].meta["keep"] == 1
-    # The re-created crontab runs first at its next matching time on the host's clock: a Monday, 09:00.
-    first_run = datetime.fromtimestamp(result["next_run_at_ts"])
+    # The re-created crontab runs first at its next matching time in UTC: a Monday, 09:00.
+    first_run = datetime.fromtimestamp(result["next_run_at_ts"], UTC)
     assert (first_run.weekday(), first_run.hour, first_run.minute) == (0, 9, 0)
-    assert first_run > datetime.now()
+    assert first_run > datetime.now(UTC)
 
 
 async def test_update_schedule_next_run_only_moves_time_in_place(monkeypatch):
