@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import BaseMessage
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
 from tai42_contract.presets import PresetSpec
@@ -32,12 +31,12 @@ from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resol
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
-from tai42_skeleton.operations.model_call.content import refuse_unseen_line, unseen_message, user_message
+from tai42_skeleton.operations.model_call.content import CheckedInput, check_input, refuse_unseen_line
 from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
 from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
-from tai42_skeleton.operations.model_call.thread_store import CallThread
+from tai42_skeleton.operations.model_call.thread_store import CallThread, refuse_foreign_checkpoint
 from tai42_skeleton.operations.model_call.tools import ModelTools, model_tools
 from tai42_skeleton.settings.model_call import model_call_settings
 from tai42_skeleton.tools.binding.errors import UnknownToolError
@@ -70,12 +69,12 @@ class LoopParts:
 
 @dataclass(frozen=True)
 class PreparedCall:
-    """A call ready to run: its loop's parts, its thread, whether it can pause and the messages it writes."""
+    """A call ready to run: its loop's parts, its thread, whether it can pause and the input it writes."""
 
     parts: LoopParts
     thread: CallThread | None
     can_pause: bool
-    messages: list[BaseMessage]
+    input: CheckedInput
 
 
 async def build_loop_parts(fields: LoopFields) -> LoopParts:
@@ -187,11 +186,12 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
         raise BadRequestError(str(exc)) from exc
     thread = _call_thread(arguments, parts.tools.pausable)
     text = given.text if isinstance(given.text, str) or given.text is None else await _rendered(given.text)
-    messages = [await unseen_message(line) for line in given.unseen]
-    messages.append(await user_message(text, given.attachments, arguments.user_content_kwargs))
     refuse_caller_ask_without_landing(arguments.tools)
+    if thread is not None:
+        await refuse_foreign_checkpoint(thread)
+    checked = await check_input(given, text, arguments.user_content_kwargs)
     can_pause = thread is not None and thread.can_pause() and pause_index_configured()
-    return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, messages=messages)
+    return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, input=checked)
 
 
 __all__ = [

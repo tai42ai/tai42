@@ -23,7 +23,7 @@ from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFou
 from tai42_skeleton.operations.model_call.pause.index import pause_index, pause_index_configured
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
 from tai42_skeleton.operations.model_call.pause.resume import as_outcome, end_failed, resume_model_call
-from tai42_skeleton.operations.model_call.pause.takedown import end_step, write_member_ends
+from tai42_skeleton.operations.model_call.pause.takedown import end_step
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +31,13 @@ logger = logging.getLogger(__name__)
 RESUME_TOOL_META = {TOOL_META_HIDDEN: True, TOOL_META_PAUSES: True, TOOL_META_RUN_KIND: MODEL_CALL_RUN_KIND}
 
 
-async def model_call_resume(interaction_id: str, ask_result: Any) -> Any:
+async def model_call_resume(interaction_id: str, ask_result: Any, answered_by: str) -> Any:
     """Resume a paused model call with the answer to one of its questions.
 
     Args:
         interaction_id: The question answered.
         ask_result: The answer, as a waiting ``ask`` would have returned it.
+        answered_by: Who resolved the question; the run goes on the same whoever it was.
     """
     await tai42_app.interactions.assert_resume_authorized(interaction_id)
     return as_outcome(await resume_model_call(interaction_id, ask_result), raise_failed=True)
@@ -106,12 +107,13 @@ async def model_call_giveup_handler(interaction_id: str, failure: ParkGiveUpFail
         barrier = await index.read_barrier(thread_key, step)
         if barrier is None:
             raise PauseBarrierNotFoundError(thread_key, step)
-        await write_member_ends(thread_key, barrier, failure.message)
         outcome = await end_failed(
             lease,
-            list(barrier.expected),
+            barrier,
             RunFailed(outcome=dict(failure.outcome)),
             chain_from_entry(entry),
+            cause=failure.message,
+            entry=entry,
             aborted=False,
         )
     return ParkGiveUpOutcome(as_outcome(outcome, raise_failed=False))

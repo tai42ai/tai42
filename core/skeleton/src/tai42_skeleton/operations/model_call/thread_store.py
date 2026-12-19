@@ -66,14 +66,14 @@ class CallThread:
         return latest_park_deadline(self.provider)
 
 
-async def refuse_foreign_checkpoint(thread: CallThread, saver: BaseCheckpointSaver[Any]) -> None:
+async def refuse_foreign_checkpoint(thread: CallThread) -> None:
     """Refuse a ``checkpoint`` the thread's store holds none of."""
     if thread.checkpoint is None:
         return
     config: Any = {
         "configurable": {"thread_id": thread.stored_name, "checkpoint_ns": "", "checkpoint_id": thread.checkpoint}
     }
-    if await saver.aget_tuple(config) is None:
+    if await (await thread_saver(thread.provider)).aget_tuple(config) is None:
         raise BadRequestError(f"checkpoint {thread.checkpoint} is not a checkpoint of thread {thread.given}")
 
 

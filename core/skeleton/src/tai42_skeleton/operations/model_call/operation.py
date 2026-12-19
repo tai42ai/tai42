@@ -1,7 +1,7 @@
 """The model-call operation: its tool face ``model_call``, its door ``api:model-call`` and the report its route reads.
 
-The operation checks and reads its arguments, ends a run still paused on its thread, writes the lines handed and its
-input into the thread, and drives the loop to an answer or a pause. Its route deposits a report the outermost model
+The operation checks its arguments, ends a run still paused on its thread, writes the lines handed and its input into
+the thread, and drives the loop to an answer or a pause. Its route deposits a report the outermost model
 call fills: the row's id, how the drive ended, and, for a stream, the sink each event goes to; a model call nested
 under it sees none.
 """
@@ -32,6 +32,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations.model_call.content import input_messages
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 from tai42_skeleton.operations.model_call.pause.thread_wait import end_waiting_run
@@ -40,8 +41,6 @@ from tai42_skeleton.operations.model_call.run import CallEnd, EventSink, drive_c
 from tai42_skeleton.operations.model_call.thread_store import (
     mark_minted_thread_finished,
     mark_thread_active,
-    refuse_foreign_checkpoint,
-    thread_saver,
 )
 
 API_MODEL_CALL_DOOR = DoorDeclaration(
@@ -94,9 +93,9 @@ async def run_model_call(arguments: ModelCallArguments) -> Any:
         prepared = await prepare_call(arguments)
         thread = prepared.thread
         if thread is not None and not thread.minted:
-            await refuse_foreign_checkpoint(thread, await thread_saver(thread.provider))
             await end_waiting_run(thread)
             await mark_thread_active(thread)
+        messages = await input_messages(prepared.input)
         if report is not None:
             context = current_state_context()
             report.run_id = context.run if context is not None else None
@@ -107,7 +106,7 @@ async def run_model_call(arguments: ModelCallArguments) -> Any:
                 prepared.parts,
                 thread,
                 can_pause=prepared.can_pause,
-                messages=prepared.messages,
+                messages=messages,
                 sink=report.sink if report is not None else None,
                 written=receipt.mark if receipt is not None else None,
             )
@@ -140,7 +139,7 @@ async def model_call(
     instructions: TemplatedText | None = None,
     tools: ToolsReach | None = None,
     presets: list[PresetSpec] | None = None,
-    response_format: dict[str, Any] | TemplatedText | None = None,
+    response_format: TemplatedText | dict[str, Any] | None = None,
     llm_provider: str | None = None,
     llm_kwargs: dict[str, Any] | None = None,
     max_steps: PositiveInt | None = None,

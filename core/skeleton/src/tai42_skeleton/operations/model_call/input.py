@@ -99,7 +99,7 @@ class ModelCallArguments(BaseModel):
     instructions: TemplatedText | None = None
     tools: ToolsReach | None = None
     presets: list[PresetSpec] | None = None
-    response_format: dict[str, Any] | TemplatedText | None = None
+    response_format: TemplatedText | dict[str, Any] | None = None
     llm_provider: str | None = None
     llm_kwargs: dict[str, Any] | None = None
     max_steps: PositiveInt | None = None

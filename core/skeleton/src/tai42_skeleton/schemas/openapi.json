@@ -12121,11 +12121,11 @@
           "response_format": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/TemplatedText-Input"
               },
               {
-                "$ref": "#/components/schemas/TemplatedText-Input"
+                "additionalProperties": true,
+                "type": "object"
               },
               {
                 "type": "null"

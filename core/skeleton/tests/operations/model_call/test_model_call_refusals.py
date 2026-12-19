@@ -9,6 +9,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 from pydantic import ValidationError
 from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
@@ -115,6 +116,13 @@ def test_an_unknown_field_and_a_step_bound_below_one_are_refused_by_their_type()
         ModelCallArguments.model_validate({"input": {"text": "hi"}, "colour": "blue"})
     with pytest.raises(ValidationError):
         ModelCallArguments.model_validate({"input": {"text": "hi"}, "max_steps": 0})
+
+
+def test_a_response_format_naming_a_stored_schema_is_read_as_one_and_any_other_dict_as_the_schema() -> None:
+    stored = ModelCallArguments.model_validate({"response_format": {"id": "colour"}}).response_format
+    assert stored == TemplatedText(id="colour")
+    schema = {"title": "Colour", "type": "object"}
+    assert ModelCallArguments.model_validate({"response_format": schema}).response_format == schema
 
 
 async def test_an_image_url_is_handed_to_the_model_as_given(rig: Rig) -> None:

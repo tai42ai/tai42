@@ -3,17 +3,19 @@
 Around a drive that can pause the resume tool is bound as the run's continuation, so an async ask under it is
 recorded to come back through it, with the claims ledger of the chained calls it makes; a run that cannot pause
 binds none, shadowing any its caller left bound. The drive keeps the questions its calls stored of their own; a drive
-that ends with neither an answer nor a pause withdraws each it did not pause on. A drive that stopped on the pause
-interrupt has its step indexed and answers with the platform's sentinel.
+that ends with neither an answer nor a pause withdraws each, and ends the step it had indexed. A drive that stopped on
+the pause interrupt has its step indexed and answers with the platform's sentinel.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Iterable
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
@@ -23,15 +25,20 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_kit.interactions.park_adoption import chained_park_claims
+from tai42_kit.interactions.park_index import step_id
 
 from tai42_skeleton.interactions.parked_runs import withdraw_left_question
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
-from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError, PauseNotHostableError
+from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import PAUSE_PAYLOAD_KEY
 from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity, persist_pause
+from tai42_skeleton.operations.model_call.pause.takedown import end_step
 
 logger = logging.getLogger(__name__)
+
+#: The cause a step is ended with where its drive indexed it and ended without handing its pause over.
+LEFT_STEP_CAUSE: Final = "the model call ended before its pause was handed over"
 
 
 class DriveQuestions:
@@ -47,15 +54,12 @@ class DriveQuestions:
             if interaction_id not in self._ids:
                 self._ids.append(interaction_id)
 
-    async def withdraw_unpaused(self, paused: Iterable[str] = ()) -> None:
-        """Withdraw every question kept that the drive did not pause on; a failed withdrawal is logged as an error.
+    async def withdraw(self) -> None:
+        """Withdraw every question kept; a failed withdrawal is logged as an error.
 
         A question already answered stays answered; one the store no longer holds is passed over.
         """
-        kept = set(paused)
         for interaction_id in self._ids:
-            if interaction_id in kept:
-                continue
             try:
                 await withdraw_left_question(interaction_id)
             except Exception:
@@ -66,8 +70,62 @@ class DriveQuestions:
                 )
 
 
+@dataclass(frozen=True)
+class PausedStep:
+    """A step in the pause index: its thread's key and its id."""
+
+    thread_key: str
+    step: str
+
+
+@dataclass
+class DrivePause:
+    """The step a drive goes to pause on, set before the step is indexed; ``None`` where it came to no pause."""
+
+    step: PausedStep | None = None
+
+
+async def _end_left_step(paused: PausedStep) -> None:
+    """End the step a drive indexed and left; one never indexed is passed over, and a failure is logged as an error."""
+    index = pause_index()
+    try:
+        if await index.read_barrier(paused.thread_key, paused.step) is None:
+            return
+        async with index.claim(paused.thread_key, paused.step) as lease:
+            await end_step(lease, LEFT_STEP_CAUSE, entry=None)
+    except Exception:
+        logger.error(
+            "model call: step %s of %s its drive indexed and left could not be ended",
+            paused.step,
+            paused.thread_key,
+            exc_info=True,
+        )
+
+
+async def _end_left(questions: DriveQuestions, pause: DrivePause) -> None:
+    await questions.withdraw()
+    if pause.step is not None:
+        await _end_left_step(pause.step)
+
+
 @contextlib.asynccontextmanager
-async def pause_drive(can_pause: bool) -> AsyncIterator[None]:
+async def pause_drive(can_pause: bool, questions: DriveQuestions) -> AsyncIterator[DrivePause]:
+    """Bind a drive to its pause: the bindings around it, and what it leaves where it ends by a raise.
+
+    A raise, a stop among them, leaves neither an answer nor a pause: the drive's ``questions`` are withdrawn and the
+    step it had indexed is ended, before the raise goes on.
+    """
+    pause = DrivePause()
+    try:
+        async with _pause_bindings(can_pause):
+            yield pause
+    except BaseException:
+        await asyncio.shield(_end_left(questions, pause))
+        raise
+
+
+@contextlib.asynccontextmanager
+async def _pause_bindings(can_pause: bool) -> AsyncIterator[None]:
     """Bind the resume continuation where the run can pause, else none, with the drive's claims ledger.
 
     On exit each chained call the drive claimed and never paused on is detached, so its nested run's end lands on a
@@ -103,11 +161,11 @@ def _pause_payload(value: Any) -> dict[str, Any]:
 
 
 async def pending_pause(
-    graph: CompiledStateGraph[Any, Any, Any, Any], config: RunnableConfig, identity: PauseIdentity | None
+    graph: CompiledStateGraph[Any, Any, Any, Any], config: RunnableConfig, identity: PauseIdentity, pause: DrivePause
 ) -> SuspendedInteraction | None:
     """Index the step a stopped drive paused on and answer with the sentinel; ``None`` where it did not pause.
 
-    The read is of the thread's latest checkpoint. A pause with no identity to record it against raises.
+    The read is of the thread's latest checkpoint. The step is set on ``pause`` before it is indexed.
     """
     configurable = {
         key: value
@@ -118,15 +176,15 @@ async def pending_pause(
     pending = [(item.id, item.value) for task in snapshot.tasks or () for item in task.interrupts]
     if not pending:
         return None
-    if identity is None:
-        raise PauseNotHostableError("a model call stopped on a pause with no pause identity to record it against")
     parks: list[tuple[str, dict[str, str | None]]] = []
     caller_ids: set[str] = set()
     for interrupt_id, value in pending:
         payload = _pause_payload(value)
         parks.append((interrupt_id, dict(payload["interactions"])))
         caller_ids.update(payload["caller_interaction_ids"])
-    written = await persist_pause(identity, parks)
+    step = step_id(interaction_id for _, interactions in parks for interaction_id in interactions)
+    pause.step = PausedStep(identity.thread_key, step)
+    written = await persist_pause(identity, step, parks)
     ids = sorted(written)
     deadlines = [datetime.fromisoformat(value) for value in written.values() if value is not None]
     return SuspendedInteraction(
@@ -137,4 +195,4 @@ async def pending_pause(
     )
 
 
-__all__ = ["DriveQuestions", "pause_drive", "pending_pause"]
+__all__ = ["LEFT_STEP_CAUSE", "DrivePause", "DriveQuestions", "PausedStep", "pause_drive", "pending_pause"]

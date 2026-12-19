@@ -15,7 +15,7 @@ from typing import Any
 
 from tai42_contract.interactions import CallerAskLanding, ChainedResume
 from tai42_kit.interactions.park_adoption import attach_chained_park, is_chained_park_key
-from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds, step_id
+from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds
 
 from tai42_skeleton.operations.model_call.names import pause_thread_key
 from tai42_skeleton.operations.model_call.pause.errors import PauseExpiryExceedsRetentionError
@@ -90,8 +90,10 @@ def _refuse_outliving_questions(retention_bound: datetime | None, deadlines: Map
             raise PauseExpiryExceedsRetentionError(interaction_id, expiry, retention_bound)
 
 
-async def persist_pause(identity: PauseIdentity, parks: list[tuple[str, dict[str, str | None]]]) -> dict[str, Any]:
-    """Index a paused step: one entry per question, and the step's barrier; return the deadlines written.
+async def persist_pause(
+    identity: PauseIdentity, step: str, parks: list[tuple[str, dict[str, str | None]]]
+) -> dict[str, Any]:
+    """Index the paused step ``step``: one entry per question, and the step's barrier; return the deadlines written.
 
     ``parks`` is each pause interrupt of the step as ``(interrupt_id, {interaction_id: expiry})``. A chained key's
     deadline is clamped (:func:`chained_pause_horizon`); a question the store would not outlive refuses the whole step
@@ -108,7 +110,6 @@ async def persist_pause(identity: PauseIdentity, parks: list[tuple[str, dict[str
             )
             interrupt_of[interaction_id] = interrupt_id
     _refuse_outliving_questions(identity.retention_bound, deadlines)
-    step = step_id(deadlines.keys())
     chain = identity.chain
     entries = {
         interaction_id: {

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,11 +26,13 @@ from tai42_contract.interactions import (
     RunTerminalFailed,
     SuspendedInteraction,
     declare_caller_ask_landing,
+    declare_holder_caller_ask_landing,
     get_chained_resume,
     get_resume_continuation_tool,
     reset_chained_resume,
     set_chained_resume,
 )
+from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain, supersede_chain_notice
 from tai42_kit.interactions.park_index import Barrier, BarrierNotFoundError, DriveLease, LeaseLostError
 
@@ -42,10 +44,10 @@ from tai42_skeleton.operations.model_call.pause.errors import (
 )
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry, landing_from_entry
-from tai42_skeleton.operations.model_call.pause.takedown import aborted_outcome
+from tai42_skeleton.operations.model_call.pause.takedown import aborted_outcome, finish_minted_thread, write_member_ends
 from tai42_skeleton.operations.model_call.prepare import LoopFields, build_loop_parts
 from tai42_skeleton.operations.model_call.run import drive_call
-from tai42_skeleton.operations.model_call.thread_store import CallThread, mark_minted_thread_finished
+from tai42_skeleton.operations.model_call.thread_store import CallThread
 
 logger = logging.getLogger(__name__)
 
@@ -113,9 +115,13 @@ def _resumer_takeover(stored: ChainedResume | None) -> ChainedResume | None:
 
 
 async def tell_superseded_holder(routing: ChainedResume, entry: Mapping[str, Any]) -> None:
-    """Tell the run that held the call before that a resumer took it over, under the door's declaration kept."""
+    """Tell the run that held the call before that a resumer took it over, under the door's declaration kept.
+
+    The resumer waits for the call's end and never for that run's, so its own declaration is not in force for it.
+    """
     tool, payload = supersede_chain_notice(routing)
-    with declare_caller_ask_landing(landing_from_entry(entry)):
+    landing = landing_from_entry(entry)
+    with declare_caller_ask_landing(landing), declare_holder_caller_ask_landing(landing):
         await tai42_app.tools.run_tool(tool, payload, continues_chain=routing.asked_by)
 
 
@@ -145,23 +151,36 @@ async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, 
         )
     finally:
         reset_chained_resume(token)
-    if end.pause is None and entry["minted"]:
-        await mark_minted_thread_finished(entry["provider"], entry["stored_name"])
     return _Resumed(result=end.pause if end.pause is not None else end.answer)
 
 
 async def end_failed(
-    lease: DriveLease, member_ids: Sequence[str], failed: RunFailed, routing: ChainedResume | None, *, aborted: bool
+    lease: DriveLease,
+    barrier: Barrier,
+    failed: RunFailed,
+    routing: ChainedResume | None,
+    *,
+    cause: str,
+    entry: Mapping[str, Any],
+    aborted: bool,
 ) -> Any:
-    """End a step as a failed end under ``lease``: fired up the chain where it has one, else recorded and returned."""
+    """End a step as a failed end under ``lease``: fired up the chain where it has one, else recorded and returned.
+
+    Each member's place the thread still holds as a pause is written first: its answer, else withdrawn for ``cause``.
+    ``entry`` is an entry of the step, by which a thread minted for the run is marked finished.
+    """
     index = pause_index()
     if not await lease.holds():
         raise LeaseLostError(lease.thread_id, lease.step)
+    await write_member_ends(lease.thread_id, barrier, cause)
+    member_ids = list(barrier.expected)
     if routing is not None:
         outcome = await fire_terminal_chain(routing, failed)
         await index.finalize(lease, member_ids=member_ids, resolution="terminal", value=outcome)
+        await finish_minted_thread(entry)
         return outcome
     await index.finalize(lease, member_ids=member_ids, resolution="aborted" if aborted else "terminal", value=failed)
+    await finish_minted_thread(entry)
     return failed
 
 
@@ -183,7 +202,15 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
                 await tell_superseded_holder(stored, entry)
             terminal_routing = None
         if resumed.failed is not None:
-            ending = end_failed(lease, members, resumed.failed, terminal_routing, aborted=resumed.aborted)
+            ending = end_failed(
+                lease,
+                barrier,
+                resumed.failed,
+                terminal_routing,
+                cause=failed_outcome_text(resumed.failed.outcome),
+                entry=entry,
+                aborted=resumed.aborted,
+            )
             if resumed.cancelled is not None:
                 await asyncio.shield(ending)
                 raise resumed.cancelled
@@ -191,11 +218,16 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
             if terminal_routing is None:
                 raise RunTerminalFailed(resumed.failed.outcome, reply=resumed.failed.reply)
             return outcome
-        return await _end_resumed(lease, members, resumed.result, terminal_routing, stored)
+        return await _end_resumed(lease, members, resumed.result, terminal_routing, stored, entry)
 
 
 async def _end_resumed(
-    lease: Any, members: list[str], result: Any, terminal_routing: ChainedResume | None, stored: ChainedResume | None
+    lease: DriveLease,
+    members: list[str],
+    result: Any,
+    terminal_routing: ChainedResume | None,
+    stored: ChainedResume | None,
+    entry: Mapping[str, Any],
 ) -> Any:
     """Record a resumed step's pause again or its end, firing the end along the chain the call holds."""
     index = pause_index()
@@ -209,6 +241,7 @@ async def _end_resumed(
     elif stored is not None:
         result = await tai42_app.interactions.settle_chained_terminal(stored.chain_key, result)
     await index.finalize(lease, member_ids=members, resolution="terminal", value=result)
+    await finish_minted_thread(entry)
     return result
 
 

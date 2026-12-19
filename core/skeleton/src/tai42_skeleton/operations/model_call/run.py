@@ -1,19 +1,18 @@
 """One drive of a model call's loop: its first run or its resume, to an answer, a pause or a refusal.
 
 The loop is the kit's, with the pause's hook first where the run can pause. A drive that ends with neither an answer
-nor a pause withdraws the questions its calls stored and did not pause on, and ends with the refusal its cause maps
-to; a cause no refusal names propagates as it is.
+nor a pause leaves no question and no pause of its own, and ends with the refusal its cause maps to; a cause no
+refusal names propagates as it is.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, ToolMessage
 from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import (
     CallerAskNoLanding,
@@ -41,7 +40,7 @@ from tai42_skeleton.operations.model_call.errors import (
 )
 from tai42_skeleton.operations.model_call.pause.drive import pause_drive, pending_pause
 from tai42_skeleton.operations.model_call.pause.errors import PausedCheckpointMissingError
-from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware
+from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware, left_pause_ends
 from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
@@ -65,10 +64,7 @@ class CallEnd:
 
 
 def _usage(loop: ModelLoop) -> dict[str, Any]:
-    try:
-        total = loop.usage_total()
-    except UsageFiguresMissingError as exc:
-        raise UsageMissingError(str(exc)) from exc
+    total = loop.usage_total()
     return {"input_tokens": total["input_tokens"], "output_tokens": total["output_tokens"], "cost_usd": None}
 
 
@@ -168,6 +164,12 @@ async def _driven(
     return text, structured
 
 
+async def _left_ends(loop: ModelLoop) -> list[ToolMessage]:
+    """The ends of the pauses left at the point of the thread the call goes on from."""
+    snapshot = await loop.graph.aget_state(loop.config)
+    return left_pause_ends(snapshot.values.get("messages", []))
+
+
 async def drive_call(
     parts: LoopParts,
     thread: CallThread | None,
@@ -178,32 +180,34 @@ async def drive_call(
     sink: EventSink | None = None,
     written: Written | None = None,
 ) -> CallEnd:
-    """Drive the loop once: with ``messages`` written into the thread first, or ``resume`` answering its pause."""
+    """Drive the loop once: with ``messages`` written into the thread first, or ``resume`` answering its pause.
+
+    The write of ``messages`` ends each pause left in the thread.
+    """
     with open_run_trace(input_=None) as root:
         loop = await _built_loop(parts, thread, can_pause, root.context)
-        questions = parts.tools.questions
         try:
-            async with pause_drive(can_pause):
+            async with pause_drive(can_pause, parts.tools.questions) as pause:
                 if resume is not None and (stored := await _stored_answer(loop, parts)) is not None:
                     return stored
                 if thread is not None and messages:
-                    await loop.write(messages)
+                    await loop.write([*await _left_ends(loop), *messages])
                     if written is not None:
                         written()
                     messages = ()
                 text, structured = await _driven(loop, parts, messages, resume, sink)
-                identity = pause_identity(parts, thread) if can_pause and thread is not None else None
-                paused = await pending_pause(loop.graph, loop.config, identity) if identity else None
+                usage = _usage(loop)
+                if can_pause and thread is not None:
+                    identity = pause_identity(parts, thread)
+                    paused = await pending_pause(loop.graph, loop.config, identity, pause)
+                    if paused is not None:
+                        return CallEnd(usage=usage, pause=paused)
+                answer = _answer(parts, text, structured)
         except BaseException as exc:
-            await asyncio.shield(questions.withdraw_unpaused())
             refusal = _refusal(exc, loop, parts.fields.max_steps)
             if refusal is None:
                 raise
             raise refusal from exc
-        usage = _usage(loop)
-        if paused is not None:
-            return CallEnd(usage=usage, pause=paused)
-        answer = _answer(parts, text, structured)
         root.record_output(answer)
         return CallEnd(usage=usage, answer=answer)
 

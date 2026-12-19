@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from fakeredis import aioredis
 from langchain_core.messages import AIMessage, HumanMessage
+from tai42_contract.errors import OperationError
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
 from tai42_skeleton.app import instance
@@ -25,6 +26,9 @@ from tai42_skeleton.interactions.media import store_data_image
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.model_call import operation, prepare
+from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadStillResumedError
+from tai42_skeleton.operations.model_call.thread_store import CallThread
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 from ..._fakes.memory_storage import InMemoryBytesStorage
@@ -119,18 +123,50 @@ async def test_a_media_not_the_callers_is_refused_before_any_model_request(store
     assert model.sent == []
 
 
-async def test_a_lines_picture_the_outbound_store_holds_is_named_in_the_lines_text(
+@pytest.mark.parametrize("refusal", ["caller ask", "checkpoint", "another attachment", "waiting run"])
+async def test_a_refused_call_binds_no_upload(stores: RigStores, monkeypatch: pytest.MonkeyPatch, refusal: str) -> None:
+    media_id = await _upload("alice")
+    stores.script()
+    arguments: dict[str, Any] = {"thread": "t"}
+    attachments = [media_id]
+    if refusal == "caller ask":
+
+        def _refused(_tools: Any) -> None:
+            raise CallerAskRefusedError("no landing")
+
+        monkeypatch.setattr(prepare, "refuse_caller_ask_without_landing", _refused)
+    elif refusal == "checkpoint":
+        arguments["checkpoint"] = "c1"
+    elif refusal == "another attachment":
+        attachments.append("u" * 43)
+    else:
+
+        async def _still_resumed(thread: CallThread) -> None:
+            raise ThreadStillResumedError(str(thread.given), 1)
+
+        monkeypatch.setattr(operation, "end_waiting_run", _still_resumed)
+
+    with pytest.raises(OperationError):
+        await stores.call(input={"text": "what is it?", "attachments": attachments}, **arguments)
+
+    assert await _bound_to(media_id) == (True, None)
+    assert all(not list(saver.list(None)) for saver in stores.savers.values())
+
+
+async def test_a_picture_the_outbound_store_holds_is_read_in_a_line_and_in_the_attachments(
     stores: RigStores, monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
 ) -> None:
     configure_interactions_store(monkeypatch)
     monkeypatch.setattr(served_media, "client_ctx", fake_client_ctx)
     store = InteractionStore(interactions_settings().key_prefix)
-    data_url = f"data:image/png;base64,{base64.b64encode(_PICTURE).decode('ascii')}"
-    media_id = await store_data_image(store, fake_redis, data_url, ttl_seconds=120)
+    encoded = base64.b64encode(_PICTURE).decode("ascii")
+    media_id = await store_data_image(store, fake_redis, f"data:image/png;base64,{encoded}", ttl_seconds=120)
     model = stores.script(answer("seen"))
     line = {"role": "assistant", "content": "the picture sent", "attachments": [media_id]}
 
-    await stores.call(thread="t", input={"text": "what was it?", "unseen": [line]})
+    await stores.call(thread="t", input={"text": "what was it?", "unseen": [line], "attachments": [media_id]})
 
     sent = [message.content for message in model.sent[0] if isinstance(message, AIMessage)]
     assert sent == [f"the picture sent\nAttached file: {media_id} (image/png)"]
+    [image] = [block for block in model.sent[0][-1].content if isinstance(block, dict) and block["type"] == "image"]
+    assert image["base64"] == encoded

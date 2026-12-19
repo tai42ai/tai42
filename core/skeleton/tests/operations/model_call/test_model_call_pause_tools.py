@@ -11,6 +11,7 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
     current_caller_ask_landing,
+    declare_holder_caller_ask_landing,
 )
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
@@ -21,7 +22,7 @@ from tai42_skeleton.operations.model_call.names import (
     MODEL_CALL_RUN_KIND,
 )
 from tai42_skeleton.operations.model_call.operation import model_call
-from tai42_skeleton.operations.model_call.pause import chain
+from tai42_skeleton.operations.model_call.pause import chain, resume_tool
 from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
 from tai42_skeleton.operations.model_call.pause.resume import tell_superseded_holder
 from tai42_skeleton.operations.model_call.pause.resume_tool import RESUME_TOOL_META, register_model_call_resume_tool
@@ -55,6 +56,25 @@ def test_the_hidden_tools_are_registered_with_the_run_kind_and_hidden(rig: Rig) 
     assert RESUME_TOOL_META == {TOOL_META_HIDDEN: True, TOOL_META_PAUSES: True, TOOL_META_RUN_KIND: MODEL_CALL_RUN_KIND}
 
 
+async def test_the_resume_tool_takes_what_the_platform_hands_a_continuation(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig
+) -> None:
+    resumed: list[tuple[str, Any]] = []
+
+    async def _resume(interaction_id: str, answer: Any) -> Any:
+        resumed.append((interaction_id, answer))
+        return "the call's end"
+
+    monkeypatch.setattr(resume_tool, "resume_model_call", _resume)
+    register_model_call_resume_tool()
+    ask_result = {"answer": "blue", "reply_to": None, "params": None}
+
+    handed = {"interaction_id": "q1", "ask_result": ask_result, "answered_by": "alice"}
+    assert await rig.tools.registered[MODEL_CALL_RESUME_TOOL](**handed) == "the call's end"
+
+    assert resumed == [("q1", ask_result)]
+
+
 @pytest.mark.parametrize(
     ("status", "result", "handed"),
     [
@@ -86,7 +106,10 @@ async def test_an_unknown_chain_status_raises(rig: Rig) -> None:
         await chain.model_call_deliver_chained("chain-1", "lost")
 
 
-async def test_a_superseded_holder_is_told_under_the_landing_the_pause_kept(rig: Rig) -> None:
+@pytest.mark.parametrize("resumers", [None, CallerAskLanding(can_land=False, label="resumer")])
+async def test_a_superseded_holder_is_told_under_the_landing_the_pause_kept(
+    rig: Rig, resumers: CallerAskLanding | None
+) -> None:
     told: list[tuple[str, dict[str, Any], Any, CallerAskLanding | None]] = []
 
     async def _run_tool(tool: str, payload: dict[str, Any], *, continues_chain: Any = None) -> None:
@@ -96,7 +119,9 @@ async def test_a_superseded_holder_is_told_under_the_landing_the_pause_kept(rig:
     landing = CallerAskLanding(can_land=True, label="route-a")
     routing = ChainedResume(delivery_tool="holder_delivery", chain_key="chain-1", asked_by=("outer",))
 
-    await tell_superseded_holder(routing, {"caller_ask_landing": landing.model_dump(mode="json")})
+    with declare_holder_caller_ask_landing(resumers):
+        await tell_superseded_holder(routing, {"caller_ask_landing": landing.model_dump(mode="json")})
+        assert current_caller_ask_landing() == resumers
 
     [(tool, payload, continues_chain, declared)] = told
     assert tool == "holder_delivery"

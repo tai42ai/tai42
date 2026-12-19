@@ -86,17 +86,17 @@ class ModelLoop:
     async def write(self, messages: Sequence[BaseMessage]) -> None:
         """Write ``messages`` into the thread in one write, the run then going on from them.
 
-        Each tool call of the thread's last model answer that has no tool message is answered as interrupted first.
+        Each tool call of the thread's last model answer that ``messages`` does not answer keeps the result it has, else
+        is answered as interrupted, before ``messages``.
         """
         if self._thread is None:
             raise ValueError("a model loop with no thread has nothing to write into")
         if not messages:
             raise ValueError("a thread write needs at least one message")
         point = self._at(None)
-        answers = await self._interrupted_answers(point)
-        if answers:
-            point = self._at(await write_thread_messages(self.graph, point, answers))
-        self._config = self._at(await write_thread_messages(self.graph, point, messages))
+        answered = {message.tool_call_id for message in messages if isinstance(message, ToolMessage)}
+        results = [result for result in await self._last_step_results(point) if result.tool_call_id not in answered]
+        self._config = self._at(await write_thread_messages(self.graph, point, [*results, *messages]))
 
     async def run(self, messages: Sequence[BaseMessage] = (), *, resume: Any = None) -> dict[str, Any]:
         """Run the loop to its end and return the graph's final state.
@@ -141,19 +141,25 @@ class ModelLoop:
             configurable.update(written.get("configurable", {}))
         return {**self._config, "configurable": configurable}
 
-    async def _interrupted_answers(self, config: RunnableConfig) -> list[ToolMessage]:
-        """A tool message for each tool call of the thread's last model answer that has none."""
+    async def _last_step_results(self, config: RunnableConfig) -> list[ToolMessage]:
+        """A tool message for each tool call of the thread's last model answer: its result, else an interrupted one.
+
+        A step cut off while a tool still ran holds its finished tools' results outside its checkpoint, where a write
+        into the thread drops them unless it carries them.
+        """
         snapshot = await self.graph.aget_state(config)
         history: list[BaseMessage] = snapshot.values.get("messages", []) if snapshot.values else []
-        results = list(itertools.takewhile(lambda message: isinstance(message, ToolMessage), reversed(history)))
+        trailing = itertools.takewhile(lambda message: isinstance(message, ToolMessage), reversed(history))
+        results = [message for message in trailing if isinstance(message, ToolMessage)][::-1]
         if len(history) == len(results) or not isinstance(answer := history[-len(results) - 1], AIMessage):
             return []
-        answered = {result.tool_call_id for result in results if isinstance(result, ToolMessage)}
-        return [
+        answered = {result.tool_call_id for result in results}
+        interrupted = [
             ToolMessage(content=INTERRUPTED_TOOL_RESULT, tool_call_id=call["id"], name=call["name"], status="error")
             for call in answer.tool_calls
             if call["id"] is not None and call["id"] not in answered
         ]
+        return [*results, *interrupted]
 
 
 async def build_model_loop(

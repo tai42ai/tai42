@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from typing import Any
 
@@ -29,6 +30,7 @@ from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.time_testing import poll_until
 
 from ._scripted_chat import ScriptedChatModel, StreamingScriptedChatModel, answer
 from .conftest import finished_observations
@@ -464,6 +466,41 @@ async def test_a_tool_call_left_unanswered_is_answered_as_interrupted_before_the
     )
     assert _contents(sent[1:4]) == [("HumanMessage", "q"), ("AIMessage", ""), ("ToolMessage", "found")]
     assert _contents(sent[5:]) == [("HumanMessage", "and now?")]
+
+
+async def test_a_result_of_a_step_cut_off_while_another_tool_ran_stands_beside_the_interrupted_call() -> None:
+    saver = InMemorySaver()
+
+    async def call(name: str, _arguments: dict[str, Any]) -> Any:
+        return "found" if name == "lookup" else await asyncio.Event().wait()
+
+    asking = answer(tool_calls=[_call("lookup", {}, "c1"), _call("endless", {}, "c2")])
+    tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in ("lookup", "endless")]
+    thread = LoopThread(saver, "t-1")
+    loop = await build_model_loop(
+        _model(asking), _PROVIDER, tools=tools, instructions="Be brief.", max_steps=5, thread=thread
+    )
+    running = asyncio.create_task(loop.run([HumanMessage("q")]))
+
+    async def found() -> bool:
+        latest = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+        return latest is not None and any("found" in str(value) for _, _, value in latest.pending_writes or [])
+
+    await poll_until(found)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    model = _model(answer("sorry, go on"))
+
+    await (await _loop(model, thread=thread)).run([HumanMessage("and now?")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "q"),
+        ("AIMessage", ""),
+        ("ToolMessage", "found"),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("HumanMessage", "and now?"),
+    ]
 
 
 async def test_a_thread_whose_last_answer_called_nothing_is_written_as_it_is() -> None:

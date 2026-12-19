@@ -3,7 +3,7 @@
 Before a step is ended, each member's tool call place in the thread is written with the answer the step buffered for
 it, as the resume would have put it, else ``withdrawn: <cause>``; so no thread keeps a pause marker after a takedown.
 A thread that no longer holds the step is written nothing, and the step is ended all the same. The kill handler, the
-give-up handler and a later call on the thread end a step through this one module.
+give-up handler, a later call on the thread and a drive that left its own step end a step through this one module.
 """
 
 from __future__ import annotations
@@ -62,11 +62,17 @@ async def write_member_ends(thread_key: str, barrier: Barrier, cause: str) -> No
         await write_thread_messages(writer, config, messages)
 
 
+async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
+    """Mark the thread of ``entry`` finished where it was minted for the run, the run having ended."""
+    if entry["minted"]:
+        await mark_minted_thread_finished(entry["provider"], entry["stored_name"])
+
+
 async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> RunFailed:
     """End the step ``lease`` holds as a takedown: its thread written, the run's other ends dropped, the step aborted.
 
-    ``entry`` is an entry of the step, ``None`` where none is left; a thread minted for the run is marked finished.
-    Returns the step's end.
+    ``entry`` is an entry of the step, by which a thread minted for the run is marked finished; ``None`` where none is
+    left, or where the run's own end marks the thread. Returns the step's end.
     """
     index = pause_index()
     barrier = await index.read_barrier(lease.thread_id, lease.step)
@@ -76,9 +82,9 @@ async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | 
     await index.drop_run_resolutions(lease.thread_id, keep=lease.step)
     ended = aborted_outcome(cause)
     await index.finalize(lease, member_ids=list(barrier.expected), resolution="aborted", value=ended)
-    if entry is not None and entry["minted"]:
-        await mark_minted_thread_finished(entry["provider"], entry["stored_name"])
+    if entry is not None:
+        await finish_minted_thread(entry)
     return ended
 
 
-__all__ = ["aborted_outcome", "end_step", "write_member_ends"]
+__all__ = ["aborted_outcome", "end_step", "finish_minted_thread", "write_member_ends"]

@@ -51,10 +51,6 @@ class PauseMarkerError(RuntimeError):
     """A paused tool message could not be reconciled with the resume's answers."""
 
 
-class PauseNotHostableError(RuntimeError):
-    """A drive stopped on a pause interrupt with no pause identity to record it against."""
-
-
 class PauseExpiryExceedsRetentionError(RuntimeError):
     """A question's deadline outlives the thread's store: the paused run could not be resumed at it."""
 
@@ -77,6 +73,5 @@ __all__ = [
     "PauseExpiryExceedsRetentionError",
     "PauseInterruptNotPendingError",
     "PauseMarkerError",
-    "PauseNotHostableError",
     "PausedCheckpointMissingError",
 ]

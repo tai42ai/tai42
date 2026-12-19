@@ -30,6 +30,9 @@ PAUSE_PAYLOAD_KEY: Final[str] = "tai42:model_call_pause"
 # The key an answer carries in place of a value to say the awaited call failed: the tool's error the model reads.
 PARK_ANSWER_ERROR_KEY: Final[str] = "tai42:model_call_pause_error"
 
+# What stands in the place of a pause a later call on the thread found.
+LEFT_PAUSE_END: Final[str] = "withdrawn: no answer had reached this point of the conversation when a later call went on"
+
 
 def park_error_answer(detail: str) -> dict[str, str]:
     """The answer value that resumes a park with a FAILURE.
@@ -180,6 +183,15 @@ def paused_slots(messages: list[AnyMessage]) -> dict[str, dict[str, Any]]:
     return {park["interaction_id"]: park for park in parks}
 
 
+def left_pause_ends(messages: list[AnyMessage]) -> list[ToolMessage]:
+    """The end of each pause the thread's last step holds, for a later call to write before its own messages.
+
+    A malformed marker ends as the error the hook answers it with.
+    """
+    parks, malformed = _scan_parks(messages)
+    return [*(answered_message(park, LEFT_PAUSE_END) for park in parks), *malformed]
+
+
 class PauseMiddleware(AgentMiddleware):
     """Stop the loop once for a step's pauses, and put their answers in their tool calls' places on resume."""
 
@@ -219,15 +231,12 @@ def _park_or_resume(messages: list[AnyMessage]) -> dict[str, Any] | None:
     refusals = malformed + refusals
     if not claimable:
         # Nothing of this super-step is this run's to park on. Answer the tool_calls with the
-        # refusals and let the loop run on — never interrupt on another run's park. The drive
-        # finalizer's read-skip (``finalize_drive``) leans on this: a run that cannot host a
-        # park produces a model-visible refusal here instead of a park interrupt, so there is
-        # no pending park interrupt for the finalizer to have to classify.
+        # refusals and let the loop run on — never interrupt on another run's park.
         return {"messages": refusals}
 
     # The caller subset of the claimable super-step: an ask whose own id is in its marker's
-    # caller subset is a ``to="caller"`` ask. Carried on the interrupt payload so the drive
-    # finalizer can partition the park receipt.
+    # caller subset is a ``to="caller"`` ask. Carried on the interrupt payload so the pause's
+    # sentinel can tell the caller's questions from a person's.
     caller_ids = [p["interaction_id"] for p in claimable if p["interaction_id"] in p["caller_interaction_ids"]]
     payload = {
         PAUSE_PAYLOAD_KEY: {

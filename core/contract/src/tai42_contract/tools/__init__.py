@@ -235,7 +235,9 @@ class ClientTool(Protocol):
     refusal's own words; the body raised; a driver reached a FAILED terminal; the result cannot be
     handed (it cannot be JSON-encoded, or a media content block is nested inside a value). Every
     other error is raised raw (a park signal from a tool that does not declare it can pause —
-    :class:`UndeclaredPauseError` —, a dispatch under no door context, cancellation).
+    :class:`UndeclaredPauseError` —, the ask park seam's refusal of a caller ask that cannot land —
+    :class:`~tai42_contract.interactions.CallerAskNoLanding` —, a dispatch under no door context,
+    cancellation).
     """
 
     @property
