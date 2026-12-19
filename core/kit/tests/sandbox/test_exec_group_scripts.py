@@ -608,7 +608,7 @@ async def test_a_kill_fails_on_a_process_group_it_cannot_signal(tmp_path: Path) 
         assert not process_has_ended(group.pid)
     finally:
         kill_process_group(group.pid)
-        await group.wait()
+        await asyncio.wait_for(group.wait(), WAIT_TIMEOUT_S)
 
 
 async def test_a_kill_fails_on_a_process_whose_open_files_it_cannot_read(tmp_path: Path) -> None:
