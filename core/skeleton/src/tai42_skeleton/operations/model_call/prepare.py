@@ -31,7 +31,12 @@ from tai42_kit.utils.render import SchemaBodyError, render_templated_text, resol
 
 from tai42_skeleton.access_control.user import acting_principal
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
-from tai42_skeleton.operations.model_call.content import CheckedInput, check_input, refuse_unseen_line
+from tai42_skeleton.operations.model_call.content import (
+    CheckedInput,
+    check_input,
+    refuse_unseen_line,
+    refuse_unsent_image_links,
+)
 from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
@@ -201,6 +206,7 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
     refuse_caller_ask_without_landing(arguments.tools)
     if thread is not None:
         await refuse_foreign_checkpoint(thread)
+    refuse_unsent_image_links(given, fields.llm_provider)
     checked = await check_input(given, text, arguments.user_content_kwargs)
     return PreparedCall(parts=parts, thread=thread, can_pause=can_pause, input=checked)
 

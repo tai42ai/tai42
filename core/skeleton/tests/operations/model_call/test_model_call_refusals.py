@@ -196,6 +196,46 @@ async def test_an_image_url_is_handed_to_the_model_as_given(rig: Rig) -> None:
     assert any(isinstance(block, dict) and block.get("url") == "https://example.com/cat.png" for block in content)
 
 
+_LINK = {"url": "https://example.com/cat.png"}
+_LINK_REFUSAL = (
+    "the model provider ollama takes an image as its bytes, never by its link: "
+    "give the image as an upload, a stored file or a data: URI"
+)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"text": "what is it?", "attachments": [_LINK]},
+        {"text": "and?", "unseen": [{"role": "user", "content": "see", "attachments": [_LINK]}]},
+    ],
+)
+async def test_an_image_link_for_a_provider_that_takes_none_is_refused_and_the_thread_stands_as_it_was(
+    rig: Rig, given: dict[str, Any]
+) -> None:
+    rig.script(answer("kept"))
+    await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE, llm_provider="ollama")
+    stood = list(rig.savers[DURABLE].list(None))
+    model = rig.script()
+
+    with pytest.raises(BadRequestError) as raised:
+        await rig.call(input=given, thread="t", checkpoint_provider=DURABLE, llm_provider="ollama")
+
+    assert (raised.value.status, raised.value.message) == (400, _LINK_REFUSAL)
+    assert model.sent == []
+    assert list(rig.savers[DURABLE].list(None)) == stood
+
+
+async def test_a_provider_that_takes_no_link_is_handed_a_data_image_and_a_link_an_assistant_line_names(
+    rig: Rig,
+) -> None:
+    model = rig.script(answer("a cat"))
+    line = {"role": "assistant", "content": "here", "attachments": [_LINK]}
+    given = {"text": "see", "attachments": [{"url": "data:image/png;base64,AAAA"}], "unseen": [line]}
+    await rig.call(input=given, thread="t", checkpoint_provider=DURABLE, llm_provider="ollama")
+    assert len(model.sent) == 1
+
+
 async def test_a_call_that_can_ask_its_caller_where_no_question_lands_ends_at_its_start(rig: Rig) -> None:
     rig.tools.add(asking_tool("q1", caller=True))
     model = rig.script()

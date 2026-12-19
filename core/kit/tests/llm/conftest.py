@@ -23,6 +23,7 @@ from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import span_to_observation
 
 from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ._provider_stub import ProviderStub, running_provider_stub
 
 
 class _NoopSpan:
@@ -265,3 +266,10 @@ def install_refusing_probe(monkeypatch, refusals: int) -> list[str]:
 def redis_retry_of(client: Any) -> Any:
     """The retry the kit attached to an (unconnected) redis-py client's connections."""
     return client.connection_pool.connection_kwargs.get("retry")
+
+
+@pytest.fixture
+def stub() -> Iterator[ProviderStub]:
+    """A running stand-in for every provider's API, the kit's model caches empty around it."""
+    with running_provider_stub() as server:
+        yield server

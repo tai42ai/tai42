@@ -22,6 +22,7 @@ from langchain_core.messages.content import create_file_block, create_image_bloc
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import MediaNotFoundError, PrincipalMediaOrigin, served_media_id
 from tai42_contract.ownership import OwnershipAct
+from tai42_kit.llm.image_blocks import ImageLinkRefusedError, check_image_links
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.access_control.user import acting_principal
@@ -152,6 +153,18 @@ def _unseen_message(line: UnseenLine, attachments: Sequence[ReadAttachment]) -> 
     return AIMessage(content="\n".join([line.content, *named]) if line.content else "\n".join(named))
 
 
+def refuse_unsent_image_links(given: ModelCallInputBody, provider: str) -> None:
+    """Refuse an image by its link where the model is handed it and ``provider`` takes none."""
+    handed = [*(line.attachments for line in given.unseen if line.role == "user"), given.attachments]
+    urls = [item.root.url for attachments in handed for item in attachments if isinstance(item.root, ImageUrl)]
+    if all(data_uri_type(url) is not None for url in urls):
+        return
+    try:
+        check_image_links(provider)
+    except ImageLinkRefusedError as exc:
+        raise BadRequestError(str(exc)) from exc
+
+
 async def check_input(
     given: ModelCallInputBody, text: str | None, content_kwargs: dict[str, Any] | None
 ) -> CheckedInput:
@@ -177,4 +190,11 @@ async def bind_uploads(checked: CheckedInput) -> None:
                 raise media_refusal(media_id) from exc
 
 
-__all__ = ["CheckedInput", "ReadAttachment", "bind_uploads", "check_input", "refuse_unseen_line"]
+__all__ = [
+    "CheckedInput",
+    "ReadAttachment",
+    "bind_uploads",
+    "check_input",
+    "refuse_unseen_line",
+    "refuse_unsent_image_links",
+]
