@@ -206,6 +206,19 @@ async def event(
     )
 
 
+async def event_after_close(
+    api: ApiClient, session_id: str, name: str, *, deadline: float = SESSION_DEADLINE
+) -> dict[str, Any]:
+    """The first event ``name`` of a ``closed`` session's log, waited for up to ``deadline`` seconds: an attach to a
+    closed session replays its log and ends, so an event its holder logs after the close is read by replaying the log
+    again until it holds one."""
+
+    async def logged() -> dict[str, Any] | None:
+        return next((frame for frame in await events(api, session_id) if frame["event"] == name), None)
+
+    return await wait_for_async(logged, deadline=deadline, message=f"closed session {session_id} never logged {name}")
+
+
 async def state(
     api: ApiClient, session_id: str, wanted: str, *, compute: str | None = None, deadline: float = SESSION_DEADLINE
 ) -> dict[str, Any]:
@@ -634,6 +647,7 @@ __all__ = [
     "engine_turn_refused",
     "engine_turns",
     "event",
+    "event_after_close",
     "event_names",
     "events",
     "events_named",

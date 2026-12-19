@@ -11,12 +11,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_LIFETIME_SECONDS
-from tai42_e2e.session_driving import close, event, event_names, state
+from tai42_e2e.session_driving import close, event, event_after_close, event_names, state
 from tai42_e2e.session_holds import move_written_behind_a_held_input, release_held_call
 from tai42_e2e.stack import TaiStack
 
@@ -26,9 +27,8 @@ pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-k
 EXPIRY_DEADLINE = SESSIONS_CLOCK_LIFETIME_SECONDS + 30.0
 
 
-async def _move_refused(api: ApiClient, session_id: str) -> str:
-    """The move left unapplied with its ``error`` at turn ``0``; the error's message."""
-    refused = await event(api, session_id, "error")
+async def _move_refused(api: ApiClient, session_id: str, refused: dict[str, Any]) -> str:
+    """The move left unapplied with its ``error`` ``refused`` at turn ``0``; the error's message."""
     assert (refused["turn"], refused["data"]["code"]) == (0, "agent_version_refused")
     names = await event_names(api, session_id)
     assert "session.agent_version" not in names
@@ -44,7 +44,9 @@ async def test_a_version_move_written_while_idle_is_not_applied_over_work_opened
     await sending
 
     await event(api, session_id, "turn.ended")
-    assert await _move_refused(api, session_id) == "the session has 1 open work items"
+    assert await _move_refused(api, session_id, await event(api, session_id, "error")) == (
+        "the session has 1 open work items"
+    )
     detail = await api.get(f"/api/sessions/{session_id}")
     assert len(detail["open_work"]) == 1
     await close(api, session_id)
@@ -58,8 +60,8 @@ async def test_a_version_move_written_before_a_close_is_not_applied_at_the_holde
     release_held_call(tmp_path)
     await sending
 
-    await event(api, session_id, "session.closed")
-    assert await _move_refused(api, session_id) == f"session {session_id} is closed"
+    refused = await event_after_close(api, session_id, "error")
+    assert await _move_refused(api, session_id, refused) == f"session {session_id} is closed"
     names = await event_names(api, session_id)
     assert names.index("turn.ended") < names.index("session.closed") < names.index("error")
 
@@ -75,7 +77,7 @@ async def test_an_input_whose_turn_would_start_past_the_deadline_is_dropped_and_
     dropped = await event(api, session_id, "input.dropped")
     assert (dropped["turn"], dropped["data"]["text"], dropped["data"]["cause"]) == (0, "held", "expired")
     await event(api, session_id, "session.expired")
-    message = await _move_refused(api, session_id)
+    message = await _move_refused(api, session_id, await event(api, session_id, "error"))
     prefix = f"session {session_id} expired at "
     assert message.startswith(prefix)
     assert datetime.fromisoformat(message[len(prefix) :]) == datetime.fromisoformat(expired["expires_at"])
