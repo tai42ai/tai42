@@ -6,8 +6,9 @@ it, and fails as ``setpriv`` fails a command it cannot run; ``pwd`` and ``mktemp
 session's ``PATH``, print the session's paths, ``mktemp`` making its file under the session's ``/tmp``,
 as a command in the session reads them; ``cat``, found there too, leaves out each ``/proc/<pid>`` path of a
 process outside the session — its holder and every command entered into it — as the ``/proc`` of the session's
-pid namespace holds none. As a pid namespace ends with its first process, ``unshare`` kills the process group
-of every command entered into its holder's session once the holder ends.
+pid namespace holds none, and leaves the path of a process that is gone to the host's ``cat``, which fails it.
+As a pid namespace ends with its first process, ``unshare`` kills the process group
+of every command entered into its holder's session once the holder ends, and drops the session's record of them.
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
@@ -64,6 +65,7 @@ for group in entered.read_text().split() if entered.exists() else []:
         os.killpg(int(group), signal.SIGKILL)
     except ProcessLookupError:
         pass
+entered.unlink(missing_ok=True)
 sys.exit(returncode % 256)
 """
 
@@ -166,7 +168,7 @@ def in_session(argument, session):
     try:
         return int(parts[2]) == holder or os.getpgid(int(parts[2])) in groups
     except ProcessLookupError:
-        return False
+        return True
 arguments = sys.argv[1:]
 if any(argument.startswith("/proc/") for argument in arguments):
     session = session_groups()

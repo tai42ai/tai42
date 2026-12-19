@@ -53,9 +53,9 @@ _ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
 # The ledger is the in-process Redis every sandbox of a test is given; nothing dials this address.
 _LEDGER_URL = "redis://ledger.test:6379/0"
 
-# A host process's command line is built of arguments of this size, each under the kernel's bound on one argument.
+# A host process's command line is one argument of this size which, run with no environment, stays under the least
+# room for a command line the kernel gives a process, whatever the host's stack limit.
 _HOST_ARGUMENT_BYTES = 100_000
-_HOST_ARGUMENTS_PER_PROCESS = 4
 
 
 def _cap_reject_spec() -> SandboxSessionSpec:
@@ -99,14 +99,12 @@ def host_command_lines_past_the_output_bound(sandbox: LocalSandbox) -> Iterator[
     """Processes outside every session whose command lines together pass the sandbox's exec output bound."""
     bound = sandbox.sandbox_settings().exec_output_max_bytes
     argument = "x" * _HOST_ARGUMENT_BYTES
-    per_process = [argument] * _HOST_ARGUMENTS_PER_PROCESS
-    count = bound // (_HOST_ARGUMENT_BYTES * _HOST_ARGUMENTS_PER_PROCESS) + 1
     with contextlib.ExitStack() as running:
-        for _ in range(count):
+        for _ in range(bound // _HOST_ARGUMENT_BYTES + 1):
             # Each ends at the end of its stdin, which its exit closes.
             running.enter_context(
                 subprocess.Popen(
-                    [sys.executable, "-c", "import sys; sys.stdin.read()", *per_process], stdin=subprocess.PIPE
+                    [sys.executable, "-c", "import sys; sys.stdin.read()", argument], stdin=subprocess.PIPE, env={}
                 )
             )
         yield

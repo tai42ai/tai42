@@ -259,8 +259,12 @@ async def test_a_process_listing_that_fails_is_caught() -> None:
         await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
 
 
+# The size of the process listing a session of :class:`_ListingPastTheBoundSandbox` writes.
+_LISTING_BYTES = 1000
+
+
 class _ListingPastTheBoundSession(FakeSandboxSession):
-    """A session whose process listing writes more than the exec output bound."""
+    """A session whose process listing writes ``_LISTING_BYTES`` bytes."""
 
     async def _run(
         self,
@@ -272,9 +276,7 @@ class _ListingPastTheBoundSession(FakeSandboxSession):
         timeout_seconds: float,
     ) -> ExecResult:
         if tuple(argv) == _PROCESS_LIST_ARGV:
-            return ExecResult(
-                exit_code=0, stdout="x" * (self._sandbox.sandbox_settings().exec_output_max_bytes + 1), stderr=""
-            )
+            return ExecResult(exit_code=0, stdout="x" * _LISTING_BYTES, stderr="")
         return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
@@ -282,9 +284,13 @@ class _ListingPastTheBoundSandbox(FakeSandbox):
     session_cls: ClassVar[type[FakeSandboxSession]] = _ListingPastTheBoundSession
 
 
-async def test_a_process_listing_past_the_output_bound_is_caught() -> None:
+@pytest.mark.parametrize(("overshoot", "dropped"), [(1, "1 byte dropped"), (2, "2 bytes dropped")])
+async def test_a_process_listing_past_the_output_bound_is_caught(overshoot: int, dropped: str) -> None:
     sandbox = with_permissive_policy(_ListingPastTheBoundSandbox())
-    with pytest.raises(AssertionError, match=r"the process listing passed the exec output bound \(1 bytes dropped\)"):
+    with (
+        overridden_settings(sandbox, exec_output_max_bytes=_LISTING_BYTES - overshoot),
+        pytest.raises(AssertionError, match=rf"the process listing passed the exec output bound \({dropped}\)"),
+    ):
         await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
 
 
