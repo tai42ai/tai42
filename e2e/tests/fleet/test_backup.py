@@ -344,7 +344,9 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     * ``states`` replays before ``webhooks``, so the hook whose binding names the restored
       state and the attachment the backup carries restores, finding the template attached;
     * imported first with the attachment dropped from the backup, the fresh stack refuses the
-      hook row ``template '<t>' is not attached on state '<s>'`` and lands the rest;
+      hook row ``template '<t>' is not attached on state '<s>'`` and lands the rest; the whole
+      backup imported again in ``overwrite`` mode lands the attachment on the state the first
+      import landed, which ``skip`` keeps as stored with its attachments;
     * the config restores although its target preset does not exist yet when the
       ``conversation_target_config`` section replays (presets restore later, in
       ``versioned_documents``): target existence is the set door's rule, never the restore's;
@@ -414,8 +416,10 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
         f"template {template!r} is not attached on state {state!r}" in error
         for error in dropped["sections"]["webhooks"]["errors"]
     ), dropped
-    # Then the whole backup: the attachment lands and the hook finds it.
-    result = await fresh.post("/api/backup/import", json={"document": document, "sections": sections})
+    # Then the whole backup, in overwrite mode: the attachment lands and the hook finds it.
+    result = await fresh.post(
+        "/api/backup/import", json={"document": document, "sections": sections, "mode": "overwrite"}
+    )
     assert result["ok"], result
     assert result["sections"]["webhooks"]["created"] == 1, result
     assert result["sections"]["conversation_target_config"]["created"] == 1, result
