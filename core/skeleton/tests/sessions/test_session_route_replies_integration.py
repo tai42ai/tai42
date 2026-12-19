@@ -55,7 +55,7 @@ pytestmark = pytest.mark.integration
 
 _MESSAGE = "m-1"
 
-_REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
+_REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE, "inbound_kind": "message"}
 
 _ORIGIN = SessionOrigin(record=SessionOriginRecord(kind="route", name="line"), key="alice").model_dump_json()
 
@@ -78,6 +78,7 @@ def _final(
         route_name="line",
         address=address,
         text=text,
+        inbound_kind="message",
         engine_originated=engine,
         session_id=session_id,
         turn_message_id=None if engine else _MESSAGE,
@@ -90,6 +91,7 @@ def _line(session_id: str, input_id: str, line: str) -> SessionReply:
         route_name="line",
         address="alice",
         text=None,
+        inbound_kind="message",
         line=line,  # type: ignore[arg-type]
         turn_message_id=_MESSAGE,
     )

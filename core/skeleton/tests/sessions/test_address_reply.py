@@ -17,7 +17,14 @@ from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAdd
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply, set_address_reply_sender
 from tai42_skeleton.sessions.log import LoggedEvent
 
-_REPLY = SessionReply(reply_id="session-s1-7", route_name="line", address="+15550002222", text="hi", session_id="s1")
+_REPLY = SessionReply(
+    reply_id="session-s1-7",
+    route_name="line",
+    address="+15550002222",
+    text="hi",
+    inbound_kind="message",
+    session_id="s1",
+)
 
 
 async def test_a_reply_goes_out_through_the_sender_the_app_set(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,12 +49,22 @@ async def test_a_reply_with_no_sender_set_raises(monkeypatch: pytest.MonkeyPatch
 
 def test_a_reply_carries_its_text_or_a_line_exactly_one() -> None:
     with pytest.raises(ValueError, match="exactly one"):
-        SessionReply(reply_id="r", route_name="line", address="+1", text="hi", line="error", session_id="s1")
+        SessionReply(
+            reply_id="r",
+            route_name="line",
+            address="+1",
+            text="hi",
+            inbound_kind="message",
+            line="error",
+            session_id="s1",
+        )
 
 
 def test_a_text_names_the_session_whose_words_it_is() -> None:
     with pytest.raises(ValueError, match="names the session"):
-        SessionReply(reply_id="r", route_name="line", address="+1", text="hi", turn_message_id="m-1")
+        SessionReply(
+            reply_id="r", route_name="line", address="+1", text="hi", inbound_kind="message", turn_message_id="m-1"
+        )
 
 
 @pytest.mark.parametrize(
@@ -59,11 +76,27 @@ def test_a_text_names_the_session_whose_words_it_is() -> None:
 )
 def test_a_catalogue_line_names_no_session_and_carries_no_structured_output(fields: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="names no session"):
-        SessionReply(reply_id="r", route_name="line", address="+1", text=None, line="error", **fields)  # type: ignore[arg-type]
+        SessionReply(
+            reply_id="r",
+            route_name="line",
+            address="+1",
+            text=None,
+            inbound_kind="message",
+            line="error",
+            **fields,  # type: ignore[arg-type]
+        )
 
 
 def test_a_catalogue_line_names_the_message_whose_input_it_answers() -> None:
-    line = SessionReply(reply_id="r", route_name="line", address="+1", text=None, line="error", turn_message_id="m-1")
+    line = SessionReply(
+        reply_id="r",
+        route_name="line",
+        address="+1",
+        text=None,
+        inbound_kind="message",
+        line="error",
+        turn_message_id="m-1",
+    )
 
     assert line.turn_message_id == "m-1"
 
@@ -75,8 +108,21 @@ def _final(text: str) -> LoggedEvent:
 @pytest.mark.parametrize(
     ("address", "turn_message_id"),
     [
-        pytest.param(TurnAddress(route="line", address="+1", message_id="m-1"), "m-1", id="an input's turn"),
-        pytest.param(TurnAddress(route="line", address="+1", engine=True), None, id="an engine-originated turn"),
+        pytest.param(
+            TurnAddress(route="line", address="+1", inbound_kind="message", message_id="m-1"),
+            "m-1",
+            id="an input's turn",
+        ),
+        pytest.param(
+            TurnAddress(route="line", address="+1", inbound_kind="event", message_id="e-1"),
+            "e-1",
+            id="an event's input's turn",
+        ),
+        pytest.param(
+            TurnAddress(route="line", address="+1", inbound_kind="message", engine=True),
+            None,
+            id="an engine-originated turn",
+        ),
     ],
 )
 async def test_a_turn_s_final_is_sent_as_the_session_s_own_words(
@@ -99,6 +145,7 @@ async def test_a_turn_s_final_is_sent_as_the_session_s_own_words(
             route_name="line",
             address="+1",
             text="woke up",
+            inbound_kind=address.inbound_kind,
             engine_originated=address.engine,
             session_id="s1",
             turn_message_id=turn_message_id,

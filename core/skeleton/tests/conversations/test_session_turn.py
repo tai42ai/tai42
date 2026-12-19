@@ -60,7 +60,7 @@ async def test_an_agent_route_s_message_goes_to_its_address_s_session_as_an_inpu
         (
             "s-1",
             SessionInput(text="hi"),
-            {"route": "line", "address": SENDER, "message_id": message_id},
+            {"route": "line", "address": SENDER, "message_id": message_id, "inbound_kind": "message"},
             "channel:twilio",
         )
     ]
@@ -82,7 +82,7 @@ async def test_a_session_route_s_messages_go_to_the_session_it_names(monkeypatch
 
     assert sessions.claims == []
     assert [(session_id, reply_to) for session_id, _, reply_to, _ in sessions.inputs] == [
-        ("s-9", {"route": "line", "address": SENDER, "message_id": message_id})
+        ("s-9", {"route": "line", "address": SENDER, "message_id": message_id, "inbound_kind": "message"})
     ]
 
 

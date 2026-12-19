@@ -112,7 +112,7 @@ async def test_an_event_goes_to_the_session_of_the_thread_it_names_as_its_json_t
     assert sessions.inputs[1] == (
         session,
         SessionInput(text=_EVENT_TEXT),
-        {"route": "line", "address": SENDER, "message_id": result.message_id},
+        {"route": "line", "address": SENDER, "message_id": result.message_id, "inbound_kind": "event"},
         "channel:twilio",
     )
     if target_kind == "agent":
@@ -235,6 +235,7 @@ async def test_no_catalogue_line_is_sent_for_an_event_s_input_and_one_is_for_a_m
                 route_name="line",
                 address=ADDRESS,
                 text=None,
+                inbound_kind="event" if answered == "e1" else "message",
                 line=line,  # type: ignore[arg-type]
                 turn_message_id=answered,
             )
@@ -259,6 +260,7 @@ async def test_a_reply_to_an_event_carries_its_kind_so_its_refused_part_earns_no
             route_name="line",
             address=ADDRESS,
             text="the answer",
+            inbound_kind="event",
             session_id="s-1",
             turn_message_id="e1",
         )

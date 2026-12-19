@@ -35,7 +35,7 @@ async def _delivered(session_id: str, text: str, message_id: str = "m-1") -> dic
         return await deliver_input(
             session_id,
             SessionInput(text=text),
-            reply_to={"route": "line", "address": "alice", "message_id": message_id},
+            reply_to={"route": "line", "address": "alice", "message_id": message_id, "inbound_kind": "message"},
         )
 
 

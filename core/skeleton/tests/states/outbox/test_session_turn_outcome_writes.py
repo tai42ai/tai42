@@ -142,6 +142,7 @@ async def _reply(reply_id: str, message_id: str = "m1") -> str:
             route_name="line",
             address=ADDRESS,
             text=f"text {reply_id}",
+            inbound_kind="message",
             session_id=SESSION,
             turn_message_id=message_id,
         )

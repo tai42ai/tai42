@@ -59,10 +59,12 @@ class TurnAddress:
     """The address of a conversation route a turn answers to: ``engine`` where the turn's engine opened it.
 
     ``message_id`` names the route's record of the message an input's turn answers; an engine's turn answers none.
+    ``inbound_kind`` is that input's kind, ``message`` for an engine's turn.
     """
 
     route: str
     address: str
+    inbound_kind: Literal["message", "event"]
     engine: bool = False
     message_id: str | None = None
 

@@ -121,7 +121,7 @@ def _program_adds(world: SessionWorld, media_id: str) -> None:
 
 
 async def _delivered(session_id: str, *, address: str = "alice") -> dict[str, Any]:
-    reply_to = {"route": "line", "address": address, "message_id": "m-1"}
+    reply_to = {"route": "line", "address": address, "message_id": "m-1", "inbound_kind": "message"}
     with state_context(SESSIONS_DOOR):
         return await deliver_input(session_id, SessionInput(text="hi"), reply_to=reply_to)
 

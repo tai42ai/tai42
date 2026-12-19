@@ -83,7 +83,7 @@ async def send_session_reply(reply: SessionReply) -> None:
 async def _mint_reply_record(manager: BaseConversationsManager, route: ConversationRoute, reply: SessionReply) -> bool:
     """Create ``reply``'s record; ``False`` where the send ends with nothing sent, logged."""
     answered = None if reply.turn_message_id is None else await manager.records.get_record(reply.turn_message_id)
-    inbound_kind = "message" if answered is None else answered.inbound_kind
+    inbound_kind = reply.inbound_kind
     if reply.text is None and inbound_kind == "event":
         logger.info(
             "conversations: session reply %s is the %r line owed the event %s on route %r; no participant sent "

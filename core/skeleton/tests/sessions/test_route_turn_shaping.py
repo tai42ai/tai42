@@ -112,7 +112,7 @@ def _row() -> InputRecord:
         attachments=[],
         door="channel:line",
         key=None,
-        reply_to={"route": "line", "address": "alice", "message_id": "m-1"},
+        reply_to={"route": "line", "address": "alice", "message_id": "m-1", "inbound_kind": "message"},
         turn=None,
     )
 

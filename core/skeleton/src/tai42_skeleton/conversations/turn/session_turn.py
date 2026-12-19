@@ -3,12 +3,12 @@
 An ``agent`` target names an agent template: an address goes to the session the session map gives its key,
 opened by the principal of the route's key on the address's first message. A ``session`` target names the one
 session every address goes to. The input is handed over as every record's fire is, under the route's door and key,
-its ``reply_to`` the route and the sender's address: the session answers there. A message the turn cannot deliver is
-the route's failed turn of the address with its cause, its sender answered from the route's catalogue —
-``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal; a structured event, which no
-participant sent, is answered from no catalogue. A message is delivered as the
-input its record's id names, so once a session holds that input the turn is the session's, whatever fails after:
-the record names the session, and its reply is the session's later replies, each naming the record.
+its ``reply_to`` the route, the sender's address, the message's record and its kind: the session answers there. A
+message the turn cannot deliver is the route's failed turn of the address with its cause, its sender answered from the
+route's catalogue — ``rejected_unsupported_type`` for its content, ``unavailable`` for every other refusal; a structured
+event, which no participant sent, is answered from no catalogue. A message is delivered as the input its record's id
+names, so once a session holds that input the turn is the session's, whatever fails after: the record names the session,
+and its reply is the session's later replies, each naming the record.
 """
 
 from __future__ import annotations
@@ -142,7 +142,12 @@ async def _delivered(
         target=_target(route, record),
         input_id=_input_id(record),
         body=body,
-        reply_to={"route": route.route_name, "address": record.client_address, "message_id": record.message_id},
+        reply_to={
+            "route": route.route_name,
+            "address": record.client_address,
+            "message_id": record.message_id,
+            "inbound_kind": record.inbound_kind,
+        },
     )
     try:
         handed = await hand_over(request)

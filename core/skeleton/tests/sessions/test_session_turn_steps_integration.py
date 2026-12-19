@@ -131,7 +131,7 @@ async def test_a_route_delivered_input_dropped_by_a_close_carries_its_reply_addr
     session_id = await world.opened()
     replies.session_id = session_id
     await world.turn_held(session_id, "first")
-    reply_to = {"route": "line", "address": "alice", "message_id": "m-1"}
+    reply_to = {"route": "line", "address": "alice", "message_id": "m-1", "inbound_kind": "message"}
     with state_context(SESSIONS_DOOR):
         queued = await deliver_input(session_id, SessionInput(text="second"), reply_to=reply_to)
     assert queued["turn"] is None

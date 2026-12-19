@@ -53,6 +53,7 @@ def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
         route_name="line",
         address=fields.pop("address", ADDRESS),  # type: ignore[arg-type]
         text=text,  # type: ignore[arg-type]
+        inbound_kind=fields.pop("inbound_kind", "message"),  # type: ignore[arg-type]
         session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
         **fields,  # type: ignore[arg-type]
     )

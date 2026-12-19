@@ -66,7 +66,7 @@ pytestmark = pytest.mark.integration
 
 _MESSAGE = "m-1"
 
-_REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
+_REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE, "inbound_kind": "message"}
 
 _LINES = [
     ShapedLine(role="user", content="earlier"),

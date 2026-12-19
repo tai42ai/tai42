@@ -234,6 +234,7 @@ async def test_an_engine_originated_turn_s_reply_is_never_handed_to_its_session(
             route_name="line",
             address="+15550002222",
             text="woke up",
+            inbound_kind="message",
             engine_originated=True,
             session_id=SESSION,
         )

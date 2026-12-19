@@ -73,7 +73,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 async def test_an_input_s_turn_is_addressed_to_the_input_s_reply_to(world: SimpleNamespace) -> None:
-    world.input = _input({"route": "line", "address": "+15550100", "message_id": "m-1"})
+    world.input = _input({"route": "line", "address": "+15550100", "message_id": "m-1", "inbound_kind": "message"})
     world.routes = {"line": "channel:stub", "opener": "channel:other"}
 
     address = await asks_module._answered_address(_held(_origin("+15550199")), 1)
@@ -130,14 +130,14 @@ async def test_an_engine_originated_turn_of_a_session_no_route_opened_is_address
 
 
 async def test_a_route_whose_door_carries_no_channel_addresses_nothing(world: SimpleNamespace) -> None:
-    world.input = _input({"route": "api", "address": "thread-1", "message_id": "m-2"})
+    world.input = _input({"route": "api", "address": "thread-1", "message_id": "m-2", "inbound_kind": "message"})
     world.routes = {"api": "api:conversations-messages"}
 
     assert await asks_module._answered_address(_held(None), 1) is None
 
 
 async def test_a_route_gone_since_the_turn_raises(world: SimpleNamespace) -> None:
-    world.input = _input({"route": "line", "address": "+15550100", "message_id": "m-1"})
+    world.input = _input({"route": "line", "address": "+15550100", "message_id": "m-1", "inbound_kind": "message"})
 
     with pytest.raises(LookupError, match="the route line its turn 1 came through is gone"):
         await asks_module._answered_address(_held(None), 1)

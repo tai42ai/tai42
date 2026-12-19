@@ -32,9 +32,13 @@ def input_address(row: InputRecord) -> TurnAddress | None:
     """The address an input's turn answers to: its ``reply_to``, ``None`` for an input from no route."""
     if row.reply_to is None:
         return None
+    inbound_kind = row.reply_to["inbound_kind"]
+    if inbound_kind not in ("message", "event"):
+        raise ValueError(f"input {row.input_id}'s reply_to names the inbound kind {inbound_kind!r}")
     return TurnAddress(
         route=str(row.reply_to["route"]),
         address=str(row.reply_to["address"]),
+        inbound_kind=inbound_kind,
         message_id=str(row.reply_to["message_id"]),
     )
 
@@ -47,7 +51,7 @@ def origin_address(record: SessionRecord) -> TurnAddress | None:
     origin = record.origin
     if origin is None or origin.record.kind != "route":
         return None
-    return TurnAddress(route=origin.record.name, address=origin.key, engine=True)
+    return TurnAddress(route=origin.record.name, address=origin.key, inbound_kind="message", engine=True)
 
 
 def _final_text(event: LoggedEvent) -> str | None:
@@ -75,6 +79,7 @@ async def _send(
             route_name=address.route,
             address=address.address,
             text=text,
+            inbound_kind=address.inbound_kind,
             line=line,
             engine_originated=address.engine,
             session_id=session_id,

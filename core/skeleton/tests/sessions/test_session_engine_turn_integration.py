@@ -158,7 +158,9 @@ async def test_an_engine_event_after_an_answered_turn_s_end_opens_once_its_comma
     monkeypatch.setattr(turns, "finish_answered", call_held_between(reached, released, turns.finish_answered))
     with state_context(SESSIONS_DOOR):
         await deliver_input(
-            session_id, SessionInput(text="hi"), reply_to={"route": "line", "address": "alice", "message_id": "m-1"}
+            session_id,
+            SessionInput(text="hi"),
+            reply_to={"route": "line", "address": "alice", "message_id": "m-1", "inbound_kind": "message"},
         )
     await asyncio.wait_for(reached.wait(), timeout=WAIT_TIMEOUT_S)
     assert await world.state(session_id) == "idle"
