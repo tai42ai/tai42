@@ -4,8 +4,10 @@
 of the session's paths among its directory and its arguments mapped to where the holder registered
 it, and fails as ``setpriv`` fails a command it cannot run; ``pwd`` and ``mktemp``, found first on a
 session's ``PATH``, print the session's paths, ``mktemp`` making its file under the session's ``/tmp``,
-as a command in the session reads them. As a pid namespace ends with its first process, ``unshare``
-kills the process group of every command entered into its holder's session once the holder ends.
+as a command in the session reads them; ``cat``, found there too, leaves out each ``/proc/<pid>`` path of a
+process outside the session — its holder and every command entered into it — as the ``/proc`` of the session's
+pid namespace holds none. As a pid namespace ends with its first process, ``unshare`` kills the process group
+of every command entered into its holder's session once the holder ends.
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
@@ -138,6 +140,35 @@ sys.stderr.write(made.stderr)
 if made.stdout:
     print(as_seen(made.stdout.removesuffix("\\n")))
 sys.exit(made.returncode)
+"""
+
+_CAT = """
+import os, shutil, sys
+def session_groups():
+    own = str(os.getpgrp())
+    for entered in (BIN / "entered").iterdir():
+        groups = entered.read_text().split()
+        if own in groups:
+            return int(entered.name), {int(group) for group in groups}
+    raise SystemExit(f"cat: no session entered process group {own}")
+def in_session(argument, session):
+    parts = argument.split("/")
+    if len(parts) < 3 or parts[:2] != ["", "proc"] or not parts[2].isdigit():
+        return True
+    holder, groups = session
+    try:
+        return int(parts[2]) == holder or os.getpgid(int(parts[2])) in groups
+    except ProcessLookupError:
+        return False
+arguments = sys.argv[1:]
+if any(argument.startswith("/proc/") for argument in arguments):
+    session = session_groups()
+    arguments = [argument for argument in arguments if in_session(argument, session)]
+    if not arguments:
+        sys.exit(0)
+places = os.pathsep.join(place for place in os.environ["PATH"].split(os.pathsep) if place != str(BIN))
+cat = shutil.which("cat", path=places)
+os.execv(cat, ["cat", *arguments])
 """
 
 _RESTORE = """
@@ -306,6 +337,7 @@ def install_fake_tools(directory: Path) -> FakeHost:
         "npm": _INSTALL,
         "pwd": _SESSION_VIEW + _PWD,
         "mktemp": _SESSION_VIEW + _MKTEMP,
+        "cat": _CAT,
     }
     for name, body in tools.items():
         tool = directory / name

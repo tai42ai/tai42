@@ -2,7 +2,7 @@
 property it certifies.
 
 The credential-channels item fails where a secret is in the provider's object description or on a
-command line, where a reader reads nothing and where the process listing fails. The
+command line, where a reader reads nothing and where the process listing fails or passes the exec output bound. The
 prepared-environment item fails against a fake whose prepare's hit keeps ``last_used_at``, whose
 create naming the environment keeps it, that prepares a definition anew on each call, lists nothing,
 keeps an environment past the retention, or reports a prepare whose primitive raised done or as
@@ -18,11 +18,18 @@ from datetime import timedelta
 from typing import Any, ClassVar, cast
 
 import pytest
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxError, SandboxSessionSpec
+from tai42_contract.sandbox import (
+    ExecResult,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
+    SandboxError,
+    SandboxSessionSpec,
+)
 
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_env import (
+    _PROCESS_LIST_ARGV,
     check_a_package_on_path,
     check_credential_channels_are_invisible,
     check_prepared_environment,
@@ -249,6 +256,35 @@ async def test_the_fake_passes_the_credential_channels_item() -> None:
 async def test_a_process_listing_that_fails_is_caught() -> None:
     sandbox = with_permissive_policy(CommandFailingSandbox("sh"))
     with pytest.raises(AssertionError, match="the process listing exited 1: sh: failed"):
+        await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
+
+
+class _ListingPastTheBoundSession(FakeSandboxSession):
+    """A session whose process listing writes more than the exec output bound."""
+
+    async def _run(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes,
+        timeout_seconds: float,
+    ) -> ExecResult:
+        if tuple(argv) == _PROCESS_LIST_ARGV:
+            return ExecResult(
+                exit_code=0, stdout="x" * (self._sandbox.sandbox_settings().exec_output_max_bytes + 1), stderr=""
+            )
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+
+
+class _ListingPastTheBoundSandbox(FakeSandbox):
+    session_cls: ClassVar[type[FakeSandboxSession]] = _ListingPastTheBoundSession
+
+
+async def test_a_process_listing_past_the_output_bound_is_caught() -> None:
+    sandbox = with_permissive_policy(_ListingPastTheBoundSandbox())
+    with pytest.raises(AssertionError, match=r"the process listing passed the exec output bound \(1 bytes dropped\)"):
         await check_credential_channels_are_invisible(sandbox, fake_config(sandbox))
 
 

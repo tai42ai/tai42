@@ -192,6 +192,11 @@ async def check_credential_channels_are_invisible(sandbox: ManagedSandbox, confi
             description = await config.describe(await sandbox.read_session(session.id))
         finally:
             await holder.kill()
+        if listing.output_truncated:
+            raise AssertionError(
+                f"the process listing passed the exec output bound ({listing.output_bytes_dropped} bytes dropped),"
+                " so it proves nothing"
+            )
         if listing.exit_code != 0:
             raise AssertionError(f"the process listing exited {listing.exit_code}: {listing.stderr.strip()}")
         for reader, text in (("process list", listing.stdout), ("object description", description)):
