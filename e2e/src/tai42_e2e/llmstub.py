@@ -37,6 +37,12 @@ class LlmStub:
     ``{"tool_call": {"name", "arguments"}}`` (a single tool call) or
     ``{"tool_calls": [{"name", "arguments"}, ...]}`` (several tool calls in one
     model step, run in parallel by the agent). Reset the queue between agent tests.
+    On the chat-completions wire a turn may add ``"usage": {"input_tokens",
+    "output_tokens"}``, the figures its reply reports (each ``0`` where unset), or
+    ``"usage": None``, a reply that reports none; a streamed reply reports its figures in a
+    last chunk where the call asks for them (``stream_options.include_usage``), as the
+    service does. A turn ``{"refusal": {"status", "type", "message"}}`` is the service's
+    error answer on either wire.
 
     ``POST /v1/messages`` serves the same queue on the Anthropic Messages wire, streamed
     as SSE (:attr:`root_url` is the ``ANTHROPIC_BASE_URL``); a call that asks for no
@@ -234,6 +240,12 @@ class LlmStub:
                 return JSONResponse(
                     status_code=500,
                     content={"error": {"message": "llmstub: no scripted turn for this call"}},
+                )
+            if "refusal" in turn:
+                refusal = turn["refusal"]
+                return JSONResponse(
+                    status_code=refusal["status"],
+                    content={"error": {"type": refusal["type"], "message": refusal["message"], "code": None}},
                 )
             if self._response_delay_seconds > 0:
                 # Server-side response latency, not a client poll — holds the completion
@@ -545,16 +557,26 @@ def _message(turn: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return message, "tool_calls"
 
 
+def _completion_usage(turn: dict[str, Any]) -> dict[str, int] | None:
+    """The usage figures a scripted turn's chat-completions reply reports, or ``None`` where it reports none."""
+    if "usage" in turn and turn["usage"] is None:
+        return None
+    usage = turn.get("usage", {})
+    prompt, completion = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
 def _completion(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     message, finish_reason = _message(turn)
-    return {
+    completion = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": body.get("model", "e2e-scripted"),
         "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
+    usage = _completion_usage(turn)
+    return completion if usage is None else {**completion, "usage": usage}
 
 
 def _stream(turn: dict[str, Any], body: dict[str, Any]):
@@ -592,6 +614,10 @@ def _stream(turn: dict[str, Any], body: dict[str, Any]):
     else:
         yield chunk({"content": message["content"]}, None)
     yield chunk({}, finish_reason)
+    usage = _completion_usage(turn)
+    if usage is not None and (body.get("stream_options") or {}).get("include_usage"):
+        last = {"id": chat_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+        yield f"data: {json.dumps({**last, 'choices': [], 'usage': usage})}\n\n"
     yield "data: [DONE]\n\n"
 
 

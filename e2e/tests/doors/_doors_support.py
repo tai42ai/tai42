@@ -40,6 +40,7 @@ CORE_DOORS = frozenset(
         "api:marketplace",
         "api:member-actions",
         "api:members",
+        "api:model-call",
         "api:notifications",
         "api:observability",
         "api:ownership",
@@ -76,9 +77,6 @@ CORE_DOORS = frozenset(
         "well-known",
     }
 )
-
-# The doors whose run starts with an operation no door of this platform serves yet.
-UNSERVED_DOORS = frozenset({"api:model-call"})
 
 # The core doors that run a tool: the model call starts on each beside the tool run.
 CORE_TOOL_DOORS = frozenset(
