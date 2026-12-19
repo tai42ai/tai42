@@ -9,6 +9,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
+from ..._refused_characters import refused_characters
 from .conftest import all_runs, flaky, get_run, held_run, hook, metric, real_hook
 
 
@@ -237,3 +238,19 @@ async def test_a_failed_before_marker_leaves_the_claim_uncalled(
     assert len(claims) == 1
     assert await all_runs(manager) == []
     assert await real_world.status("i1") == "answered"
+
+
+@refused_characters
+async def test_a_retry_is_scheduled_with_the_characters_a_store_refuses_replaced_in_its_error(
+    text, held, backend, world, hook_runs, clock
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("a"))
+    world.interactions.parked_faults = [ConnectionError(text)]
+
+    [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
+    await hook_runs.drain()
+
+    run = await held_run(manager, run_id)
+    assert (run.status, run.attempts, run.last_error) == ("pending", 1, f"ConnectionError: {held}")
+    assert run.next_attempt_at == clock.t + manager.settings.run_retry_base_seconds

@@ -1,6 +1,7 @@
-"""A value and a failure's text as Postgres holds them, so a record never fails what it records.
+"""A value and a failure's text as a store holds them, so a record never fails what it records.
 
-A value it refuses is left out and logged; a failure's text is always recorded, each character it refuses replaced.
+A value Postgres refuses is left out and logged; a failure's text is always recorded, each character Postgres or
+Redis refuses replaced.
 """
 
 from __future__ import annotations
@@ -69,4 +70,9 @@ def error_text(error: BaseException) -> str:
     return failure_text(str(error) or type(error).__name__)
 
 
-__all__ = ["error_text", "failure_text", "json_value", "recordable", "row_value"]
+def named_error_text(error: BaseException) -> str:
+    """The name of ``error``'s type and its own text, as a failure's text is stored."""
+    return failure_text(f"{type(error).__name__}: {error}")
+
+
+__all__ = ["error_text", "failure_text", "json_value", "named_error_text", "recordable", "row_value"]

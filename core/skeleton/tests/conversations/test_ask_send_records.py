@@ -59,6 +59,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.mcp_surface import remove_every_surface_tool
 from .._fakes.principal_rows import principal_rows
 from .._interactions_store import configure_interactions_store
+from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming
 
@@ -359,6 +360,24 @@ async def test_a_cancellation_in_the_backoff_ends_by_the_attempt_history(
     assert record.ask.timed_out_attempts == timed_out
     if timed_out:
         assert any(record.message_id in message and "may have received" in message for message in caplog.messages)
+
+
+@refused_characters
+async def test_an_ask_cancelled_in_its_backoff_ends_failed_with_the_characters_a_store_refuses_replaced(
+    text, held, lua_env, interactions, monkeypatch
+):
+    class _Refusing(_AskChannel):
+        async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
+            raise ChannelDeliveryError(text, retryable=True)
+
+    backoff = _PublishedSleep()
+    monkeypatch.setattr(ask_delivery, "asyncio", backoff)
+    task = asyncio.ensure_future(_ask(lua_env, interactions, _Refusing(), seconds=600))
+    await _cancel(task, lambda: wait_reached(backoff.entered, "the ask's retry backoff"))
+
+    record = await _the_record(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.error == f"ChannelDeliveryError: {held}; the ask was then cancelled (CancelledError)"
 
 
 async def test_an_ask_past_its_timeout_whose_question_is_gone_ends_failed_with_nothing_sent(lua_env, interactions):

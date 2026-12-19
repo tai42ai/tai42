@@ -17,6 +17,7 @@ from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
+from ..._refused_characters import refused_characters
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
@@ -129,6 +130,24 @@ async def test_a_transient_failure_backs_off_and_the_last_attempt_fails_the_row(
         "records",
         2,
     )
+
+
+@refused_characters
+async def test_an_attempt_whose_error_text_the_column_refuses_is_counted_with_those_characters_replaced(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, text: str, held: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    row = await bed.enqueue(bed.write(bed.subject(), [_set("n", 1)]))
+
+    async def _unanswered(*args: Any, **kwargs: Any) -> Any:
+        raise TimeoutError(text)
+
+    monkeypatch.setattr(bed.svc, "_commit_writes", _unanswered)
+    for attempts, outcome, status in ((1, "retry", "pending"), (2, "failed", "failed")):
+        assert (await apply_row(bed.svc, row)).outcome == outcome
+        assert await execute("SELECT attempts, status, last_error FROM state_outbox WHERE id = %s", (row,)) == [
+            (attempts, status, f"TimeoutError: {held}")
+        ]
 
 
 async def test_a_deterministic_failure_fails_the_row_loudly_on_every_channel(

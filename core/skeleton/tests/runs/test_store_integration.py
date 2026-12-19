@@ -37,6 +37,7 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._env_gated_tiers import require_real_pg
+from .._refused_characters import refused_characters
 
 pytestmark = pytest.mark.integration
 
@@ -388,9 +389,7 @@ async def test_the_terminal_write_sets_the_error_s_text(store: tuple[PostgresRun
     assert rows == {f"{token}-failed": "it broke", f"{token}-fine": None}
 
 
-@pytest.mark.parametrize(
-    ("text", "held"), [("cut\x00off", "cut\ufffdoff"), ("lone \ud83d", "lone \ufffd")], ids=["NUL", "lone surrogate"]
-)
+@refused_characters
 async def test_an_error_text_the_column_refuses_is_held_with_those_characters_replaced(
     store: tuple[PostgresRunIndexStore, str], text: str, held: str
 ) -> None:

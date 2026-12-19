@@ -45,6 +45,7 @@ from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
 from .._fakes.recording_monitoring import monitoring_app
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from .._refused_characters import refused_characters
 
 _PARENT = "b" * 16
 
@@ -169,18 +170,14 @@ async def test_exception_records_error_with_its_text_and_propagates(wire, raised
     assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", text)
 
 
-@pytest.mark.parametrize(
-    ("text", "recorded"),
-    [("cut\x00off", "cut\ufffdoff"), ("lone \ud83d", "lone \ufffd")],
-    ids=["NUL", "lone surrogate"],
-)
-async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_replaced(wire, text, recorded):
+@refused_characters
+async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_replaced(wire, text, held):
     store = wire(store=RecordingRunIndexStore())
     with pytest.raises(ValueError) as caught:  # noqa: PT011 the text itself is asserted
         async with _record("wx", 1, arguments={}):
             raise ValueError(text)
     assert str(caught.value) == text
-    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", recorded)
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", held)
 
 
 async def test_cancellation_records_aborted_and_propagates(wire):

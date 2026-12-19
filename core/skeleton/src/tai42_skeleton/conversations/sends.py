@@ -43,6 +43,7 @@ from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, 
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.context import current_state_context
 
 if TYPE_CHECKING:
@@ -104,8 +105,7 @@ class _Placement:
 
 
 def _error_text(error: BaseException) -> str:
-    detail = str(error)
-    return f"{type(error).__name__}: {detail}" if detail else type(error).__name__
+    return named_error_text(error) if str(error) else type(error).__name__
 
 
 def notification_part(notification: ChannelNotification) -> AnswerPart:

@@ -1103,6 +1103,12 @@ def root_logger_restored():
         reset_all_settings()
 
 
+@pytest.fixture
+def logs_unreported(caplog: pytest.LogCaptureFixture) -> None:
+    """Nothing is logged while the test runs, so its report carries no log."""
+    caplog.set_level(logging.CRITICAL + 1)
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     # Restore the states package's submodules to their canonical objects before every test, so
     # an orphaned re-import left by an earlier suite's reload exercise cannot answer the states
