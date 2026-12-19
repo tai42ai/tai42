@@ -2,11 +2,11 @@
 shape, the per-stack route -> scope tables the seeded root authorizes against, and the mid-test rewrites of a key's
 mint or a principal's ``disabled`` marker.
 
-The seeds run before the stack is up (readiness itself needs a token), and the browser-e2e runner needs a PINNED raw
-key, so the setup door cannot be the seed path; they write the rows the setup door plus a mint would produce. The
-rewrites run on a live stack and bump the policy version its workers cache under. They live in the installable package
-(not in ``tests/conftest.py``) so BOTH the pytest suite and the standalone ``tai42-e2e-studio-stack`` console runner
-drive one implementation.
+A stack's root key and its route tables are seeded before the stack is up (readiness itself needs a token), and the
+browser-e2e runner needs a PINNED raw key, so the setup door cannot be the seed path; the seeds write the rows the setup
+door plus a mint would produce, those of a further principal or key on a booted stack. The rewrites run on a live stack
+and bump the policy version its workers cache under. Both the pytest suite and the standalone
+``tai42-e2e-studio-stack`` console runner drive this one implementation.
 """
 
 from __future__ import annotations
