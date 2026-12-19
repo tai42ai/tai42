@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import sys
-from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -20,6 +19,7 @@ from tai42_cli.commands._common import (
     emit_records,
     emit_result,
     fetch_download,
+    read_bytes_file,
     subpath,
 )
 from tai42_cli.commands._sharing import register_sharing_commands
@@ -125,13 +125,7 @@ def upload_resource(
     elif content_base64 is not None:
         body["content_base64"] = content_base64
     elif file is not None:
-        if file == "-":
-            raw = sys.stdin.buffer.read()
-        else:
-            try:
-                raw = Path(file).read_bytes()
-            except OSError as exc:
-                raise typer.BadParameter(f"cannot read {file!r}: {exc}", param_hint="--file") from exc
+        raw = sys.stdin.buffer.read() if file == "-" else read_bytes_file(file, param_hint="--file")
         body["content_base64"] = base64.b64encode(raw).decode("ascii")
     with ctx_obj.client() as client:
         data = client.post("/api/storage/resources", json=body)

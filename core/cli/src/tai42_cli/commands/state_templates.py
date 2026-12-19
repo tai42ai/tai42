@@ -19,6 +19,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_result,
     read_json_document,
+    read_text_file,
     seg,
 )
 
@@ -56,7 +57,6 @@ def put_state_template(
             "--jq",
             help="The template's jq file: the defs its jq programs call by name. Without it the "
             "template carries no jq file (a replace removes the one it had).",
-            exists=True,
             dir_okay=False,
             readable=True,
         ),
@@ -67,7 +67,7 @@ def put_state_template(
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"document": read_json_document(data, file)}
     if jq is not None:
-        body["jq"] = jq.read_text(encoding="utf-8")
+        body["jq"] = read_text_file(jq, param_hint="--jq")
     params = {"replace": "true"} if replace else None
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/state-templates/{seg(name)}", json=body, params=params))

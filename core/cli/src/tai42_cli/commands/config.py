@@ -68,7 +68,6 @@ def set_env(
         Path | None,
         typer.Option(
             "--env-file",
-            exists=True,
             dir_okay=False,
             readable=True,
             help=(
@@ -245,7 +244,6 @@ def set_profile(
         Path | None,
         typer.Option(
             "--env-file",
-            exists=True,
             dir_okay=False,
             readable=True,
             help=(

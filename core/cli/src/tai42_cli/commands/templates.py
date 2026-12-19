@@ -80,7 +80,7 @@ def upload_template(
     path: Annotated[str, typer.Argument(help="Template key to write.")],
     file: Annotated[
         Path,
-        typer.Option("--file", exists=True, dir_okay=False, readable=True, help="Local file whose content to upload."),
+        typer.Option("--file", dir_okay=False, readable=True, help="Local file whose content to upload."),
     ],
 ) -> None:
     """Upload a template from a local file: a create, or the owner's edit.

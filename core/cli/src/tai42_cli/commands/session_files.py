@@ -6,6 +6,7 @@ transfer is streamed, never held whole.
 
 from __future__ import annotations
 
+import stat
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -13,7 +14,15 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_records, emit_result, seg, subpath
+from tai42_cli.commands._common import (
+    app_context,
+    covers,
+    emit_records,
+    emit_result,
+    seg,
+    subpath,
+    unreadable_path,
+)
 from tai42_cli.commands._directory_tar import CHUNK_BYTES, tar_chunks, unpack_tar
 from tai42_cli.render import print_json, strip_control
 
@@ -46,7 +55,7 @@ def _failed(exc: Exception) -> typer.Exit:
 def put_file(
     ctx: typer.Context,
     session_id: Annotated[str, typer.Argument(help="Session id.")],
-    local: Annotated[Path, typer.Argument(help="The local file or directory to put.", exists=True)],
+    local: Annotated[Path, typer.Argument(help="The local file or directory to put.")],
     path: Annotated[str, typer.Argument(help="The workspace path it lands at.")],
 ) -> None:
     """Copy a file or a directory into the session's workspace, at the path given.
@@ -54,7 +63,10 @@ def put_file(
     Example: ``tai session files put <id> ./skills .skills``
     """
     ctx_obj = app_context(ctx)
-    directory = local.is_dir()
+    try:
+        directory = stat.S_ISDIR(local.stat().st_mode)
+    except OSError as exc:
+        raise unreadable_path(local, exc, param_hint="LOCAL") from exc
     content = tar_chunks(local) if directory else _file_chunks(local)
     headers = {"Content-Type": _TAR if directory else "application/octet-stream"}
     try:

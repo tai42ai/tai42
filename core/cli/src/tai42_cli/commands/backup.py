@@ -74,7 +74,7 @@ def export_backup(
 @covers(("POST", "/api/backup/import"))
 def import_backup(
     ctx: typer.Context,
-    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True, help="A backup document file.")],
+    file: Annotated[Path, typer.Argument(dir_okay=False, readable=True, help="A backup document file.")],
     section: Annotated[list[str], typer.Option("--section", help="A section to import (repeatable).")],
 ) -> None:
     """Import selected sections from a backup document file.

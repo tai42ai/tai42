@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 from pathlib import Path
 
 import httpx
@@ -41,6 +43,16 @@ _FILE_DOORS: list[tuple[list[str], str, str]] = [
     (["mcp", "add", "--file"], "", "--file"),
     (["templates", "upload", "prompts/greeting.md", "--file"], "", "--file"),
     (["backup", "import", "--section", "access_control"], "", "FILE"),
+]
+
+_PATH = "<path>"
+
+_PATH_DOORS: list[tuple[list[str], str]] = [
+    *(([*args, f"{prefix}{_PATH}"], option) for args, prefix, option in _FILE_DOORS),
+    (["state-templates", "put", "status", "--data", "{}", "--jq", _PATH], "--jq"),
+    (["jq-library", "put", "--dir", _PATH], "--dir"),
+    (["session", "input", "s-1", "look", "--attach", _PATH], "--attach"),
+    (["session", "files", "put", "s-1", _PATH, "notes"], "LOCAL"),
 ]
 
 _STDIN_DOORS: list[tuple[list[str], str]] = [
@@ -96,3 +108,16 @@ def test_a_missing_file_is_a_usage_error_naming_its_option(
     result = run_cli(monkeypatch, _no_request, args)
 
     _assert_usage_error(result, option, "cannot read '/no/such.json'")
+
+
+@pytest.mark.parametrize(("args", "option"), _PATH_DOORS)
+def test_a_path_that_cannot_be_reached_is_a_usage_error_naming_the_real_cause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, args: list[str], option: str
+) -> None:
+    looped = tmp_path / "looped"
+    looped.symlink_to(looped)
+
+    result = run_cli(monkeypatch, _no_request, [arg.replace(_PATH, str(looped)) for arg in args])
+
+    _assert_usage_error(result, option, f"cannot read '{looped}': [Errno {errno.ELOOP}] {os.strerror(errno.ELOOP)}")
+    assert "does not exist" not in visible(result.output)

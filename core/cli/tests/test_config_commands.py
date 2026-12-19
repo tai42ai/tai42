@@ -386,7 +386,7 @@ def test_config_env_set_env_file_empty_errors(monkeypatch: pytest.MonkeyPatch, t
     assert "no KEY=VALUE assignments" in result.output
 
 
-def test_config_env_set_missing_env_file_fails_at_parse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_config_env_set_missing_env_file_is_a_usage_error_naming_it(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     missing = tmp_path / "nope.env"
     result = run_cli(monkeypatch, _capture_env_handler({}), ["config", "env", "set", "--env-file", str(missing)])
     assert result.exit_code != 0

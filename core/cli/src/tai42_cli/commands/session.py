@@ -12,7 +12,15 @@ from typing import Annotated, Any
 import typer
 
 from tai42_cli.commands import session_attach, session_files
-from tai42_cli.commands._common import app_context, compact, covers, emit_result, read_stdin_text, seg
+from tai42_cli.commands._common import (
+    app_context,
+    compact,
+    covers,
+    emit_result,
+    read_bytes_file,
+    read_stdin_text,
+    seg,
+)
 from tai42_cli.context import AppContext
 from tai42_cli.render import print_json, print_records
 
@@ -110,9 +118,7 @@ def send_input(
     text: Annotated[str | None, typer.Argument(help="The message's text; '-' reads it from stdin.")] = None,
     attach: Annotated[
         list[Path] | None,
-        typer.Option(
-            "--attach", help="An image or a document to upload and attach; repeatable.", exists=True, dir_okay=False
-        ),
+        typer.Option("--attach", help="An image or a document to upload and attach; repeatable.", dir_okay=False),
     ] = None,
 ) -> None:
     """Send a message to a session, with images or documents attached.
@@ -124,12 +130,10 @@ def send_input(
     ctx_obj = app_context(ctx)
     if text == "-":
         text = read_stdin_text(param_hint="TEXT")
+    files = [(path.name, read_bytes_file(path, param_hint="--attach")) for path in attach or []]
     with ctx_obj.client() as client:
         attachments = [
-            client.request_raw("POST", "/api/media", files={"file": (path.name, path.read_bytes())}).json()["data"][
-                "media_id"
-            ]
-            for path in attach or []
+            client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"] for file in files
         ]
         data = client.post(
             f"/api/sessions/{seg(session_id)}/input", json=compact({"text": text, "attachments": attachments or None})

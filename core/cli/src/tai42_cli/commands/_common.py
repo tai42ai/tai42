@@ -266,6 +266,11 @@ def read_stdin_text(*, param_hint: str) -> str:
         raise _not_utf8("stdin", exc, param_hint=param_hint) from exc
 
 
+def unreadable_path(path: str | Path, exc: OSError, *, param_hint: str) -> typer.BadParameter:
+    """The usage error of a local path the command cannot read, naming the option and the error's own cause."""
+    return typer.BadParameter(f"cannot read {str(path)!r}: {exc}", param_hint=param_hint)
+
+
 def read_text_file(path: str | Path, *, param_hint: str) -> str:
     """The whole text of the file at ``path``, decoded as UTF-8.
 
@@ -274,9 +279,17 @@ def read_text_file(path: str | Path, *, param_hint: str) -> str:
     try:
         return Path(path).read_text(encoding="utf-8")
     except OSError as exc:
-        raise typer.BadParameter(f"cannot read {str(path)!r}: {exc}", param_hint=param_hint) from exc
+        raise unreadable_path(path, exc, param_hint=param_hint) from exc
     except UnicodeDecodeError as exc:
         raise _not_utf8(repr(str(path)), exc, param_hint=param_hint) from exc
+
+
+def read_bytes_file(path: str | Path, *, param_hint: str) -> bytes:
+    """The whole content of the file at ``path``; a file that cannot be read raises a usage error naming the option."""
+    try:
+        return Path(path).read_bytes()
+    except OSError as exc:
+        raise unreadable_path(path, exc, param_hint=param_hint) from exc
 
 
 def read_json_document(data: str | None, file: Path | None) -> Any:

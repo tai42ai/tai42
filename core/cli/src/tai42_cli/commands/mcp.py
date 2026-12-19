@@ -79,9 +79,7 @@ def set_mcp_config(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the full 'mcp' list."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the full 'mcp' list."),
     ],
 ) -> None:
     """Replace the MCP config section from a JSON file and hot-reload.
@@ -113,9 +111,7 @@ def add_mcp_entries(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the MCP entries to add."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the MCP entries to add."),
     ],
     replace: Annotated[
         bool,

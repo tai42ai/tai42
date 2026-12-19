@@ -88,7 +88,7 @@ def replace_manifest(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option("--file", exists=True, dir_okay=False, readable=True, help="A manifest.yml file to install."),
+        typer.Option("--file", dir_okay=False, readable=True, help="A manifest.yml file to install."),
     ],
 ) -> None:
     """Replace the WHOLE persisted manifest from a file and reload the fleet.
@@ -112,9 +112,7 @@ def add_tools_entries(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the tools entries to add."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the tools entries to add."),
     ],
     replace: Annotated[
         bool,
@@ -158,9 +156,7 @@ def add_agents_entries(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the agents entries to add."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the agents entries to add."),
     ],
     replace: Annotated[
         bool,

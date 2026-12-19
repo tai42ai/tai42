@@ -7,6 +7,7 @@ surfaces as a non-zero exit carrying the server message.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -72,6 +73,25 @@ def test_put_refuses_a_missing_directory(monkeypatch: pytest.MonkeyPatch, tmp_pa
     result = run_cli(monkeypatch, handler, ["jq-library", "put", "--dir", str(tmp_path / "absent")])
     assert result.exit_code != 0
     assert "absent" in visible(result.output)
+
+
+def test_put_refuses_a_tree_with_a_folder_it_cannot_read(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n", "text/trim.jq": "def trim_both: 2;\n"})
+    locked = tree / "text"
+    scandir = os.scandir
+
+    def scandir_refusing_the_locked_folder(path):
+        if Path(path) == locked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return scandir(path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request should be made when a folder of the tree cannot be read")
+
+    monkeypatch.setattr(os, "scandir", scandir_refusing_the_locked_folder)
+    result = run_cli(monkeypatch, handler, ["jq-library", "put", "--dir", str(tree)])
+    assert result.exit_code == 2, result.output
+    assert f"cannot read '{tree}': [Errno 13] Permission denied: '{locked}'" in visible(result.output)
 
 
 def test_put_requires_the_directory(monkeypatch: pytest.MonkeyPatch) -> None:
