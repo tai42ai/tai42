@@ -21,6 +21,8 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
@@ -44,9 +46,9 @@ async def _drive_attributed(stack: TaiStack, tags: list[str], metadata: dict) ->
     return decoded_records(stack, "monitor_spans")[before:]
 
 
-async def _drive_unattributed(stack: TaiStack) -> list[dict]:
-    """Drive one ``e2e_span_probe`` run with NO ambient attribution; return the span
-    records this call appended."""
+async def _drive_undeposited(stack: TaiStack) -> list[dict]:
+    """Drive one ``e2e_span_probe`` run that deposits no attribution of its own, so the MCP door's
+    attribution of its bound caller is the only one; return the span records this call appended."""
     before = len(stack.records("monitor_spans"))
     async with stack.mcp() as mcp:
         await mcp.call_tool("e2e_span_probe", {})
@@ -65,10 +67,17 @@ async def test_attribution_stamps_the_runs_own_span(extensions_stack: TaiStack, 
     assert tag in attribution["tags"], attribution
     assert attribution["metadata"] == metadata, attribution
 
-    # A run with NO ambient attribution: its span carries no attribution — no spurious stamp.
-    plain = [s for s in await _drive_unattributed(extensions_stack) if s["name"] == OWN_SPAN]
+    # A run depositing nothing: its span carries the door's attribution alone — the bound caller,
+    # the deployment principal with access control off — and none of the run above's tags or metadata.
+    plain = [s for s in await _drive_undeposited(extensions_stack) if s["name"] == OWN_SPAN]
     assert len(plain) == 1, plain
-    assert plain[0]["attribution"] is None, plain[0]
+    assert plain[0]["attribution"] == {
+        "name": RUN_ATTRIBUTION_TRACE_NAME,
+        "tags": [],
+        "metadata": {},
+        "user_id": DEPLOYMENT_PRINCIPAL,
+        "session_id": None,
+    }, plain[0]
 
 
 async def test_two_attributions_spans_are_told_apart(extensions_stack: TaiStack, uniq: Callable[[str], str]) -> None:
