@@ -162,5 +162,6 @@ def enforce_size(nbytes: int) -> None:
         return
     if nbytes > settings.max_response_bytes:
         raise UrlGuardError(
-            f"SSRF guard: response body of {nbytes} bytes exceeds max_response_bytes={settings.max_response_bytes}."
+            f"SSRF guard: response body of {nbytes} byte{'' if nbytes == 1 else 's'} exceeds"
+            f" max_response_bytes={settings.max_response_bytes}."
         )

@@ -214,7 +214,8 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         if unwritten and not self._killed and _has_a_reader(stdin):
             self._stdin_cut = SandboxError(
                 f"sandbox exec stdin was cut: the exec exited with code {self._transport.get_returncode()} "
-                f"while a process it started still held its stdin, with {unwritten} bytes of its input unwritten"
+                f"while a process it started still held its stdin, with {unwritten} byte{'' if unwritten == 1 else 's'}"
+                " of its input unwritten"
             )
         if not stdin.is_closing() or unwritten:
             stdin.abort()

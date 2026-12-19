@@ -233,7 +233,7 @@ async def _read_exactly(loop: asyncio.AbstractEventLoop, connection: socket.sock
     while received < size:
         count = await loop.sock_recv_into(connection, view[received:])
         if count == 0:
-            raise EOFError(f"the peer closed after {received} of {size} bytes")
+            raise EOFError(f"the peer closed after {received} of {size} byte{'' if size == 1 else 's'}")
         received += count
     return bytes(data)
 

@@ -66,8 +66,9 @@ class MsgpackValueEncoding:
                 ) from exc
             type_ = _MSGPACK
         if len(data) != ref.size:
+            size = len(data)
             raise CheckpointReferenceError(
-                f"checkpoint thread {thread_id!r} value {ref.digest} is {len(data)} bytes, its reference "
-                f"records {ref.size}; the thread cannot be read — delete it"
+                f"checkpoint thread {thread_id!r} value {ref.digest} is {size} byte{'' if size == 1 else 's'},"
+                f" its reference records {ref.size}; the thread cannot be read — delete it"
             )
         return self._serde.loads_typed((type_, data))

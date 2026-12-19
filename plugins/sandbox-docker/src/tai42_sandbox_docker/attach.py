@@ -249,8 +249,10 @@ class ExecAttachment:
         elif not isinstance(error, OSError) and error is not None:
             self._error = error
         elif self._buffer and not self._closed_here:
+            left = len(self._buffer)
             self._error = SandboxError(
-                f"the sandbox exec stream ended inside an output frame ({len(self._buffer)} bytes left over)"
+                "the sandbox exec stream ended inside an output frame"
+                f" ({left} byte{'' if left == 1 else 's'} left over)"
             )
         self._wake_reader()
 

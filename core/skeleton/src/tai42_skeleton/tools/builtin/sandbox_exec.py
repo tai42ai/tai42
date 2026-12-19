@@ -109,8 +109,9 @@ async def sandbox_exec(
         # The destroy that keeps the disks: a persistent workspace outlives the call.
         await session.destroy(remove_workspace=False)
     if result.output_truncated:
+        dropped = result.output_bytes_dropped
         raise SandboxError(
-            f"the command's output passed the exec output bound: {result.output_bytes_dropped} bytes dropped"
+            f"the command's output passed the exec output bound: {dropped} byte{'' if dropped == 1 else 's'} dropped"
         )
     return result
 

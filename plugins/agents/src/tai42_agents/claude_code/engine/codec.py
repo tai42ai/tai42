@@ -211,7 +211,10 @@ async def _restore(raw: dict[str, Any], member: str, body: bytes, fetch: Callabl
         read = f"{type(error).__name__}: {error}".encode(errors="backslashreplace")
         raise ProtocolFault(f"the spilled file {spilled.path} could not be read", read) from error
     if len(payload) != spilled.bytes:
-        raise ProtocolFault(f"the spilled file {spilled.path} holds {len(payload)} bytes, not {spilled.bytes}", body)
+        size = len(payload)
+        raise ProtocolFault(
+            f"the spilled file {spilled.path} holds {size} byte{'' if size == 1 else 's'}, not {spilled.bytes}", body
+        )
     try:
         place[name] = _load_json(payload)
     except ValueError as error:

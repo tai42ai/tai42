@@ -549,7 +549,7 @@ def test_a_cancelled_fetch_is_no_fault() -> None:
 @pytest.mark.parametrize(
     ("content", "fault"),
     [
-        (b"{", "the spilled file .outbox/3/frames/9 holds 1 bytes, not 2"),
+        (b"{", "the spilled file .outbox/3/frames/9 holds 1 byte, not 2"),
         (b'{"a":1}', "the spilled file .outbox/3/frames/9 holds 7 bytes, not 2"),
         (b"{]", "the spilled file .outbox/3/frames/9 is not JSON, "),
         (b"[]", "a malformed frame, call.arguments is not dict"),

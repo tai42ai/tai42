@@ -168,7 +168,11 @@ async def _read_piece(
         # Not quoted: it may be a piece of the conversation.
         raise ForkError(f"the piece of the conversation's copy at byte {offset} is not base64: {error}") from error
     if len(piece) != length:
-        raise ForkError(f"the piece of the conversation's copy at byte {offset} holds {len(piece)} bytes of {length}")
+        size = len(piece)
+        raise ForkError(
+            f"the piece of the conversation's copy at byte {offset} holds {size} byte{'' if size == 1 else 's'}"
+            f" of {length}"
+        )
     return piece
 
 

@@ -7,8 +7,9 @@ session's ``PATH``, print the session's paths, ``mktemp`` making its file under 
 as a command in the session reads them; ``cat``, found there too, leaves out each ``/proc/<pid>`` path of a
 process outside the session — its holder and every command entered into it — as the ``/proc`` of the session's
 pid namespace holds none, and leaves the path of a process that is gone to the host's ``cat``, which fails it.
-As a pid namespace ends with its first process, ``unshare`` kills the process group
-of every command entered into its holder's session once the holder ends, and drops the session's record of them.
+As a pid namespace ends with its first process, ``unshare`` kills the process group of every command entered into
+its holder's session once the holder ends, and drops the record of them the holder made; ``nsenter`` refuses a
+session whose record is dropped.
 A ``SIGTERM`` to ``unshare`` kills its holder; ``unshare`` is sent one when the thread that started
 it ends, and ends at once where the process that wrote the tools did not start it: a kept holder
 outlives no test run, though it outlives the worker in the product.
@@ -36,7 +37,7 @@ from tai42_kit.time_testing import poll_until_blocking
 _HOLDER = Path(__file__).with_name("fake_holder.py")
 
 _UNSHARE = """
-import ctypes, json, os, signal, subprocess, sys
+import ctypes, fcntl, json, os, signal, subprocess, sys
 child = None
 ending = []
 def end(_signal, _frame):
@@ -60,30 +61,42 @@ if ending:
     child.kill()
 returncode = child.wait()
 entered = BIN / "entered" / str(child.pid)
-for group in entered.read_text().split() if entered.exists() else []:
-    try:
-        os.killpg(int(group), signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-entered.unlink(missing_ok=True)
+try:
+    record = os.open(entered, os.O_RDONLY)
+except FileNotFoundError:
+    sys.exit(returncode % 256)
+fcntl.flock(record, fcntl.LOCK_EX)
+with os.fdopen(record) as groups:
+    for group in groups.read().split():
+        try:
+            os.killpg(int(group), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    entered.unlink()
 sys.exit(returncode % 256)
 """
 
 _NSENTER = """
-import json, os, sys
+import fcntl, json, os, sys
 options = sys.argv[1 : sys.argv.index("--")]
 rest = sys.argv[sys.argv.index("--") + 1 :]
 command = rest[rest.index("--") + 1 :]
 option = dict(argument[2:].partition("=")[::2] for argument in options)
-try:
-    session = json.loads((BIN / "sessions" / os.readlink(option["user"])).read_text())
-except FileNotFoundError:
+def ended():
     print("nsenter: reassociate to namespaces failed: Invalid argument", file=sys.stderr)
     sys.exit(1)
-(BIN / "entered").mkdir(exist_ok=True)
+try:
+    session = json.loads((BIN / "sessions" / os.readlink(option["user"])).read_text())
+    record = os.open(BIN / "entered" / str(session["holder"]), os.O_WRONLY | os.O_APPEND)
+except FileNotFoundError:
+    ended()
+# Under the record's lock, so ``unshare`` either reads this process group and kills it, or has dropped the record.
+fcntl.flock(record, fcntl.LOCK_EX)
+if os.fstat(record).st_nlink == 0:
+    ended()
+os.write(record, f"{os.getpgrp()}\\n".encode())
+os.close(record)
 paths = session["paths"]
-with open(BIN / "entered" / str(session["holder"]), "a") as entered:
-    entered.write(f"{os.getpgrp()}\\n")
 def mapped(path):
     for view in sorted(paths, key=len, reverse=True):
         if path == view or path.startswith(view.rstrip("/") + "/"):

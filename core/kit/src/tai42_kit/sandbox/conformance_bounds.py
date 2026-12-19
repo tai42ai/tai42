@@ -77,15 +77,19 @@ async def check_exec_output_bound(sandbox: ManagedSandbox, config: SandboxConfor
             result = await session.exec(["cat"], stdin=_OUTPUT, timeout_seconds=30)
             if not result.output_truncated or len(result.stdout.encode()) != _BOUND:
                 raise AssertionError("a one-shot exec's output past the bound was not cut and marked truncated")
-            if result.output_bytes_dropped != len(_OUTPUT) - _BOUND:
-                raise AssertionError(f"a one-shot exec dropped {result.output_bytes_dropped} bytes, not the rest")
+            dropped = result.output_bytes_dropped
+            if dropped != len(_OUTPUT) - _BOUND:
+                raise AssertionError(
+                    f"a one-shot exec dropped {dropped} byte{'' if dropped == 1 else 's'}, not the rest"
+                )
             started = time.monotonic()
             killed = await session.exec(past_bound_argv("one-shot"), timeout_seconds=30)
             if time.monotonic() - started >= _LINGER_SECONDS or not killed.output_truncated:
                 raise AssertionError("a one-shot exec past the bound was not killed there")
-            if killed.output_bytes_dropped != len(_OUTPUT) - _BOUND:
+            dropped = killed.output_bytes_dropped
+            if dropped != len(_OUTPUT) - _BOUND:
                 raise AssertionError(
-                    f"a killed one-shot exec dropped {killed.output_bytes_dropped} bytes, not the rest"
+                    f"a killed one-shot exec dropped {dropped} byte{'' if dropped == 1 else 's'}, not the rest"
                 )
             await _assert_interactive_bound(session)
         await asyncio.sleep(_LINGER_SECONDS + 0.5)

@@ -111,9 +111,10 @@ class RedisJsonValueEncoding:
                 f"checkpoint thread {thread_id!r} value {ref.digest} has an unknown type {blob.type!r}"
             )
         if len(data) != ref.size:
+            size = len(data)
             raise CheckpointReferenceError(
-                f"checkpoint thread {thread_id!r} value {ref.digest} is {len(data)} bytes, its reference "
-                f"records {ref.size}; the thread cannot be read — delete it"
+                f"checkpoint thread {thread_id!r} value {ref.digest} is {size} byte{'' if size == 1 else 's'},"
+                f" its reference records {ref.size}; the thread cannot be read — delete it"
             )
         failures, token = open_failures()
         try:

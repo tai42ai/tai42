@@ -50,6 +50,8 @@ def main(bin_directory: Path, plan: HolderPlan) -> int:
         print(f"make the namespaces: errno {ctypes.get_errno()}", flush=True)
         return 1
     identity = os.readlink("/proc/self/ns/user")
+    (bin_directory / "entered").mkdir(exist_ok=True)
+    (bin_directory / "entered" / str(os.getpid())).touch()
     (bin_directory / "sessions").mkdir(exist_ok=True)
     (bin_directory / "sessions" / identity).write_text(json.dumps({"holder": os.getpid(), "paths": paths}))
     os.chdir(compute)

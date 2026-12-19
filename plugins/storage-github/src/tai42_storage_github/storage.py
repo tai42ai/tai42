@@ -245,7 +245,9 @@ class GithubStorage(Storage):
                 async for chunk in resp.aiter_bytes():
                     received += len(chunk)
                     if received > length:
-                        raise RuntimeError(f"GitHub answered more than the {length} bytes asked of {url}.")
+                        raise RuntimeError(
+                            f"GitHub answered more than the {length} byte{'' if length == 1 else 's'} asked of {url}."
+                        )
                     chunks.append(chunk)
                 return b"".join(chunks)
 

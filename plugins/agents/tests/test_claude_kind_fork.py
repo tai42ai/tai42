@@ -306,6 +306,7 @@ def test_a_piece_the_sandbox_cut_is_refused(source: Source, forked: Forked) -> N
     [
         (base64.b64encode(b"x" * 299).decode(), "holds 299 bytes of 300"),
         (base64.b64encode(b"x" * 303).decode(), "holds 303 bytes of 300"),
+        (base64.b64encode(b"x").decode(), "holds 1 byte of 300"),
         ("", "holds 0 bytes of 300"),
         ("AAA", "is not base64: Incorrect padding"),
         ("é", "is not base64: string argument should contain only ASCII characters"),
