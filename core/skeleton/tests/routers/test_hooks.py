@@ -713,7 +713,7 @@ async def test_a_real_store_keeps_the_runs_a_200_answers_and_no_claim_on_a_500(
         )
     )
     await manager.set_topic_verifier("events", {"verifier": "prov", "config": {}})
-    monkeypatch.setattr(runtime, "on_serving_loop", lambda: False)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
     monkeypatch.setattr(runtime, "manager", lambda: manager)
 
     _stub_parse(monkeypatch, {"n": 1})

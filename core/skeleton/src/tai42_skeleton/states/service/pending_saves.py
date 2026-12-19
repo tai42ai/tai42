@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from tai42_skeleton.states.outbox.apply import apply_row, on_serving_loop, run_calls, spawn_tracked
+from tai42_skeleton.states.outbox.apply import apply_row, run_calls, spawn_tracked
 from tai42_skeleton.states.outbox.loud import notify_failed_save
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
@@ -52,6 +52,8 @@ class _PendingSavesMixin(_StatesServiceBase):
 
         Not requeued when it is not failed (or gone); its row is ``None`` once it applied whole.
         """
+        from tai42_skeleton.app.instance import on_serving_loop
+
         self._ensure_available()
         requeued = await self._store.outbox_requeue_failed(row_id)
         if requeued is None:

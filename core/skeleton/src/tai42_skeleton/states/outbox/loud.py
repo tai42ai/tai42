@@ -49,7 +49,9 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
         "error_kind": error_kind,
         "error": error,
     }
-    from .apply import on_serving_loop, spawn_tracked
+    from tai42_skeleton.app.instance import on_serving_loop
+
+    from .apply import spawn_tracked
 
     emit_failed = emit_platform_event(
         STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC, payload, failure_desc=f"for pending save {row.id}"

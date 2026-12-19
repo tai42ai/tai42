@@ -15,6 +15,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 # (the routers module below registers its route through the handle at import);
 # entering ``app.app_context`` below re-binds the same singleton, which the
 # routers/hooks chain resolves against at request time.
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.runs import runtime
@@ -41,7 +42,7 @@ def _in_memory_hooks(monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def _serving_loop(monkeypatch: pytest.MonkeyPatch):
     """Run the accepted hook runs in the test's own loop, as on the serving loop."""
-    monkeypatch.setattr(runtime, "on_serving_loop", lambda: True)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
 
 
 def test_webhook_fires_registered_hook_tool(monkeypatch: pytest.MonkeyPatch):

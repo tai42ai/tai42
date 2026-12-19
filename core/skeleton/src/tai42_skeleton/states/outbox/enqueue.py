@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.service.outcome_hold import HeldOutcomeSet
 
-from .apply import apply_and_call, apply_row, on_serving_loop, spawn_tracked
+from .apply import apply_and_call, apply_row, spawn_tracked
 from .keys import fold_keys, record_key, subject_keys_of, target_of_key
 from .metrics import outbox_metrics
 from .models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject
@@ -176,6 +176,8 @@ async def dispatch_pending_save(
     worker's private task loop, where a task left pending may never run) the records apply inline
     and the calls are left to the next sweep pass.
     """
+    from tai42_skeleton.app.instance import on_serving_loop
+
     if on_serving_loop():
         spawn_tracked(apply_and_call(service, row_id, has_calls=has_calls), name=f"tai-states-outbox-{row_id}")
         return

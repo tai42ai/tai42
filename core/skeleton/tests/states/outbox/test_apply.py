@@ -12,7 +12,7 @@ from tai42_contract.monitoring import TraceContext
 from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_kit.time_testing import park_until
 
-from tai42_skeleton.states.outbox import apply as apply_mod
+from tai42_skeleton.app import instance
 from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
@@ -181,7 +181,7 @@ async def test_a_reader_meeting_a_failing_save_on_the_serving_loop_is_refused_be
 
     monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: _GatedHooks())
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: True)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
     row = await bed.enqueue_refused()
     with pytest.raises(StatePendingSaveFailedError, match=f"has a failed pending save {row}"):
         await bed.svc.read(bed.state, bed.subject())
@@ -205,7 +205,7 @@ async def test_off_the_serving_loop_the_failure_event_is_emitted_inline(
 
     monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: _Hooks())
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: False)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
     row = await bed.enqueue_refused()
     assert (await apply_row(bed.svc, row)).outcome == "failed"
     assert emitted == ["states_outbox_save_failed"]

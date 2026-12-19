@@ -15,12 +15,12 @@ import pytest
 from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.runs.store as runs_store
+from tai42_skeleton.app import instance
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import NotificationSubject
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks import platform_events
 from tai42_skeleton.interactions import settings as interactions_settings
-from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import loud
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.outbox.models import OutboxRow
@@ -73,7 +73,7 @@ class _Hooks:
 
 @pytest.fixture
 def off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: False)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
 
 
 @pytest.fixture

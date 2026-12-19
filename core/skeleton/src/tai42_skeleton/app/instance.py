@@ -85,6 +85,12 @@ def bound_serving_loop() -> asyncio.AbstractEventLoop | None:
     return None if app is None else app.serving_loop()
 
 
+def on_serving_loop() -> bool:
+    """Whether the caller runs on the built app's serving loop (a task spawned there keeps running)."""
+    app = built_app()
+    return app is not None and app.on_serving_loop()
+
+
 def _declare_platform_readiness_and_drain(app: TaiMCP) -> None:
     """Register each platform subsystem's own readiness contributor and the tool-runs drains on ``app``.
 

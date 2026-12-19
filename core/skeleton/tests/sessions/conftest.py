@@ -1174,6 +1174,8 @@ async def world(
 
     await apply_migrations([skeleton_entry()])
     app = process_app_with_empty_manifest
+    # The world is a serving worker: its holders run on the test's loop, as a serving process's do on its serving loop.
+    app.bind_serving_loop()
     sandbox = PreparingSandbox()
     sandbox.bind_policy(resolve_sandbox_policy())
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", sandbox)
@@ -1201,6 +1203,7 @@ async def world(
             "DELETE FROM run_index WHERE session_id IN (SELECT id FROM sessions WHERE agent = %s)", (agent,)
         )
         await conn.execute("DELETE FROM sessions WHERE agent = %s", (agent,))
+    app.unbind_serving_loop()
     reset_kind_registry()
 
 

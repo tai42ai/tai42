@@ -54,14 +54,6 @@ def manager() -> BaseHooksManager:
     return cache.get_hooks_manager()
 
 
-def on_serving_loop() -> bool:
-    """Whether the caller runs on this process's serving loop (a task spawned there keeps running)."""
-    from tai42_skeleton.app.instance import built_app
-
-    app = built_app()
-    return app is not None and app.on_serving_loop()
-
-
 def claimed_by() -> str:
     """This process's claimer id."""
     return _CLAIMED_BY
@@ -191,7 +183,6 @@ __all__ = [
     "live_attempt_ids",
     "manager",
     "now",
-    "on_serving_loop",
     "release_slot",
     "set_stopping",
     "spawn_attempt",

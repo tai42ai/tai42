@@ -10,6 +10,7 @@ import pytest
 from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
@@ -180,8 +181,7 @@ async def test_off_the_serving_loop_the_records_apply_inline_and_the_calls_wait_
     bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _REAL_DISPATCH)
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: False)
-    monkeypatch.setattr(enqueue_mod, "on_serving_loop", lambda: False)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
     with state_context(_ctx()):
         row = await bed.enqueue(
             bed.write(bed.subject("A"), [{"op": "set", "path": ["n"], "value": 1}]), calls=(("echo", {}),)
@@ -200,8 +200,7 @@ async def test_on_the_serving_loop_a_readers_help_along_never_waits_for_the_call
     bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _REAL_DISPATCH)
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: True)
-    monkeypatch.setattr(enqueue_mod, "on_serving_loop", lambda: True)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
     probe.gate = asyncio.Event()
     real_apply_row = apply_mod.apply_row
     applied_by: list[str] = []
@@ -236,10 +235,7 @@ async def test_on_the_serving_loop_a_readers_help_along_never_waits_for_the_call
 async def test_the_retry_door_re_runs_the_calls_through_the_fast_path(
     bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(apply_mod, "on_serving_loop", lambda: True)
-    from tai42_skeleton.states.service import pending_saves as pending_mod
-
-    monkeypatch.setattr(pending_mod, "on_serving_loop", lambda: True)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
     row = await _calls_row(bed, ("echo", {}))
     await execute(
         "UPDATE state_outbox SET status = 'failed', failed_phase = 'calls', failed_at = now(), "

@@ -55,14 +55,6 @@ def is_transient(exc: BaseException) -> bool:
     return isinstance(exc, OperationalError) or error_kind(exc) in _TRANSIENT_KINDS
 
 
-def on_serving_loop() -> bool:
-    """Whether the caller runs on this process's serving loop (a task spawned there keeps running)."""
-    from tai42_skeleton.app.instance import built_app
-
-    app = built_app()
-    return app is not None and app.on_serving_loop()
-
-
 def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
     """Spawn ``coro`` as a root task tracked for shutdown."""
     # The app package imports the states service; it is reached at call time.

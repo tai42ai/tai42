@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.hooks.runs import runtime
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ class HookRunsHarness:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._monkeypatch = monkeypatch
         self.manager: BaseHooksManager | None = None
-        monkeypatch.setattr(runtime, "on_serving_loop", lambda: True)
+        monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
         monkeypatch.setattr(runtime, "manager", self._current)
 
     def _current(self) -> BaseHooksManager:
@@ -59,11 +60,11 @@ class HookRunsHarness:
 
     def off_serving_loop(self) -> None:
         """Make an accept write its jobs unclaimed and spawn nothing, as off the serving loop."""
-        self._monkeypatch.setattr(runtime, "on_serving_loop", lambda: False)
+        self._monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
 
     def back_on_serving_loop(self) -> None:
         """Undo :meth:`off_serving_loop`: accepts and sweep claims spawn their attempts again."""
-        self._monkeypatch.setattr(runtime, "on_serving_loop", lambda: True)
+        self._monkeypatch.setattr(instance, "on_serving_loop", lambda: True)
 
     async def drain(self) -> None:
         """Wait until no attempt runs in this process."""

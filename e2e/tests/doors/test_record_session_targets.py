@@ -163,12 +163,13 @@ async def test_a_trigger_link_s_fire_of_a_hook_at_a_session_is_its_input_and_its
     await close(api, session_id)
 
 
+# A backend job fires the schedule and takes no hold: the walk starts the turn, fast on the take-over stack.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process")
 async def test_a_recurring_schedule_at_a_session_delivers_its_input_through_the_schedule_door(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
+    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_stack, uniq)
-    api = key.api(sessions_stack.base_url())
+    key = person_key(sessions_takeover_stack, uniq)
+    api = key.api(sessions_takeover_stack.base_url())
     session_id = await opened(api, await template(api, uniq))
     name = _slug(uniq, "session-schedule")
     await api.post(
@@ -183,7 +184,7 @@ async def test_a_recurring_schedule_at_a_session_delivers_its_input_through_the_
         },
     )
     try:
-        (received,) = await _recorded_inputs(sessions_stack, session_id, 1)
+        (received,) = await _recorded_inputs(sessions_takeover_stack, session_id, 1)
     finally:
         await api.delete(f"/api/schedules/{name}")
 
@@ -192,12 +193,13 @@ async def test_a_recurring_schedule_at_a_session_delivers_its_input_through_the_
     await close(api, session_id)
 
 
+# A backend job fires the schedule and takes no hold: the walk starts the turn, fast on the take-over stack.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process")
 async def test_a_recurring_schedule_at_an_agent_opens_one_session_for_its_name_and_fires_into_it(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
+    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_stack, uniq)
-    api = key.api(sessions_stack.base_url())
+    key = person_key(sessions_takeover_stack, uniq)
+    api = key.api(sessions_takeover_stack.base_url())
     agent = await template(api, uniq)
     name = _slug(uniq, "agent-schedule")
     await api.post(
@@ -213,7 +215,7 @@ async def test_a_recurring_schedule_at_an_agent_opens_one_session_for_its_name_a
     )
     try:
         (row,) = await record_opened_rows(api, "schedule", name)
-        received = await _recorded_inputs(sessions_stack, row["id"], 2)
+        received = await _recorded_inputs(sessions_takeover_stack, row["id"], 2)
     finally:
         await api.delete(f"/api/schedules/{name}")
 

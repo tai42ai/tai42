@@ -3,7 +3,8 @@
 A sender commits its command's row, then tries the hold: where it takes it, this worker holds the
 session and runs its holder; where another holds it, the command waits for that holder. A sender takes
 only a session whose kind this worker serves. A holder of this worker that is releasing is waited out:
-released, the sender takes the hold anew.
+released, the sender takes the hold anew. The hold is taken and its holder served only on the serving loop;
+elsewhere the command waits for its holder or for the walk.
 """
 
 from __future__ import annotations
@@ -28,9 +29,14 @@ async def hold_and_serve(session_id: str) -> Holder | None:
     """Take the session's hold and start its holder on this worker; ``None`` where it does not run the command now.
 
     ``None`` where another holds the session, or where this worker lacks the session's kind, told once per kind: the
-    command waits for a worker that serves it. The record and the template the holder starts on are read under the
-    hold, so no holder starts on a version another changed between a read and the take.
+    command waits for a worker that serves it. ``None`` off the serving loop, whose holder would end with the loop:
+    the command waits for its holder or for the walk. The record and the template the holder starts on are read under
+    the hold, so no holder starts on a version another changed between a read and the take.
     """
+    from tai42_skeleton.app.instance import on_serving_loop
+
+    if not on_serving_loop():
+        return None
     running = held_here(session_id)
     if running is not None and await running.holds():
         running.poke()

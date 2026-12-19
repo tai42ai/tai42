@@ -579,9 +579,11 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
     the current parked entries. A run whose hook committed a resume or a take is refused: retrying
     it would act twice, so it can only be discarded. Answers the re-queued run.
     """
+    from tai42_skeleton.app.instance import on_serving_loop
+
     manager = get_hooks_manager()
     now = hook_runs_runtime.now()
-    spawn = hook_runs_runtime.on_serving_loop() and not hook_runs_runtime.stopping()
+    spawn = on_serving_loop() and not hook_runs_runtime.stopping()
     if spawn:
         result = await manager.retry_hook_run(
             id,
