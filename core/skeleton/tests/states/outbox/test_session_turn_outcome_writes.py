@@ -88,7 +88,6 @@ def target_kind(request: pytest.FixtureRequest) -> str:
 async def line(
     conversations_env: Any,
     marks: OutboxBed,
-    states_fake_app_bound: None,
     monkeypatch: pytest.MonkeyPatch,
     target_kind: str,
 ) -> _Line:

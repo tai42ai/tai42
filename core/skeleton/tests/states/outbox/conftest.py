@@ -162,10 +162,13 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
 
 
 @pytest.fixture
-async def marks(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
+async def marks(
+    bed: OutboxBed, states_fake_app_bound: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[OutboxBed]:
     """The bed's state with a ``mark`` update program taking ``label`` and the outcome's ``status``.
 
-    The door :func:`on_turn` enters by is declared while the bed stands."""
+    A template save compiles its programs through the bound app, so the fake app is bound first. The door
+    :func:`on_turn` enters by is declared while the bed stands."""
     monkeypatch.setattr(outcome_mod, "live_states_service", lambda: bed.svc)
     template = f"tp-{uuid.uuid4().hex[:12]}"
     await bed.svc.put_template(
