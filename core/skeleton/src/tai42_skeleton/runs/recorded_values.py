@@ -71,8 +71,9 @@ def error_text(error: BaseException) -> str:
 
 
 def named_error_text(error: BaseException) -> str:
-    """The name of ``error``'s type and its own text, as a failure's text is stored."""
-    return failure_text(f"{type(error).__name__}: {error}")
+    """The name of ``error``'s type and its text, the name alone where it has none, as a failure's text is stored."""
+    name, text = type(error).__name__, str(error)
+    return failure_text(f"{name}: {text}" if text else name)
 
 
 __all__ = ["error_text", "failure_text", "json_value", "named_error_text", "recordable", "row_value"]

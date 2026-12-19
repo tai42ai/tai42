@@ -80,7 +80,7 @@ class SendAttempts:
     def failed(self, error: BaseException, *, timed_out: bool) -> None:
         """Record the current attempt's failure; ``timed_out`` when it passed its bound unanswered."""
         self.in_flight = False
-        self.last_error = _error_text(error)
+        self.last_error = named_error_text(error)
         if timed_out:
             self.timed_out.append(self.count)
 
@@ -102,10 +102,6 @@ class _Placement:
     client_address: str
     thread_id: str
     turn_message_id: str | None
-
-
-def _error_text(error: BaseException) -> str:
-    return named_error_text(error) if str(error) else type(error).__name__
 
 
 def notification_part(notification: ChannelNotification) -> AnswerPart:
@@ -267,7 +263,7 @@ async def _complete(
         )
         get_monitoring().writer.update_current_span(
             level=MonitoringLevel.ERROR,
-            status_message=f"{_who(begun)} not completed after the send was accepted: {_error_text(exc)}",
+            status_message=f"{_who(begun)} not completed after the send was accepted: {named_error_text(exc)}",
         )
         return
     _log_placement(completed, result)
@@ -447,7 +443,7 @@ async def _run_single(
             outcome = await send()
     except TimeoutError as exc:
         if not scope.expired():
-            await _end(store, begun, status=DeliveryStatus.FAILED, error=_error_text(exc), ask=None)
+            await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=None)
             raise
         error = f"the send did not answer within {bound:g}s; the outcome is unknown"
         logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
@@ -457,11 +453,12 @@ async def _run_single(
             retryable=False,
         ) from exc
     except Exception as exc:
-        await _end(store, begun, status=DeliveryStatus.FAILED, error=_error_text(exc), ask=None)
+        await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=None)
         raise
     except BaseException as exc:
         error = (
-            f"the send was cancelled while the medium call was in flight ({_error_text(exc)}); the outcome is unknown"
+            f"the send was cancelled while the medium call was in flight ({named_error_text(exc)}); "
+            "the outcome is unknown"
         )
         logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
         await _end(store, begun, status=DeliveryStatus.OUTCOME_UNKNOWN, error=error, ask=None)
@@ -507,13 +504,13 @@ async def _run_ask(
     try:
         outcome = await send()
     except Exception as exc:
-        await _end_by_history(store, begun, ask, attempts, error=_error_text(exc))
+        await _end_by_history(store, begun, ask, attempts, error=named_error_text(exc))
         raise
     except BaseException as exc:
         if attempts.in_flight:
             error = (
                 f"the ask was cancelled while delivery attempt {attempts.count} was in flight "
-                f"({_error_text(exc)}); the outcome is unknown"
+                f"({named_error_text(exc)}); the outcome is unknown"
             )
             logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
             _warn_timed_out(begun, ask, attempts, "the participant may have received the question")
@@ -521,7 +518,7 @@ async def _run_ask(
         else:
             last = attempts.last_error or "no attempt went out"
             await _end_by_history(
-                store, begun, ask, attempts, error=f"{last}; the ask was then cancelled ({_error_text(exc)})"
+                store, begun, ask, attempts, error=f"{last}; the ask was then cancelled ({named_error_text(exc)})"
             )
         raise
     if outcome is None:

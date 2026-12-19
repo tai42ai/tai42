@@ -483,6 +483,21 @@ async def test_a_failed_send_ends_failed_with_the_characters_a_store_refuses_rep
     assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, f"ChannelDeliveryError: {held}")
 
 
+async def test_a_failed_send_whose_error_has_no_text_is_recorded_by_its_type(lua_env, channels):
+    class _Wordless(FakeChannel):
+        async def notify(self, notification):
+            raise TimeoutError
+
+    await _routed(lua_env)
+    channels(_Wordless())
+
+    with pytest.raises(TimeoutError):
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    [record] = await send_records(lua_env)
+    assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, "TimeoutError")
+
+
 async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_index(
     lua_env, channels, monkeypatch, caplog
 ):
