@@ -65,6 +65,19 @@ def build_model_call_stack(res: StackResources, variants: Variants) -> StackConf
     return replace(base, name="model-call", env={**base.env, **_redis_agent_state_env(res)})
 
 
+def build_model_call_summary_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The model-call stack whose context overflow summarizes: a conversation past a hundred tokens has all but its
+    last two messages replaced by a summary the deployment's model writes."""
+    base = build_model_call_stack(res, variants)
+    env = {
+        **base.env,
+        "CONTEXT_OVERFLOW_METHODS": '["summarization"]',
+        "SUMMARIZATION_MIDDLEWARE_TRIGGER_TOKENS": "100",
+        "SUMMARIZATION_MIDDLEWARE_KEEP_MESSAGES": "2",
+    }
+    return replace(base, name="model-call-summary", env=env)
+
+
 def build_model_call_bounds_stack(res: StackResources, variants: Variants, relay: TcpRelay) -> StackConfig:
     """The model-call stack whose platform tries an owed resume or kill again within a second and gives it up after
     ``MODEL_CALL_HORIZON_SECONDS``, its pause index reached through ``relay`` on the stack's own Redis DB."""
@@ -84,4 +97,5 @@ __all__ = [
     "build_model_call_bounds_stack",
     "build_model_call_memory_stack",
     "build_model_call_stack",
+    "build_model_call_summary_stack",
 ]

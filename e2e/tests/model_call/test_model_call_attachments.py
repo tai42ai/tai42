@@ -1,11 +1,11 @@
-"""A model call's attachments, in their four forms, reaching the model as image blocks.
+"""A model call's attachments, in their four forms, reaching the model as image blocks, a document as a file block.
 
-Over ``model_call_stack``: a media id the media door minted is bound to the call's row and read, and the same id on a
-second call is read again as a bound media, its served reference the same media; another principal's pending id is
-refused with the spine's text; a stored file is read through the storage's one check and another principal's is
-refused with that check's text; an image by an ``https`` URL, by an ``http`` one and by a ``data:`` URI each reaches
-the model as given, the provider's refusal of one ending the call with its ``502``; an attachment with no text is a
-whole input.
+Over ``model_call_stack``: a media id the media door minted is bound to the call's row and read, an image or a
+document, and an image's same id on a second call is read again as a bound media, its served reference the same media;
+another principal's pending id is refused with the spine's text; a stored file is read through the storage's one check
+and another principal's is refused with that check's text; an image by an ``https`` URL, by an ``http`` one and by a
+``data:`` URI each reaches the model as given, the provider's refusal of one ending the call with its ``502``; an
+attachment with no text is a whole input.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import person, uploaded_media
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.media_results import PDF_BYTES, PDF_DATA_URL
 
 from ._model_call_support import called, image_urls, refused, sent_messages
 
@@ -49,6 +50,21 @@ async def test_a_media_id_is_bound_and_read_and_a_second_call_reads_it_again_by_
     expected = f"{_PNG_DATA}{base64.b64encode(TINY_PNG).decode()}"
     assert _user_images(llm_stub, 0) == [expected]
     assert _user_images(llm_stub, 1) == [expected]
+
+
+async def test_a_document_s_media_id_reaches_the_model_as_a_file_block(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    api = person(model_call_stack, uniq)
+    media_id = await uploaded_media(api, "report.pdf", "application/pdf", PDF_BYTES)
+    llm_stub.reset()
+    llm_stub.script([{"content": "a report"}])
+
+    body = await called(api, {"input": {"text": "what is it", "attachments": [media_id]}})
+
+    assert body["answer"] == "a report"
+    (asked,) = [message for message in sent_messages(llm_stub) if message["role"] == "user"]
+    assert [part["file"]["file_data"] for part in asked["content"] if part["type"] == "file"] == [PDF_DATA_URL]
 
 
 async def test_an_attachment_with_no_text_is_a_whole_input(

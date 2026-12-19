@@ -50,6 +50,8 @@ async def test_an_async_ask_pauses_the_call_and_its_answer_resumes_it_on_the_oth
     assert answered["status"] == "answered", answered
     resumed = await row_with(api, interaction_id, "continuation")
     assert (resumed["kind"], resumed["outcome"]) == ("model-call", "success")
+    assert resumed["runId"] != parked["runId"]
+    assert (parked["interactionId"], resumed["interactionId"]) == (interaction_id, interaction_id)
     assert len(llm_stub.requests) == 2
     assert any(answer in text for text in tool_messages(llm_stub.requests[1]["messages"]))
 

@@ -1,15 +1,16 @@
 """``POST /api/model-call`` answers: the model's text, its tools' calls, a preset, a structured answer, and the
 call's ends that are no answer.
 
-Over ``model_call_stack`` as the root key, the scripted stub the model: a call with text alone answers the stub's
-text with its row (``kind: model-call``, door ``api:model-call``) and its usage; a stored template is a whole
+Over ``model_call_stack`` as the root key, the scripted stub the model: a call with text alone answers the stub's text
+with its row (``kind: model-call``, door ``api:model-call``) and its usage; a stored template is a whole
 ``input.text``; a tool of the reach called by the model is recorded under the row's ``calls`` and its result reaches
 the model's next request; a tool's failure and a tool name the loop does not bind each reach the model as a tool
 message and the loop goes on; a preset of ``presets`` is deferred, listed in the prompt's block and found by
-``tool_search``; ``response_format`` answers the validated object; the step bound ends the call with its ``422`` after
-exactly ``max_steps`` requests; the provider's refusal is a ``502`` and a response with no usage figures a ``502`` of
-its own; a saved model call, a preset over ``model_call``, answers through ``POST /api/run-tool`` with the preset on
-its row; and a synchronous call past the turn budget is a ``504``.
+``tool_search``; ``response_format`` answers the validated object, and answers that never match it end the call with
+its ``422`` once the re-prompts are spent; the step bound ends the call with its ``422`` after exactly ``max_steps``
+requests; the provider's refusal is a ``502`` and a response with no usage figures a ``502`` of its own; a saved model
+call, a preset over ``model_call``, answers through ``POST /api/run-tool`` with the preset on its row; one a tool run
+dispatches has no row of its own; and a synchronous call past the turn budget is a ``504``.
 """
 
 from __future__ import annotations
@@ -160,23 +161,38 @@ async def test_a_preset_of_presets_is_deferred_listed_in_the_prompt_s_block_and_
     assert any(payload in text for text in tool_messages(sent_messages(llm_stub)))
 
 
+#: The schema of a structured answer.
+_PLACE = {
+    "title": "Place",
+    "type": "object",
+    "properties": {"city": {"type": "string"}},
+    "required": ["city"],
+    "additionalProperties": False,
+}
+
+
 async def test_response_format_answers_the_validated_object(
     model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     city = uniq("city")
-    schema = {
-        "title": "Place",
-        "type": "object",
-        "properties": {"city": {"type": "string"}},
-        "required": ["city"],
-        "additionalProperties": False,
-    }
     llm_stub.reset()
     llm_stub.script([{"content": f'{{"city": "{city}"}}'}])
 
-    body = await called(model_call_stack.api(), {"input": text_input(uniq("where")), "response_format": schema})
+    body = await called(model_call_stack.api(), {"input": text_input(uniq("where")), "response_format": _PLACE})
 
     assert body["answer"] == {"city": city}
+
+
+async def test_answers_that_never_match_the_response_format_end_the_call_with_its_422(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    llm_stub.reset()
+    llm_stub.script([{"content": '{"town": "elsewhere"}'} for _ in range(5)])
+
+    answer = await refused(model_call_stack.api(), {"input": text_input(uniq("where")), "response_format": _PLACE})
+
+    assert answer == (422, "the model produced no output matching response_format after 4 attempts")
+    assert len(llm_stub.requests) == 4
 
 
 async def test_the_step_bound_ends_the_call_after_exactly_max_steps_requests(
@@ -241,6 +257,23 @@ async def test_a_saved_model_call_answers_through_the_tools_door_with_its_preset
     assert holds(sent_messages(llm_stub), instructions)
     (row,) = await listed(api, preset=name)
     assert (row["kind"], row["door"], row["preset"]) == ("model-call", "api:tools", name)
+
+
+async def test_a_model_call_a_tool_run_dispatches_has_no_row_of_its_own(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    api = model_call_stack.api()
+    answer = uniq("nested answer")
+    seen = {row["runId"] for row in await listed(api)}
+    llm_stub.reset()
+    llm_stub.script([{"content": answer}])
+
+    nested = {"tool_name": MODEL_CALL_TOOL, "arguments": {"input": text_input(uniq("ask"))}}
+    ran = await api.post("/api/run-tool", json={"tool_name": "run_tool", "arguments": nested})
+
+    assert (ran["kind"], ran["result"]) == ("result", answer), ran
+    (row,) = [row for row in await listed(api) if row["runId"] not in seen]
+    assert (row["kind"], row["door"], row["tool"]) == ("tool", "api:tools", "run_tool")
 
 
 @pytest.mark.needs("process:restart", "mutable")

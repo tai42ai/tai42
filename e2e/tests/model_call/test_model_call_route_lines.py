@@ -1,11 +1,12 @@
 """The lines a conversation route hands its model call: each once, into the address's own thread.
 
 Over ``model_call_stack``, a poll-only api route of a person's key, to ``model_call`` or to a saved call over it: the
-exchange of a manual period — a participant's message with a file, an operator's send with one — reaches the next turn's
-request before its message and stands in the thread once, through the default input and through a ``start_expr`` that
-reads ``turn.lines``; a turn the call refuses hands its lines and its message to the next turn; one stopped after its
-write leaves them in the thread and hands neither again. A saved call that bakes ``thread`` gives every address one
-memory, which an address's thread delete leaves, while the delete of a route's own thread leaves the store none of it.
+exchange of a manual period — a participant's message with a file, its content, an operator's send with one, named in
+its text — reaches the next turn's request before its message and stands in the thread once, through the default input
+and through a ``start_expr`` that reads ``turn.lines``; a turn the call refuses hands its lines and its message to the
+next turn; one stopped after its write leaves them in the thread and hands neither again. A saved call that bakes
+``thread`` gives every address one memory, which an address's thread delete leaves, while the delete of a route's own
+thread leaves the store none of it.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from tai42_e2e.stack import TaiStack
 from ._model_call_pause_support import HOLD, held, holding
 from ._model_call_support import (
     MODEL_CALL_TOOL,
+    called,
     holds,
     image_urls,
     message_text,
@@ -53,6 +55,15 @@ def _spoken(llm_stub: LlmStub, index: int = -1) -> list[tuple[str, str]]:
         for message in sent_messages(llm_stub, index)
         if message["role"] in ("user", "assistant") and message_text(message)
     ]
+
+
+async def _held_image(api: ApiClient, llm_stub: LlmStub) -> str:
+    """The media id of an image the platform holds: an upload of the caller's, bound to the row of a call it read."""
+    media_id = await uploaded_media(api, "held.png", "image/png", TINY_PNG)
+    llm_stub.reset()
+    llm_stub.script([{"content": "held"}])
+    await called(api, {"input": {"attachments": [media_id]}})
+    return media_id
 
 
 async def _mode(api: ApiClient, route: str, thread_id: str, mode: str) -> None:
@@ -86,7 +97,7 @@ async def test_a_manual_period_s_lines_are_handed_once_before_the_next_message(
     await api_route(api, route, "tool", target, key.key_id, **fields)
     first, missed, sent, second, third = (uniq(name) for name in ("first", "missed", "operator", "second", "third"))
     theirs = await uploaded_media(api, "theirs.png", "image/png", TINY_PNG)
-    ours = await uploaded_media(api, "ours.png", "image/png", TINY_PNG)
+    ours = await _held_image(api, llm_stub)
     llm_stub.reset()
     llm_stub.script([{"content": "one"}, {"content": "two"}, {"content": "three"}])
 
@@ -104,7 +115,13 @@ async def test_a_manual_period_s_lines_are_handed_once_before_the_next_message(
     await route_message(api, route, user, second, wait_seconds=_WAIT_SECONDS)
     await route_message(api, route, user, third, wait_seconds=_WAIT_SECONDS)
 
-    caught_up = [("user", first), ("assistant", "one"), ("user", missed), ("assistant", sent), ("user", second)]
+    caught_up = [
+        ("user", first),
+        ("assistant", "one"),
+        ("user", missed),
+        ("assistant", f"{sent}\nAttached file: {ours} (image/png)"),
+        ("user", second),
+    ]
     assert _spoken(llm_stub, 1) == caught_up
     (with_file,) = [message for message in sent_messages(llm_stub, 1) if message_text(message) == missed]
     assert len(image_urls(with_file)) == 1

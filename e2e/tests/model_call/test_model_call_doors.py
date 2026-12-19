@@ -4,9 +4,9 @@ Over ``model_call_stack``, each door driven as the door-registry set drives it, 
 door's run is its own runs-index row of kind ``model-call`` on that door, ended ``success``, and the model was sent
 the input the door handed. ``api:model-call`` is the answers set's; ``api:conversations-messages`` the conversation
 route set's; ``continuation`` the pause set's. Here: ``api:tools`` (a run, and the tool face answering ``answer``
-alone), ``mcp``, ``sub-mcp``, the recording channel's door, ``schedule`` (a stored file as its image), ``hook``
-and ``trigger-link``; and the door
-table serves ``api:model-call`` as the model call's own door.
+alone), ``mcp``, ``sub-mcp``, the recording channel's door (a text, and a message whose image a ``start_expr`` maps
+into the input, the image then read by its served reference as a bound media), ``schedule`` (a stored file as its
+image), ``hook`` and ``trigger-link``; and the door table serves ``api:model-call`` as the model call's own door.
 """
 
 from __future__ import annotations
@@ -21,12 +21,14 @@ from tai42_e2e.channel_recordings import post_channel_message, recording_route, 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import person_key
+from tai42_e2e.session_driving import person, person_key, uploaded_media
+from tai42_e2e.session_route_targets import served_attachment
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
+    called,
     holds,
     image_urls,
     new_ended_row,
@@ -37,6 +39,9 @@ from ._model_call_support import (
 )
 
 pytestmark = pytest.mark.needs("helper:llm", "store:redis", "setting:checkpoint:redis")
+
+#: The start program that builds the input of the message's text and its files.
+_MAPS_THE_FILES = "{input: {text: .message, attachments: [.attachments[].url]}}"
 
 # A whole-second schedule interval: a scheduler re-arms on integer seconds.
 _SCHEDULE_INTERVAL_SECONDS = 2
@@ -131,6 +136,48 @@ async def test_through_the_recording_channel_s_door_the_answer_reaches_the_addre
 
     assert answered["message"] == answer
     await _assert_a_model_call_on(api, llm_stub, seen, f"channel:{RECORDING_CHANNEL}", text)
+
+
+@pytest.mark.needs("setting:conversations:redis")
+async def test_a_channel_message_s_image_reaches_the_model_and_is_then_read_by_its_served_reference(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    stack = model_call_stack
+    key = person_key(stack, uniq)
+    api = key.api(stack.base_url())
+    identity, sender, text, answer = uniq("line"), uniq("sender"), uniq("channel-image"), uniq("answer")
+    image = served_attachment("image", await uploaded_media(api, "photo.png", "image/png", TINY_PNG))
+    seen = await seen_runs(stack.api())
+    llm_stub.reset()
+    llm_stub.script([{"content": answer}, {"content": "the same image"}])
+
+    async with recording_route(
+        api,
+        slug(uniq, "mc-channel-image-route"),
+        channel=RECORDING_CHANNEL,
+        our_identity=identity,
+        target_kind="tool",
+        target_name=MODEL_CALL_TOOL,
+        runs_as=key.key_id,
+        start_expr={"content": _MAPS_THE_FILES},
+    ):
+        await post_channel_message(
+            stack,
+            RECORDING_CHANNEL,
+            our_identity=identity,
+            client_address=sender,
+            text=text,
+            attachments=[image],
+        )
+        (answered,) = await wait_channel_acts(stack, sender, "notify")
+
+    assert answered["message"] == answer
+    await _assert_a_model_call_on(stack.api(), llm_stub, seen, f"channel:{RECORDING_CHANNEL}", text)
+    again = await called(person(stack, uniq), {"input": {"text": "again", "attachments": [image["url"]]}})
+    assert again["answer"] == "the same image"
+    for index in range(2):
+        (asked,) = [message for message in sent_messages(llm_stub, index) if message["role"] == "user"]
+        assert image_urls(asked) == [f"data:image/png;base64,{base64.b64encode(TINY_PNG).decode()}"]
 
 
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process", "setting:extension:schedule_task")

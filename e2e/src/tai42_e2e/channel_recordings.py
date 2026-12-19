@@ -41,14 +41,16 @@ async def recording_route(
     target_kind: str,
     target_name: str,
     runs_as: str,
+    **fields: Any,
 ) -> AsyncIterator[str]:
-    """A route of the caller's on ``channel`` for ``our_identity`` (:func:`recording_route_body`), deleted on exit.
+    """A route of the caller's on ``channel`` for ``our_identity`` (:func:`recording_route_body`), with the route's
+    other ``fields``, deleted on exit.
 
     A route holds its channel's identity alone, so the route is gone before the next one takes the identity."""
     body = recording_route_body(
         channel=channel, our_identity=our_identity, target_kind=target_kind, target_name=target_name, runs_as=runs_as
     )
-    await api.post(f"/api/conversations/{name}", json=body)
+    await api.post(f"/api/conversations/{name}", json={**body, **fields})
     try:
         yield name
     finally:
@@ -56,14 +58,22 @@ async def recording_route(
 
 
 async def post_channel_message(
-    stack: TaiStack, channel: str, *, our_identity: str, client_address: str, text: str
+    stack: TaiStack,
+    channel: str,
+    *,
+    our_identity: str,
+    client_address: str,
+    text: str,
+    attachments: list[dict[str, str]] | None = None,
 ) -> None:
-    """Post a participant's ``text`` from ``client_address`` to ``our_identity`` at ``channel``'s door, taken in."""
+    """Post a participant's ``text``, with its ``attachments``, from ``client_address`` to ``our_identity`` at
+    ``channel``'s door, taken in."""
     body = {
         "our_identity": our_identity,
         "client_address": client_address,
         "text": text,
         "message_id": uuid.uuid4().hex,
+        "attachments": attachments,
     }
     taken = await stack.api().request_raw("POST", RECORDING_INBOUND_PATH.format(channel=channel), json=body)
     assert taken.status_code == 204, taken.text

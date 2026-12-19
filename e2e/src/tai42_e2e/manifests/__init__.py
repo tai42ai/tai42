@@ -178,6 +178,7 @@ from tai42_e2e.manifests.model_call import (
     build_model_call_bounds_stack,
     build_model_call_memory_stack,
     build_model_call_stack,
+    build_model_call_summary_stack,
 )
 from tai42_e2e.manifests.monitoring import build_dead_collector_monitoring_stack, build_monitoring_stack
 from tai42_e2e.manifests.off import build_off_stack
@@ -387,6 +388,7 @@ __all__ = [
     "build_model_call_bounds_stack",
     "build_model_call_memory_stack",
     "build_model_call_stack",
+    "build_model_call_summary_stack",
     "build_monitoring_stack",
     "build_off_stack",
     "build_owned_keys_stack",

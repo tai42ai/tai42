@@ -31,6 +31,7 @@ from tai42_contract.channels import (
     SendOutcome,
 )
 from tai42_contract.conversations import channel_door
+from tai42_contract.interactions import MediaItem
 
 from tai42_e2e_fixtures.probe_record import push_probe_record, read_probe_records
 from tai42_e2e_fixtures.recording_channel_names import (
@@ -47,7 +48,8 @@ from tai42_e2e_fixtures.stub_addressing import StubAddressing
 
 
 class InboundMessage(BaseModel):
-    """A participant's message the channel's door takes in: from ``client_address`` to ``our_identity``."""
+    """A participant's message the channel's door takes in: from ``client_address`` to ``our_identity``, its files
+    ``attachments``."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -55,6 +57,7 @@ class InboundMessage(BaseModel):
     client_address: str
     text: str
     message_id: str
+    attachments: list[MediaItem] | None = None
 
 
 class _RecordingChannel(StubAddressing):
@@ -140,6 +143,7 @@ def _register_inbound(channel: str) -> None:
             provider_message_id=message.message_id,
             medium_message_id=message.message_id,
             reply_to_medium_message_id=None,
+            attachments=message.attachments,
         )
         return Response(status_code=204)
 

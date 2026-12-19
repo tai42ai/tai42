@@ -52,6 +52,13 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
             (400, "response_format needs a top-level title"),
         ),
         (
+            {
+                "input": words,
+                "response_format": {"title": "Either", "oneOf": [_TITLED, {"type": "object", "properties": {}}]},
+            },
+            (400, "response_format oneOf variant 1 needs a non-empty title"),
+        ),
+        (
             {"input": words, "instructions": {"id": missing_template}},
             (400, f"Template '{missing_template}' not found."),
         ),
