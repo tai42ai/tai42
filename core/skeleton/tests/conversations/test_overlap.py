@@ -32,7 +32,6 @@ from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn.payload import turn_payload
@@ -619,7 +618,7 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
     watched_leads.clear()
 
     tools = _BlockingTools()
-    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    serve_tool(monkeypatch, tools)
 
     submission = ConversationEventSubmission(
         thread_id=thread_id, event=ConversationEvent(event_id="E1", kind="ping", payload={"x": 1})

@@ -741,9 +741,16 @@ class EchoTool(DeclaresNoRunKind):
         return await self.answer(arguments["message"])
 
 
-def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: object) -> None:
-    """Have every tool turn dispatch through ``tools``."""
+def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind) -> None:
+    """Have every tool turn dispatch through ``tools``, the app's registry answering its run kinds.
+
+    The turn also reads the target's run kind from the app's own registry, which answers on a thread: a wait the
+    virtual clock cannot fast-forward.
+    """
+    from tai42_skeleton.app import instance
+
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    monkeypatch.setattr(instance.app.tools, "run_kind", tools.run_kind)
 
 
 class FakeManager(BaseConversationsManager):
@@ -1119,7 +1126,7 @@ def echo(kwargs: dict) -> str:
 
 def _wire_tool(monkeypatch, fn) -> _FakeTools:
     tools = _FakeTools(fn)
-    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    serve_tool(monkeypatch, tools)
     return tools
 
 
