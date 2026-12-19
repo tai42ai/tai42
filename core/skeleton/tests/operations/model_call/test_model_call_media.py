@@ -1,0 +1,115 @@
+"""A media attachment read through the platform's media seam: a pending one of the caller's bound to the run's row.
+
+The media ingest and its metadata store run as they are over an in-process Redis and storage, under the platform's
+app. A pending upload of the caller's is bound to the call's run row and read as the model's block; once bound it is
+read again as it is, by its id or its served reference; another principal's pending upload and an unknown id are
+refused with the media's text.
+"""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+
+import pytest
+from fakeredis import aioredis
+from langchain_core.messages import HumanMessage
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
+
+from tai42_skeleton.app import instance
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.interactions import media_ingest
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.settings.media_ingest import media_ingest_settings
+
+from ..._fakes.memory_storage import InMemoryBytesStorage
+from ..._fakes.scripted_chat import ScriptedChatModel, answer
+from ..._fakes.template_holders import fresh_referees
+from ...conversations.conftest import media_meta_on_fakeredis
+from ._rig import RigStores, bind_rig_stores
+
+pytestmark = pytest.mark.usefixtures("process_app_bound")
+
+_PICTURE = b"\x89PNG picture bytes"
+
+
+@pytest.fixture(autouse=True)
+def _media_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
+    media_ingest_settings.cache_clear()
+    yield
+    media_ingest_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+async def _media_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
+    async with media_meta_on_fakeredis(monkeypatch) as client:
+        yield client
+
+
+@pytest.fixture(autouse=True)
+def _storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    fresh_referees(monkeypatch)
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
+    monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
+
+
+@pytest.fixture
+def stores(monkeypatch: pytest.MonkeyPatch) -> RigStores:
+    bound = RigStores()
+    bind_rig_stores(monkeypatch, bound)
+    return bound
+
+
+async def _upload(principal: str) -> str:
+    async def source() -> AsyncIterator[bytes]:
+        yield _PICTURE
+
+    ingested = await media_ingest.ingest_principal_media(
+        source=source(), declared_mime="image/png", filename="pic.png", declared_size=len(_PICTURE), principal=principal
+    )
+    return ingested.media_id
+
+
+def _blocks(model: ScriptedChatModel) -> list[dict[str, Any]]:
+    message = next(m for m in model.sent[0] if isinstance(m, HumanMessage))
+    assert isinstance(message.content, list)
+    return [block for block in message.content if isinstance(block, dict)]
+
+
+async def _bound_to(media_id: str) -> tuple[bool, str | None]:
+    meta = await InboundMediaMetaStore(ConversationsSettings()).get(media_id)
+    assert meta is not None
+    return meta.pending, meta.bound_record_id
+
+
+async def test_a_pending_upload_of_the_callers_is_bound_to_the_runs_row_and_read_again_once_bound(
+    stores: RigStores,
+) -> None:
+    media_id = await _upload("alice")
+    first = stores.script(answer("a picture"))
+    again = stores.script(answer("the same picture"))
+
+    await stores.call(run="run-1", input={"text": "what is it?", "attachments": [media_id]})
+    assert await _bound_to(media_id) == (False, "run-1")
+    await stores.call(run="run-2", input={"text": "and now?", "attachments": [f"{MEDIA_ROUTE_PREFIX}{media_id}"]})
+
+    assert await _bound_to(media_id) == (False, "run-1")
+    for model in (first, again):
+        [image] = [block for block in _blocks(model) if block.get("type") == "image"]
+        assert image["base64"] == base64.b64encode(_PICTURE).decode("ascii")
+        assert image["mime_type"] == "image/png"
+
+
+@pytest.mark.parametrize("case", ["another principal's", "unknown"])
+async def test_a_media_not_the_callers_is_refused_before_any_model_request(stores: RigStores, case: str) -> None:
+    media_id = await _upload("bob") if case == "another principal's" else "u" * 43
+    model = stores.script()
+
+    with pytest.raises(BadRequestError) as refused:
+        await stores.call(input={"text": "what is it?", "attachments": [media_id]})
+
+    assert str(refused.value) == f"media {media_id} is unknown, expired or not yours"
+    assert model.sent == []

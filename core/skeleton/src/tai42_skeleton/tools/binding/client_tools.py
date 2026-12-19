@@ -6,9 +6,10 @@ registered name, the description and the argument schema the MCP edge advertises
 the execution-identity gate, the retry, the undeclared-park refusal) in the handle's own form:
 argument validation, park detection, what the handle hands of the result
 (:mod:`~tai42_skeleton.tools.binding.client_result`), and the seam's refusal of the call and the
-tool's own failure as a model-visible :class:`~tai42_contract.tools.ClientToolError`. A
-transformed tool runs its own transform, which validates its arguments. The adaptation to any one
-engine's tool type lives with that engine.
+tool's own failure as a model-visible :class:`~tai42_contract.tools.ClientToolError`; every other
+error, the ask park seam's caller-ask refusal among them, propagates raw. A transformed tool runs
+its own transform, which validates its arguments. The adaptation to any one engine's tool type
+lives with that engine.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from fastmcp.utilities.types import get_cached_typeadapter
 from makefun import create_function
 from pydantic import ValidationError
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.interactions import ResumeBuffered, RunTerminalFailed, SuspendedInteraction
+from tai42_contract.interactions import CallerAskNoLanding, ResumeBuffered, RunTerminalFailed, SuspendedInteraction
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.tools import ClientTool, ClientToolError, UndeclaredPauseError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
@@ -137,7 +138,9 @@ class _ClientToolCall:
     Remembers the body's own last failure, so the handle maps that failure — and nothing of the
     seam around it (the gate, the identity gate, validation, the park refusal) — to a model-visible
     tool error once the seam's retry has spent its attempts; and what the handle hands of the run
-    that settled, :attr:`handed`.
+    that settled, :attr:`handed`. An undeclared park and the ask park seam's caller-ask refusal
+    (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the body are no failure of
+    its own: both propagate raw.
     """
 
     def __init__(self, binding: _ClientToolsMixin, tool_obj: Tool, bound_run: _ClientBody) -> None:
@@ -168,9 +171,10 @@ class _ClientToolCall:
         kwargs = await run.prepare(arguments)
         try:
             made = await run.body(kwargs)
-        except UndeclaredPauseError:
-            # An undeclared park refused by a dispatch inside the body propagates raw, never as a
-            # tool error: a registration fault the model must not retry around.
+        except (UndeclaredPauseError, CallerAskNoLanding):
+            # An undeclared park refused by a dispatch inside the body is a registration fault, and the
+            # ask park seam's caller-ask refusal ends the run that asked: each propagates raw, never as
+            # a tool error the model could route around.
             raise
         except Exception as exc:
             self.body_failure = exc
@@ -241,9 +245,9 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
         a park and makes what it hands of the result. The body's own failure and the seam's refusal
         of the call before the body runs (:data:`_SEAM_REFUSALS`, in the seam's own words, chained
         from its error) reach the model as a :class:`ClientToolError`; every other error of the seam
-        propagates raw. A park signal is returned as it is. The model never sees a secret value:
-        the engine feeds a result to the model, its checkpoint and its trace, so a wrapped secret
-        is masked before it leaves here.
+        propagates raw, the ask park seam's caller-ask refusal among them. A park signal is
+        returned as it is. The model never sees a secret value: the engine feeds a result to the
+        model, its checkpoint and its trace, so a wrapped secret is masked before it leaves here.
         """
         name = tool_obj.name
         # Built at bind, so a registration no handle can run is refused before the engine holds it.

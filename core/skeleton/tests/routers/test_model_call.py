@@ -1,30 +1,46 @@
-"""``POST /api/model-call``: its JSON answer, its stream of the run's events and how a leaving client ends the run."""
+"""``POST /api/model-call``: its JSON answer, its stream of the run's events and how a leaving client ends the run.
+
+The leaving client's cases run the model call on the platform's own app, its run row on a recording runs index: one
+that leaves inside a tool call ends the run ``aborted`` with no model request after it; one that leaves once the run
+paused leaves it ``parked``.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
+from tai42_contract.states import StateContext
 from tai42_kit.llm.stream_projection import LoopEvent
+from tai42_kit.utils.state_context import state_context
 
 import tai42_skeleton.routers.model_call as router
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import StepBoundReachedError, UsageMissingError
+from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
 from tai42_skeleton.operations.model_call.operation import CallReport
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.run import CallEnd
 
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from .._fakes.scripted_chat import answer, call
 from .._http_requests import http_request
+from ..operations.model_call._rig import DURABLE, RigStores, bind_rig_stores, on_the_platform
 from ._sse_stream import stream_chunks
 
 _USAGE = {"input_tokens": 3, "output_tokens": 2, "cost_usd": None}
 
 
-def _call(body: Any, *, stream: bool = False, after_body: Literal["body", "disconnect"] = "body") -> Request:
+def _call(
+    body: Any, *, stream: bool = False, after_body: Literal["body", "disconnect", "connected"] = "body"
+) -> Request:
     headers = {"content-type": "application/json", **({"accept": "text/event-stream"} if stream else {})}
     return http_request(
         "POST", "/api/model-call", body=json.dumps(body).encode(), headers=headers, after_body=after_body
@@ -152,3 +168,111 @@ async def test_a_client_leaving_the_json_form_ends_nothing(dispatch: _Dispatch) 
     response = await router.call_model(_call({"input": {"text": "hi"}}, after_body="disconnect"))
     assert _body(response)["data"]["answer"] == "hello"
     assert not dispatch.cancelled
+
+
+def _leaving_stream(body: Any, leaving: asyncio.Event) -> Request:
+    """A stream request whose client is connected until ``leaving`` is set, then gone."""
+    base = _call(body, stream=True, after_body="connected")
+    delivered = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        if leaving.is_set():
+            return {"type": "http.disconnect"}
+        await asyncio.Event().wait()
+        raise AssertionError("a connected client's read returns only when it leaves")
+
+    return Request(base.scope, receive)
+
+
+async def _until(condition: Any) -> None:
+    for _ in range(500):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the condition never held")
+
+
+@pytest.fixture
+def platform_stream(
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+) -> tuple[RecordingRunIndexStore, RigStores]:
+    monkeypatch.setattr(router, "_LEAVE_READ_SECONDS", 0.01)
+    stores = RigStores()
+    bind_rig_stores(monkeypatch, stores)
+    return install_run_index_store(monkeypatch, RecordingRunIndexStore()), stores
+
+
+_DOOR = StateContext(door="api:model-call", candidates=None, thread=None)
+
+
+@pytest.mark.usefixtures("preset_use_admitted")
+async def test_a_client_leaving_the_stream_inside_a_tool_call_ends_the_run_aborted(
+    monkeypatch: pytest.MonkeyPatch, platform_stream: tuple[RecordingRunIndexStore, RigStores]
+) -> None:
+    runs, stores = platform_stream
+    model = stores.script(call("hold_on"), answer("never read"))
+    leaving = asyncio.Event()
+    cut: list[bool] = []
+
+    async with on_the_platform(monkeypatch) as app:
+
+        @app.tools.tool(force=True, name="hold_on")
+        async def hold_on() -> str:
+            """Holds the call until it is cut."""
+            leaving.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cut.append(True)
+                raise
+            return "never"
+
+        with state_context(_DOOR):
+            response = await router.call_model(
+                _leaving_stream({"input": {"text": "hi"}, "tools": ["hold_on"]}, leaving)
+            )
+            await _until(lambda: runs.terminals)
+            await response.body_iterator.aclose()  # type: ignore[attr-defined]
+
+    assert runs.outcomes == ["aborted"]
+    assert cut == [True]
+    assert len(model.sent) == 1
+
+
+@pytest.mark.usefixtures("preset_use_admitted")
+async def test_a_client_leaving_the_stream_once_the_run_paused_leaves_it_parked(
+    monkeypatch: pytest.MonkeyPatch, platform_stream: tuple[RecordingRunIndexStore, RigStores]
+) -> None:
+    runs, stores = platform_stream
+    stores.script(call("ask_once"))
+    leaving = asyncio.Event()
+
+    async with on_the_platform(monkeypatch) as app:
+
+        @app.tools.tool(force=True, name="ask_once", meta={"tai42/pauses": True})
+        async def ask_once() -> SuspendedInteraction:
+            """Asks a person and pauses."""
+            owner = get_resume_continuation_tool()
+            assert owner is not None
+            return SuspendedInteraction(
+                interaction_id="q1",
+                expiry_at=datetime.now(UTC) + timedelta(hours=1),
+                resume_owner=owner,
+                interaction_ids=["q1"],
+            )
+
+        body = {"input": {"text": "hi"}, "tools": ["ask_once"], "thread": "t", "checkpoint_provider": DURABLE}
+        with state_context(_DOOR):
+            response = await router.call_model(_leaving_stream(body, leaving))
+            frames = _frames(await stream_chunks(response))
+            leaving.set()
+            await asyncio.sleep(0.05)
+
+    assert frames[-1][0] == "result"
+    assert "pause" in frames[-1][1]
+    assert runs.outcomes == ["parked"]
+    assert await pause_index().live_steps(pause_thread_key(DURABLE, stored_thread_name("alice", "t"))) != []

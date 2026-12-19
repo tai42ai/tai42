@@ -1,10 +1,12 @@
-"""The model call's test rig: a scripted model, tools in reach, one in-process store per checkpoint provider and the
-pause index on an in-process Redis, under an app that serves the tools, a principal and a run row."""
+"""The model call's test rig: a scripted model, one in-process store per checkpoint provider and the pause index on an
+in-process Redis, bound alone under the platform's own app or with tools in reach under an app that serves them, a
+principal and a run row."""
 
 from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -20,8 +22,10 @@ from tai42_contract.states import StateContext
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app.instance import app as platform_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import NoOpMonitoring
 from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
@@ -48,7 +52,8 @@ class RigTool:
 
     async def invoke(self, arguments: dict[str, Any]) -> Any:
         self.calls.append(dict(arguments))
-        return self.run(**arguments)
+        result = self.run(**arguments)
+        return await result if inspect.isawaitable(result) else result
 
 
 class RigTools:
@@ -93,12 +98,12 @@ class RigInteractions:
 
 
 @dataclass
-class Rig:
-    """The rig of one test: its app, its stores, its pause Redis and the model each call is built with."""
+class RigStores:
+    """The model call's stores of one test: one in-process saver per checkpoint provider, the pause Redis, the threads
+    marked active and finished, and the model each call is built with; each call runs under the app bound."""
 
-    tools: RigTools
-    savers: dict[str, InMemorySaver]
-    redis: Any
+    savers: dict[str, InMemorySaver] = field(default_factory=dict)
+    redis: Any = field(default_factory=lambda: aioredis.FakeRedis(decode_responses=True))
     models: list[ScriptedChatModel] = field(default_factory=list)
     active: list[tuple[str, str]] = field(default_factory=list)
     finished: list[tuple[str, str]] = field(default_factory=list)
@@ -119,6 +124,13 @@ class Rig:
             return await run_model_call(ModelCallArguments.model_validate(arguments))
 
 
+@dataclass
+class Rig(RigStores):
+    """The rig of one test: its stores, under an app that serves the rig's tools."""
+
+    tools: RigTools = field(default_factory=RigTools)
+
+
 def asking_tool(interaction_id: str, *, caller: bool = False) -> RigTool:
     """A tool that asks and pauses as the platform's ``ask`` does: only where a resume continuation is bound."""
 
@@ -137,33 +149,25 @@ def asking_tool(interaction_id: str, *, caller: bool = False) -> RigTool:
     return RigTool(name="ask", run=ask, description="Ask a person.", pauses=True)
 
 
-@contextlib.contextmanager
-def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
-    """Bind the rig for one test."""
-    tools = RigTools()
-    savers: dict[str, InMemorySaver] = {}
-    redis = aioredis.FakeRedis(decode_responses=True)
-    rig = Rig(tools=tools, savers=savers, redis=redis)
+def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
+    """Serve the model call's stores and its model from ``stores`` for one test."""
 
     class _Registry:
         async def get_checkpointer(self, *, provider: str, conn_string: Any = None) -> InMemorySaver:
-            return savers.setdefault(provider, InMemorySaver())
+            return stores.savers.setdefault(provider, InMemorySaver())
 
     @contextlib.asynccontextmanager
     async def _client() -> AsyncIterator[Any]:
-        yield redis
+        yield stores.redis
 
     async def _model(provider: str, **kwargs: Any) -> ScriptedChatModel:
-        return rig.models.pop(0)
-
-    async def _in_reach(app: Any, selected: Any) -> list[str]:
-        return list(selected)
+        return stores.models.pop(0)
 
     async def _active(names: list[str], *, provider: str) -> None:
-        rig.active.extend((provider, name) for name in names)
+        stores.active.extend((provider, name) for name in names)
 
     async def _finished(names: list[str], *, provider: str) -> None:
-        rig.finished.extend((provider, name) for name in names)
+        stores.finished.extend((provider, name) for name in names)
 
     settings = ModelCallRedisSettings(redis_url="redis://rig")
     monkeypatch.setattr(thread_store, "mark_threads_active", _active)
@@ -171,12 +175,38 @@ def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
     monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
     monkeypatch.setattr(thread_store, "durable_checkpoint_providers", lambda: frozenset({DURABLE}))
     monkeypatch.setattr(prepare, "get_llm_async", _model)
-    monkeypatch.setattr("tai42_skeleton.sessions.tool_reach.tools_in_reach", _in_reach)
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_client))
     monkeypatch.setattr(pause_index_module, "_index", None)
+
+
+@contextlib.contextmanager
+def rig_bound(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    """Bind the rig for one test."""
+    rig = Rig()
+
+    async def _in_reach(app: Any, selected: Any) -> list[str]:
+        return list(selected)
+
+    bind_rig_stores(monkeypatch, rig)
+    monkeypatch.setattr("tai42_skeleton.sessions.tool_reach.tools_in_reach", _in_reach)
     app = SimpleNamespace(
-        tools=tools, interactions=RigInteractions(), monitoring=SimpleNamespace(active=NoOpMonitoring())
+        tools=rig.tools, interactions=RigInteractions(), monitoring=SimpleNamespace(active=NoOpMonitoring())
     )
     with tai42_app.bound(app):
         yield rig
+
+
+@contextlib.asynccontextmanager
+async def on_the_platform(
+    monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any] | None = None
+) -> AsyncIterator[Any]:
+    """The platform's own app started over ``manifest``, dispatching as ``alice``, whom its authorization admits."""
+
+    async def _admitted(*_arguments: Any) -> None:
+        """The identity's authorization, admitting: who may call is not what the tests prove."""
+
+    async with platform_app.app_context(Manifest.model_validate(manifest or {})):
+        monkeypatch.setattr(platform_app._tool_binding, "_authorize_execution_dispatch", _admitted)
+        with execution_identity_scope(CallerIdentity(user_id="alice", principal="alice", key_fingerprint="")):
+            yield platform_app

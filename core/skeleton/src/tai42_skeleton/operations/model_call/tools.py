@@ -99,8 +99,8 @@ def _taken_over(tool: str, result: Any, questions: DriveQuestions) -> Any:
 def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> ToolCall:
     async def call(name: str, arguments: dict[str, Any]) -> Any:
         with chained_tool_call():
-            result = await clients[name].invoke(arguments)
-        return _taken_over(name, result, questions)
+            # Taken over under the call's chain: a nested run's pause becomes this run's pause on the chain key.
+            return _taken_over(name, await clients[name].invoke(arguments), questions)
 
     return call
 

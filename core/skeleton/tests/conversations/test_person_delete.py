@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from tai42_contract.conversations import Person, PersonAddress
+from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
+from tai42_contract.tools import ToolRunKind
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -25,11 +27,13 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.persons import ConversationPersonStore, _address_key_of
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
+from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
-from .conftest import answer_checkpoints_with, create_record
+from .conftest import DeclaresNoRunKind, answer_checkpoints_with, create_record, serve_tool
 from .fake_record_redis import FakeRecordRedis
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .read_doors_harness import RoutingRowsManager
@@ -227,6 +231,47 @@ async def test_delete_person_is_idempotent(fake, checkpoint_saver):
         "absorbed_person_ids": [],
     }
     assert checkpoint_saver.deleted == [_PERSON_THREAD, _PERSON_THREAD]
+
+
+class _ModelCallTarget(DeclaresNoRunKind):
+    """The route's target: a tool declaring the run kind ``model-call`` and exposing ``thread``."""
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        return "model-call"
+
+    async def get_tool(self, key: str) -> SimpleNamespace:
+        return SimpleNamespace(parameters={"type": "object", "properties": {"input": {}, "thread": {}}})
+
+
+async def test_an_erase_forgets_the_persons_model_call_thread_once_and_its_retry_finds_none_left(
+    fake, checkpoint_saver, monkeypatch
+):
+    route = ChannelConversationRoute(
+        owner="svc",
+        route_name="chat-a",
+        door="channel:twilio",
+        target_kind="tool",
+        target_name="model_call",
+        runs_as="svc",
+        our_identity="+1",
+        runs_as_fingerprint="fp",
+    )
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager(route))
+    serve_tool(monkeypatch, _ModelCallTarget())
+    _seed_person(fake, _person())
+    fake.seed_route("chat-a")
+    await _seed_record("chat-a", "pa")
+    model_call_thread = stored_thread_name(route_turn_principal(route), _PERSON_THREAD)
+
+    first = await ops.delete_conversation_person(_PERSON_ID)
+    assert first["erased"] is True
+    assert checkpoint_saver.deleted == [_PERSON_THREAD, model_call_thread]
+
+    # The row is gone with the routes its thread was cleared across: no write can name the person
+    # again, so the retry forgets the aggregated checkpoint alone.
+    second = await ops.delete_conversation_person(_PERSON_ID)
+    assert second["erased"] is False
+    assert checkpoint_saver.deleted == [_PERSON_THREAD, model_call_thread, _PERSON_THREAD]
 
 
 async def test_delete_unknown_person_forgets_the_checkpoint_with_erased_false(fake, checkpoint_saver):

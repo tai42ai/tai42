@@ -1275,9 +1275,11 @@ class RecordingSaver:
 
 
 def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> None:
-    """Answer the checkpoint provider with ``saver``."""
+    """Answer the checkpoint provider with ``saver``, the model call's threads' store among its readers."""
     import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
     import tai42_kit.llm.settings as settings_mod
+
+    from tai42_skeleton.operations.model_call import thread_store as model_call_thread_store
 
     class _Registry:
         async def get_checkpointer(self, provider: str, conn_string: str | None) -> object:
@@ -1287,8 +1289,10 @@ def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> N
         checkpoint = "memory"
         checkpoint_conn_string = None
 
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _Registry())
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _ProviderSettings())
+    for module in (registry_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "checkpoint_registry", lambda: _Registry())
+    for module in (settings_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "llm_provider_settings", lambda: _ProviderSettings())
 
 
 @pytest.fixture

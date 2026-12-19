@@ -6,7 +6,7 @@ the model call's own side â€” its pause index, its thread and its kill handler â
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import pytest
@@ -14,14 +14,16 @@ from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, RunFailed, SuspendedInteraction
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
 
+from tai42_skeleton.operations.model_call.input import ModelCallArguments
 from tai42_skeleton.operations.model_call.names import pause_thread_key, stored_thread_name
+from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_kill_handler
 
 from ..._fakes.scripted_chat import answer, call
-from ._rig import DURABLE, Rig, asking_tool, rig_bound
+from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
 
 
 class RigPlatform:
@@ -29,10 +31,13 @@ class RigPlatform:
 
     def __init__(self) -> None:
         self.pending: dict[str, list[str]] = {}
+        self.chains: dict[str, list[str]] = {}
         self.ends: dict[str, str] = {}
 
-    def asked(self, run_delivery_id: str, interaction_id: str) -> None:
+    def asked(self, run_delivery_id: str, interaction_id: str, *, chain_keys: Sequence[str] = ()) -> None:
+        """A question of the run, asked by a run nested under the calls ``chain_keys`` name, innermost first."""
         self.pending.setdefault(run_delivery_id, []).append(interaction_id)
+        self.chains[interaction_id] = list(chain_keys)
 
     def answered(self, interaction_id: str) -> None:
         for members in self.pending.values():
@@ -44,7 +49,8 @@ class RigPlatform:
         if not members:
             return False
         for member in members:
-            await model_call_kill_handler(member, reason)
+            for node in (member, *self.chains.get(member, ())):
+                await model_call_kill_handler(node, reason)
         self.ends[run_delivery_id] = terminal
         return True
 
@@ -79,13 +85,13 @@ async def _paused_call(rig: Rig, platform: RigPlatform, interaction_id: str = "q
     return paused
 
 
-def _thread_key() -> str:
-    return pause_thread_key(DURABLE, stored_thread_name("alice", "t"))
+def _thread_key(thread: str = "t") -> str:
+    return pause_thread_key(DURABLE, stored_thread_name("alice", thread))
 
 
-def _tool_lines(rig: Rig) -> list[str]:
+def _tool_lines(rig: Rig, thread: str = "t") -> list[str]:
     saver = rig.savers[DURABLE]
-    latest = saver.get_tuple({"configurable": {"thread_id": stored_thread_name("alice", "t")}})
+    latest = saver.get_tuple({"configurable": {"thread_id": stored_thread_name("alice", thread)}})
     assert latest is not None
     messages = latest.checkpoint["channel_values"]["messages"]
     return [str(m.content) for m in messages if isinstance(m, ToolMessage)]
@@ -164,6 +170,47 @@ async def test_a_step_the_platform_no_longer_holds_is_ended_by_the_later_call(ri
 
     assert await pause_index().live_steps(_thread_key()) == []
     assert _tool_lines(rig) == [f"withdrawn: {thread_wait.UNHELD_STEP_CAUSE}"]
+
+
+async def test_a_call_on_a_thread_paused_through_a_nested_model_call_withdraws_the_nested_question(
+    rig: Rig, platform: RigPlatform
+) -> None:
+    rig.tools.add(asking_tool("q1"))
+
+    async def nested_call(**_arguments: Any) -> Any:
+        return await run_model_call(
+            ModelCallArguments.model_validate(
+                {"input": {"text": "ask"}, "thread": "n", "checkpoint_provider": DURABLE, "tools": ["ask"]}
+            )
+        )
+
+    rig.tools.add(RigTool(name="nested", run=nested_call, pauses=True))
+    rig.script(call("nested"))
+    rig.script(call("ask", question="colour?"))
+    with tool_call_frame():
+        paused = await rig.call(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["nested"])
+        run_delivery_id = get_run_delivery_id()
+    assert isinstance(paused, SuspendedInteraction)
+    assert run_delivery_id is not None
+    [step] = await pause_index().live_steps(_thread_key())
+    barrier = await pause_index().read_barrier(_thread_key(), step)
+    assert barrier is not None
+    [chain_key] = barrier.expected
+    assert chain_key != "q1"
+    platform.asked(run_delivery_id, "q1", chain_keys=[chain_key])
+    second = rig.script(answer("went on without it"))
+
+    assert await rig.call(input={"text": "never mind"}, thread="t", checkpoint_provider=DURABLE) == (
+        "went on without it"
+    )
+
+    withdrawn = f"withdrawn: {thread_wait.LATER_CALL_CAUSE}"
+    assert await pause_index().live_steps(_thread_key()) == []
+    assert await pause_index().live_steps(_thread_key("n")) == []
+    assert _tool_lines(rig) == [withdrawn]
+    assert _tool_lines(rig, "n") == [withdrawn]
+    assert [m.type for m in second.sent[0]][-3:] == ["ai", "tool", "human"]
+    assert second.sent[0][-2].content == withdrawn
 
 
 def _asking_in_turn(interaction_ids: list[str]) -> Any:

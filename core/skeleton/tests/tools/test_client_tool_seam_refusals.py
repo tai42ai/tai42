@@ -4,7 +4,8 @@ A call the tier fence refuses, one the bound identity's authorization denies, on
 after the handle was bound and one whose connection the acting principal does not hold each raise a
 :class:`ClientToolError` in the seam's own words, chained from the seam's typed error, on the
 function branch (the tool's own handle) and on the transformed branch (a preset over it). A dispatch
-under no door context is a platform fault and leaves the handle raw.
+under no door context is a platform fault and leaves the handle raw, and so does the ask park seam's
+refusal of a caller ask with no landing: it ends the run that asked, never a tool error the model reads.
 """
 
 from __future__ import annotations
@@ -18,11 +19,18 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.providers import ConfigFieldSpec, ConnectorDescriptor, ConnectorWay, WayCredential
 from tai42_contract.doors import MissingDoorContextError
+from tai42_contract.interactions import (
+    CallerAskLanding,
+    CallerAskNoLanding,
+    caller_ask_no_landing_outcome,
+    declare_caller_ask_landing,
+)
 from tai42_contract.tools import ClientTool, ClientToolError
 
 import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.interactions.ask.park import resolve_async_continuation
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedError
 from tai42_skeleton.tools.binding import call_connection as call_connection_module
@@ -39,19 +47,23 @@ _PRESET = "refusal_preset"
 _BRANCHES = [_BASE, _PRESET]
 
 
-def _register_base(**tool_options: Any) -> None:
+def _register_base(*, body_asks_its_caller: bool = False, **tool_options: Any) -> None:
     @app.tools.tool(force=True, name=_BASE, **tool_options)
     async def refusal_probe(q: str = "x") -> str:
-        """A probe body, reached only past the seam."""
+        """A probe body, reached only past the seam; one that asks its caller parks through the ask seam."""
+        if body_asks_its_caller:
+            resolve_async_continuation("caller")
         return q
 
 
-def _within_handles(body: Callable[[dict[str, ClientTool]], Awaitable[None]], **tool_options: Any) -> None:
+def _within_handles(
+    body: Callable[[dict[str, ClientTool]], Awaitable[None]], *, body_asks_its_caller: bool = False, **tool_options: Any
+) -> None:
     """Run ``body`` over the probe's handle and its preset's, under an app context serving both."""
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            _register_base(**tool_options)
+            _register_base(body_asks_its_caller=body_asks_its_caller, **tool_options)
             await app.preset_manager.register(_PRESET, _BASE, {}, [], "The probe, through a preset")
             handles = await app.tools.get_client_tools(_BRANCHES)
             await body({handle.name: handle for handle in handles})
@@ -160,3 +172,18 @@ def test_a_dispatch_under_no_door_context_leaves_the_handle_raw(branch: str):
         assert not isinstance(caught.value, ClientToolError)
 
     _within_handles(body)
+
+
+@pytest.mark.usefixtures("door_context")
+@pytest.mark.parametrize("branch", _BRANCHES)
+def test_the_park_seams_caller_ask_refusal_leaves_the_handle_raw(branch: str):
+    async def body(handles: dict[str, ClientTool]) -> None:
+        with (
+            declare_caller_ask_landing(CallerAskLanding(can_land=False, label="chat")),
+            pytest.raises(CallerAskNoLanding) as caught,
+        ):
+            await handles[branch].invoke({"q": "x"})
+        assert not isinstance(caught.value, ClientToolError)
+        assert caught.value.outcome == caller_ask_no_landing_outcome("chat")
+
+    _within_handles(body, body_asks_its_caller=True)
