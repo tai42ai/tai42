@@ -19,12 +19,12 @@ from pydantic import ValidationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.template import TemplatedText
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
-from tai42_skeleton.model_refusals import refusals_text
 
 # The policy a principal with no policy row exports, and the body a restored principal
 # gets when its archive entry carries none. Copied with ``dict(...)`` at each use.

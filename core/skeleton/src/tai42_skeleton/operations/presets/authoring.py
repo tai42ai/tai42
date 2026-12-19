@@ -15,10 +15,10 @@ from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
 from tai42_contract.template import TemplatedText
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import require_admin
 from tai42_skeleton.operations.definition_door import definition_door

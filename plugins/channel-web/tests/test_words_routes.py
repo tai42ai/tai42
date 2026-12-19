@@ -65,25 +65,27 @@ async def test_delete_clears_the_words_and_404s_when_none(web_env, stub_app, fak
 
 
 @pytest.mark.parametrize(
-    ("body", "field"),
+    ("body", "refusal"),
     [
-        ({"transport": {"no_such_sentence": "x"}}, "transport.no_such_sentence"),
-        ({"transport": {"busy": "   "}}, "transport.busy"),
-        ({"page": {"link_invalid": {"title": "x"}}}, "page.link_invalid.title"),
-        ({"colour": "blue"}, "colour"),
-        (["not", "an", "object"], "body"),
-        ({}, "body"),
-        ({"page": {}}, "page"),
-        ({"transport": {}}, "transport"),
-        ({"page": {"link_invalid": {}}}, "page.link_invalid"),
-        ({"page": {"link_invalid": {"heading": None}}}, "page.link_invalid"),
-        ({"page": {"link_invalid": {}}, "transport": {"busy": "Hold on a moment."}}, "page.link_invalid"),
+        ({"transport": {"no_such_sentence": "x"}}, "transport: Extra inputs are not permitted"),
+        ({"transport": {"busy": "   "}}, "transport.busy: "),
+        ({"page": {"link_invalid": {"title": "x"}}}, "page.link_invalid: Extra inputs are not permitted"),
+        ({"colour": "blue"}, "Extra inputs are not permitted"),
+        (["not", "an", "object"], "Input should be a valid dictionary"),
+        ({}, "Value error, "),
+        ({"page": {}}, "page: "),
+        ({"transport": {}}, "transport: "),
+        ({"page": {"link_invalid": {}}}, "page.link_invalid: "),
+        ({"page": {"link_invalid": {"heading": None}}}, "page.link_invalid: "),
+        ({"page": {"link_invalid": {}}, "transport": {"busy": "Hold on a moment."}}, "page.link_invalid: "),
     ],
 )
-async def test_put_outside_the_words_model_answers_422(web_env, stub_app, fake_redis: FakeRedis, body, field: str):
+async def test_put_outside_the_words_model_answers_422_naming_the_declared_path(
+    web_env, stub_app, fake_redis: FakeRedis, body, refusal: str
+):
     resp = await route_at(stub_app, _WORDS, "PUT").handler(_request("PUT", json_body=body))
     assert resp.status_code == 422
-    assert _body(resp)["error"].startswith(f"invalid request body: {field}: ")
+    assert _body(resp)["error"].startswith(f"invalid request body: {refusal}")
     assert await get_words(IDENTITY) is None
 
 

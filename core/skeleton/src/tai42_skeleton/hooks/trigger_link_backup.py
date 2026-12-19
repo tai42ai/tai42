@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -33,7 +34,6 @@ from tai42_skeleton.hooks.trigger_links import (
     scan_all_keys,
     validate_link_name,
 )
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)

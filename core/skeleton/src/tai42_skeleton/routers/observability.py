@@ -53,11 +53,11 @@ from tai42_contract.monitoring import (
     TraceNotFoundError,
 )
 from tai42_kit.doors import register_door
+from tai42_kit.model_refusals import validation_error_fields
 from tai42_kit.monitoring import resolve_refs
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
-from tai42_skeleton.model_refusals import validation_error_fields
 from tai42_skeleton.monitoring.registry import get_monitoring
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.observability import (

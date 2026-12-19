@@ -67,7 +67,7 @@ async def web_session_rotate(request: Request) -> Response:
     try:
         body = RotateBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(RotateBody, exc), 422)
     # A rotation mints a session, so a gated identity gates it too — same throttle then
     # code check as the page refusal. An ungated identity ignores the code.
     if await _entry_gate_outcome(request, body.identity, body.entry_code) is not None:

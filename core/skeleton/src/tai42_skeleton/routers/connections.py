@@ -45,6 +45,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.ownership import OwnerEndedError, RecordOutOfReachError
 from tai42_kit.db import component_store_configured
 from tai42_kit.doors import register_door
+from tai42_kit.model_refusals import validation_error_fields
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -54,7 +55,6 @@ from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCanc
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
 from tai42_skeleton.connectors.service import connection_service
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.model_refusals import validation_error_fields
 from tai42_skeleton.operations import (
     BadRequestError,
     PermissionDeniedError,

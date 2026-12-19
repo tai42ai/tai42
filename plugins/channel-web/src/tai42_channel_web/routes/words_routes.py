@@ -79,7 +79,7 @@ async def web_words_replace(request: Request) -> Response:
     try:
         words = WebWords.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(WebWords, exc), 422)
     await set_words(identity, words)
     return _ok(stored_payload(words))
 

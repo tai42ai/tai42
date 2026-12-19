@@ -176,7 +176,7 @@ async def web_uploads(request: Request) -> Response:
         try:
             identity = IdentityBody.model_validate({"identity": form.get("identity")}).identity
         except ValidationError as exc:
-            return _error(_body_refusal(exc), 422)
+            return _error(_body_refusal(IdentityBody, exc), 422)
         if not _serves(registration, identity):
             return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
         upload = _single_upload(form)

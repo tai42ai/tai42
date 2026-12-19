@@ -16,12 +16,12 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import Channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AnswerFormat, check_addressing, check_ask_timing
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
-from tai42_skeleton.model_refusals import refusals_text
 
 from .format_args import check_format_arguments, parse_answer_format
 from .payload import normalize_schema

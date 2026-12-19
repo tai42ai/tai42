@@ -32,9 +32,9 @@ from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone_per_configuration
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 from tai42_skeleton.versioning.restore_checks import RestoreChecker, configuration_reader, restore_check_opener

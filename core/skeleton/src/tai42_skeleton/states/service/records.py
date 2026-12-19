@@ -37,9 +37,9 @@ from tai42_contract.states.models import (
 from tai42_contract.states.ops import validate_op
 from tai42_contract.states.pending import HeldPendingSave, PruneResult, RecordCheckPage
 from tai42_contract.states.validation import RecordCheckItem, RecordValidation
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.states.apply import guard_skip_rows
 
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import (
     HeldMode,

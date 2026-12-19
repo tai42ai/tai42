@@ -105,10 +105,12 @@ async def test_invalid_json_is_400_without_a_graph_call(provision_env, fake_http
 
 
 async def test_unknown_field_is_422_without_a_graph_call(provision_env, fake_httpx: FakeHttpx, route_handler):
-    status, body = await _call(route_handler, json.dumps({"phone": "1"}).encode())
+    status, body = await _call(route_handler, json.dumps({"secret-phone": "1"}).encode())
 
     assert status == 422
-    assert body["error"].startswith("invalid request body: phone: ")
+    assert body["error"].startswith("invalid request body: ")
+    assert "Extra inputs are not permitted" in body["error"]
+    assert "secret" not in body["error"]
     assert fake_httpx.calls == []
 
 

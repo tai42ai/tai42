@@ -47,4 +47,7 @@ async def test_a_body_that_does_not_validate_answers_422() -> None:
     assert body is None
     assert error is not None
     assert error.status_code == 422
-    assert json.loads(bytes(error.body)) == {"error": "invalid request body"}
+    assert json.loads(bytes(error.body)) == {
+        "error": "invalid request body",
+        "fields": [{"loc": ["name"], "type": "string_type"}],
+    }

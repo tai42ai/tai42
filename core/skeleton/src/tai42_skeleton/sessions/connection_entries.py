@@ -7,8 +7,8 @@ from functools import partial
 
 from pydantic import ValidationError
 from tai42_contract.agent_kinds import ConnectionEntry, ConnectionsSetting
+from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.sessions.kind_registry import installed_kinds
 from tai42_skeleton.sessions.kind_setting_writes import CheckedSetting, refuse_kind_setting_writes
 

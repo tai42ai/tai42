@@ -17,9 +17,9 @@ from pydantic import ValidationError
 from tai42_contract.backend import ScheduleImportReport, ScheduleRecord
 from tai42_contract.errors import OperationError
 from tai42_contract.sessions import SessionInput
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.interactions.record_media_claims import RecordClaims
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.record_target import (
     checked_record_target,
     claim_record_input,

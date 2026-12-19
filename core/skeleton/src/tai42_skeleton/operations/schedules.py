@@ -83,6 +83,7 @@ from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.backend import fire_schedule_door
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
@@ -96,7 +97,6 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,

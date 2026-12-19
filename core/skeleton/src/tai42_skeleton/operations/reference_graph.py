@@ -16,10 +16,10 @@ from pydantic import TypeAdapter, ValidationError
 from tai42_contract.presets import PresetBody, PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_refs
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.presets.definition import PresetDefinitionError, require_preset_description

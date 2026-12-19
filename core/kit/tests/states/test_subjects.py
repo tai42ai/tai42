@@ -174,13 +174,16 @@ async def test_a_foreign_shape_is_refused_without_reading_the_default_kind() -> 
 @pytest.mark.parametrize(
     ("ref", "field"),
     [
-        ({"target_kind": "nowhere", "target_name": "relay", "kind": "thread", "key": "k"}, "target_kind"),
-        ({"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": " "}, "key"),
-        ({"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": "k", "x": 1}, "x"),
-        ({"kind": "Bad Kind", "key": "k"}, "kind"),
+        ({"target_kind": "nowhere", "target_name": "relay", "kind": "thread", "key": "k"}, "target_kind: "),
+        ({"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": " "}, "key: "),
+        ({"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": "k", "x": 1}, "Extra inputs"),
+        ({"kind": "Bad Kind", "key": "k"}, "kind: "),
     ],
 )
-async def test_a_mapping_that_is_no_valid_subject_is_refused_naming_the_field(ref: Any, field: str) -> None:
+async def test_a_mapping_that_is_no_valid_subject_is_refused_naming_the_field_not_the_reference(
+    ref: Any, field: str
+) -> None:
     with pytest.raises(SubjectRefusedError) as refused:
         await _resolve(ref)
-    assert str(refused.value).startswith(f"state 'probe-state': subject {ref!r} is not a valid subject: {field}: ")
+    assert str(refused.value).startswith(f"state 'probe-state': the subject is not a valid subject: {field}")
+    assert repr(ref) not in str(refused.value)

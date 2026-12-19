@@ -14,6 +14,7 @@ from typing import Any
 from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.function_tool import FunctionTool
 from pydantic import TypeAdapter, ValidationError
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.typed_stored_refs import (
     TemplatedTextAt,
     ToolCall,
@@ -23,7 +24,6 @@ from tai42_kit.typed_stored_refs import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.schema import _VAR_PARAM_KINDS, _resolved_signature
 

@@ -55,9 +55,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import DiscoverAddressRequest, VendorAppRequest
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
+from tai42_kit.model_refusals import validation_error_fields
 
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
-from tai42_skeleton.model_refusals import validation_error_fields
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.connector_vendor_app import delete_vendor_app as _delete_vendor_app_op

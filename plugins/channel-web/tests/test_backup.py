@@ -69,6 +69,14 @@ async def test_a_document_that_is_not_a_valid_archive_is_refused_before_any_writ
     assert fake_redis.store == {}
 
 
+async def test_a_refused_words_entry_names_the_field_never_the_value(web_env, fake_redis: FakeRedis):
+    with pytest.raises(WordsArchiveError) as refused:
+        await import_words({"version": 1, "words": {IDENTITY: {"page": {"secret-key": "secret-value"}}}})
+    assert str(refused.value).endswith("are not valid: page: Extra inputs are not permitted")
+    assert "secret" not in str(refused.value)
+    assert await get_words(IDENTITY) is None
+
+
 @pytest.mark.parametrize("version", [2, True, None])
 async def test_a_document_of_a_version_this_plugin_does_not_read_is_refused_before_any_write(
     web_env, fake_redis: FakeRedis, version

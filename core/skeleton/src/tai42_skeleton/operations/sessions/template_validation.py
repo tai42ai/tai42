@@ -15,9 +15,9 @@ from __future__ import annotations
 from pydantic import ValidationError
 from tai42_contract.sessions import AgentTemplateBody, is_tool_pattern, tools_entry_refusal
 from tai42_contract.storage import is_name_segment
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
 from tai42_skeleton.sessions.kind_registry import InstalledKind, installed_kind

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from tai42_skeleton.model_refusals import refusals_text
+from tai42_kit.model_refusals import refusals_text
 
 
 def test_refusals_text_renders_a_refusal_of_any_validated_annotation() -> None:

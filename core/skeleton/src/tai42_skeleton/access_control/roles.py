@@ -29,13 +29,13 @@ from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import management, policy_version
 from tai42_skeleton.access_control.owed_completions import EnforcementNotRefreshedError, PolicyHistoryNotWrittenError
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import is_admin_policy
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone, hold_named_files
 from tai42_skeleton.template.stored_refs import condition_template_refs
 from tai42_skeleton.versioning.restore_checks import register_configuration_reader

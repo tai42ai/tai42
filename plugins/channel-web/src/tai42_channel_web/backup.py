@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_kit.backup.payload import read_payload_version
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_channel_web.routes.dtos import _clean_identity
 from tai42_channel_web.routes.session_access import _store_configured
@@ -58,7 +59,9 @@ def _archive_words(payload: Any) -> dict[str, WebWords]:
         try:
             words[identity] = WebWords.model_validate(entry)
         except ValidationError as exc:
-            raise WordsArchiveError(f"the {_SECTION} words for web route {identity!r} are not valid: {exc}") from exc
+            raise WordsArchiveError(
+                f"the {_SECTION} words for web route {identity!r} are not valid: {refusals_text(WebWords, exc)}"
+            ) from exc
     return words
 
 

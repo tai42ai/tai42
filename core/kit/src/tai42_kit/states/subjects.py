@@ -15,16 +15,17 @@ from pydantic import ValidationError
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import StateContext, StateSubject, SubjectCandidates
 
+from tai42_kit.model_refusals import refusals_text
 
-def _validated(state: str, ref: Mapping[str, Any], fields: Mapping[str, Any]) -> StateSubject:
-    """``fields`` validated as a :class:`StateSubject`; a refusal names the reference and each failing field."""
+
+def _validated(state: str, fields: Mapping[str, Any]) -> StateSubject:
+    """``fields`` validated as a :class:`StateSubject`; a refusal names each failing field, never its value."""
     try:
         return StateSubject.model_validate(dict(fields))
     except ValidationError as exc:
-        problems = "; ".join(
-            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
-        )
-        raise SubjectRefusedError(f"state {state!r}: subject {dict(ref)!r} is not a valid subject: {problems}") from exc
+        raise SubjectRefusedError(
+            f"state {state!r}: the subject is not a valid subject: {refusals_text(StateSubject, exc)}"
+        ) from exc
 
 
 def _from_mapping(state: str, ref: Mapping[str, Any], ctx: StateContext | None) -> StateSubject:
@@ -35,10 +36,10 @@ def _from_mapping(state: str, ref: Mapping[str, Any], ctx: StateContext | None) 
             f"state {state!r}: an explicit subject must give both target_kind and target_name or neither"
         )
     if has_target_kind:
-        return _validated(state, ref, ref)
+        return _validated(state, ref)
     candidates = _ambient_candidates(state, f"subject {dict(ref)!r}", ctx)
     target = {"target_kind": candidates.target_kind, "target_name": candidates.target_name}
-    return _validated(state, ref, {**target, **ref})
+    return _validated(state, {**target, **ref})
 
 
 def _ambient_candidates(state: str, named: str, ctx: StateContext | None) -> SubjectCandidates:
@@ -113,7 +114,7 @@ async def resolve_subject_reference(
         "kind": kind,
         "key": key,
     }
-    return _validated(state, fields, fields)
+    return _validated(state, fields)
 
 
 __all__ = ["resolve_subject_reference"]

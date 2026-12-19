@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -49,7 +50,6 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map_or_refusal
 from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.operations.reference_check import as_template_ref, reference_fault_lines
 from tai42_skeleton.operations.reference_graph import setting_references
 from tai42_skeleton.sessions.connection_entries import refuse_invalid_connection_entries

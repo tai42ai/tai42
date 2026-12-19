@@ -40,8 +40,8 @@ from tai42_contract.states.errors import StatesError, TemplateValidationError
 from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
+from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.schema import validate_schema

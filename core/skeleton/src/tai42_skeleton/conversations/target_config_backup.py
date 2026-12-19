@@ -19,10 +19,10 @@ from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, restore_target_config
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)

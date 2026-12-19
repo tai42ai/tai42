@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -30,7 +31,6 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     DoorFlipRefusedError,
 )
 from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, restore_route
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)

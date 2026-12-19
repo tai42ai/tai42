@@ -16,6 +16,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.errors import OperationError
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
@@ -28,7 +29,6 @@ from tai42_skeleton.hooks.trigger_link_backup import (
     restore_trigger_link,
 )
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 

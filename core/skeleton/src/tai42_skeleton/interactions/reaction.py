@@ -59,12 +59,12 @@ from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions import display_blocks_of, display_slot_text
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation import continuation_frame
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.model_refusals import refusals_text
 
 logger = logging.getLogger(__name__)
 

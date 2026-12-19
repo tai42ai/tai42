@@ -114,7 +114,7 @@ async def web_gate_toggle(request: Request) -> Response:
     try:
         body = GateToggleBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(GateToggleBody, exc), 422)
     await set_gate(identity, body.enabled)
     return _ok({"enabled": body.enabled})
 
@@ -148,7 +148,7 @@ async def web_gate_mint_code(request: Request) -> Response:
     try:
         body = MintCodeBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(MintCodeBody, exc), 422)
     raw_code, code_id = await mint_entry_code(identity, body.label, body.expires_at)
     expires_at = body.expires_at.astimezone(UTC).isoformat() if body.expires_at is not None else None
     return _ok({"code": raw_code, "code_id": code_id, "expires_at": expires_at})

@@ -23,6 +23,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_channel_whatsapp.flow_assets import set_business_public_key
 from tai42_channel_whatsapp.provisioning import flow_encryption_material
@@ -66,13 +67,6 @@ def _error(message: str, status_code: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status_code)
 
 
-def _body_refusal(exc: ValidationError) -> str:
-    """The first field-level reason the body was refused."""
-    first = exc.errors()[0]
-    field = ".".join(str(part) for part in first["loc"]) or "body"
-    return f"invalid request body: {field}: {first['msg']}"
-
-
 @tai42_app.http.custom_route(
     "/flow-encryption",
     door=PLUGIN_DOOR.name,
@@ -99,7 +93,7 @@ async def whatsapp_flow_encryption(request: Request) -> Response:
     try:
         body = ProvisionFlowEncryptionBody.model_validate(parsed)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(f"invalid request body: {refusals_text(ProvisionFlowEncryptionBody, exc)}", 422)
 
     try:
         material = flow_encryption_material(body.phone_number_id)

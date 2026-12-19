@@ -305,7 +305,7 @@ async def web_messages(request: Request) -> Response:
     try:
         body = MessageBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(MessageBody, exc), 422)
     # The per-message attachment COUNT is the operator's setting, enforced here before any
     # bind (the pure wire layer bounds only each id's shape); an over-count list is the
     # same 422 body refusal as a malformed one.
@@ -393,7 +393,7 @@ async def web_form_submit(request: Request) -> Response:
     try:
         body = FormSubmissionBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(FormSubmissionBody, exc), 422)
     bad_values = _object_refusal(body.values, "values object")
     if bad_values is not None:
         return _error(bad_values, 422)

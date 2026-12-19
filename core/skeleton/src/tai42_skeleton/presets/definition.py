@@ -21,10 +21,10 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_contract.versioning.models import DocumentRecord
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data.json_schema_util import InvalidJsonSchemaError, check_json_schema
 from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schema_body
 
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.presets.manager import branch_input_schema_error, preset_name_refusal
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
 from tai42_skeleton.presets.store import stored_preset_body, stored_preset_ownership

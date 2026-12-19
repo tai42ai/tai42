@@ -23,6 +23,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
@@ -35,7 +36,6 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import current_import_mode
-from tai42_skeleton.model_refusals import refusals_text
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 

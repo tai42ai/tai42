@@ -40,8 +40,8 @@ from tai42_contract.accounts.errors import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import CompletionOwedError, OperationError
+from tai42_kit.model_refusals import validation_error_fields
 
-from tai42_skeleton.model_refusals import validation_error_fields
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
