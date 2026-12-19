@@ -46,6 +46,7 @@ from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_windo
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.conversations.turn.routing import _Multichannel
 from tai42_skeleton.conversations.turn.unseen import read_unseen
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import run_attribution
 
@@ -290,7 +291,9 @@ async def _resolve_turn_record(
         # The sender's person is being erased: the turn takes the error outcome with the refusal
         # as its detail. Sent again after the erase, the address starts a fresh person.
         logger.warning("conversations: turn on route %r refused: %s", route.route_name, exc)
-        return _turn_record(intake, route, _TargetTurn(_tool_error(str(exc)), "none", None, _route_target(route))), None
+        return _turn_record(
+            intake, route, _TargetTurn(_tool_error(error_text(exc)), "none", None, _route_target(route))
+        ), None
     greeting_code = await pairing._mint_and_owe_greeting(multichannel, intake.thread_id) if created else None
     action = classify(text)
     if isinstance(action, Passthrough):

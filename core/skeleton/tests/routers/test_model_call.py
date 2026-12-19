@@ -19,7 +19,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
 from tai42_contract.states import StateContext
 from tai42_kit.llm.stream_projection import LoopEvent
-from tai42_kit.time_testing import park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.state_context import state_context
 
 import tai42_skeleton.routers.model_call as router
@@ -88,7 +88,7 @@ class _Dispatch:
             await report.sink(event)
         try:
             if self.hold is not None:
-                await self.hold.wait()
+                await park_until(self.hold)
         except asyncio.CancelledError:
             self.cancelled = True
             raise
@@ -166,11 +166,7 @@ async def test_a_client_leaving_the_stream_ends_the_run(dispatch: _Dispatch, mon
     monkeypatch.setattr(router, "_LEAVE_READ_SECONDS", 0.01)
     dispatch.hold = asyncio.Event()
     response = await router.call_model(_call({"input": {"text": "hi"}}, stream=True, after_body="disconnect"))
-    for _ in range(100):
-        if dispatch.cancelled:
-            break
-        await asyncio.sleep(0.01)
-    assert dispatch.cancelled
+    await poll_until(lambda: dispatch.cancelled)
     await response.body_iterator.aclose()  # type: ignore[attr-defined]
 
 
@@ -196,14 +192,6 @@ def _leaving_stream(body: Any, leaving: asyncio.Event) -> Request:
         raise AssertionError("a connected client's read returns only when it leaves")
 
     return Request(base.scope, receive)
-
-
-async def _until(condition: Any) -> None:
-    for _ in range(500):
-        if condition():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("the condition never held")
 
 
 @pytest.fixture
@@ -245,7 +233,7 @@ async def test_a_client_leaving_the_stream_inside_a_tool_call_ends_the_run_abort
             response = await router.call_model(
                 _leaving_stream({"input": {"text": "hi"}, "tools": ["hold_on"]}, leaving)
             )
-            await _until(lambda: runs.terminals)
+            await poll_until(lambda: bool(runs.terminals))
             await response.body_iterator.aclose()  # type: ignore[attr-defined]
 
     assert runs.outcomes == ["aborted"]
@@ -289,7 +277,7 @@ async def test_a_client_leaving_the_stream_once_the_run_paused_leaves_it_parked(
         body = {"input": {"text": "hi"}, "tools": ["ask_once"], "thread": "t", "checkpoint_provider": DURABLE}
         with state_context(_DOOR):
             response = await router.call_model(_leaving_stream(body, leaving))
-            async with asyncio.timeout(20):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 frames = _frames(await stream_chunks(response))
 
     assert cut == [True]

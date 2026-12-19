@@ -34,6 +34,7 @@ from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
 from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR, CallReport, reporting_call
 from tai42_skeleton.operations.response_models.model_call import ModelCallAnswer
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 
 _STREAM = "text/event-stream"
@@ -48,8 +49,8 @@ def _ended_by(exc: BaseException) -> OperationError:
     if isinstance(exc, ToolError) and isinstance(exc.__cause__, OperationError):
         return exc.__cause__
     if isinstance(exc, TurnTimeoutError):
-        return BudgetSpentError(str(exc))
-    return OperationFailedError(f"the model call failed: {exc}")
+        return BudgetSpentError(error_text(exc))
+    return OperationFailedError(f"the model call failed: {error_text(exc)}")
 
 
 async def _dispatch(request: ModelCallRequest, report: CallReport) -> VisitOutcome:

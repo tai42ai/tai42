@@ -19,6 +19,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sessions.live_cache import drop_handle, keep_handle, live_handle
 
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.kind_reads import KindDeclarationError, read_engine_hosts
 from tai42_skeleton.sessions.way_hosts import WayHostsUnreadError, session_way_hosts
@@ -87,20 +88,20 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
     try:
         environment = held.kind.environment(held.template)
     except Exception as exc:
-        raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
+        raise StepFailedError(failure_code, error_text(exc)) from exc
     try:
         prepared = await sandbox.prepare_environment(environment)
     except SandboxRefusedError as exc:
-        raise StepFailedError("prepare_refused", str(exc)) from exc
+        raise StepFailedError("prepare_refused", error_text(exc)) from exc
     except Exception as exc:
-        raise StepFailedError(failure_code, str(exc)) from exc
+        raise StepFailedError(failure_code, error_text(exc)) from exc
     try:
         engine_hosts = read_engine_hosts(held.kind)
         way_hosts = await session_way_hosts(held.kind, held.record.owner)
     except (KindDeclarationError, WayHostsUnreadError) as exc:
-        raise StepFailedError("create_refused", str(exc)) from exc
+        raise StepFailedError("create_refused", error_text(exc)) from exc
     except Exception as exc:
-        raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
+        raise StepFailedError(failure_code, error_text(exc)) from exc
     spec = SandboxSessionSpec(
         prepared_environment=prepared,
         workspace_key=held.session_id,
@@ -114,9 +115,9 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
     try:
         handle = await sandbox.create_session(spec)
     except SandboxRefusedError as exc:
-        raise StepFailedError("create_refused", str(exc)) from exc
+        raise StepFailedError("create_refused", error_text(exc)) from exc
     except Exception as exc:
-        raise StepFailedError(failure_code, str(exc)) from exc
+        raise StepFailedError(failure_code, error_text(exc)) from exc
     keep_handle(held.session_id, handle)
     held.sandbox = handle
     return handle.id

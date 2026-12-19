@@ -21,7 +21,7 @@ from tai42_contract.interactions import (
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT
 from tai42_kit.llm.thread_write import write_thread_messages
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.errors import UsageMissingError
@@ -114,7 +114,7 @@ async def test_a_call_stopped_between_its_tools_result_and_its_pause(rig: Rig, m
     monkeypatch.setattr(PauseMiddleware, "abefore_model", _held)
     rig.script(_calls("ask"))
     running = asyncio.create_task(_call(rig, "ask me", tools=["ask"]))
-    await asyncio.wait_for(reached.wait(), 5)
+    await wait_reached(reached, "the call")
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running

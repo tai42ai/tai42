@@ -26,6 +26,7 @@ from tai42_skeleton.states.service import reconcile as reconcile_mod
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
+from .._textless_errors import textless_errors
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -439,6 +440,22 @@ async def test_a_pool_fault_in_a_reconcile_program_is_not_the_author_s_error(
     with pytest.raises(RuntimeError, match=r"attach reconciler .* failed") as excinfo:
         await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
     assert isinstance(excinfo.value.__cause__, ComputeWorkerLostError)
+
+
+@textless_errors
+async def test_a_reconciler_that_raises_with_no_text_is_told_by_its_type(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    async def raises(*args: object, **kwargs: object) -> object:
+        raise error
+
+    await _attached_reconciler(svc)
+    monkeypatch.setattr(reconcile_mod, "run_jq_first", raises)
+    with pytest.raises(RuntimeError) as failed:
+        await svc.update_attachment_declarations(_STATE.name, "reconciler", {"allowed": ["a"]})
+    assert str(failed.value) == (
+        f"attach reconciler for template 'reconciler' on state {_STATE.name!r} failed: {type(error).__name__}"
+    )
 
 
 async def _budget_exceeded(*_args: object, **_kwargs: object) -> object:

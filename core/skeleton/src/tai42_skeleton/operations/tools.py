@@ -89,6 +89,7 @@ from tai42_skeleton.operations.response_models.tools import (
     ToolsSchemaMap,
     ToolTagListResponse,
 )
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
@@ -353,24 +354,22 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
             logger.warning("run-tool: %r resolved at lookup but did not resolve at dispatch; answering 404", tool_name)
             return NotFoundError(f"unknown tool: {tool_name}")
         logger.exception("run-tool %r raised unknown-tool %r during execution", tool_name, exc.tool_name)
-        return OperationFailedError(str(exc))
+        return OperationFailedError(error_text(exc))
     if isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == tool_name:
         # The caller's own input; the arguments another tool refuses inside the run are the run's failure.
-        return BadRequestError(str(exc))
+        return BadRequestError(error_text(exc))
     if isinstance(exc, RunTerminalFailed):
         return _terminal_failure(tool_name, exc)
     if isinstance(exc, UndeclaredPauseError):
         # The tool ran and parked without declaring that it can pause: the deployment's
         # registration lacks the capability declaration this call needs, not an execution
         # failure. The dispatch scope already recorded the run's ``error``.
-        return NotSupportedError(str(exc), extra={"tool": exc.tool})
+        return NotSupportedError(error_text(exc), extra={"tool": exc.tool})
     if isinstance(exc, (StatePendingSaveFailedError, StatePendingSaveTimeoutError)):
         # A subject of the run has a pending save (at the run entry, or a read inside the run).
         return _pending_save_refusal(exc)
     logger.exception("run-tool %r raised during execution", tool_name)
-    # A bare raise stringifies to ""; the class-name fallback keeps the envelope
-    # from emitting {"error": ""}.
-    return OperationFailedError(str(exc) or type(exc).__name__)
+    return OperationFailedError(error_text(exc))
 
 
 def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
@@ -402,7 +401,7 @@ def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
 
 def _unencodable_output(exc: ToolResultEncodingError) -> UpstreamError:
     """The 502 for tool output no JSON encoder can render, naming the tool and the offending JSON path."""
-    return UpstreamError(str(exc), extra={"tool": exc.tool_name, "path": exc.json_path})
+    return UpstreamError(error_text(exc), extra={"tool": exc.tool_name, "path": exc.json_path})
 
 
 def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTimeoutError) -> OperationError:
@@ -412,8 +411,8 @@ def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTim
     that did not finish within the drain timeout is unavailable (retry later).
     """
     if isinstance(exc, StatePendingSaveFailedError):
-        return ConflictError(str(exc), extra=exc.extra)
-    return UnavailableError(str(exc), extra=exc.extra)
+        return ConflictError(error_text(exc), extra=exc.extra)
+    return UnavailableError(error_text(exc), extra=exc.extra)
 
 
 @operation(

@@ -16,6 +16,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations.sessions import close_session, fork_session, rewind_session
 
+from .._textless_errors import textless_errors
 from .conftest import SessionWorld, notifications_on_the_real_redis, owner_notices, turn_row
 
 pytestmark = pytest.mark.integration
@@ -43,6 +44,26 @@ async def test_a_turn_that_raised_ends_with_one_text_on_its_error_and_its_row(
     assert error.data == {"code": "turn_failed", "message": stored, "fails_turn": True}
     row = await turn_row(session_id, 1)
     assert (row.outcome, row.error) == ("error", stored)
+    await world.released(session_id)
+
+
+@textless_errors
+async def test_a_turn_whose_raise_gives_no_text_ends_with_its_type_on_its_error_and_its_row(
+    world: SessionWorld, error: Exception
+) -> None:
+    async def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        raise error
+        yield  # pragma: no cover - makes this a generator
+
+    world.kind.turn = raising  # type: ignore[method-assign]
+    session_id = await world.opened()
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+
+    (written,) = await world.events_named(session_id, "error")
+    assert written.data == {"code": "turn_failed", "message": type(error).__name__, "fails_turn": True}
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("error", type(error).__name__)
     await world.released(session_id)
 
 

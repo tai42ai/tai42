@@ -305,10 +305,11 @@ def _validate_caller_object(preset: str, caller_object: dict[str, Any], input_sc
     """Validate the caller's object against the authored ``input_schema`` of ``preset``.
 
     A custom ``transform_fn`` bypasses FastMCP's own argument validation, so a mismatch is
-    re-raised as the refusal of the preset's arguments, reaching the caller unmasked.
+    re-raised as the refusal of the preset's arguments, reaching the caller unmasked: the place
+    and the rule it breaks, never the value.
     """
     try:
-        validate_against_json_schema(caller_object, input_schema)
+        validate_against_json_schema(caller_object, input_schema, redact_value=True)
     except JsonSchemaValidationError as exc:
         refusal = f"caller input does not match the preset's input_schema: {exc}"
         raise ToolArgumentsRefusedError(preset, refusal) from exc

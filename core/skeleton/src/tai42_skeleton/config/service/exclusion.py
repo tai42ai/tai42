@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from tai42_skeleton.app.reload_gate import hold_recorded, hold_recorded_blocking
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -123,7 +124,7 @@ async def write_exclusion(lock: ProcessLock, span: AbstractContextManager[None])
         # Raised outside the handler, so the error keeps the context it was raised with.
         raise held
     if record._failures:
-        record.release_error = "; ".join(f"{name}: {type(error).__name__}: {error}" for name, error in record._failures)
+        record.release_error = "; ".join(f"{name}: {named_error_text(error)}" for name, error in record._failures)
 
 
 def _log_release_failure(name: str, error: Exception, *, completed: bool, cancelled: bool) -> None:
@@ -146,7 +147,7 @@ def _log_release_failure(name: str, error: Exception, *, completed: bool, cancel
         "the config write failed to release %s: %s — %s; what it held may stay held until this process exits, "
         "so a later write can block or be refused until then",
         name,
-        f"{type(error).__name__}: {error}",
+        named_error_text(error),
         outcome,
         exc_info=error,
     )

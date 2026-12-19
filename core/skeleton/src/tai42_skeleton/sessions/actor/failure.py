@@ -28,7 +28,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from tai42_skeleton.runs.recorded_values import failure_text
+from tai42_skeleton.runs.recorded_values import error_text, failure_text
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended
@@ -200,16 +200,12 @@ async def execute_pending_fail(held: HeldSession, write: SessionWrite, ending: E
     return command is not None and await execute_fail(held, write, command, ending)
 
 
-def _raise_text(exc: Exception) -> str:
-    return str(exc) or type(exc).__name__
-
-
 def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
     """A kind call's raise read as the kind's failure under ``code``, with ``ending``; nothing on an ended session."""
 
     async def reading(exc: Exception) -> bool:
         async with held.fenced() as write:
-            return await write_kind_failure(held, write, code, _raise_text(exc), ending)
+            return await write_kind_failure(held, write, code, error_text(exc), ending)
 
     return reading
 
@@ -218,7 +214,7 @@ def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
     """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
 
     async def reading(exc: Exception) -> bool:
-        await leave_unapplied(held, command, code, _raise_text(exc))
+        await leave_unapplied(held, command, code, error_text(exc))
         return True
 
     return reading

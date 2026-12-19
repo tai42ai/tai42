@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
@@ -206,7 +207,7 @@ async def _step_to_engine_turn(
         try:
             identity = await bound_session_identity(held.record)
         except IdentityBindError as unbound:
-            refusal = str(unbound)
+            refusal = error_text(unbound)
     if refusal is not None:
         await step.end(held, _refused(holder, command, refusal))
         return None, refusal

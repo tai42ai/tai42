@@ -287,7 +287,7 @@ async def _run_tool_turn(
                     face, contract.start, payload, text=text, attachments=attachments, unseen=unseen
                 )
         except ModelCallInputError as exc:
-            return _tool_error(str(exc)), acts.action
+            return _tool_error(error_text(exc)), acts.action
         owned = owned_arguments(face, thread_id) if face is not None else {}
         # The route's optional door binding, read from the target config; handed to ``visit``, which
         # deposits it around ``start`` alone. A route with no binding deposits nothing.
@@ -324,12 +324,12 @@ async def _run_tool_turn(
             # the turn's failure detail — no key is read out of it — and carry the target's reply when
             # the failure has one; the line the participant reads is resolved at the record seam
             # (``failure_line``). Caught BEFORE the generic arm so the payload is preserved as the detail
-            # rather than collapsed to ``str(exc)``.
+            # rather than collapsed to the exception's text.
             failed = _terminal_failure(exc)
             logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
             return failed, _target_action(acts, receipt)
         except PermissionDeniedError as exc:
-            return _tool_error(f"turn denied: {exc}"), _target_action(acts, receipt)
+            return _tool_error(f"turn denied: {error_text(exc)}"), _target_action(acts, receipt)
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
             return _tool_error(f"turn error: {error_text(exc)}"), _target_action(acts, receipt)

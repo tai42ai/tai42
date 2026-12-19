@@ -13,6 +13,7 @@ from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from makefun import create_function
+from tai42_kit.model_refusals import unknown_field_text
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
@@ -50,7 +51,7 @@ def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]
     missing = [name for name in tool.parameters.get("required", []) if name not in arguments]
     unknown = [name for name in arguments if name not in tool.parameters.get("properties", {})]
     refusals = [f"{name}: Missing required argument" for name in missing]
-    refusals += [f"unknown field {name}" for name in unknown]
+    refusals += [unknown_field_text(name) for name in unknown]
     if refusals:
         raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
 

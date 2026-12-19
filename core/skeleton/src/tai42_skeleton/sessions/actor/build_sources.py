@@ -16,6 +16,7 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.sessions import AgentTemplate
 
 from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
@@ -28,7 +29,7 @@ async def build_identity_scope(held: HeldSession) -> AsyncIterator[None]:
     try:
         identity = await bound_session_identity(held.record)
     except IdentityBindError as unbound:
-        raise StepFailedError("build_refused", str(unbound)) from unbound
+        raise StepFailedError("build_refused", error_text(unbound)) from unbound
     with execution_identity_scope(identity):
         yield
 
@@ -38,7 +39,7 @@ async def refuse_unreached_build_sources(template: AgentTemplate) -> None:
     try:
         await reached_build_sources(template)
     except (RecordDisabledError, RecordOutOfReachError) as exc:
-        raise StepFailedError("build_refused", str(exc)) from exc
+        raise StepFailedError("build_refused", error_text(exc)) from exc
 
 
 async def check_build_sources(held: HeldSession, template: AgentTemplate) -> None:

@@ -21,6 +21,7 @@ from tai42_skeleton.connectors.runtime.http_status import exception_chain, mcp_h
 from tai42_skeleton.connectors.store.listing_store import KeptListing, listing_store_configured, read_kept_listing
 from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.presets.errors import PresetStoreReadError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.cache import mcp_probe_timeout, mcp_reload_probe_timeout
 from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
 from tai42_skeleton.tools import mcp_health
@@ -81,7 +82,7 @@ def _failure_message(exc: BaseException) -> str:
     """The failure's text; an exception group's carries its members' texts after its own message."""
     if isinstance(exc, BaseExceptionGroup):
         return f"{exc.message}: " + "; ".join(_failure_message(member) for member in exc.exceptions)
-    return str(exc)
+    return error_text(exc)
 
 
 def _unbound_reason(core: "ServingCore", title: str, name: str) -> str:

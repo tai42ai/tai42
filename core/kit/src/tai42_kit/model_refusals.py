@@ -27,6 +27,11 @@ def validation_error_fields(exc: ValidationError) -> list[dict[str, Any]]:
     return [{"loc": list(error["loc"]), "type": error["type"]} for error in exc.errors(include_url=False)]
 
 
+def unknown_field_text(place: str) -> str:
+    """The refusal of a key nothing declares, ``place`` the path to it."""
+    return f"unknown field {place}"
+
+
 def refusals_text(annotation: Any, exc: ValidationError, *, given: Any = None) -> str:
     """Each refusal of ``exc`` as ``<declared field path>: <rule>``, joined by ``"; "``.
 
@@ -48,7 +53,7 @@ def refusals_text(annotation: Any, exc: ValidationError, *, given: Any = None) -
     refusals: dict[str, None] = {}
     for error in exc.errors():
         unknown = undeclared_key(annotation, given, error)
-        text = _refusal(annotation, error["loc"], _rule_text(error)) if unknown is None else f"unknown field {unknown}"
+        text = _refusal(annotation, error["loc"], _rule_text(error)) if unknown is None else unknown_field_text(unknown)
         refusals[text] = None
     return "; ".join(refusals)
 
@@ -148,4 +153,4 @@ def _rule_text(error: ErrorDetails) -> str:
     return error["msg"]
 
 
-__all__ = ["refusals_text", "validation_error_fields"]
+__all__ = ["refusals_text", "unknown_field_text", "validation_error_fields"]

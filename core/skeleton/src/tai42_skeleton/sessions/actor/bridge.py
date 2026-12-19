@@ -320,7 +320,7 @@ class SessionBridge:
         try:
             bind = await acting.bind()
         except ActRefusedError as exc:
-            return BridgeCallResult(ok=False, error=str(exc))
+            return BridgeCallResult(ok=False, error=error_text(exc))
         if tool not in bind.reach:
             return BridgeCallResult(ok=False, error=_out_of_reach(tool))
         context = StateContext(door=bind.door, candidates=None, thread=acting.session_id, run=acting.run_id)

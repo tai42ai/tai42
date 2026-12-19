@@ -14,7 +14,7 @@ import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, wait_reached
 
 from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
@@ -73,14 +73,14 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_
 
     def hanging(_messages: Sequence[BaseMessage]) -> AIMessage:
         requested.set()
-        released.wait(20)
+        park_until_blocking(released)
         return answer("too late")
 
     step = await _paused(rig, asking_tool("q1"))
     rig.script(hanging)
     lost = asyncio.create_task(resume_model_call("q1", "blue"))
     try:
-        assert await asyncio.to_thread(requested.wait, 20)
+        assert await asyncio.to_thread(requested.wait, WAIT_TIMEOUT_S)
         await _lapsed(rig, step)
         model = rig.script(answer("blue it is"))
 

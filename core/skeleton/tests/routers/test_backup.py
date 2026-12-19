@@ -48,6 +48,7 @@ from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._fakes.write_span import ExclusiveWriteStore
 from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
+from .._textless_errors import textless_errors
 from ..access_control.conftest import install_access_control_redis, install_access_control_stores
 from ..versioning._backup_pg import seed_versioned_documents, serve_fake_versioning_backup_pg
 from ._backup_request import backup_post
@@ -861,6 +862,17 @@ async def test_storage_import_skips_traversal_key(monkeypatch):
 
 
 # -- absent/failing subsystem is a section error, not a 500 ------------------
+
+
+@textless_errors
+async def test_an_export_that_raises_with_no_text_is_told_by_its_type(monkeypatch, error):
+    async def raises(name: str) -> Any:
+        raise error
+
+    sections = [SimpleNamespace(name="broken", secret=False)]
+    _install(monkeypatch, registry=SimpleNamespace(sections=lambda: sections, export_section=raises))
+    document = response_json(await export_backup(backup_post({"sections": ["broken"]})))
+    assert (document["sections"], document["errors"]) == ({}, {"broken": type(error).__name__})
 
 
 async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch):

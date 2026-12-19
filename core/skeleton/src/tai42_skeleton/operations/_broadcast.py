@@ -41,6 +41,7 @@ from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, Unk
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.runs.recorded_values import error_text, named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity
@@ -374,7 +375,7 @@ class FleetBroadcastError(RuntimeError):
         span_release_error: str | None = None,
         local: LocalApplyResult | None = None,
     ) -> None:
-        super().__init__(f"{op_name}: change persisted but fleet propagation failed — {cause}")
+        super().__init__(f"{op_name}: change persisted but fleet propagation failed — {error_text(cause)}")
         self.report = report
         self.span_release_error = span_release_error
         self.local = local
@@ -559,7 +560,7 @@ def self_entry(bus: WorkerBus, entry: LocalApplyResult) -> LocalApplyResult | No
 
 def failed_apply(exc: Exception, payload: Any) -> LocalApplyResult:
     """The ``failed`` self entry of an apply that raised ``exc``, carrying ``payload``."""
-    return LocalApplyResult(outcome=OpOutcome.failed, payload=payload, error=f"{type(exc).__name__}: {exc}")
+    return LocalApplyResult(outcome=OpOutcome.failed, payload=payload, error=named_error_text(exc))
 
 
 async def validate_fleet_targets(bus: WorkerBus, targets: list[str] | None) -> None:

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -39,10 +39,12 @@ from tai42_skeleton.db import boot_gate
 from tai42_skeleton.db.boot_gate import SchemaOutOfDateError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.presets.errors import PresetStoreReadError
+from tai42_skeleton.presets.manager import PresetManager
 
 from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET, store_preset_body
+from .._textless_errors import textless_errors
 from ._fixtures.reload import reload_with
 
 pytestmark = [
@@ -253,6 +255,17 @@ def test_reload_mcp_raises_on_an_unreadable_preset_store_and_touches_nothing(ver
             assert "svc" not in instance.app._failed_mcps
 
     asyncio.run(run())
+
+
+@textless_errors
+async def test_a_preset_store_whose_failure_gives_no_text_is_told_by_its_type(error: Exception) -> None:
+    async def broken() -> Any:
+        raise error
+
+    manager = cast(Any, SimpleNamespace(_app=SimpleNamespace(presets=SimpleNamespace(list_active_bodies=broken))))
+    with pytest.raises(PresetStoreReadError) as unread:
+        await PresetManager.stored_preset_names(manager)
+    assert str(unread.value) == f"the preset store could not be read: {type(error).__name__}"
 
 
 def test_boot_fails_on_an_unreadable_preset_store(versioning_pg, monkeypatch):

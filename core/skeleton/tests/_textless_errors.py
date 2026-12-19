@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -21,9 +21,15 @@ class WrongTextError(Exception):
         return {"detail": "no text"}
 
 
+def textless[E: Exception](of: type[E]) -> E:
+    """An error of a subclass of ``of`` whose text method raises, made with none of the arguments ``of`` takes."""
+    error = type(f"Textless{of.__name__}", (of,), {"__str__": RaisingTextError.__str__})
+    return cast("E", error.__new__(error))
+
+
 textless_errors = pytest.mark.parametrize(
     "error", [RaisingTextError(), WrongTextError()], ids=["raises", "returns no text"]
 )
 
 
-__all__ = ["RaisingTextError", "WrongTextError", "textless_errors"]
+__all__ = ["RaisingTextError", "WrongTextError", "textless", "textless_errors"]

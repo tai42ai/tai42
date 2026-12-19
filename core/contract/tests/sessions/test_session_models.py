@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import get_args
 
@@ -19,6 +20,7 @@ from tai42_contract.sessions import (
     SessionRecord,
     SessionState,
     StoredFolder,
+    input_is_empty,
     tools_entry_refusal,
 )
 
@@ -224,6 +226,16 @@ def test_a_session_input_carries_text_and_media_ids() -> None:
         SessionInput.model_validate({"text": "hi", "bytes": "x"})
     with pytest.raises(ValidationError):
         SessionInput.model_validate({"attachments": [""]})
+
+
+@pytest.mark.parametrize(
+    ("text", "attachments", "empty"),
+    [(None, [], True), ("", (), True), ("hi", [], False), (None, [object()], False), ("", [object()], False)],
+)
+def test_an_input_is_empty_where_it_holds_no_text_and_no_attachment_of_any_form(
+    text: str | None, attachments: Collection[object], empty: bool
+) -> None:
+    assert input_is_empty(text, attachments) is empty
 
 
 @pytest.mark.parametrize(

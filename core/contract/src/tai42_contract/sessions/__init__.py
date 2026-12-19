@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_contract.sessions.inputs import MediaRef, SessionInput
+from tai42_contract.sessions.inputs import EMPTY_INPUT_REFUSAL, MediaRef, SessionInput, input_is_empty
 from tai42_contract.sessions.record import (
     SESSION_KIND,
     ExpiryCause,
@@ -30,6 +30,7 @@ from tai42_contract.sessions.template import (
 __all__ = [
     "AGENT_TEMPLATE_DOCUMENT_KIND",
     "AGENT_TEMPLATE_KIND",
+    "EMPTY_INPUT_REFUSAL",
     "SESSION_KIND",
     "AgentTemplate",
     "AgentTemplateBody",
@@ -48,6 +49,7 @@ __all__ = [
     "StoredFolder",
     "TemplateEnvironment",
     "TemplateTools",
+    "input_is_empty",
     "is_tool_pattern",
     "tools_entry_refusal",
 ]

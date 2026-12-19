@@ -51,6 +51,7 @@ from tai42_skeleton.tools.programs_attach_guard import (
 from tai42_skeleton.versioning.restore_checks import restore_check_opener
 
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from .._textless_errors import textless_errors
 from ._binding_save_fixtures import (
     STATE,
     TEMPLATE,
@@ -190,6 +191,24 @@ async def test_a_detach_that_fails_raises_the_undo_error_from_the_write_failure(
         "on state 'alerts' attached for preset 'p' (database down)"
     )
     assert is_binding_refusal(caught.value) is False
+
+
+@textless_errors
+async def test_a_detach_that_raises_with_no_text_is_told_by_its_type(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    Stored(monkeypatch, [])
+    await _declared(svc, (TEMPLATE, "free"))
+
+    async def _refuse_delete(*args: Any, **kwargs: Any) -> None:
+        raise error
+
+    async def _break_detach() -> None:
+        monkeypatch.setattr(fake_store(svc), "delete_attachment", _refuse_delete)
+
+    with pytest.raises(BindingSaveUndoError) as caught:
+        await _door_save(svc, binding(templates=[TEMPLATE]), during=_break_detach, write_fails=_write_failed())
+    assert str(caught.value).endswith(f"attached for preset 'p' ({type(error).__name__})")
 
 
 async def test_the_dry_run_consults_the_attach_validators_and_attaches_nothing(

@@ -15,6 +15,7 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
@@ -194,7 +195,7 @@ async def test_a_cancel_stands_where_its_minted_thread_cannot_be_marked(
     rig.tools.add(RigTool(name="ask", run=_asks, pauses=True))
     rig.script(call("ask"))
     running = asyncio.create_task(rig.call(input={"text": "ask me"}, tools=["ask"]))
-    await asking.wait()
+    await wait_reached(asking, "the tool")
     running.cancel()
 
     with pytest.raises(asyncio.CancelledError):
@@ -228,7 +229,7 @@ async def test_a_cancel_while_the_minted_thread_is_marked_ends_the_call(
     rig.tools.add(asking_tool("q1"))
     rig.script(answer("no need to ask"))
     running = asyncio.create_task(rig.call(input={"text": "ask me"}, tools=["ask"]))
-    await marking.wait()
+    await wait_reached(marking, "the mark")
     running.cancel()
 
     with pytest.raises(asyncio.CancelledError):

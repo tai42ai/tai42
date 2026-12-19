@@ -23,6 +23,7 @@ from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 from tai42_kit.llm.platform_tools import plain_result_content
 
 from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def _scan_parks(messages: Sequence[BaseMessage]) -> tuple[list[dict[str, Any]], 
             marker = read_suspended_interaction_marker(message.content)
         except MalformedParkMarkerError as exc:
             logger.exception("refusing a malformed park marker on tool call %s", message.tool_call_id)
-            refusals.append(_error_message(_message_slot(message), str(exc)))
+            refusals.append(_error_message(_message_slot(message), error_text(exc)))
             continue
         if marker is None:
             continue
@@ -152,7 +153,7 @@ def _partition_claimable(parks: list[dict[str, Any]]) -> tuple[list[dict[str, An
                 park["resume_owner"], interaction_id=park["interaction_id"], tool_name=park["name"] or "<unnamed>"
             )
         except NestedParkOwnershipError as exc:
-            refusals.append(_error_message(park, str(exc)))
+            refusals.append(_error_message(park, error_text(exc)))
         else:
             claimable.append(park)
     return claimable, refusals

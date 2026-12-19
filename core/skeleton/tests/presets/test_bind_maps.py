@@ -181,6 +181,17 @@ async def test_input_map_validates_the_caller_object_first():
         await tool.run({"place": 3})
 
 
+async def test_a_caller_object_s_refusal_names_the_place_and_the_rule_and_not_the_value():
+    tool = await preset_bind(
+        _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
+    )
+    with pytest.raises(FastMCPValidationError) as refused:
+        await tool.run({"place": ["a-value-of-the-caller"]})
+    text = str(refused.value)
+    assert "does not match schema at $.place: breaks the schema's 'type' rule" in text
+    assert "a-value-of-the-caller" not in text
+
+
 async def test_input_map_must_produce_an_object():
     tool = await preset_bind(_app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map=".place")
     with pytest.raises(ToolError) as caught:

@@ -51,6 +51,7 @@ from tai42_skeleton.hooks.session_fire import fire_hook_input
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.ownership import check_act
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.stored_names import reads_stored_text
@@ -162,7 +163,7 @@ class BaseHooksManager(ABC):
                 # be swallowed as a skipped hook -- a skip is indistinguishable
                 # from a condition that cleanly evaluated to false. A condition
                 # that evaluates without error to a falsy value still skips below.
-                writer.update_current_span(level=MonitoringLevel.ERROR, status_message=str(e))
+                writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text(e))
                 raise
             return bool(result)
 

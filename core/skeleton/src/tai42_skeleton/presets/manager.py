@@ -46,6 +46,7 @@ from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schem
 
 from tai42_skeleton.presets.errors import PresetStoreReadError
 from tai42_skeleton.presets.maps import PresetMapError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.errors import SchemaSignatureError
 from tai42_skeleton.tools.binding.schema import schema_signature
 
@@ -202,7 +203,7 @@ class PresetManager:
         try:
             bodies = await self._app.presets.list_active_bodies()
         except Exception as exc:
-            raise PresetStoreReadError(f"the preset store could not be read: {exc}") from exc
+            raise PresetStoreReadError(f"the preset store could not be read: {error_text(exc)}") from exc
         return frozenset(bodies)
 
     def active_version(self, name: str) -> int | None:

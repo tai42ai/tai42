@@ -24,6 +24,7 @@ from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import report_dispatch_usage
+from tai42_kit.time_testing import park_until_first_done, wait_reached
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.runs.connections_used import note_connection_used
@@ -323,7 +324,7 @@ async def test_usage_a_call_s_task_reports_after_the_call_ended_is_on_the_row_on
     tasks: list[asyncio.Task[None]] = []
 
     async def report_late() -> None:
-        await ended.wait()
+        await wait_reached(ended, "the run's end")
         report_dispatch_usage(TokenUsage(input_tokens=30, output_tokens=6, cost_usd=0.5))
 
     @platform.app.tools.tool(force=True)
@@ -445,7 +446,7 @@ async def test_an_aborted_run_writes_the_calls_it_made(platform: _Platform) -> N
         return await platform.app.tools.run_tool("hang", {})
 
     running = asyncio.create_task(platform.app.tools.run_tool("echo_then_hang", {}))
-    await asyncio.wait_for(platform.hanging.wait(), 10)
+    await wait_reached(platform.hanging, "the hanging tool")
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
@@ -497,9 +498,9 @@ async def test_a_call_its_caller_cancelled_within_the_turn_budget_keeps_its_own_
     async def call_off() -> str:
         """Call ``hang`` and cancel the call."""
         calling = asyncio.create_task(platform.app.tools.run_tool("hang", {}))
-        await asyncio.wait_for(platform.hanging.wait(), 10)
+        await wait_reached(platform.hanging, "the hanging tool")
         calling.cancel("a sibling failed")
-        await asyncio.wait([calling])
+        await park_until_first_done([calling])
         return "called off"
 
     monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=3600))

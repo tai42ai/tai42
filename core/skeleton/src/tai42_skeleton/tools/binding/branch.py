@@ -15,6 +15,7 @@ from tai42_contract.tools import TOOL_META_PAUSES, ToolRunKind, declared_run_kin
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.registry import ExtensionRegistry, extension_config, extension_name
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
@@ -170,14 +171,9 @@ def combo_layers(
         )
 
 
-def _reason(exc: BaseException) -> str:
-    """An exception's own message, or its type name when the message is empty."""
-    return str(exc) or type(exc).__name__
-
-
 def _layer_refusal(element: ExtensionElement, tool: str, exc: BaseException) -> str:
     """The dry-run refusal naming the extension whose settings or layer refused."""
-    return f"extension '{extension_name(element)}' on tool '{tool}' cannot bind: {_reason(exc)}"
+    return f"extension '{extension_name(element)}' on tool '{tool}' cannot bind: {error_text(exc)}"
 
 
 class _BranchBindingMixin(_ToolBindingBase):
@@ -294,7 +290,7 @@ class _BranchBindingMixin(_ToolBindingBase):
                 return None
             prepared = self._prepared_branch(base, {})
         except Exception as exc:
-            return f"extensions on tool '{tool}' cannot bind: {_reason(exc)}"
+            return f"extensions on tool '{tool}' cannot bind: {error_text(exc)}"
         finished = 0
         try:
             for _ in combo_layers(registry, prepared, combo):

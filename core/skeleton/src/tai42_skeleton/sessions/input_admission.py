@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection
 
 from tai42_contract.interactions import MediaKind
-from tai42_contract.sessions import SessionInput, SessionRecord
+from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, SessionInput, SessionRecord
 
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_media import admit_step_media, refuse_unread_images
@@ -15,7 +15,7 @@ from tai42_skeleton.sessions.input_shaping import ShapedInput
 def refuse_empty_input(body: SessionInput) -> None:
     """Refuse ``body`` where it holds neither a text nor an attachment; nothing of its session is read."""
     if body.is_empty:
-        raise InputContentRefusedError("empty input")
+        raise InputContentRefusedError(EMPTY_INPUT_REFUSAL)
 
 
 async def admit_shaped_input(shaped: ShapedInput, *, principal: str, admitted: Collection[str] = ()) -> list[MediaKind]:

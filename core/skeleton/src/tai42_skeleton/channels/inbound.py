@@ -50,6 +50,7 @@ from tai42_kit.interactions import CallbackUrlRefusedError, pin_callback_url
 from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions.settings import callback_url_prefix
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.public_base_url import PUBLIC_BASE_URL_SETTING
 
 logger = logging.getLogger(__name__)
@@ -441,7 +442,7 @@ async def handle_inbound_answer(
     except httpx.HTTPError as exc:
         # Transport fault forwarding to the door — indeterminate. Keep the
         # correlation and fail loudly so the webhook redelivery re-resolves it.
-        raise AnswerForwardError(f"forwarding the answer to the door failed: {exc}") from exc
+        raise AnswerForwardError(f"forwarding the answer to the door failed: {error_text(exc)}") from exc
 
     status = forwarded.status_code
     if status // 100 == 2:

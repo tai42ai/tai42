@@ -12,7 +12,7 @@ import pytest
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.states import StateContext
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from tai42_skeleton.operations import tool_runs
 from tai42_skeleton.operations.model_call import thread_lease
@@ -125,7 +125,7 @@ async def test_two_calls_whose_tools_call_each_others_threads_are_ended_by_the_b
     @platform.app.tools.tool(force=True, name="meet")
     async def meet() -> str:
         """Return once both calls run."""
-        await both.wait()
+        await asyncio.wait_for(both.wait(), WAIT_TIMEOUT_S)
         return "met"
 
     await platform.saved_call("on_t", thread="t", checkpoint_provider=DURABLE)

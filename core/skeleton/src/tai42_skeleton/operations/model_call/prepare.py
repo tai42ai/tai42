@@ -14,6 +14,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
 from tai42_contract.presets import PresetSpec
+from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError, checkpoint_provider
 from tai42_kit.llm.models import get_llm_async
@@ -121,8 +122,8 @@ async def _rendered(field: str, text: TemplatedText) -> str:
 async def _input_text(given: ModelCallInputBody) -> str | None:
     """The input's text, rendered; an input left with neither a text nor an attachment is refused."""
     text = await _rendered("input.text", given.text) if isinstance(given.text, TemplatedText) else given.text
-    if not text and not given.attachments:
-        raise BadRequestError("empty input")
+    if input_is_empty(text, given.attachments):
+        raise BadRequestError(EMPTY_INPUT_REFUSAL)
     return text
 
 

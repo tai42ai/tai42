@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tai42_skeleton.exceptions.exceptions import TaiMCPServerError
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.recycle_roll import RollOutcome
@@ -216,8 +217,8 @@ class InstallUnwindError(MarketplaceError):
         A step error with no text (a cancellation) is named by its type.
         """
         super().__init__(
-            f"install step failed ({str(step_error) or type(step_error).__name__}); the unwind then also failed "
-            f"({unwind_error}) — the environment was left partially changed"
+            f"install step failed ({error_text(step_error)}); the unwind then also failed "
+            f"({error_text(unwind_error)}) — the environment was left partially changed"
         )
         self.step_error = step_error
         self.unwind_error = unwind_error

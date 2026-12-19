@@ -29,6 +29,7 @@ from tai42_skeleton.connectors.store.listing_store import (
 )
 from tai42_skeleton.connectors.token_injection import managed_auth_of, prepare_managed_request, require_own_server
 from tai42_skeleton.manifest.transport import detect_transport
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ async def list_with_connection(
         kept = await _list_and_keep(config, ref, connection_id, principal, open_client, run)
     except Exception as exc:
         raise ActListingFailedError(
-            f"{config.title}: the listing with connection {connection_id} failed: {exc}"
+            f"{config.title}: the listing with connection {connection_id} failed: {error_text(exc)}"
         ) from exc
     logger.info(
         "connectors: managed entry %r listed with connection %s: %d tools kept",

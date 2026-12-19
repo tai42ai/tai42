@@ -44,6 +44,7 @@ from tai42_contract.states.errors import (
 )
 from tai42_kit.utils.data.jq_util import compile_check
 
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import binding_template_refs
@@ -182,7 +183,7 @@ class BindingSave:
             return
         left = ", ".join(
             f"template {template!r} on state {state!r} attached for "
-            f"{holder.label() if holder is not None else 'a binding no holder stores'} ({exc})"
+            f"{holder.label() if holder is not None else 'a binding no holder stores'} ({error_text(exc)})"
             for holder, state, template, exc in failures
         )
         raise BindingSaveUndoError(

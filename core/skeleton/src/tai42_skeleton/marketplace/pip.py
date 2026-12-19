@@ -59,6 +59,7 @@ from tai42_skeleton.marketplace.errors import (
     RegistryResponseError,
     RegistryUnreachableError,
 )
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 
 class PipRunner(Protocol):
@@ -221,7 +222,7 @@ async def fetch_verified_artifact(package: str, version: str, artifact_ref: str,
         # a BaseExceptionGroup carrying one are BaseExceptions and pass through
         # untouched, so cancellation is never swallowed into a 502.
         raise RegistryUnreachableError(
-            f"failed to fetch the github artifact at {artifact_ref}: {type(exc).__name__}: {exc}"
+            f"failed to fetch the github artifact at {artifact_ref}: {named_error_text(exc)}"
         ) from exc
     actual = hashlib.sha256(data).hexdigest()
     if actual != expected:

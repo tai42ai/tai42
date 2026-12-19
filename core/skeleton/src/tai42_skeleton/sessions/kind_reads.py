@@ -9,6 +9,8 @@ from __future__ import annotations
 from tai42_contract.agent_kinds import AgentKind
 from tai42_kit.sandbox.network import EngineHostsDeclarationError, declared_engine_hosts
 
+from tai42_skeleton.runs.recorded_values import error_text
+
 
 class KindDeclarationError(Exception):
     """A kind's declaration that raised or answered a value of the wrong shape; its text names the kind."""
@@ -30,7 +32,9 @@ def read_state_lifetime(kind: AgentKind) -> int | None:
     try:
         seconds: object = declaration()
     except Exception as exc:
-        raise KindDeclarationError(f"agent kind {kind.name} declares no valid state lifetime: {exc}") from exc
+        raise KindDeclarationError(
+            f"agent kind {kind.name} declares no valid state lifetime: {error_text(exc)}"
+        ) from exc
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
         raise KindDeclarationError(f"agent kind {kind.name} declares no valid state lifetime: {seconds!r}")
     return seconds

@@ -17,6 +17,7 @@ from tai42_contract.storage import StoragePathConflictError, directory_prefix
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.ownership import check_act, owned_writes, owners_upsert, records_in_reach
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
 from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
 from tai42_skeleton.storage.ownership import (
@@ -54,7 +55,9 @@ class StoredFileRecordLandingError(Exception):
     def __init__(self, resource_id: str, fault: BaseException) -> None:
         """Name the stored key ``resource_id`` and the landing's ``fault``."""
         self.resource_id = resource_id
-        super().__init__(f"stored {resource_id}; the landing of its record raised, so it may or may not stand: {fault}")
+        super().__init__(
+            f"stored {resource_id}; the landing of its record raised, so it may or may not stand: {error_text(fault)}"
+        )
 
 
 class StoredFileRecordsRemovalError(Exception):
@@ -68,7 +71,7 @@ class StoredFileRecordsRemovalError(Exception):
         self.resource_ids = list(resource_ids)
         super().__init__(
             f"deleted {', '.join(resource_ids)}; the removal of their records raised, so each may or may not "
-            f"stand: {fault}"
+            f"stand: {error_text(fault)}"
         )
 
 

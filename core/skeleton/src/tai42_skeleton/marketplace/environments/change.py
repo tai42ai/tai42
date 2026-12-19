@@ -33,6 +33,7 @@ from tai42_skeleton.marketplace.environments.swap import (
 )
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, Targets, unnamed_server_dirs
 from tai42_skeleton.marketplace.pip import PipRunner
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +106,7 @@ class EnvironmentChange:
             else:
                 prune(self.environment)
         except OSError as exc:
-            note = f"could not delete the unused plugin builds under {self.environment.root}: {exc}"
+            note = f"could not delete the unused plugin builds under {self.environment.root}: {error_text(exc)}"
             logger.exception("marketplace: %s", note)
             self.notes.append(note)
         return self.notes

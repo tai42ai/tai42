@@ -340,7 +340,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     try:
         fields["outcome"] = finite_json(outcome, f"the outcome of tool {tool_name!r}")
     except ValueError as exc:
-        fields["error"] = str(exc)
+        fields["error"] = error_text(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE
     return fields

@@ -109,7 +109,7 @@ class PartialDirectoryDeleteError(Exception):
     def __init__(self, path: str, fault: BaseException) -> None:
         """Report the failed delete of directory ``path`` the provider raised ``fault`` for."""
         self.path = path
-        super().__init__(f"directory '{path}' delete failed after deletion began: {fault}")
+        super().__init__(f"directory '{path}' delete failed after deletion began: {type(fault).__name__}: {fault}")
 
 
 class FilesNotConfiguredError(Exception):

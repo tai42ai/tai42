@@ -33,6 +33,7 @@ from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult, ttl
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .text_form import ask_text_form
@@ -543,7 +544,7 @@ async def _prune_and_report_failure(
                 channel=channel,
                 interaction_id=interaction_id,
                 recipient=recipient,
-                error=str(exc),
+                error=error_text(exc),
             )
         return True
     if result in ("answered", "withdrawn"):

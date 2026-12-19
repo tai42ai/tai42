@@ -441,6 +441,16 @@ async def test_5xx_raises_and_keeps_correlation(wired, monkeypatch, status):
     assert wired.accept_calls == []
 
 
+async def test_a_transport_fault_with_no_text_is_told_by_its_type(wired, monkeypatch):
+    _stub_forward(monkeypatch, raises=httpx.ReadTimeout(""))
+
+    with pytest.raises(AnswerForwardError) as failed:
+        await handle_inbound_answer(
+            channel_id="fakechan", correlation_key="k", answer="x", store=FakeStore(_entry()), bridge=_bridge()
+        )
+    assert str(failed.value) == "forwarding the answer to the door failed: ReadTimeout"
+
+
 async def test_transport_fault_raises_and_keeps_correlation(wired, monkeypatch):
     # A transport fault forwarding to the door is indeterminate — raise loudly, keep
     # the correlation, leave no side effects.

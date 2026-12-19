@@ -17,6 +17,7 @@ from tai42_skeleton.conversations.turn.message_media import claimed_message_medi
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome
 from tai42_skeleton.conversations.turn.record import _outcome_record
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -45,7 +46,7 @@ async def write_answer(
             record.route_name,
             refusal,
         )
-        refused = _refused_answer(record, route, str(refusal), leading_parts)
+        refused = _refused_answer(record, route, error_text(refusal), leading_parts)
         await write(refused)
         return refused
     return record

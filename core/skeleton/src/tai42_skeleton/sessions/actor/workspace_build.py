@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.sessions import AgentTemplate, SessionRecord
 
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.build_sources import build_identity_scope, refuse_unreached_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.sessions.pinned_template import template_at
@@ -41,7 +42,7 @@ async def build_workspace(holder: Holder, *, failure_code: str, built_from: Sess
         try:
             await held.kind.build(holder.runtime, held.template, previous)
         except Exception as exc:
-            raise StepFailedError(failure_code, str(exc) or type(exc).__name__) from exc
+            raise StepFailedError(failure_code, error_text(exc)) from exc
     async with held.fenced() as write:
         await write.set(held.session_id, built_version=record.agent_version, started_builds=[])
     await held.reread()

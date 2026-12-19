@@ -45,6 +45,7 @@ from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
 from tai42_skeleton.operations.model_call.prepare import LoopParts
 from tai42_skeleton.operations.model_call.thread_store import CallThread, thread_saver
 from tai42_skeleton.operations.model_call.tools import CallReach
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.tool_search import tool_search_settings
 
 #: Receives each event of a streamed drive, as the kit's projection names it.
@@ -81,7 +82,7 @@ def _refusal(exc: BaseException, loop: ModelLoop, max_steps: int) -> BaseExcepti
     if isinstance(exc, CallerAskNoLanding):
         return CallerAskRefusedError(str(exc))
     if isinstance(exc, Exception) and loop.raised_by_model_request(exc):
-        return ProviderRefusalError(str(exc))
+        return ProviderRefusalError(error_text(exc))
     return None
 
 

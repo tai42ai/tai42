@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from pydantic import ValidationError
-from tai42_kit.model_refusals import refusals_text
+from tai42_kit.model_refusals import refusals_text, unknown_field_text
 from tai42_kit.undeclared_keys import undeclared_key
 
 from tai42_skeleton.operations.errors import BadRequestError
@@ -25,7 +25,7 @@ def read_arguments[M: ModelCallArguments](model: type[M], given: Mapping[str, An
         for error in exc.errors():
             unknown = undeclared_key(model, given, error)
             if unknown is not None:
-                raise BadRequestError(f"unknown field {unknown}") from exc
+                raise BadRequestError(unknown_field_text(unknown)) from exc
         raise BadRequestError(f"invalid model call: {refusals_text(model, exc)}") from exc
 
 

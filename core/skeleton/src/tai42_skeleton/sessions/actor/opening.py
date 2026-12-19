@@ -19,6 +19,7 @@ from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, Acknowledg
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.runs.nested_calls import arguments_digest
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
 from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
@@ -75,7 +76,7 @@ async def execute_open(holder: Holder, command: Command) -> None:
     try:
         reach = await open_reach(held)
     except IdentityBindError as unbound:
-        await fail_session(held, "open_failed", str(unbound), done)
+        await fail_session(held, "open_failed", error_text(unbound), done)
         return
     if record.keep_running and not await start_engine(held, holder.runtime, done):
         return

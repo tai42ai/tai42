@@ -34,6 +34,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     reply_text,
 )
 from tai42_skeleton.conversations.turn.routing import _Multichannel
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -191,7 +192,7 @@ async def _run_pairing_turn(
         return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT))
     except Exception as exc:
         logger.exception("conversations: pairing turn on route %r failed", multichannel.route_name, exc_info=exc)
-        return _tool_error(f"pairing turn error: {exc}")
+        return _tool_error(f"pairing turn error: {error_text(exc)}")
 
 
 async def _redeem_turn(

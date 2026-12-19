@@ -30,6 +30,7 @@ from tai42_skeleton.presets.definition import (
     preset_maps_body_error,
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 from tai42_skeleton.tools.template_slots import tool_input_annotations
@@ -181,7 +182,7 @@ async def _dry_run_bind_error(
             output_map=output_map,
         )
     except Exception as exc:
-        return f"preset {name!r} cannot bind: {exc}"
+        return f"preset {name!r} cannot bind: {error_text(exc)}"
     for combo in extensions:
         try:
             instance.app.extensions.check_combo(name, combo, base=baked)

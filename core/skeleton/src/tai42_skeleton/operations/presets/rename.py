@@ -30,6 +30,7 @@ from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
 from tai42_skeleton.presets.manager import preset_name_refusal
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +142,10 @@ async def _unwind_rename(
     re-points the store record to ``name``. The undo stops at the first step that raises: that failure is
     logged with its traceback and raised, naming the step, chained to the undo step's exception.
     """
-    head = f"preset {name!r} cannot be renamed — a rename cascade failed for {failed[0]!r} -> {failed[1]!r}: {cause}"
+    head = (
+        f"preset {name!r} cannot be renamed — a rename cascade failed for {failed[0]!r} -> {failed[1]!r}: "
+        f"{error_text(cause)}"
+    )
     step = ""
     try:
         for cascade, old, new in reversed(applied):
@@ -153,7 +157,7 @@ async def _unwind_rename(
         await store.rename_preset(new_name, name)
     except Exception as undo_exc:
         logger.exception("rename of preset %r could not be undone at %s", name, step)
-        raise OperationFailedError(f"{head}; the undo stopped at {step}: {undo_exc}") from undo_exc
+        raise OperationFailedError(f"{head}; the undo stopped at {step}: {error_text(undo_exc)}") from undo_exc
     raise OperationFailedError(head) from cause
 
 

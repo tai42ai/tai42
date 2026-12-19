@@ -33,6 +33,7 @@ from tai42_skeleton.conversations.turn.route_reply import _reply_parts, _tool_re
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
 from tai42_skeleton.interactions.authorization import assert_delivery_authorized
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -162,7 +163,7 @@ async def _resumed_tool_parts(
 
 def _resumed_tool_failure(exc: Exception) -> str:
     """The failure text of a resumed tool result its ``$turn`` rebuild or its mapping refused."""
-    return f"mapping the resumed tool result failed: {exc!r}"
+    return f"mapping the resumed tool result failed: {named_error_text(exc)}"
 
 
 _TerminalKind = Literal["succeeded", "withdrawn", "failed"]

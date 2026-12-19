@@ -21,6 +21,7 @@ from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import error_text
 
 
 @tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="monitor")
@@ -71,7 +72,7 @@ def monitor(func: Callable[..., Any], name: str, description: str) -> Callable[.
             try:
                 result = await _call()
             except Exception as e:
-                span.update(level=MonitoringLevel.ERROR, status_message=str(e))
+                span.update(level=MonitoringLevel.ERROR, status_message=error_text(e))
                 raise
             span.update(output=result)
             return result

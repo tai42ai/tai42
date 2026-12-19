@@ -23,6 +23,7 @@ from tai42_skeleton.conversations.turn.outcome import (
 )
 from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
 from tai42_skeleton.conversations.turn.tool_result import _result_shape
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
@@ -73,7 +74,7 @@ async def mapped_reply(
 
 def _reply_failure(route: ConversationRoute, exc: Exception) -> str:
     """The failure text of a result or caller-asks outcome the route's reply mapping refused."""
-    return str(exc) if route.reply_expr is None else f"reply_expr error: {exc}"
+    return error_text(exc) if route.reply_expr is None else f"reply_expr error: {error_text(exc)}"
 
 
 def _not_a_reply(fault: str) -> ValueError:

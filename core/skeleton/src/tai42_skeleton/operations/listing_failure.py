@@ -6,6 +6,7 @@ from tai42_contract.errors import OperationError, UnavailableError
 from tai42_contract.manifest.errors import McpListingUnavailableError
 
 from tai42_skeleton.operations.errors import UpstreamError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.mcp_health import redact_probe_error
 
 # The ``code`` of the retriable 503 a listing answers while the server's start is still in progress.
@@ -25,10 +26,10 @@ def listing_failure(context: str, exc: Exception) -> OperationError:
     redacted cause.
     """
     if isinstance(exc, McpListingUnavailableError):
-        message = f"{context}: {exc}"
+        message = f"{context}: {error_text(exc)}"
         if exc.cause == "not_loaded":
             return UnavailableError(message, extra={"code": MCP_SERVER_NOT_LOADED_CODE})
         if exc.cause == "starting":
             return UnavailableError(message, extra={"code": MCP_SERVER_STARTING_CODE})
         return UpstreamError(message)
-    return UpstreamError(f"{context}: {redact_probe_error(str(exc))}")
+    return UpstreamError(f"{context}: {redact_probe_error(error_text(exc))}")

@@ -36,6 +36,7 @@ from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnre
 
 from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity, rebuild_execution_identity
 from tai42_skeleton.interactions.session_ask import SessionAsker
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor.address_replies import (
     finish_answered,
@@ -159,7 +160,7 @@ async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping)
 
 async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
     """Write ``failure`` as the turn's ``error``, its code naming the step that failed, and end it failed."""
-    await write_turn_failure(holder, turn, _failure_code(failure), str(failure) or type(failure).__name__)
+    await write_turn_failure(holder, turn, _failure_code(failure), error_text(failure))
     await end_turn(holder, turn, usage=None)
 
 
@@ -226,7 +227,7 @@ async def _input_identity(holder: Holder, command: Command, row: InputRecord, st
         try:
             identity = await rebuild_door_identity(record.owner, door=row.door)
         except IdentityBindError as unbound:
-            message = str(unbound)
+            message = error_text(unbound)
             answers = row.reply_to is not None
             finished_elsewhere = step.taken or answers
             await step.end(held, command_unapplied(command, held.token, "owner_unbound", message, done=not answers))
@@ -252,8 +253,8 @@ async def credentials_for_turn(
     try:
         await resolve_credentials(held, identity)
     except CredentialUnresolvedError as exc:
-        await step.end(held, command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, str(exc), done=done))
-        return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else str(exc)
+        await step.end(held, command_unapplied(command, held.token, CREDENTIAL_UNRESOLVED, error_text(exc), done=done))
+        return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else error_text(exc)
     if not await place_credentials(held, holder.runtime, ending):
         return ENGINE_ENDED_BEFORE_TURN if step.taken_at_engine_end else failed_refusal(await failed_code(held))
     return None
@@ -434,7 +435,7 @@ async def _run_turn(
                     break
                 usage = await write_kind_event(holder, turn.number, event, work_id=None) or usage
         except Exception as exc:
-            await write_turn_failure(holder, turn, "turn_failed", str(exc) or type(exc).__name__)
+            await write_turn_failure(holder, turn, "turn_failed", error_text(exc))
         finally:
             aclose = getattr(events, "aclose", None)
             if aclose is not None:
@@ -537,7 +538,7 @@ async def end_turn(holder: Holder, turn: RunningTurn, *, usage: TokenUsage | Non
                 held, turn, clean=turn.failed_by is None and not turn.stopped and turn.engine_gone_message is None
             )
         except InputBindingError as exc:
-            await write_turn_failure(holder, turn, "state_binding_failed", str(exc))
+            await write_turn_failure(holder, turn, "state_binding_failed", error_text(exc))
         await write_turn_end(held, turn, read_end)
         if turn.address is not None:
             await finish_answered(holder, turn.command_id, finals_sent=turn.answered)
