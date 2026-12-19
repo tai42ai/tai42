@@ -328,7 +328,7 @@ async def end_engine_turn(holder: Holder, turn: int, origin_kind: str | None) ->
         return
     if running.origin_kind_unnamed:
         running.ended_origin_kind = origin_kind
-    await end_turn(holder, running, usage=running.usage, failed=False)
+    await end_turn(holder, running, usage=running.usage, failure=None)
 
 
 __all__ = [

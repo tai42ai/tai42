@@ -260,6 +260,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
             run_id=turn.run_id,
             ended={"stopped": True, "cause": "worker lost", "duration_ms": 0},
             outcome="aborted",
+            error=None,
             usage=await logged_usage(held.session_id, number),
             connections=None,
             asks_cause="worker lost",

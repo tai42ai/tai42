@@ -38,7 +38,7 @@ from tai42_skeleton.runs.models import (
 
 _COLUMNS = (
     "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
-    "interaction_id, outcome, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
+    "interaction_id, outcome, error, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
     "calls, connections, resumed_interactions, order_key"
 )
 
@@ -86,7 +86,7 @@ _FIGURES_FROM = (
 )
 
 _OUTCOME_SQL = (
-    "UPDATE run_index SET outcome = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "  # noqa: S608 -- constant fragments
+    "UPDATE run_index SET outcome = %s, error = %s, ended_at = %s, trace_id = COALESCE(%s, trace_id), "  # noqa: S608 -- constant fragments
     "interaction_id = COALESCE(interaction_id, %s), "
     "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
     "attempts = COALESCE(%s::jsonb, attempts), "
@@ -243,6 +243,7 @@ class PostgresRunIndexStore:
         outcome: RunOutcome,
         ended_at: str,
         *,
+        error: str | None = None,
         trace_id: str | None = None,
         interaction_id: str | None = None,
         resumed_interactions: list[str] | None = None,
@@ -258,6 +259,7 @@ class PostgresRunIndexStore:
                 run_id,
                 outcome,
                 ended_at,
+                error=error,
                 trace_id=trace_id,
                 interaction_id=interaction_id,
                 resumed_interactions=resumed_interactions,
@@ -274,6 +276,7 @@ class PostgresRunIndexStore:
         outcome: RunOutcome,
         ended_at: str,
         *,
+        error: str | None = None,
         trace_id: str | None = None,
         interaction_id: str | None = None,
         resumed_interactions: list[str] | None = None,
@@ -282,8 +285,9 @@ class PostgresRunIndexStore:
         calls: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
-        """Terminally update a run in ``conn``'s transaction: outcome, ``ended_at``, ids, figures.
+        """Terminally update a run in ``conn``'s transaction: outcome, error, ``ended_at``, ids, figures.
 
+        ``error`` is the text of a failed run's failure, ``None`` for any other outcome.
         ``trace_id`` is backfilled when one is now available. ``COALESCE(%s, trace_id)``
         keeps a trace id captured at START and only fills a NULL — a later NULL sample
         never clobbers a captured id. ``interaction_id`` (a park's sentinel id) fills the
@@ -308,6 +312,7 @@ class PostgresRunIndexStore:
             _OUTCOME_SQL,
             (
                 outcome,
+                error,
                 ended_at,
                 trace_id,
                 interaction_id,
@@ -426,6 +431,7 @@ def _row(row: Any) -> RunRow:
         turn,
         interaction_id,
         outcome,
+        error,
         started_at,
         ended_at,
         cost_usd,
@@ -451,6 +457,7 @@ def _row(row: Any) -> RunRow:
         turn=turn,
         interaction_id=interaction_id,
         outcome=outcome,
+        error=error,
         started_at=_iso(started_at),
         ended_at=_iso(ended_at) if ended_at is not None else None,
         cost_usd=cost_usd,

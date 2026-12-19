@@ -57,6 +57,7 @@ from .conftest import (
     hold_ended,
     holder_lost,
     taken_by_the_next_holder,
+    turn_row,
     until_commands_done,
 )
 
@@ -259,6 +260,8 @@ async def test_an_opening_that_fails_ends_the_turn_before_the_kind_runs(
     ]
     (error,) = await world.events_named(session_id, "error")
     assert error.data == {"code": code, "message": str(raised)}
+    turn = await turn_row(session_id, 1)
+    assert (turn.outcome, turn.error) == ("error", str(raised))
     assert [reply.line for reply in replies.sent] == ["error"]
     row = await input_of_turn(session_id, 1)
     assert row is not None
@@ -335,6 +338,8 @@ async def test_a_failed_update_ends_the_turn_failed(world: SessionWorld, replies
 
     (error,) = await world.events_named(session_id, "error")
     assert error.data == {"code": "state_binding_failed", "message": "state binding update failed: boom"}
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("error", "state binding update failed: boom")
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["stopped"] is False
     assert [reply.text for reply in replies.sent] == ["echo: hi"]

@@ -75,6 +75,7 @@ class RecordingRunIndexStore:
         outcome: RunOutcome,
         ended_at: str,
         *,
+        error: str | None = None,
         trace_id: str | None = None,
         interaction_id: str | None = None,
         resumed_interactions: list[str] | None = None,
@@ -87,6 +88,7 @@ class RecordingRunIndexStore:
             {
                 "run_id": run_id,
                 "outcome": outcome,
+                "error": error,
                 "ended_at": ended_at,
                 "trace_id": trace_id,
                 "interaction_id": interaction_id,

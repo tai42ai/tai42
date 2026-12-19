@@ -93,7 +93,7 @@ async def test_a_tool_that_answers_audio_ends_the_call_with_its_name(
     assert (status, error) == ((200, coded) if stream else (422, refusal))
     assert len(model.sent) == 1
     assert _thread_lines(stores) == ["human", "ai"]
-    assert runs.outcomes == ["error"]
+    assert [(end["outcome"], end["error"]) for end in runs.terminals] == [("error", refusal)]
 
 
 @pytest.mark.usefixtures("short_turns")
@@ -114,4 +114,4 @@ async def test_a_call_past_the_turns_budget_ends_with_the_budgets_text(
 
     spent = "turn exceeded the 0.2s turn timeout"
     assert (status, error) == ((200, {"code": "timeout", "message": spent}) if stream else (504, spent))
-    assert runs.outcomes == ["error"]
+    assert [(end["outcome"], end["error"]) for end in runs.terminals] == [("error", spent)]

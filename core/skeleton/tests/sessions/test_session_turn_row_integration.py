@@ -1,5 +1,5 @@
 """A turn's row on a REAL Postgres and Redis: opened with its ``turn.started``, at both doors a turn starts through, and
-its figures the turn's usage with its works' added.
+its figures the turn's usage with its works' added, its error the failure the turn's log holds.
 
 A holder lost while a turn opens leaves the log and the runs index agreeing: no ``turn.started`` without its row,
 no row without its ``turn.started``.
@@ -8,19 +8,26 @@ no row without its ``turn.started``.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import (
     BackgroundFinishedEvent,
+    ErrorEvent,
+    FailureText,
+    FinalMessage,
     HoldEnded,
+    MessageFinalEvent,
+    ResolvedInput,
+    SessionRuntime,
     TurnUsage,
     UsageEvent,
     WorkFinished,
 )
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
-from tai42_skeleton.operations.sessions import get_session
+from tai42_skeleton.operations.sessions import get_session, stop_session
 from tai42_skeleton.runs.models import RunIndexFilter, RunRow, RunScope
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.sessions.actor import turns
@@ -164,4 +171,69 @@ async def test_a_work_s_usage_before_its_turn_ended_is_kept_on_the_turn_s_row(
     await world.until_event(session_id, "turn.ended")
     assert await _figures(session_id) == (4, 7, 0.75)
     await world.runtime.work("w1").emit(_WORK_FINISHED)
+    await world.released(session_id)
+
+
+async def _raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+    yield ErrorEvent(data=FailureText(code="tool_failed", message="a tool failed"))
+    raise RuntimeError("the engine broke")
+
+
+async def _emitting_a_refused_event(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+    yield MessageFinalEvent(data=FinalMessage(text="with no frame"))
+
+
+@pytest.mark.parametrize("failing", [_raising, _emitting_a_refused_event])
+async def test_a_failed_turn_s_row_carries_the_text_of_its_failure_s_error(
+    world: SessionWorld, failing: Callable[..., AsyncIterator[Any]]
+) -> None:
+    world.kind.turn = failing  # type: ignore[method-assign]
+    session_id = await world.opened()
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+
+    newest = (await world.events_named(session_id, "error"))[-1]
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("error", newest.data["message"])
+    await world.released(session_id)
+
+
+async def test_a_turn_that_wrote_an_error_and_did_not_fail_carries_none_on_its_row(world: SessionWorld) -> None:
+    async def recovering(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        yield ErrorEvent(data=FailureText(code="tool_failed", message="a tool failed"))
+
+    world.kind.turn = recovering  # type: ignore[method-assign]
+    session_id = await world.opened()
+    await world.send(session_id, "hi")
+    await world.until_event(session_id, "turn.ended")
+
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("success", None)
+    await world.released(session_id)
+
+
+async def test_a_stopped_turn_whose_kind_raised_carries_no_error_on_its_row(world: SessionWorld) -> None:
+    running, interrupted = asyncio.Event(), asyncio.Event()
+
+    async def raising_at_its_interrupt(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
+        running.set()
+        await park_until(interrupted)
+        raise RuntimeError("the engine was interrupted")
+        yield  # pragma: no cover - makes this a generator
+
+    async def interrupt(rt: SessionRuntime) -> None:
+        interrupted.set()
+
+    world.kind.turn = raising_at_its_interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    session_id = await world.opened()
+    await world.send(session_id, "hi")
+    await asyncio.wait_for(running.wait(), WAIT_TIMEOUT_S)
+    await stop_session(session_id)
+    await world.until_event(session_id, "turn.ended")
+
+    (error,) = await world.events_named(session_id, "error")
+    assert error.data["message"] == "the engine was interrupted"
+    row = await turn_row(session_id, 1)
+    assert (row.outcome, row.error) == ("aborted", None)
     await world.released(session_id)

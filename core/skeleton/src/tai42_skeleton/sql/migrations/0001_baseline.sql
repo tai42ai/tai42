@@ -762,6 +762,8 @@ CREATE TABLE IF NOT EXISTS run_index (
     turn           INTEGER,
     interaction_id TEXT,
     outcome        TEXT         NOT NULL DEFAULT 'running',
+    -- The text of the failure a run that ended `error` answered its caller; NULL on every other.
+    error          TEXT,
     started_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     ended_at       TIMESTAMPTZ,
     cost_usd       DOUBLE PRECISION,

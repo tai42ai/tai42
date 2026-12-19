@@ -33,6 +33,7 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.nested_calls import recorded_result
+from tai42_skeleton.runs.recorded_values import recordable_error
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._env_gated_tiers import require_real_pg
@@ -375,6 +376,31 @@ async def test_the_terminal_write_sets_the_calls_and_keeps_those_appended_where_
     await s.update_outcome(f"{token}-appended", "success", _iso(1))
     rows = {row.run_id: row.calls for row in await _rows(s, RunIndexFilter(preset=token))}
     assert rows == {f"{token}-written": written, f"{token}-appended": [appended]}
+
+
+async def test_the_terminal_write_sets_the_error_s_text(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    await _start(s, token, f"{token}-failed")
+    await _start(s, token, f"{token}-fine")
+    await s.update_outcome(f"{token}-failed", "error", _iso(1), error="it broke")
+    await s.update_outcome(f"{token}-fine", "success", _iso(1))
+    rows = {row.run_id: row.error for row in await _rows(s, RunIndexFilter(preset=token))}
+    assert rows == {f"{token}-failed": "it broke", f"{token}-fine": None}
+
+
+@pytest.mark.parametrize("text", ["cut\x00off", "lone \ud83d"], ids=["NUL", "lone surrogate"])
+async def test_an_error_text_the_column_refuses_leaves_the_row_s_terminal_written(
+    store: tuple[PostgresRunIndexStore, str], text: str
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    with pytest.raises((DataError, UnicodeEncodeError)):
+        await s.update_outcome(run, "error", _iso(1), error=text)
+    await s.update_outcome(run, "error", _iso(1), **recordable_error(run, ValueError(text)))
+    row = await s.get(run)
+    assert row is not None
+    assert (row.outcome, row.error) == ("error", None)
 
 
 @pytest.mark.parametrize("payload", ["cut\x00off", "lone \ud83d", float("nan")])

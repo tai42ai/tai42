@@ -121,11 +121,12 @@ def _facts_view(scoped: ScopedRunRow) -> dict[str, Any]:
 def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
     """The list-row wire view: the whole row to its principal, its facts alone to any other reader.
 
-    The whole row adds its id, principal and key, the tool it dispatched, the preset version, the
-    ``traceId`` a client deep-links to the observability trace view with (``None`` when the run
-    has no trace), the session and turn of a turn row, the ``interactionId`` lifecycle key joining
-    a parked run's row with its resume dispatch's row, the attempts, the nested calls, the
-    connections the run used and the parked ids it resumed or took across its span.
+    The whole row adds its id, a failed run's ``error`` text, its principal and key, the tool it
+    dispatched, the preset version, the ``traceId`` a client deep-links to the observability trace
+    view with (``None`` when the run has no trace), the session and turn of a turn row, the
+    ``interactionId`` lifecycle key joining a parked run's row with its resume dispatch's row, the
+    attempts, the nested calls, the connections the run used and the parked ids it resumed or took
+    across its span.
     """
     facts = _facts_view(scoped)
     if not scoped.whole:
@@ -134,6 +135,7 @@ def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
     return {
         "runId": row.run_id,
         **facts,
+        "error": row.error,
         "principal": row.principal,
         "key": row.key,
         "tool": row.tool_name,

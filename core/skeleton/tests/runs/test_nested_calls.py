@@ -196,6 +196,12 @@ async def test_a_tool_called_by_a_tool_is_one_entry_of_the_run_s_row(platform: _
     ]
 
 
+async def test_a_tool_that_raises_leaves_its_error_s_text_on_the_run_s_row(platform: _Platform) -> None:
+    with pytest.raises(RuntimeError, match="it broke"):
+        await platform.app.tools.run_tool("broken", {})
+    assert (platform.terminal["outcome"], platform.terminal["error"]) == ("error", "it broke")
+
+
 async def test_a_run_whose_tool_calls_none_records_no_call(platform: _Platform) -> None:
     await platform.app.tools.run_tool("echo", {"payload": "hi"})
     assert platform.calls == []
@@ -374,7 +380,7 @@ async def test_a_result_an_edge_revealed_a_secret_in_is_recorded_as_the_placehol
 async def test_a_result_the_row_cannot_hold_is_logged_and_left_out_of_its_entry(
     platform: _Platform, caplog: pytest.LogCaptureFixture, payload: Any
 ) -> None:
-    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs.nested_calls"):
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs"):
         await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": payload}})
     assert platform.runs.outcomes == ["success"]
     [entry] = platform.calls

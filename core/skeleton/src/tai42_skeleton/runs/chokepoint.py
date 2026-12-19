@@ -3,7 +3,8 @@
 Entered by the dispatch scope around the OUTERMOST dispatch of any tool (a nested
 dispatch is part of its outermost run, never its own row). It writes the START row at
 dispatch entry — the run kind, the door, the principal and key the run acts as, the
-preset where the dispatch is one's — and the terminal outcome and attempts at exit.
+preset where the dispatch is one's — and the terminal outcome, a failure's text and the
+attempts at exit.
 
 FAIL-SAFE BY CONSTRUCTION
 -------------------------
@@ -70,9 +71,10 @@ from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
+from tai42_skeleton.runs.recorded_values import recordable_error
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
-from tai42_skeleton.tools.turn_budget import turn_budget_spent
+from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 logger = logging.getLogger(__name__)
 
@@ -333,9 +335,10 @@ async def record_outermost_run(
     this dispatch is a continuation fire, else NULL), sample the trace id, and INSERT the
     ``running`` START row. On exit: UPDATE the terminal outcome — ``aborted`` if a cancellation
     escaped the block, ``error`` if anything else raised, else the observed outcome (``success`` /
-    ``parked``, a suspended park carrying its interaction id) — with ``ended_at``, a backfilled
-    trace id, the attempts, the nested calls, the interaction ids this run resumed or took and the usage reported
-    through the contract's dispatch-usage seam, summed. The handle carries
+    ``parked``, a suspended park carrying its interaction id) — with the text of the error an
+    ``error`` run's caller gets, ``ended_at``, a backfilled trace id, the attempts, the nested
+    calls, the interaction ids this run resumed or took and the usage reported through the
+    contract's dispatch-usage seam, summed. The handle carries
     the row's id. A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF;
     a failed START write keeps the id and writes nothing terminal.
 
@@ -400,6 +403,7 @@ async def record_outermost_run(
 
         record.recorded = True
         escape_outcome: RunOutcome | None = None
+        failure: BaseException | None = None
         # Arm the resumed-interaction collector for the dispatch span: every visit that
         # resumes or takes a parked entry under this run — nested dispatches
         # included, since they open no row of their own — appends to this list, written at
@@ -411,23 +415,23 @@ async def record_outermost_run(
         ):
             try:
                 yield record
-            except asyncio.CancelledError:
+            except BaseException as exc:
                 # A cancellation (user abort, shutdown drain, epoch retire) is a distinct
                 # terminal ``aborted`` — cancelled is not failed — and MUST propagate
                 # immediately: recorded in the ``finally`` below, never swallowed here. The turn
-                # budget's own cancellation is the run's failure, its caller answered with an error.
-                escape_outcome = "error" if turn_budget_spent() else "aborted"
-                raise
-            except BaseException:
-                # Any other escape (tool failure, SystemExit) is a terminal ``error`` for
-                # this run — recorded before the exception propagates.
-                escape_outcome = "error"
+                # budget's own cancellation is the run's failure, its caller answered with an error, as
+                # any other escape (tool failure, SystemExit) is. The failure is the one the caller gets.
+                failure = spent_budget_error(exc)
+                if failure is None and not isinstance(exc, asyncio.CancelledError):
+                    failure = exc
+                escape_outcome = "aborted" if failure is None else "error"
                 raise
             else:
                 _record_run_output(root, record)
             finally:
                 outcome: RunOutcome = escape_outcome if escape_outcome is not None else record.outcome
                 ended = datetime.now(UTC)
+                error = None if failure is None else recordable_error(f"run {run_id}", failure).get("error")
                 # Backfill the trace id only when START missed it — a body that opened its trace
                 # after START may make it sampleable now.
                 end_trace_id = None if start_trace_id is not None else _safe_trace_id()
@@ -444,6 +448,7 @@ async def record_outermost_run(
                         run_id,
                         outcome,
                         ended.isoformat(),
+                        error=error,
                         trace_id=end_trace_id,
                         interaction_id=record.interaction_id,
                         resumed_interactions=list(resumed),

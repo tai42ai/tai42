@@ -531,6 +531,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "preset",
             "version",
             "outcome",
+            "error",
             "startedAt",
             "endedAt",
             "costUsd",
