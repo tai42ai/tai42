@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import secrets
 from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -65,6 +66,7 @@ from tai42_kit.utils.uncancellable_wait import finish_after_failure
 from tai42_sandbox_docker.attach import ExecAttacher
 from tai42_sandbox_docker.container_config import (
     MARKER_MAC,
+    MARKER_MAKE,
     build_container_config,
     container_name,
     label_filter,
@@ -193,8 +195,7 @@ class DockerSandbox(ManagedSandbox):
     async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
         docker = await self._engine.client()
         async with self._engine.typed_errors():
-            await self._create_volume(docker, volume_name(workspace_key, disk), workspace_key)
-        return True
+            return await self._create_volume(docker, volume_name(workspace_key, disk), workspace_key)
 
     async def _create_compute(
         self,
@@ -342,17 +343,18 @@ class DockerSandbox(ManagedSandbox):
             return False
         return True
 
-    async def _create_volume(self, docker: Any, name: str, workspace_key: str) -> None:
-        """Create the durable volume ``name`` of ``workspace_key``.
+    async def _create_volume(self, docker: Any, name: str, workspace_key: str) -> bool:
+        """Create the durable volume ``name`` of ``workspace_key``; ``False`` where another create made it first.
 
         If the engine cannot provide a named volume the persistent request is REJECTED — never downgraded
         to ephemeral.
         """
+        make_id = secrets.token_hex(16)
         try:
-            await docker.volumes.create(
+            volume = await docker.volumes.create(
                 {
                     "Name": name,
-                    "Labels": DiskMarkers(workspace_key=workspace_key).as_text(),
+                    "Labels": {**DiskMarkers(workspace_key=workspace_key).as_text(), MARKER_MAKE: make_id},
                 }
             )
         except DockerError as exc:
@@ -360,6 +362,8 @@ class DockerSandbox(ManagedSandbox):
                 f"provider cannot honor a persistent workspace: the engine refused to create the "
                 f"durable volume {name!r} ([{exc.status}] {exc.message})"
             ) from exc
+        shown = await volume.show()
+        return (shown["Labels"] or {}).get(MARKER_MAKE) == make_id
 
     async def _ensure_image(self, docker: Any, image: str, pull_policy: str) -> None:
         """Pull ``image`` where the engine lacks it.

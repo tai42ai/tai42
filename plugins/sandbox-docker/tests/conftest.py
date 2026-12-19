@@ -725,6 +725,9 @@ class FakeVolume:
         self.deleted = False
         self.delete_forced: bool | None = None
 
+    async def show(self) -> dict[str, Any]:
+        return {"Name": self.name, "Labels": dict(self.labels)}
+
     async def delete(self, force: bool = False) -> None:
         if self.in_use and not force:
             raise DockerError(409, f"remove {self.name}: volume is in use")
@@ -890,8 +893,12 @@ class _Volumes:
         return volume
 
     async def create(self, config: dict[str, Any]) -> FakeVolume:
+        """The engine's create: a name that stands gives back that volume as it stands."""
         if config["Name"] in self._docker.volume_create_failures:
             raise DockerError(500, "volume driver unavailable")
+        stands = self._docker.store_volumes.get(config["Name"])
+        if stands is not None and not stands.deleted:
+            return stands
         volume = FakeVolume(config["Name"], labels=config["Labels"])
         self._docker.store_volumes[config["Name"]] = volume
         return volume

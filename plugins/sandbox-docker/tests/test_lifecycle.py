@@ -8,6 +8,7 @@ import logging
 import re
 from datetime import timedelta
 from typing import Any
+from unittest.mock import ANY
 
 import aiohttp
 import pytest
@@ -38,7 +39,7 @@ from tai42_kit.sandbox.exec_channels import base_env_write_command, block_stdin,
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.settings import SandboxSettings
 
-from tai42_sandbox_docker.container_config import MARKER_MAC, home_volume_name, workspace_volume_name
+from tai42_sandbox_docker.container_config import MARKER_MAC, MARKER_MAKE, home_volume_name, workspace_volume_name
 from tai42_sandbox_docker.netfilter import own_accepts_removal_script
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS, build_network_config
@@ -153,7 +154,12 @@ async def test_persistent_session_creates_its_own_container_and_its_key_s_two_ma
     assert container.running
     assert set(fake_docker.store_volumes) == {workspace_volume_name("wsK"), home_volume_name("wsK")}
     for volume in fake_docker.store_volumes.values():
-        assert volume.labels == {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsK", MARKER_DURABILITY: "persistent"}
+        assert volume.labels == {
+            MARKER_SANDBOX: "1",
+            MARKER_WORKSPACE: "wsK",
+            MARKER_DURABILITY: "persistent",
+            MARKER_MAKE: ANY,
+        }
         assert volume.files == {SESSION_MARKER_NAME: "wsK"}
 
 
@@ -235,6 +241,17 @@ async def test_a_failed_home_volume_leaves_a_workspace_volume_that_stood_before(
     with pytest.raises(SandboxSpecRejectedError):
         await docker_sandbox(fake_docker).create_session(session_spec(workspace_key="wsS", durability="persistent"))
     assert not stood.deleted
+
+
+async def test_a_disk_make_reports_whether_this_call_made_the_volume(fake_docker: FakeDocker) -> None:
+    sandbox = docker_sandbox(fake_docker)
+    stood = FakeVolume(workspace_volume_name("wsM"), labels={MARKER_WORKSPACE: "wsM"})
+    fake_docker.store_volumes[stood.name] = stood
+
+    assert await sandbox._make_disk("wsM", "workspace") is False
+    assert await sandbox._make_disk("wsM", "home") is True
+    assert await sandbox._make_disk("wsM", "home") is False
+    assert stood.labels == {MARKER_WORKSPACE: "wsM"}
 
 
 async def test_a_cancellation_between_the_two_volumes_takes_the_made_one_away(
