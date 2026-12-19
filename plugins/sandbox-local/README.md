@@ -63,10 +63,8 @@ isolation, install a container provider instead.
 
 The `SANDBOX_LOCAL_` env group: `SANDBOX_LOCAL_ROOT` (the host directory of the disks,
 the compute directories and the prepared environments) and `SANDBOX_LOCAL_BASE_PATH`
-(the clean-env `PATH`), plus the shared dispatch knobs
-(`SANDBOX_LOCAL_REAP_INTERVAL_SECONDS` sets the platform reaper's sweep interval,
-`SANDBOX_LOCAL_EXEC_DEFAULT_TIMEOUT_SECONDS` the timeout of a short exec that names
-none). See
+(the clean-env `PATH`), plus the shared dispatch knob
+`SANDBOX_LOCAL_REAP_INTERVAL_SECONDS`, the platform reaper's sweep interval. See
 [`docs/index.mdx`](src/tai42_sandbox_local/docs/index.mdx) for the full table, the
 host prerequisites, the disks and the prepared environments.
 

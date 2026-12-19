@@ -302,12 +302,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     @abstractmethod
     def dispatch_settings(self) -> SandboxDispatchSettings:
-        """The provider's own settings group carrying the dispatch knobs."""
-
-    @property
-    def exec_default_timeout_seconds(self) -> float:
-        """The provider's configured default for one short exec (``exec`` itself still requires a timeout)."""
-        return self.dispatch_settings().exec_default_timeout_seconds
+        """The provider's own settings group carrying the dispatch knob."""
 
     @property
     def reap_interval_seconds(self) -> float:

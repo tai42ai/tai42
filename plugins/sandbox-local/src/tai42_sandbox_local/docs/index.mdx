@@ -49,7 +49,6 @@ The `SANDBOX_LOCAL_` env group.
 | `SANDBOX_LOCAL_ROOT` | `/var/lib/tai-sandbox-local` | Host directory the provider keeps everything under: each key's two disks, the sessions' compute directories and the prepared environments. Changing it strands what stands there (recycle-class). |
 | `SANDBOX_LOCAL_BASE_PATH` | `/usr/local/bin:/usr/bin:/bin` | The `PATH` a command in a session starts with, so it resolves its binary without inheriting the server's environment, and the one a prepared environment's install runs on. A `spec.env` / per-exec `env` `PATH` overrides it. |
 | `SANDBOX_LOCAL_REAP_INTERVAL_SECONDS` | `300` | Sweep interval of the platform reaper while this provider is bound. |
-| `SANDBOX_LOCAL_EXEC_DEFAULT_TIMEOUT_SECONDS` | `300` | Timeout bounding a consumer's short exec that names none (e.g. the deep agent's file operations). |
 
 The network settings are the platform's: `TAI_SANDBOX_INTERNAL_CIDRS` (the
 deployment's private network, which the `internal` tier reaches) and

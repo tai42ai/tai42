@@ -17,19 +17,17 @@ def _only_the_provider_group() -> Iterator[None]:
         yield
 
 
-def test_the_provider_exposes_its_groups_exec_default_and_reap_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_provider_exposes_its_groups_reap_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_sandbox_docker import provider as provider_mod
 
     settings = DockerSandboxSettings(
         host="unix:///var/run/docker.sock",
         netfilter_image="docker:28-dind-rootless",
-        exec_default_timeout_seconds=60,
         reap_interval_seconds=7,
     )
     monkeypatch.setattr(provider_mod.DockerSandbox, "_settings", lambda self: settings)
     sandbox = provider_mod.DockerSandbox()
     assert sandbox.dispatch_settings() is settings
-    assert sandbox.exec_default_timeout_seconds == 60
     assert sandbox.reap_interval_seconds == 7
 
 
@@ -42,9 +40,7 @@ def test_an_unknown_name_under_the_prefix_is_refused_naming_it() -> None:
 
 @pytest.mark.usefixtures("_only_the_provider_group")
 def test_the_dispatch_settings_pass_the_audit() -> None:
-    refuse_unknown_owned_env(
-        ["SANDBOX_DOCKER_EXEC_DEFAULT_TIMEOUT_SECONDS", "SANDBOX_DOCKER_REAP_INTERVAL_SECONDS"], source="boot"
-    )
+    refuse_unknown_owned_env(["SANDBOX_DOCKER_REAP_INTERVAL_SECONDS"], source="boot")
 
 
 @pytest.mark.usefixtures("_only_the_provider_group")

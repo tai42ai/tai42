@@ -144,7 +144,7 @@ class DockerSandbox(ManagedSandbox):
         forget_installed_filter(self._settings().host)
 
     def dispatch_settings(self) -> DockerSandboxSettings:
-        """The ``SANDBOX_DOCKER_`` group: its exec default and reap interval are this provider's."""
+        """The ``SANDBOX_DOCKER_`` group: its reap interval is this provider's."""
         return self._settings()
 
     # -- provider primitives -------------------------------------------------
