@@ -14,6 +14,8 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from tai42_contract.sandbox import SandboxError
 
+from tai42_kit.model_refusals import refusals_text
+
 FACTS_NAME = "session.json"
 
 
@@ -52,6 +54,4 @@ def read_session_facts(directory: Path) -> SessionFacts:
     try:
         return SessionFacts.model_validate_json(data)
     except ValidationError as exc:
-        errors = exc.errors(include_url=False, include_context=False, include_input=False)
-        named = "; ".join(f"{'.'.join(map(str, error['loc'])) or 'the file'}: {error['msg']}" for error in errors)
-        raise SandboxError(f"{path} holds no session facts: {named}") from exc
+        raise SandboxError(f"{path} holds no session facts: {refusals_text(SessionFacts, exc)}") from exc

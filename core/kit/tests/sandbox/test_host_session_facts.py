@@ -53,19 +53,25 @@ def test_facts_the_host_refuses_to_write_or_read_are_a_failure_naming_the_file(t
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "refusal"),
     [
-        '{"workspace_path": "/ws", "fields": {"home_pa',
-        '{"fields": {}}',
-        '{"workspace_path": 1, "fields": 3}',
-        '{"workspace_path": "/ws", "fields": {}, "home_path": "/ws-home"}',
-        '["/ws"]',
+        ('{"workspace_path": "/ws", "fields": {"home_pa', "Invalid JSON: "),
+        ('{"fields": {}}', "workspace_path: Field required"),
+        (
+            '{"workspace_path": 1, "fields": 3}',
+            "workspace_path: Input should be a valid string; fields: Input should be an object",
+        ),
+        ('{"workspace_path": "/ws", "fields": {}, "secret_path": "/ws-home"}', "Extra inputs are not permitted"),
+        ('["/ws"]', "Input should be an object"),
     ],
     ids=["cut", "a field missing", "fields of the wrong type", "an unknown field", "no object"],
 )
-def test_a_file_that_holds_no_session_facts_is_a_failure_naming_the_file(tmp_path: Path, text: str) -> None:
+def test_a_file_that_holds_no_session_facts_is_a_failure_naming_the_file_and_each_declared_field(
+    tmp_path: Path, text: str, refusal: str
+) -> None:
     path = tmp_path / FACTS_NAME
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(SandboxError, match="holds no session facts") as refused:
+    with pytest.raises(SandboxError) as refused:
         read_session_facts(tmp_path)
-    assert str(path) in str(refused.value)
+    assert str(refused.value).startswith(f"{path} holds no session facts: {refusal}")
+    assert "secret" not in str(refused.value)

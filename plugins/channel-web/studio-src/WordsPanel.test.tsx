@@ -156,6 +156,31 @@ describe('WordsPanel — saving', () => {
     expect(input).toHaveAccessibleDescription(/String should match pattern/);
   });
 
+  it("shows each of a refused save's field errors on its own field", async () => {
+    const user = userEvent.setup();
+    const replaceWords = vi
+      .fn()
+      .mockRejectedValue(
+        apiError(
+          'invalid request body: transport.busy: String should match pattern; transport.failed: Value error, a; b',
+          422,
+        ),
+      );
+    renderWordsPanel({ getWords: vi.fn().mockResolvedValue(SET_WORDS), replaceWords });
+
+    await user.click(await screen.findByRole('button', { name: 'Save words' }));
+
+    const busy = screen.getByLabelText('Busy');
+    const failed = screen.getByLabelText('Failed');
+    await waitFor(() => {
+      expect(busy).toHaveAttribute('aria-invalid', 'true');
+    });
+    expect(failed).toHaveAttribute('aria-invalid', 'true');
+    expect(busy).toHaveAccessibleDescription(/String should match pattern/);
+    expect(failed).toHaveAccessibleDescription(/Value error, a; b/);
+    expect(screen.getAllByRole('alert')).toHaveLength(2);
+  });
+
   it('drops a field error once that field is edited', async () => {
     const user = userEvent.setup();
     const replaceWords = vi
@@ -170,9 +195,13 @@ describe('WordsPanel — saving', () => {
   });
 
   it.each([
+    ['a refusal naming no field', apiError('invalid request body: Input should be an object', 422)],
     [
-      'a refusal naming no field',
-      apiError('invalid request body: body: Input should be an object', 422),
+      'a refusal at a path no input edits beside a field refusal',
+      apiError(
+        'invalid request body: transport.busy: too long; page: Extra inputs are not permitted',
+        422,
+      ),
     ],
     ['any other failure', apiError('words store boom', 500)],
   ])('raises a failed save loudly (%s)', async (_label, error) => {

@@ -127,17 +127,28 @@ function wordsOf(drafts: Drafts): WebWords {
   };
 }
 
-/** The member a refused save names and the door's reason, when the refusal is one
- *  member's (`invalid request body: <member path>: <reason>`); `null` for any other
- *  failure. */
-function memberRefusal(error: unknown): { path: string; reason: string } | null {
+const REFUSED_BODY = 'invalid request body: ';
+
+/** Each member a refused save names, with the door's reason, when the door's text
+ *  (`invalid request body: <member path>: <reason>; …`) names only members an input edits;
+ *  `null` for any other failure, a refusal at a path no input edits included. A reason may
+ *  itself hold `; `, so the text splits only before a member path. */
+function memberRefusals(error: unknown): Record<string, string> | null {
   if (!(error instanceof Error) || error.name !== 'ApiError') return null;
   if ((error as Error & { status?: unknown }).status !== 422) return null;
-  const match = /^invalid request body: ([^:]+): (.+)$/s.exec(error.message);
-  if (match === null) return null;
-  const [, path, reason] = match;
-  if (path === undefined || reason === undefined || !MEMBER_PATHS.has(path)) return null;
-  return { path, reason };
+  if (!error.message.startsWith(REFUSED_BODY)) return null;
+  const refusals = error.message.slice(REFUSED_BODY.length);
+  const starts = [...refusals.matchAll(/(?:^|; )([a-z_]+(?:\.[a-z_]+)*): /g)].map((found) => ({
+    path: found[1] ?? '',
+    at: found.index,
+    reasonAt: found.index + found[0].length,
+  }));
+  if (starts[0]?.at !== 0 || starts.some(({ path }) => !MEMBER_PATHS.has(path))) return null;
+  const errors: Record<string, string> = {};
+  starts.forEach(({ path, reasonAt }, n) => {
+    errors[path] = refusals.slice(reasonAt, starts[n + 1]?.at);
+  });
+  return errors;
 }
 
 /** The card shown where the web channel's routes are not mounted on this deployment. */
@@ -232,8 +243,8 @@ function WordsForm({
       setSaved(true);
     },
     onError: (error) => {
-      const refusal = memberRefusal(error);
-      if (refusal !== null) setMemberErrors({ [refusal.path]: refusal.reason });
+      const refused = memberRefusals(error);
+      if (refused !== null) setMemberErrors(refused);
     },
   });
 
@@ -293,7 +304,7 @@ function WordsForm({
       {TRANSPORT_MEMBERS.map(({ name, label, description }) =>
         input(transportPath(name), label, description),
       )}
-      {save.isError && memberRefusal(save.error) === null ? (
+      {save.isError && memberRefusals(save.error) === null ? (
         <ErrorState message={errorMessage(save.error)} />
       ) : null}
       <div style={actionsStyle}>

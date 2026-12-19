@@ -6239,17 +6239,21 @@ function yu(e) {
 		...Object.keys(n).length === 0 ? {} : { transport: n }
 	};
 }
-function bu(e) {
-	if (!(e instanceof Error) || e.name !== "ApiError" || e.status !== 422) return null;
-	let t = /^invalid request body: ([^:]+): (.+)$/s.exec(e.message);
-	if (t === null) return null;
-	let [, n, r] = t;
-	return n === void 0 || r === void 0 || !_u.has(n) ? null : {
-		path: n,
-		reason: r
-	};
+var bu = "invalid request body: ";
+function xu(e) {
+	if (!(e instanceof Error) || e.name !== "ApiError" || e.status !== 422 || !e.message.startsWith(bu)) return null;
+	let t = e.message.slice(22), n = [...t.matchAll(/(?:^|; )([a-z_]+(?:\.[a-z_]+)*): /g)].map((e) => ({
+		path: e[1] ?? "",
+		at: e.index,
+		reasonAt: e.index + e[0].length
+	}));
+	if (n[0]?.at !== 0 || n.some(({ path: e }) => !_u.has(e))) return null;
+	let r = {};
+	return n.forEach(({ path: e, reasonAt: i }, a) => {
+		r[e] = t.slice(i, n[a + 1]?.at);
+	}), r;
 }
-function xu() {
+function Su() {
 	return /* @__PURE__ */ w(t, { children: [/* @__PURE__ */ C("div", {
 		style: su,
 		children: /* @__PURE__ */ C("h2", {
@@ -6261,21 +6265,21 @@ function xu() {
 		description: "The web channel's routes are not mounted on this deployment, so a route's words cannot be read or changed here. Load the web channel to manage them."
 	})] });
 }
-function Su({ route: e }) {
+function Cu({ route: e }) {
 	let t = se(), n = re(), r = ie(n);
 	r.current = n;
 	let [i] = S(() => Ul(() => {
 		r.current();
 	}));
-	return t === null ? /* @__PURE__ */ C(xu, {}) : /* @__PURE__ */ C(fe, {
+	return t === null ? /* @__PURE__ */ C(Su, {}) : /* @__PURE__ */ C(fe, {
 		client: i,
-		children: /* @__PURE__ */ C(Cu, {
+		children: /* @__PURE__ */ C(wu, {
 			base: t,
 			identity: e.our_identity
 		})
 	});
 }
-function Cu({ base: e, identity: n }) {
+function wu({ base: e, identity: n }) {
 	let r = te(), i = Tt({
 		queryKey: Rl(n),
 		queryFn: ({ signal: t }) => iu(r.request, e, n, t)
@@ -6283,7 +6287,7 @@ function Cu({ base: e, identity: n }) {
 	return a = i.isPending ? /* @__PURE__ */ C(u, { height: 240 }) : i.isError ? /* @__PURE__ */ C(s, {
 		message: ee(i.error),
 		onRetry: () => void i.refetch()
-	}) : /* @__PURE__ */ C(wu, {
+	}) : /* @__PURE__ */ C(Tu, {
 		base: e,
 		identity: n,
 		stored: i.data
@@ -6295,15 +6299,15 @@ function Cu({ base: e, identity: n }) {
 		})
 	}), a] });
 }
-function wu({ base: t, identity: n, stored: i }) {
+function Tu({ base: t, identity: n, stored: i }) {
 	let a = te(), o = de(), [l, u] = S(() => vu(i)), [d, f] = S({}), [p, m] = S(!1), [h, g] = S(!1), _ = Et({
 		mutationFn: (e) => au(a.request, t, n, e),
 		onSuccess: (e) => {
 			o.setQueryData(Rl(n), e), u(vu(e)), m(!0);
 		},
 		onError: (e) => {
-			let t = bu(e);
-			t !== null && f({ [t.path]: t.reason });
+			let t = xu(e);
+			t !== null && f(t);
 		}
 	}), y = Et({
 		mutationFn: () => ou(a.request, t, n),
@@ -6355,7 +6359,7 @@ function wu({ base: t, identity: n, stored: i }) {
 				children: "The sentences the chat draws when one of its requests is refused."
 			}),
 			$l.map(({ name: e, label: t, description: n }) => ne(gu(e), t, n)),
-			_.isError && bu(_.error) === null ? /* @__PURE__ */ C(s, { message: ee(_.error) }) : null,
+			_.isError && xu(_.error) === null ? /* @__PURE__ */ C(s, { message: ee(_.error) }) : null,
 			/* @__PURE__ */ w("div", {
 				style: lu,
 				children: [
@@ -6405,34 +6409,34 @@ function wu({ base: t, identity: n, stored: i }) {
 	});
 }
 // studio-src/WebRoutePanel.tsx
-function Tu(e) {
+function Eu(e) {
 	return `${e}/gates`;
 }
-function Eu(e) {
+function Du(e) {
 	return `${e}/words`;
 }
-var Du = {
+var Ou = {
 	display: "flex",
 	flexDirection: "column",
 	gap: "var(--tai-space-4)"
 };
-function Ou(e) {
+function ku(e) {
 	let t = se(), { state: n } = ne();
 	if (n.status !== "ready") throw Error("the web route panel rendered without a ready capability projection");
-	let { projection: r } = n, i = (e) => b(r) || y(r, [e]), a = t === null || i(Tu(t)), o = t === null || i(Eu(t));
+	let { projection: r } = n, i = (e) => b(r) || y(r, [e]), a = t === null || i(Eu(t)), o = t === null || i(Du(t));
 	return /* @__PURE__ */ w("div", {
-		style: Du,
-		children: [a ? /* @__PURE__ */ C(Yl, { ...e }) : null, o ? /* @__PURE__ */ C(Su, { ...e }) : null]
+		style: Ou,
+		children: [a ? /* @__PURE__ */ C(Yl, { ...e }) : null, o ? /* @__PURE__ */ C(Cu, { ...e }) : null]
 	});
 }
 // studio-src/index.tsx
-function ku(e) {
+function Au(e) {
 	let t = e.routeBase("web");
 	oe(t), e.registerRoutePanel({
 		channel: "web",
 		title: "Web chat",
-		component: Ou,
-		...t === null ? {} : { requiredCapabilities: { routes: [Tu(t), Eu(t)] } }
+		component: ku,
+		...t === null ? {} : { requiredCapabilities: { routes: [Eu(t), Du(t)] } }
 	});
 }
-export { ku as register };
+export { Au as register };

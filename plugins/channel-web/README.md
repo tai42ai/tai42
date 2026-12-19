@@ -252,10 +252,12 @@ route's drill-in drives them):
 - `GET /api/channels/web/words/{identity}` — the set members,
   `{"data": {"page"?: {...}, "transport"?: {...}}}`; `404` when none are set.
 - `PUT /api/channels/web/words/{identity}` — replace the whole words object with the
-  body and answer what is now stored. A refused body is a `422` naming the first
-  refused member: `invalid request body: <member>: <reason>`. A body that sets nothing
-  (an empty object, an empty `page` or `transport` object, or a refusal page with
-  neither `heading` nor `text`) is refused the same way; `DELETE` goes back to the
+  body and answer what is now stored. A refused body is a `422` naming every
+  refusal, each at its declared member path and never with the value sent:
+  `invalid request body: <member>: <reason>; …`; a key outside the words model is refused
+  at the member that holds it, without its own name. A body that sets nothing (an empty
+  object, an empty `page` or `transport` object, or a refusal page with neither `heading`
+  nor `text`) is refused too; `DELETE` goes back to the
   built-in English.
 - `DELETE /api/channels/web/words/{identity}` — clear them →
   `{"data": {"status": "cleared"}}`; `404` when none are set.

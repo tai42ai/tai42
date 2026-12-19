@@ -380,10 +380,11 @@ curl -sS -X PUT "$TAI_BASE_URL/api/channels/web/words/assistant" \
 curl -sS -X DELETE "$TAI_BASE_URL/api/channels/web/words/assistant" -H "X-Api-Key: $ADMIN_KEY"
 ```
 
-A refused body answers `422` naming the first refused member
-(`invalid request body: <member>: <reason>`). A body that sets nothing is refused the
-same way: an empty object, an empty `page` or `transport` object, or a refusal page with
-neither `heading` nor `text`. To go back to the built-in English, clear the words. The words are part of the platform backup
+A refused body answers `422` naming every refusal, each at its declared member path and
+never with the value sent (`invalid request body: <member>: <reason>; …`). A key outside
+the words model is refused at the member that holds it, without its own name. A body that
+sets nothing is refused too: an empty object, an empty `page` or `transport` object, or a
+refusal page with neither `heading` nor `text`. To go back to the built-in English, clear the words. The words are part of the platform backup
 as the `channel_web_words` section: an import validates the whole section before it
 writes anything, then replaces each listed route's words.
 
