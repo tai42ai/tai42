@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from click.testing import Result
 
 from .remote_harness import data_response, error_response, run_cli
 
@@ -187,7 +188,99 @@ def test_the_result_prints_its_answer_or_pause_and_json_the_whole_object(
     assert result.stdout == printed
 
 
-def test_stream_prints_each_frame_as_it_comes(monkeypatch: pytest.MonkeyPatch) -> None:
+_USAGE_LINE = "usage in=3 out=2 cost="
+
+
+def _streamed(monkeypatch: pytest.MonkeyPatch, *frames: tuple[str, Any]) -> Result:
+    return run_cli(monkeypatch, _answering(*frames), ["model", "call", "hi", "--stream"])
+
+
+def test_stream_prints_text_streamed_then_final_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _streamed(
+        monkeypatch,
+        ("message.delta", {"text": "a "}),
+        ("message.delta", {"text": "cat"}),
+        ("message.final", {"text": "a cat"}),
+        ("usage", _RESULT["usage"]),
+        ("result", _RESULT),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"message.delta a cat\nmessage.final\n{_USAGE_LINE}\nresult run_id=r1\n"
+
+
+def test_stream_prints_each_step_s_text_once_around_a_tool_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _streamed(
+        monkeypatch,
+        ("message.delta", {"text": "let me look"}),
+        ("tool.call", {"call_id": "c1", "name": "search", "arguments": {"q": "cat"}}),
+        ("tool.result", {"call_id": "c1", "name": "search", "ok": True, "result": "found"}),
+        ("message.delta", {"text": "a cat"}),
+        ("message.final", {"text": "a cat"}),
+        ("usage", _RESULT["usage"]),
+        ("result", _RESULT),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "message.delta let me look\n"
+        'tool.call search {"q": "cat"}\n'
+        'tool.result search ok\n"found"\n'
+        "message.delta a cat\n"
+        "message.final\n"
+        f"{_USAGE_LINE}\n"
+        "result run_id=r1\n"
+    )
+
+
+def test_stream_prints_a_structured_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    structured = {"label": "cat"}
+    result = _streamed(
+        monkeypatch,
+        ("message.final", {"text": "", "structured": structured}),
+        ("usage", _RESULT["usage"]),
+        ("result", {**_RESULT, "answer": structured}),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f'message.final\nstructured={{"label": "cat"}}\n{_USAGE_LINE}\nresult run_id=r1\n'
+
+
+def test_stream_prints_a_pause_under_its_result_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _streamed(
+        monkeypatch,
+        ("message.delta", {"text": "asking"}),
+        ("result", {"run_id": "r1", "pause": _PAUSE, "usage": _RESULT["usage"]}),
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == f"message.delta asking\nresult run_id=r1\n{json.dumps(_PAUSE)}\n"
+
+
+def test_stream_ends_the_open_line_before_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    message = "the model refused the request: quota"
+
+    result = _streamed(
+        monkeypatch,
+        ("message.delta", {"text": "a"}),
+        ("error", {"code": "provider_error", "message": message}),
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == "message.delta a\n"
+    assert result.stderr.count(message) == 1
+
+
+def test_stream_ends_the_open_line_where_the_stream_stops_without_its_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _streamed(monkeypatch, ("message.delta", {"text": "a"}))
+
+    assert result.exit_code == 1
+    assert result.stdout == "message.delta a\n"
+
+
+def test_stream_under_json_prints_each_frame_as_its_json_line(monkeypatch: pytest.MonkeyPatch) -> None:
     frames = (
         ("message.delta", {"text": "a cat"}),
         ("message.final", {"text": "a cat"}),
@@ -195,7 +288,7 @@ def test_stream_prints_each_frame_as_it_comes(monkeypatch: pytest.MonkeyPatch) -
         ("result", _RESULT),
     )
 
-    result = run_cli(monkeypatch, _answering(*frames), ["model", "call", "hi", "--stream"])
+    result = run_cli(monkeypatch, _answering(*frames), ["model", "call", "hi", "--stream"], json_output=True)
 
     assert result.exit_code == 0, result.output
     assert [json.loads(line) for line in result.stdout.splitlines()] == [
@@ -208,7 +301,9 @@ def test_an_error_frame_prints_its_message_and_exits_non_zero(monkeypatch: pytes
     message = "the model call reached its step bound (4) without an answer"
     argv = ["model", "call", "hi", *(["--stream"] if stream else [])]
 
-    result = run_cli(monkeypatch, _answering(("error", {"code": "step_bound", "message": message})), argv)
+    result = run_cli(
+        monkeypatch, _answering(("error", {"code": "step_bound", "message": message})), argv, json_output=stream
+    )
 
     assert result.exit_code == 1
     assert message in result.stderr

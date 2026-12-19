@@ -1,7 +1,8 @@
-"""A session's events as the lines a person reads in a terminal.
+"""A stream of session-vocabulary events as the lines a person reads in a terminal.
 
-Each event is one line, ``<at> #<turn> <event> <summary>``, with what does not fit a line under it.
-A delta's line stays open and grows with the deltas of its message until another event ends it.
+Each event is one line, its start given by the caller (a session's ``<at> #<turn> <event>``, a bare ``<event>``) then
+its summary, with what does not fit a line under it. A delta's line stays open and grows with the deltas of its
+message until another event ends it.
 """
 
 from __future__ import annotations
@@ -15,11 +16,14 @@ from tai42_cli.render import strip_control
 _DELTAS: Final = frozenset({"message.delta", "reasoning.delta"})
 _SESSION_ENDS: Final = frozenset({"session.failed", "session.closed", "session.expired"})
 
+#: The events that end a session's message, dropping its printed deltas.
+SESSION_MESSAGE_ENDS: Final = frozenset({"message.final", "turn.ended"})
+
 
 class _MessageKey(NamedTuple):
     """What the events of one message share: their turn and, for open work's, the work."""
 
-    turn: int
+    turn: int | None
     work_id: str | None
 
 
@@ -143,28 +147,44 @@ def _summary(event: str, data: Mapping[str, Any], columns: int) -> str:
     return _text(data) if summarise is None else summarise(data, columns)
 
 
-def _line_start(frame: Mapping[str, Any]) -> str:
+def session_line_start(frame: Mapping[str, Any]) -> str:
+    """A session event's line start: ``<at> #<turn> <event>``."""
     return f"{_text(frame['at'])} #{_text(frame['turn'])} {_text(frame['event'])}"
 
 
-class SessionEventLines:
-    """The lines of one attach's events, in the order it receives them."""
+def event_line_start(frame: Mapping[str, Any]) -> str:
+    """The line start of an event that carries no time and no turn: its name alone."""
+    return _text(frame["event"])
 
-    def __init__(self) -> None:
-        """Start with no line open and no delta printed."""
+
+class SessionEventLines:
+    """The lines of one stream's events, in the order it receives them."""
+
+    def __init__(
+        self,
+        *,
+        line_start: Callable[[Mapping[str, Any]], str],
+        message_ends: frozenset[str] = SESSION_MESSAGE_ENDS,
+    ) -> None:
+        """Start with no line open and no delta printed.
+
+        ``line_start`` is each line's start from its frame; ``message_ends`` names the events that end a message.
+        """
+        self._line_start = line_start
+        self._message_ends = message_ends
         self._open_line: tuple[str, _MessageKey] | None = None
         self._printed_deltas: dict[_MessageKey, list[str]] = {}
 
     def print_of(self, frame: Mapping[str, Any], *, columns: int) -> str:
         """What ``frame`` adds to a terminal ``columns`` wide, the end of the line it ends included."""
         event, data = frame["event"], frame["data"]
-        key = _MessageKey(frame["turn"], frame.get("work_id"))
+        key = _MessageKey(frame.get("turn"), frame.get("work_id"))
         if event in _DELTAS:
             return self._delta(frame, key)
         summary = self._final(data, key) if event == "message.final" else _summary(event, data, columns)
         self._end_messages(event, data, key)
         space = " " if summary and not summary.startswith("\n") else ""
-        return f"{self.end_open_line()}{_line_start(frame)}{space}{summary}\n"
+        return f"{self.end_open_line()}{self._line_start(frame)}{space}{summary}\n"
 
     def end_open_line(self) -> str:
         """The line break that ends the open delta line, empty where none is open."""
@@ -181,7 +201,7 @@ class SessionEventLines:
             return _text(text)
         ended = self.end_open_line()
         self._open_line = (event, key)
-        return f"{ended}{_line_start(frame)} {_text(text)}"
+        return f"{ended}{self._line_start(frame)} {_text(text)}"
 
     def _final(self, data: Mapping[str, Any], key: _MessageKey) -> str:
         """The final's text, unless its message's printed deltas are the whole of it, then its structured value."""
@@ -193,10 +213,10 @@ class SessionEventLines:
         """Drop the printed deltas of every message ``event`` ends."""
         if event in _SESSION_ENDS:
             self._printed_deltas.clear()
-        elif event in {"message.final", "turn.ended"}:
+        elif event in self._message_ends:
             self._printed_deltas.pop(key, None)
         elif event in {"background.finished", "background.lost"}:
             self._printed_deltas.pop(_MessageKey(key.turn, data["work_id"]), None)
 
 
-__all__ = ["SessionEventLines"]
+__all__ = ["SESSION_MESSAGE_ENDS", "SessionEventLines", "event_line_start", "session_line_start"]

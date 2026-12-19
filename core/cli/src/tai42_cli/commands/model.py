@@ -1,14 +1,16 @@
 """``tai model call`` — call a model with a prompt, tools, an answer schema and a thread it remembers.
 
 Each attached file is uploaded through ``POST /api/media`` first, then ``POST /api/model-call`` is read as its event
-stream: ``--stream`` prints each frame as it comes, otherwise the ``result`` frame's answer (text as it is, a
-structured answer as JSON) or a paused run's ``pause`` is printed, and ``--json`` prints the frame's whole object. A
-stream's ``error`` frame is printed as the server wrote it and exits non-zero; a pause is no failure.
+stream. ``--stream`` prints each event as it comes, one readable line ``<event> <summary>`` (under ``--json`` each
+frame's JSON line); otherwise the ``result`` frame's answer (text as it is, a structured answer as JSON) or a paused
+run's ``pause`` is printed, and ``--json`` prints the frame's whole object. A stream's ``error`` message is printed as
+the server wrote it and exits non-zero; a pause is no failure.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Annotated, Any, Final
 
@@ -27,6 +29,7 @@ from tai42_cli.commands._common import (
     read_text_file,
     upload_media,
 )
+from tai42_cli.commands._session_event_lines import SESSION_MESSAGE_ENDS, SessionEventLines, event_line_start
 from tai42_cli.render import print_json, strip_control
 
 app = typer.Typer(name="model", help="Call a model.", no_args_is_help=True)
@@ -36,6 +39,9 @@ _URL_PREFIXES: Final = ("http://", "https://", "data:")
 
 #: The frames that end the route's stream.
 _ENDS: Final = frozenset({"result", "error"})
+
+#: A step that calls tools sends its text as deltas and no final of its own, so its tool call ends the message.
+_MESSAGE_ENDS: Final = SESSION_MESSAGE_ENDS | {"tool.call"}
 
 _JSON_OR_FILE = "a JSON value, or @<file> to read it from a file"
 
@@ -69,6 +75,19 @@ def _attachments(client: ApiClient, given: list[str], files: dict[int, tuple[str
     return [
         upload_media(client, files[index]) if index in files else {"url": value} for index, value in enumerate(given)
     ]
+
+
+def _print_readable(lines: SessionEventLines, event: str | None, payload: Any) -> None:
+    """One frame as its readable line; an ``error`` ends the open line alone, its message printed by its caller."""
+    if event == "error":
+        typer.echo(lines.end_open_line(), nl=False)
+    elif event == "result":
+        typer.echo(f"{lines.end_open_line()}result run_id={strip_control(str(payload['run_id']))}")
+        if "pause" in payload:
+            typer.echo(strip_control(json.dumps(payload["pause"], ensure_ascii=False)))
+    else:
+        frame = {"event": event, "data": payload}
+        typer.echo(lines.print_of(frame, columns=shutil.get_terminal_size().columns), nl=False)
 
 
 def _print_result(result: dict[str, Any], *, json_output: bool) -> None:
@@ -186,14 +205,21 @@ def call_model(
     )
     body = _request_body(input_file, fields, input_fields)
     end: tuple[str, Any] | None = None
+    lines = SessionEventLines(line_start=event_line_start, message_ends=_MESSAGE_ENDS)
+    readable = stream and not ctx_obj.json_output
     with ctx_obj.client() as client:
         if given_attachments:
             body["input"]["attachments"] = _attachments(client, given_attachments, files)
-        for event, data, frame_id in client.stream("POST", "/api/model-call", json=body):
-            if stream:
-                print_frame(event, data, frame_id)
-            if event in _ENDS:
-                end = (event, json.loads(data))
+        try:
+            for event, data, frame_id in client.stream("POST", "/api/model-call", json=body):
+                if readable:
+                    _print_readable(lines, event, json.loads(data))
+                elif stream:
+                    print_frame(event, data, frame_id)
+                if event in _ENDS:
+                    end = (event, json.loads(data))
+        finally:
+            typer.echo(lines.end_open_line(), nl=False)
     if end is None:
         raise click.ClickException("the model call's stream ended without its result")
     event, payload = end
