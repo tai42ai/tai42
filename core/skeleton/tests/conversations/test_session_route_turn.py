@@ -18,6 +18,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
@@ -954,6 +955,24 @@ async def test_a_read_asks_each_media_store_once_which_of_its_lines_files_it_hol
 
     assert costs.held_reads == held_reads
     assert [line.attachments for line in opened.input.unseen if line.role == "user"] == [list(files[:3])]
+
+
+async def test_an_operator_s_file_reaches_the_session_s_next_turn_with_its_line(route, monkeypatch):
+    async with media_meta_on_fakeredis(monkeypatch):
+        media = InboundMediaMetaStore(ConversationsSettings())
+        await put_media_meta(media, _HELD_FILES[0], pending=False, bound_record_id="m0", expiry_at=time.time() + 1000)
+        files = [MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_HELD_FILES[0]}")]
+        await seed(
+            started_message("m0", THREAD_BASE_EPOCH),
+            operator_send("o1", THREAD_BASE_EPOCH + 1).model_copy(
+                update={"answer_parts": [AnswerPart(message="sent o1", media=files)]}
+            ),
+            delivered_message("m1", THREAD_BASE_EPOCH + 2),
+        )
+
+        opened = await opened_route_turn(turn_opening("m1"))
+
+    assert opened.input.unseen == [ShapedLine(role="assistant", content="sent o1", attachments=[_HELD_FILES[0]])]
 
 
 async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writes_once_more(route, monkeypatch):

@@ -96,17 +96,18 @@ async def _revoke(
     reason: str,
     terminal: str,
     act_on: frozenset[str],
+    marks_withdrawn: bool,
 ) -> tuple[PruneResult, KillDue | None]:
     """Revoke one park at the platform; return the store outcome and the kill-due record written, if any.
 
     A waiting outcome (a completed run's result) is dropped — no run to end, no channel
     reservation, no record. A run-less park (a sync question, or one that carried no run-delivery
     context) is pruned — no run to end, no record. Any other kind goes through ``enqueue_kill``
-    (prune, ticket clear, the run's taken-down mark, the kill-due record); the
-    returned :class:`KillDue` is the record that MULTI wrote. Either prune completes the settle it
-    owes the park's channel. ``"gone"`` and a door's ``"skipped"`` write nothing and return no
-    record (``"skipped"`` is reported as the ``"answered"`` state the park now holds). A raise of
-    the store propagates.
+    (prune, ticket clear, the run's taken-down mark, the kill-due record, and with
+    ``marks_withdrawn`` the pruned question's withdrawn mark); the returned :class:`KillDue` is the
+    record that MULTI wrote. Either prune completes the settle it owes the park's channel.
+    ``"gone"`` and a door's ``"skipped"`` write nothing and return no record (``"skipped"`` is
+    reported as the ``"answered"`` state the park now holds). A raise of the store propagates.
     """
     target = await store.read_kill_target(r, interaction_id)
     if target is None:
@@ -139,6 +140,7 @@ async def _revoke(
         horizon=horizon,
         first_attempt_at_ms=first_attempt_at_ms,
         act_on=act_on,
+        marks_withdrawn=marks_withdrawn,
     )
     if result == "skipped":
         # A single-park door on a park answered in the claim window: nothing was written, the run
@@ -297,7 +299,14 @@ async def _finish_kill(r: Redis, store: InteractionStore, due: KillDue, walked: 
                     continue
                 walked.add(member)
                 _, member_due = await _revoke(
-                    r, store, member, None, reason=due.reason, terminal=due.terminal, act_on=KILL_ACT_ON_ANY
+                    r,
+                    store,
+                    member,
+                    None,
+                    reason=due.reason,
+                    terminal=due.terminal,
+                    act_on=KILL_ACT_ON_ANY,
+                    marks_withdrawn=due.marks_withdrawn,
                 )
                 if member_due is not None:
                     dues.append(member_due)
@@ -347,6 +356,7 @@ async def kill_park(
     act_on: frozenset[str] = KILL_ACT_ON_ANY,
     terminal: str = PARK_COMPLETION_FAILED,
     walked: set[str] | None = None,
+    marks_withdrawn: bool = False,
 ) -> PruneResult:
     """Take ``interaction_id``'s run down and deliver its single ``terminal``; return the named park's outcome.
 
@@ -370,10 +380,23 @@ async def kill_park(
     ``terminal`` is the door's: :data:`~tai42_contract.interactions.PARK_COMPLETION_WITHDRAWN` for
     a deliberate takedown (nothing is said to the person), the default
     :data:`~tai42_contract.interactions.PARK_COMPLETION_FAILED` for a lapse.
+
+    ``marks_withdrawn`` is the door's too: each pending question the kill ends, a redelivery's among them, keeps a
+    withdrawn mark holding ``reason`` until its deadline, so a later act on it is told why it was withdrawn. Without
+    it a pruned question is gone.
     """
     walked = set() if walked is None else walked
     walked.add(interaction_id)
-    result, due = await _revoke(r, store, interaction_id, group_id, reason=reason, terminal=terminal, act_on=act_on)
+    result, due = await _revoke(
+        r,
+        store,
+        interaction_id,
+        group_id,
+        reason=reason,
+        terminal=terminal,
+        act_on=act_on,
+        marks_withdrawn=marks_withdrawn,
+    )
     if due is not None:
         await _finish_kill(r, store, due, walked)
     return result
@@ -443,8 +466,8 @@ async def kill_run_if_pending(run_delivery_id: str, *, reason: str, terminal: st
     Each of the run's pending parks is claimed in turn through :func:`kill_park` on the
     :data:`KILL_ACT_ON_PENDING` precondition: one answered in the claim window is passed over, its
     answer's continuation owning it, and the first still pending takes the whole run down with the
-    door's ``terminal``. ``False`` when no park of the run is pending, every one was answered before
-    its claim, or the interactions store is unconfigured.
+    door's ``terminal``, each question it ends marked withdrawn for ``reason``. ``False`` when no park of
+    the run is pending, every one was answered before its claim, or the interactions store is unconfigured.
     """
     if not interactions_store_configured():
         return False
@@ -452,7 +475,14 @@ async def kill_run_if_pending(run_delivery_id: str, *, reason: str, terminal: st
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         for member in await store.pending_run_members(r, run_delivery_id):
             result = await kill_park(
-                r, store, member, None, reason=reason, act_on=KILL_ACT_ON_PENDING, terminal=terminal
+                r,
+                store,
+                member,
+                None,
+                reason=reason,
+                act_on=KILL_ACT_ON_PENDING,
+                terminal=terminal,
+                marks_withdrawn=True,
             )
             if result == "pruned":
                 return True

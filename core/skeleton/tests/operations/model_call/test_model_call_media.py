@@ -14,19 +14,23 @@ from typing import Any
 
 import pytest
 from fakeredis import aioredis
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.interactions import media_ingest
+from tai42_skeleton.interactions import media_ingest, served_media
+from tai42_skeleton.interactions.media import store_data_image
+from tai42_skeleton.interactions.settings import interactions_settings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
 from ..._fakes.memory_storage import InMemoryBytesStorage
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ..._fakes.template_holders import fresh_referees
+from ..._interactions_store import configure_interactions_store
 from ...conversations.conftest import media_meta_on_fakeredis
 from ._rig import RigStores, bind_rig_stores
 
@@ -113,3 +117,20 @@ async def test_a_media_not_the_callers_is_refused_before_any_model_request(store
 
     assert str(refused.value) == f"media {media_id} is unknown, expired or not yours"
     assert model.sent == []
+
+
+async def test_a_lines_picture_the_outbound_store_holds_is_named_in_the_lines_text(
+    stores: RigStores, monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any
+) -> None:
+    configure_interactions_store(monkeypatch)
+    monkeypatch.setattr(served_media, "client_ctx", fake_client_ctx)
+    store = InteractionStore(interactions_settings().key_prefix)
+    data_url = f"data:image/png;base64,{base64.b64encode(_PICTURE).decode('ascii')}"
+    media_id = await store_data_image(store, fake_redis, data_url, ttl_seconds=120)
+    model = stores.script(answer("seen"))
+    line = {"role": "assistant", "content": "the picture sent", "attachments": [media_id]}
+
+    await stores.call(thread="t", input={"text": "what was it?", "unseen": [line]})
+
+    sent = [message.content for message in model.sent[0] if isinstance(message, AIMessage)]
+    assert sent == [f"the picture sent\nAttached file: {media_id} (image/png)"]

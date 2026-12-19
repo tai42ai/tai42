@@ -1834,6 +1834,56 @@ async def test_kill_run_if_pending_takes_the_whole_run_down(wired, monkeypatch, 
     assert not await wired.store.run_killed(wired.fake, "rd-other")
 
 
+async def test_kill_run_if_pending_marks_every_pending_question_of_the_run_withdrawn(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    for iid in ("q1", "q2", "done"):
+        await _add_park(wired, iid=iid, delivery=_ADDRESS, run_delivery_id="rd-m")
+    await _add_park(wired, iid="other", delivery=_ADDRESS, run_delivery_id="rd-other")
+    await _answer(wired, "done")
+
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+
+    marks = {iid: await wired.store.withdrawn_mark(wired.fake, iid) for iid in ("q1", "q2", "done", "other")}
+    assert marks == {"q1": "superseded", "q2": "superseded", "done": None, "other": None}
+
+
+async def test_a_redelivered_kill_marks_the_questions_its_first_pass_never_reached(wired, monkeypatch, kill_handlers):
+    from tai42_skeleton.interactions.store import InteractionStore
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="q1", delivery=_ADDRESS, run_delivery_id="rd-m")
+    await _add_park(wired, iid="q2", delivery=_ADDRESS, run_delivery_id="rd-m")
+    run_members = InteractionStore.run_members
+
+    async def unreachable(self, r, run_delivery_id: str) -> list[str]:
+        raise RuntimeError("the store is unreachable")
+
+    monkeypatch.setattr(InteractionStore, "run_members", unreachable)
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+    monkeypatch.setattr(InteractionStore, "run_members", run_members)
+    [revoked] = [iid for iid in ("q1", "q2") if await wired.store.get_state(wired.fake, iid) is None]
+
+    assert await _redeliver(wired, revoked) == 1
+
+    for iid in ("q1", "q2"):
+        assert await wired.store.get_state(wired.fake, iid) is None
+        assert await wired.store.withdrawn_mark(wired.fake, iid) == "superseded"
+
+
+async def test_a_question_taken_down_past_its_deadline_is_left_unmarked(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="q1", delivery=_ADDRESS, run_delivery_id="rd-m")
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    await wired.fake.hset(wired.store.state_key("q1"), "timeout_at", past.isoformat())
+
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+
+    assert await wired.store.withdrawn_mark(wired.fake, "q1") is None
+
+
 async def test_kill_run_if_pending_passes_over_a_question_answered_in_the_claim_window(
     wired, monkeypatch, kill_handlers
 ):

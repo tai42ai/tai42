@@ -31,11 +31,13 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
+from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools import door_run as door_run_module
 
@@ -120,6 +122,12 @@ class _ModelCall(DeclaresNoRunKind):
         self.owned.append(dict(owned) if owned is not None else None)
         step = self._steps.pop(0) if self._steps else _answers
         return await step()
+
+
+class _MediaChannel(FakeChannel):
+    """A channel that sends files."""
+
+    supports_media_notifications = True
 
 
 def _route(*, start_expr: str | None = None, overlap: OverlapPolicy | None = None) -> ChannelConversationRoute:
@@ -223,6 +231,37 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_the_model_call
 
     assert tools.calls[1]["input"]["unseen"][0] == {"role": "user", "content": "first", "attachments": [_DOC_ID]}
     assert f"a file of record {first} is no longer held; its line is handed without it" in caplog.text
+
+
+async def test_an_operator_s_file_sent_in_a_manual_period_reaches_the_next_model_call_with_its_line(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    route = _route()
+    _wire(monkeypatch, FakeManager(route), _MediaChannel())
+    serve_tool(monkeypatch, tools)
+    modes = ConversationModeStore(ConversationsSettings())
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        await put_media_meta(store, _DOC_ID, pending=False, bound_record_id="m1", expiry_at=time.time() + 1000)
+        await modes.set_mode(_THREAD, "manual")
+        await operator_send(
+            route=route,
+            thread_id=_THREAD,
+            client_address=_ADDR,
+            text="here is the file",
+            operator_principal="operator-1",
+            media=[_DOC],
+        )
+        await _settle()
+        await modes.set_mode(_THREAD, "agent")
+        await _turn("thanks", "P1")
+
+    assert tools.calls[0]["input"]["unseen"] == [
+        {"role": "assistant", "content": "here is the file", "attachments": [_DOC_ID]}
+    ]
 
 
 @pytest.mark.parametrize("ending", [_fails_before_its_write, _refused_before_its_write], ids=["a failure", "a refusal"])

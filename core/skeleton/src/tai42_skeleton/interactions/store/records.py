@@ -282,8 +282,10 @@ class KillDue:
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
     delivers the terminal in the same continuation frame and finishes the same turn's held
-    writes unmade), and the ``deadline_ms`` the kill is owed by (moved only by an attempt that met a
-    live drive), past which the reaper closes it. It carries no consumer-specific data.
+    writes unmade), whether the door marks each pending question of the run withdrawn
+    (``marks_withdrawn``, so a question a redelivery revokes is marked as the door's own are), and the
+    ``deadline_ms`` the kill is owed by (moved only by an attempt that met a live drive), past which the
+    reaper closes it. It carries no consumer-specific data.
     """
 
     interaction_id: str
@@ -299,6 +301,7 @@ class KillDue:
     identity: str | None = None
     fingerprint: str | None = None
     state_context: StateContext | None = None
+    marks_withdrawn: bool = False
 
 
 def _kill_due_mapping(
@@ -314,6 +317,7 @@ def _kill_due_mapping(
     identity: str | None = None,
     fingerprint: str | None = None,
     state_context: str | None = None,
+    marks_withdrawn: bool = False,
 ) -> dict[str, str]:
     """The kill-due record fields.
 
@@ -322,8 +326,9 @@ def _kill_due_mapping(
     and — when the killed run carried them — the run's ``delivery`` address (JSON), its
     ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
     nested under (JSON), its ``continuation_tool`` and the park's continuation ``identity``,
-    ``fingerprint`` and ``state_context`` (JSON), so a detached redelivery fires the same keys and
-    delivers the same terminal without re-reading a state hash the kill already pruned. Written
+    ``fingerprint`` and ``state_context`` (JSON), and ``marks_withdrawn`` (``"1"``, absent when
+    false), so a detached redelivery fires the same keys, delivers the same terminal and marks the
+    same way without re-reading a state hash the kill already pruned. Written
     into the kill's teardown MULTI, so the outbox enqueue commits atomically with the prune.
     """
     optional = {
@@ -335,6 +340,7 @@ def _kill_due_mapping(
         "identity": identity,
         "fingerprint": fingerprint,
         "state_context": state_context,
+        "marks_withdrawn": "1" if marks_withdrawn else None,
     }
     mapping = {"reason": reason, "terminal": terminal, "attempts": "0", "deadline_ms": str(deadline_ms)}
     mapping.update({name: value for name, value in optional.items() if value is not None})
@@ -360,6 +366,7 @@ def decode_kill_due(interaction_id: str, fields: dict[str, str]) -> KillDue:
         identity=fields.get("identity"),
         fingerprint=fields.get("fingerprint"),
         state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
+        marks_withdrawn=fields.get("marks_withdrawn") == "1",
     )
 
 

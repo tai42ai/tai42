@@ -386,12 +386,12 @@ async def handle_inbound_answer(
       with NO side effect (the caller bridges the reply as a normal turn).
     * The door accepts (2xx) -> release the correlation, return
       :attr:`~InboundAnswerOutcome.FORWARDED`.
-    * The door returns 404 (the ask was withdrawn/expired/cancelled, including the
+    * The door returns 404 (the ask is gone — expired or cancelled, including the
       post-cascade thread-delete case) -> release, bridge the reply as a fresh
       turn, return :attr:`~InboundAnswerOutcome.BRIDGED`.
-    * The door returns 409 (a caller ask — answerable only by its calling run, never by a
-      person; not reachable through a correlation in normal operation) -> permanent, so
-      release, bridge the reply as a fresh turn, log loudly, return
+    * The door returns 409 (an ask it refuses for good and says why: one withdrawn for a cause
+      the door names, a form closed, a caller ask, which only its calling run answers) ->
+      release, bridge the reply as a fresh turn, log the door's refusal, return
       :attr:`~InboundAnswerOutcome.BRIDGED` — never redeliver.
     * The door returns 400 (the LIVE ask rejected this answer's format) -> FIRST read the
       ask's ``on_mismatch`` policy off the correlation entry:
@@ -449,7 +449,7 @@ async def handle_inbound_answer(
         return InboundAnswerResult(outcome=InboundAnswerOutcome.FORWARDED)
 
     if status == 404:
-        # Terminal: the ask is gone (withdrawn/expired/cancelled/thread-deleted).
+        # Terminal: the ask is gone (expired/cancelled/thread-deleted).
         # The dead ticket cannot accept the answer, but the participant's reply must
         # never be lost — release and bridge it as an ordinary conversation turn.
         logger.warning(
@@ -464,17 +464,15 @@ async def handle_inbound_answer(
         return InboundAnswerResult(outcome=InboundAnswerOutcome.BRIDGED)
 
     if status == 409:
-        # Terminal and PERMANENT: the door refuses this ask as answerable only by its
-        # calling run (a caller ask — addressed to the calling run, resolved only by it
-        # resuming, never by a person). A channel correlation is only ever created for a
-        # user-facing ask, so this cannot arise in normal operation; if it ever does,
-        # never redeliver (retrying can never succeed) and never lose the reply — release
-        # the correlation, bridge the reply as an ordinary turn, and log loudly.
-        logger.error(
-            "inbound: answer door refused interaction %s on channel %r as answerable only by its calling "
-            "run (409); releasing the correlation and bridging the reply into the conversation",
+        # Terminal: the ask takes no answer any more, so a redelivery can never succeed. The
+        # participant's reply must never be lost — release and bridge it as an ordinary turn.
+        refusal, _, _ = _parse_rejection(forwarded)
+        logger.warning(
+            "inbound: answer door refused the answer for interaction %s on channel %r (409): %s; releasing the "
+            "correlation and bridging the reply into the conversation",
             entry.interaction_id,
             channel_id,
+            refusal,
         )
         await store.release_correlation(correlation_key)
         await _bridge(bridge)
@@ -596,7 +594,7 @@ async def _handle_live_rejection(
 
 
 def _parse_rejection(response: httpx.Response) -> tuple[str, str | None, bool]:
-    """Read the door's structured 400 body ``{"error": msg, "field": path, "retry_in_place": bool}``.
+    """Read the door's structured refusal body ``{"error": msg, "field": path, "retry_in_place": bool}``.
 
     Missing/malformed fields degrade safely — an unreadable body means an empty reason and the
     default retry-in-place True, so a rejection is never mistaken for a hard mismatch.

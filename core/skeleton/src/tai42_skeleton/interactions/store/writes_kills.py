@@ -56,6 +56,7 @@ class _StoreKillWrites(_StoreWritesBase):
         identity: str | None = None,
         fingerprint: str | None = None,
         state_context: StateContext | None = None,
+        marks_withdrawn: bool = False,
     ) -> tuple[KillEnqueueResult, KillDue | None]:
         """The whole-run kill's teardown MULTI: prune the park, clear its continuation-due, enqueue the kill-due.
 
@@ -64,7 +65,9 @@ class _StoreKillWrites(_StoreWritesBase):
 
         * a PENDING park is pruned (state, open/expiry/thread/subject/media indexes, count, removed
           event, and the ``withdrawn`` settle a channel-delivered park owes before its deadline),
-          returning ``"pruned"``; an ``answered`` park is not re-pruned (``"answered"``);
+          returning ``"pruned"``, and, where the door asks for it (``marks_withdrawn``), leaves its
+          withdrawn mark (``withdrawn_key``) holding ``reason`` until the question's deadline;
+          an ``answered`` park is not re-pruned (``"answered"``);
           a running entry whose state hash aged out while its continuation-due record still stands is
           cleared (the due record deleted, the kill-due written) and returns ``"pruned"`` too, so the
           caller tears it down now rather than deferring to the reaper; a missing state with NO
@@ -123,6 +126,7 @@ class _StoreKillWrites(_StoreWritesBase):
             identity=identity,
             fingerprint=fingerprint,
             state_context=state_context.model_dump_json() if state_context is not None else None,
+            marks_withdrawn=marks_withdrawn,
         )
 
         async with r.pipeline() as pipe:
@@ -156,7 +160,8 @@ class _StoreKillWrites(_StoreWritesBase):
                     )
                     pipe.multi()
                     if prune is not None:
-                        self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason)
+                        mark = reason if marks_withdrawn else None
+                        self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason, mark=mark)
                     # UNCONDITIONAL of the pending status: a buffered/answered sibling's live due
                     # record is cleared so nothing redelivers into a torn-down run.
                     pipe.delete(due_key)
@@ -189,6 +194,7 @@ class _StoreKillWrites(_StoreWritesBase):
                         identity=identity,
                         fingerprint=fingerprint,
                         state_context=state_context,
+                        marks_withdrawn=marks_withdrawn,
                     )
                     if status == "answered":
                         return "answered", due

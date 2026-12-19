@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import Person, PersonAddress
+from tai42_contract.conversations import AnswerPart, Person, PersonAddress
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 
 from tai42_skeleton.conversations import records as records_module
@@ -396,6 +396,26 @@ def _lines(unseen: unseen_module.ThreadUnseen) -> list[tuple[str, str, str, tupl
     return [(line.record_id, line.role, line.content, line.attachments) for line in unseen.lines]
 
 
+def _sent(message: str, *media: MediaItem) -> AnswerPart:
+    return AnswerPart(message=message, media=list(media))
+
+
+def _pick_under(header: MediaItem) -> AnswerPart:
+    """A choice whose only media is its ``header``."""
+    return AnswerPart.model_validate(
+        {"message": "pick one", "options": [{"kind": "reply", "id": "a", "text": "A"}], "header": header.model_dump()}
+    )
+
+
+async def _read_for_tool() -> unseen_module.ThreadUnseen:
+    """The read of the same thread for a tool target's turn on :data:`OWN`, the session's read having seeded it."""
+    own = await _store().get_record(OWN)
+    assert own is not None
+    return await unseen_module.read_unseen(
+        "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+    )
+
+
 Hold = Callable[..., Awaitable[None]]
 
 
@@ -505,6 +525,55 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_every_target_s
     ]
     left_out = [r.getMessage() for r in caplog.records if "is no longer held" in r.getMessage()]
     assert left_out == ["conversations: a file of record c1 is no longer held; its line is handed without it"] * 2
+
+
+async def test_a_sent_message_s_files_are_its_assistant_line_s_attachments_on_every_target(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
+    parts = [AnswerPart(message="the report", media=[_DOC]), _pick_under(_PHOTO)]
+    await seed(
+        _operator("op1", THREAD_BASE_EPOCH + 1, answer="the report\n\npick one", answer_parts=parts),
+        send_record("n2", THREAD_BASE_EPOCH + 2).model_copy(
+            update={"answer": "a photo", "answer_parts": [_sent("a photo", _PHOTO)]}
+        ),
+        _client(
+            "c3",
+            THREAD_BASE_EPOCH + 3,
+            status="answered",
+            target=("tool", "other"),
+            answer="done",
+            answer_parts=[_sent("done", _DOC)],
+        ),
+    )
+
+    session = await _read()
+    tool = await _read_for_tool()
+
+    assert _lines(session) == [
+        ("op1", "assistant", "the report\n\npick one", (_DOC_ID, _PHOTO_ID)),
+        ("n2", "assistant", "a photo", (_PHOTO_ID,)),
+        ("c3", "user", "text c3", ()),
+        ("c3", "assistant", "done", (_DOC_ID,)),
+    ]
+    assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_a_sent_file_not_served_or_no_longer_held_is_left_out_of_its_line_logged(thread, hold, caplog):
+    await hold(_DOC_ID)
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(
+        _operator(
+            "op1",
+            THREAD_BASE_EPOCH + 1,
+            answer="three files",
+            answer_parts=[_sent("three files", elsewhere, _PHOTO, _DOC)],
+        )
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        assert _lines(await _read()) == [("op1", "assistant", "three files", (_DOC_ID,))]
+
+    assert "an attachment of record op1 is no medium the platform serves" in caplog.text
+    assert "a file of record op1 is no longer held; its line is handed without it" in caplog.text
 
 
 async def test_a_line_handed_already_has_its_files_neither_asked_after_nor_logged(thread, hold, monkeypatch, caplog):

@@ -62,7 +62,7 @@ from tai42_skeleton.interactions.store.pending_order import PendingPosition
 from tai42_skeleton.interactions.withdrawal import (
     cancel_session_ask,
     lost_claim_refusal,
-    withdrawn_before_persist_refusal,
+    withdrawn_mark_refusal,
     withdrawn_refusal,
 )
 from tai42_skeleton.operations import (
@@ -172,11 +172,16 @@ async def _claim_storable_answer(
 
 
 async def _held_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
-    """The state of ``interaction_id``; where none is held, a 409 naming a withdrawal before its persist, else a 404."""
+    """The state of ``interaction_id``; where none is held, the refusal of :func:`_refuse_unheld`."""
     state = await store.get_state(r, interaction_id)
-    if state is not None:
-        return state
-    withdrawn = await withdrawn_before_persist_refusal(r, store, interaction_id)
+    if state is None:
+        await _refuse_unheld(store, r, interaction_id)
+    return state
+
+
+async def _refuse_unheld(store: InteractionStore, r: Any, interaction_id: str) -> NoReturn:
+    """Refuse an act on an ask no state is held of: a 409 naming the cause its withdrawn mark holds, else a 404."""
+    withdrawn = await withdrawn_mark_refusal(r, store, interaction_id)
     if withdrawn is not None:
         raise ConflictError(withdrawn)
     raise NotFoundError("Interaction not found")
@@ -205,9 +210,8 @@ def _refuse_ended(state: InteractionState) -> InteractionState:
 async def _load_answerable_state(store: InteractionStore, r: Any, interaction_id: str) -> InteractionState:
     """Read the interaction state and run the pre-audience guards.
 
-    A missing state is a 404, a session's ask withdrawn before its persist a 409 naming the cause, an EXTERNAL
-    question a 400 (answered via its callback URL), an already-answered or withdrawn question a 409. Returns the
-    answerable state.
+    A missing state is a 404, or a 409 naming the cause where the ask's withdrawn mark stands, an EXTERNAL question a
+    400 (answered via its callback URL), an already-answered or withdrawn question a 409. Returns the answerable state.
     """
     state = await _held_person_ask(store, r, interaction_id)
     if state.request.answer_format is AnswerFormat.EXTERNAL:
@@ -447,10 +451,11 @@ async def cancel_interaction(interaction_id: str) -> dict:
 
     Status-gated exactly like the answer door, by what the store still holds for the id: a
     PENDING (or parked) question cancels; a held ``answered`` question is a loud ``409``
-    conflict; a session's ask held ``withdrawn``, or withdrawn before it was persisted while its
-    withdrawn mark stands, meets the withdrawal's ``409`` above — a re-cancel among them. An id
-    with no state and no withdrawn mark is a ``404``, whatever ended it (the store keeps no other
-    tombstone, the same limit the answer door has); so the teardown re-run on a cancelled run
+    conflict; a session's ask held ``withdrawn`` meets the withdrawal's ``409`` above — a re-cancel
+    among them — and so, until the ask's expiry, does an id with no state whose withdrawn mark
+    stands: a session's ask withdrawn before it was persisted, and a question of a paused run
+    that a later call on its thread took down. Any other id with no state is a ``404``,
+    whatever ended it, as at the answer door; so the teardown re-run on a cancelled run
     chain's ask is a clean no-op, and its re-cancel reports the question gone rather than
     double-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer door it
     accepts a CALLER ask (``to="caller"``) as well as a user ask, and unlike the answer door it is
@@ -462,8 +467,8 @@ async def cancel_interaction(interaction_id: str) -> dict:
     reachable and behind the door otherwise; the rest of the run's takedown is durable and
     finishes behind the door. The question already sent stays on the medium: a
     participant who still answers it reaches the callback door, which answers a question whose
-    state is gone with a ``404`` — the inbound ladder maps it to a fresh bridged turn — and a
-    session's withdrawn ask it still retains with the withdrawal's ``409``.
+    state is gone with a ``404`` and a withdrawn one with the withdrawal's ``409``; the inbound
+    ladder maps either to a fresh bridged turn.
 
     The gate is ``answer_interaction``'s (after the existence/status guards): only a caller who
     reads the ask cancels it; every other caller is a loud ``403``.
@@ -492,8 +497,8 @@ async def cancel_interaction(interaction_id: str) -> dict:
         # and delivers the run's ``withdrawn`` terminal. An answer that committed between the read
         # and the atomic claim leaves the park to its own continuation — the kill writes nothing and
         # surfaces as ``"answered"`` here (a loud 409 conflict, no teardown, no terminal); a state
-        # that vanished between the read and the teardown surfaces as ``"gone"`` (a 404, the same
-        # terminal answer the answer door gives for a missing interaction).
+        # that vanished between the read and the teardown surfaces as ``"gone"`` (refused as the
+        # answer door refuses an interaction no state is held of).
         result = await kill_park(
             r,
             store,
@@ -506,7 +511,7 @@ async def cancel_interaction(interaction_id: str) -> dict:
         if result == "answered":
             raise ConflictError("Interaction already answered")
         if result == "gone":
-            raise NotFoundError("Interaction not found")
+            await _refuse_unheld(store, r, interaction_id)
 
     return {"interaction_id": interaction_id, "status": "cancelled"}
 
@@ -515,8 +520,8 @@ async def _refuse_lost_claim(store: InteractionStore, r: Any, interaction_id: st
     """Refuse an act whose ask was resolved between its read and its claim, as the door refuses an ended ask."""
     try:
         withdrawn = await lost_claim_refusal(r, store, interaction_id)
-    except LookupError as exc:
-        raise NotFoundError("Interaction not found") from exc
+    except LookupError:
+        await _refuse_unheld(store, r, interaction_id)
     raise ConflictError(withdrawn if withdrawn is not None else "Interaction already answered")
 
 

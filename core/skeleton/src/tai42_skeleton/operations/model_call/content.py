@@ -64,9 +64,14 @@ def _run_row() -> str:
 
 
 async def _bound_media_id(media_id: str) -> None:
-    """Bind a pending media of the caller's to the run's row; a bound one stays as it is; any other is refused."""
+    """Bind a pending media of the caller's to the run's row; another principal's and a retiring one are refused.
+
+    A bound media stays as it is, and so does one the ingest holds no record of, whose read decides.
+    """
     meta = await read_settled_media(media_id)
-    if meta is None or meta.retiring:
+    if meta is None:
+        return
+    if meta.retiring:
         raise _unknown_media(media_id)
     if not meta.pending:
         return

@@ -61,7 +61,7 @@ from tai42_skeleton.interactions.reaction import (
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.interactions.withdrawal import withdrawn_refusal
+from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal, withdrawn_refusal
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
@@ -202,7 +202,7 @@ async def _record_callback_answer(
     except BadRequestError as exc:
         return callback_json({"error": exc.message}, 400)
     if not claimed:
-        return _ended_reply(await store.get_state(r, interaction_id))
+        return await _ended_reply(r, store, interaction_id, await store.get_state(r, interaction_id))
     # This door claimed the answer: record the reply on the ask's send record, then fire an async
     # park's stored continuation ONCE (the shared post-claim seam both answer doors run).
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
@@ -211,14 +211,24 @@ async def _record_callback_answer(
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
 
 
-def _ended_reply(state: InteractionState | None) -> JSONResponse:
+async def _unheld_reply(r: Any, store: InteractionStore, interaction_id: str) -> JSONResponse:
+    """The reply to an answer to an ask no state is held of: its mark's refusal (409), else the uniform 404."""
+    withdrawn = await withdrawn_mark_refusal(r, store, interaction_id)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
+    return callback_json({"error": "not found"}, 404)
+
+
+async def _ended_reply(
+    r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None
+) -> JSONResponse:
     """The reply to an answer whose question ended before it: gone, withdrawn, or answered by someone else.
 
-    The uniform 404 for a state gone, the withdrawn refusal (409) for a withdrawal, the idempotent
+    :func:`_unheld_reply` for a state gone, the withdrawn refusal (409) for a withdrawal, the idempotent
     200 ``already_answered`` for an answer.
     """
     if state is None:
-        return callback_json({"error": "not found"}, 404)
+        return await _unheld_reply(r, store, interaction_id)
     withdrawn = withdrawn_refusal(state)
     if withdrawn is not None:
         return callback_json({"error": withdrawn}, 409)
@@ -459,7 +469,7 @@ async def _claim_channel_typed(
         ended = await store.get_state(r, interaction_id)
         if ended is not None and ended.status == "pending":
             return callback_json({"error": exc.reason}, 409)
-        return _ended_reply(ended)
+        return await _ended_reply(r, store, interaction_id, ended)
     except FormReactionHandlerError as exc:
         return callback_json({"error": exc.reason}, 502)
     return await _record_callback_answer(
@@ -519,9 +529,8 @@ async def _callback_post(
         return callback_json({"error": "not found"}, 404)
     state = await store.get_state(r, interaction_id)
     if state is None:
-        # A cancel/timeout prune deletes the state while the ticket lives out its
-        # TTL — the same uniform 404, never a None dereference.
-        return callback_json({"error": "not found"}, 404)
+        # A prune deletes the state while the ticket lives out its TTL.
+        return await _unheld_reply(r, store, interaction_id)
     if is_caller_ask(state):
         # A caller ask is addressed to the calling run and resolved only by that run
         # resuming; the public answer route refuses it loudly (both the typed and the

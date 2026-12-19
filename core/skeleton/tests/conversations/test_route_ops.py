@@ -33,7 +33,7 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
-from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
+from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, conversations_router, create_record
 
 
 class _FakeRouteRequest:
@@ -100,17 +100,9 @@ async def test_route_create_seam_binds_extractor_to_the_operation(wired):
 
     Once WITHOUT the key in the body (the default path) and once WITH a
     positive override (proving it persists to the stored row)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    # The conversations router registers its routes against the ``tai42_app`` handle at
-    # import time (as the runtime does), so bind a built app for
-    # that one-shot import; the extractor and the operation themselves need no bound app to
-    # run, and the operation still resolves its agents/manager through the ``wired`` fakes.
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -145,13 +137,9 @@ async def test_route_create_seam_persists_reply_texts(wired):
     """The same extractor -> operation -> store seam carries ``reply_texts``: a body that sets
     the catalogue lands it on the stored row, and a body that omits it stores ``None`` (the
     built-in replies apply at turn time)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -181,12 +169,7 @@ async def test_route_create_seam_persists_reply_texts(wired):
 
 
 async def test_route_create_seam_refuses_a_malformed_reply_catalogue(wired):
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     base = {
         "door": "api:conversations-messages",
@@ -221,12 +204,7 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
 
 
 async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired):
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     sent = "sent-value-7f3a"
     fields: dict[str, Any] = {
@@ -249,13 +227,9 @@ async def test_route_create_seam_persists_locale(wired):
     """The same extractor -> operation -> store seam carries the route's default ``locale``: a
     body that sets it lands the canonicalized default on the stored row (and the public view),
     and a body that omits it stores ``None`` (no route default)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -506,12 +480,8 @@ def test_the_http_door_answers_a_400_naming_an_unregistered_channel(wired):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(
@@ -1857,12 +1827,8 @@ def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired,
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     sessions_owned_by(monkeypatch, "someone-else")
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
@@ -1885,13 +1851,10 @@ def test_the_http_door_names_runs_as_on_its_refusal(wired, monkeypatch):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations import _authority as authority
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     set_access_control(monkeypatch, enable=False)
     monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
@@ -1915,12 +1878,8 @@ def test_the_http_door_answers_a_400_for_a_door_expr_on_an_agent_target(wired):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(

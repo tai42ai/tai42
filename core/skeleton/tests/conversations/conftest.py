@@ -893,12 +893,13 @@ def deployment_api_route(name: str = "chat", **over: Any) -> ConversationRoute:
 
 
 def conversations_router():
-    """The conversations router module, imported with the process app bound."""
+    """The conversations router module; where no test on the worker left it loaded, its import registers its routes
+    on the offline spec harness, whatever app the test serves as the process app."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import app as skeleton_app
+    from tai42_skeleton.app.route_registry import _SpecApp
 
-    with tai42_app.bound(skeleton_app):
+    with tai42_app.bound(_SpecApp()):
         from tai42_skeleton.routers import conversations as router
 
     return router

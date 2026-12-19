@@ -16,6 +16,7 @@ a PLATFORM EVENT captured on the hooks manager's ``on_event``.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -261,6 +262,24 @@ async def test_409_caller_ask_refusal_releases_and_bridges(wired, monkeypatch):
     # A refused caller ask needs no participant notice or operator event — it is a bridge.
     assert wired.channel.notifications == []
     assert wired.events == []
+
+
+async def test_a_409_logs_the_door_s_own_refusal_as_it_bridges_the_late_reply(wired, monkeypatch, caplog):
+    store = FakeStore(_entry())
+    refusal = f"ask {_INTERACTION_ID} was withdrawn (a later call on the thread went on before the answer came)"
+    _stub_forward(monkeypatch, httpx.Response(409, json={"error": refusal}))
+
+    with caplog.at_level(logging.WARNING, logger=inbound_module.logger.name):
+        result = await handle_inbound_answer(
+            channel_id="fakechan", correlation_key="k", answer="late reply", store=store, bridge=_bridge()
+        )
+
+    assert result.outcome is InboundAnswerOutcome.BRIDGED
+    assert store.released == ["k"]
+    assert [call.text for call in wired.accept_calls] == ["hello there"]
+    [line] = [record.getMessage() for record in caplog.records if record.name == inbound_module.logger.name]
+    assert refusal in line
+    assert "calling run" not in line
 
 
 # -- 4. 400 retryable: KEPT + participant notice + one alert ---------------------------

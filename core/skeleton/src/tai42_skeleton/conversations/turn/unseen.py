@@ -16,6 +16,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from tai42_contract.interactions import MediaItem
+
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryRole, TargetAction, TurnTarget
@@ -134,10 +136,22 @@ class MemoryLine:
         return {"role": self.role, "content": self.content, "attachments": list(self.attachments)}
 
 
-def _line_media(record: ConversationRecord) -> tuple[str, ...]:
-    """The media ids of a participant's message; an attachment the platform does not serve is left out, logged."""
+def _line_items(record: ConversationRecord, role: MemoryRole) -> list[MediaItem]:
+    """The media of the message a line stands for: a ``user`` line's inbound, an ``assistant`` line's answer parts."""
+    if role == "user":
+        return list(record.inbound_attachments or [])
+    items: list[MediaItem] = []
+    for part in record.answer_parts or []:
+        items += part.media or []
+        if part.header is not None:
+            items.append(part.header)
+    return items
+
+
+def _line_media(record: ConversationRecord, role: MemoryRole) -> tuple[str, ...]:
+    """The media ids of the line's message; an attachment the platform does not serve is left out, logged."""
     media_ids: list[str] = []
-    for item in record.inbound_attachments or []:
+    for item in _line_items(record, role):
         media_id = deployment_media_id(item.url)
         if media_id is None:
             logger.warning(
@@ -200,10 +214,10 @@ def _projected_lines(
 async def _owed_lines(
     records: list[ConversationRecord], projected: tuple[MemoryLine, ...], handed: frozenset[tuple[str, str]]
 ) -> tuple[MemoryLine, ...]:
-    """The ``projected`` lines not ``handed`` already, a ``user`` line with its message's files the platform holds."""
+    """The ``projected`` lines not ``handed`` already, each with its message's files the platform holds."""
     by_id = {record.message_id: record for record in records}
     owed = tuple(
-        replace(line, attachments=_line_media(by_id[line.record_id])) if line.role == "user" else line
+        replace(line, attachments=_line_media(by_id[line.record_id], line.role))
         for line in projected
         if (line.record_id, line.role) not in handed
     )
