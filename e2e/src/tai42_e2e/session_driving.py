@@ -209,14 +209,14 @@ async def event(
 async def event_after_close(
     api: ApiClient, session_id: str, name: str, *, deadline: float = SESSION_DEADLINE
 ) -> dict[str, Any]:
-    """The first event ``name`` of a ``closed`` session's log, waited for up to ``deadline`` seconds: an attach to a
-    closed session replays its log and ends, so an event its holder logs after the close is read by replaying the log
-    again until it holds one."""
+    """The first event ``name`` of the session's log, read by replaying the log until it holds one, up to ``deadline``
+    seconds: an attach to a closed session replays its log and ends, so an event its holder logs after its close is
+    never seen live."""
 
     async def logged() -> dict[str, Any] | None:
-        return next((frame for frame in await events(api, session_id) if frame["event"] == name), None)
+        return next(iter(await events_named(api, session_id, name)), None)
 
-    return await wait_for_async(logged, deadline=deadline, message=f"closed session {session_id} never logged {name}")
+    return await wait_for_async(logged, deadline=deadline, message=f"session {session_id} never logged {name}")
 
 
 async def state(
