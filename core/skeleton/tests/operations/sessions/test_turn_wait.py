@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,7 +14,6 @@ from tai42_skeleton.operations.sessions import turn_wait
 from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, WaitSessionRemovedError
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.log import LoggedEvent
-from tai42_skeleton.sessions.queue import Command
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._interactions_store import configure_interactions_store
@@ -182,83 +180,3 @@ async def test_a_read_past_its_bound_refuses_with_the_input_s_state(monkeypatch:
         await _waited_on(monkeypatch, WaitBoundPassedError("bound"))
     bound = turn_wait.sessions_settings().input_wait_max_seconds
     assert refused.value.message == f"the turn did not end within {bound} seconds; input in1 is queued"
-
-
-def _engine_turn() -> Command:
-    return Command(7, "s1", "engine_turn", {"frame_id": "fe1"}, _NOW, _NOW, "worker")
-
-
-def _owed(
-    monkeypatch: pytest.MonkeyPatch, *reads: set[str], engine_turns: Sequence[list[Command]] = ()
-) -> tuple[list[str], list[str]]:
-    """The session's unanswered messages and its pending engine turns, as each read in turn finds them; the sessions
-    each was read of."""
-    left = list(reads)
-    read_of: list[str] = []
-    turns_left = list(engine_turns)
-    turns_read_of: list[str] = []
-
-    async def unanswered_input_messages(session_id: str) -> frozenset[str]:
-        read_of.append(session_id)
-        return frozenset(left.pop(0))
-
-    async def pending_engine_turns(session_id: str) -> list[Command]:
-        turns_read_of.append(session_id)
-        return turns_left.pop(0)
-
-    monkeypatch.setattr(turn_wait, "unanswered_input_messages", unanswered_input_messages)
-    monkeypatch.setattr(turn_wait, "pending_engine_turns", pending_engine_turns)
-    return read_of, turns_read_of
-
-
-def _read_until_answered(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
-    """The wait on the log reads again at once until a read answers; the bound of each wait."""
-    bounds: list[float | None] = []
-
-    async def wait_on_session_log(session_id: str, read: Any, *, bound_seconds: float | None = None) -> Any:
-        bounds.append(bound_seconds)
-        while (answer := await read()) is None:
-            pass
-        return answer
-
-    monkeypatch.setattr(turn_wait, "wait_on_session_log", wait_on_session_log)
-    return bounds
-
-
-async def test_the_messages_are_answered_once_none_of_them_is_owed_another_s_still_being_owed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    read_of, _turns_read_of = _owed(monkeypatch, {"m1", "m2", "other"}, {"m2", "other"}, {"other"})
-    bounds = _read_until_answered(monkeypatch)
-    await turn_wait.until_owed_replies_sent("s1", frozenset({"m1", "m2"}), engine_turns=False, bound_seconds=30)
-    assert (read_of, bounds) == (["s1"] * 3, [30])
-
-
-async def test_the_key_s_session_owes_its_engine_turn_s_final_until_its_command_is_done(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    read_of, turns_read_of = _owed(
-        monkeypatch, set(), set(), set(), engine_turns=([_engine_turn()], [_engine_turn()], [])
-    )
-    bounds = _read_until_answered(monkeypatch)
-    await turn_wait.until_owed_replies_sent("s1", frozenset(), engine_turns=True, bound_seconds=30)
-    assert (read_of, turns_read_of, bounds) == (["s1"] * 3, ["s1"] * 3, [30])
-
-
-async def test_a_session_target_s_session_is_not_read_for_engine_turns(monkeypatch: pytest.MonkeyPatch) -> None:
-    read_of, turns_read_of = _owed(monkeypatch, {"m1"}, set())
-    _read_until_answered(monkeypatch)
-    await turn_wait.until_owed_replies_sent("s1", frozenset({"m1"}), engine_turns=False, bound_seconds=30)
-    assert (read_of, turns_read_of) == (["s1"] * 2, [])
-
-
-async def test_a_removed_session_owes_no_message_and_a_bound_passed_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    ends: list[Exception] = [WaitSessionRemovedError("session s1 does not exist"), WaitBoundPassedError("bound")]
-
-    async def wait_on_session_log(*args: Any, **kwargs: Any) -> Any:
-        raise ends.pop(0)
-
-    monkeypatch.setattr(turn_wait, "wait_on_session_log", wait_on_session_log)
-    await turn_wait.until_owed_replies_sent("s1", frozenset({"m1"}), engine_turns=False, bound_seconds=30)
-    with pytest.raises(WaitBoundPassedError, match=r"^bound$"):
-        await turn_wait.until_owed_replies_sent("s1", frozenset({"m1"}), engine_turns=False, bound_seconds=30)

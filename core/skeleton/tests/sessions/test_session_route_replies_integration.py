@@ -33,16 +33,9 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
-from tai42_skeleton.operations.sessions.turn_wait import until_owed_replies_sent
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.address_reply import SessionReply
-from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
-from tai42_skeleton.sessions.queue import (
-    pending_engine_turn_sessions,
-    pending_engine_turns,
-    route_unanswered_input_messages,
-    unanswered_input_messages,
-)
+from tai42_skeleton.sessions.queue import pending_engine_turns
 from tai42_skeleton.sessions.store import read_record
 
 from .conftest import (
@@ -64,9 +57,7 @@ _MESSAGE = "m-1"
 
 _REPLY_TO = {"route": "line", "address": "alice", "message_id": _MESSAGE}
 
-_ORIGIN_OF = SessionOrigin(record=SessionOriginRecord(kind="route", name="line"), key="alice")
-
-_ORIGIN = _ORIGIN_OF.model_dump_json()
+_ORIGIN = SessionOrigin(record=SessionOriginRecord(kind="route", name="line"), key="alice").model_dump_json()
 
 
 async def _origin_set(session_id: str, origin: str = _ORIGIN) -> None:
@@ -189,15 +180,13 @@ async def test_a_message_is_unanswered_until_the_line_its_force_stopped_turn_owe
     world.kind.hold_turn.clear()
     sent = await _delivered(session_id, "hi")
     await world.until_turn_running(session_id, 1)
-    assert await unanswered_input_messages(session_id) == frozenset({_MESSAGE})
-    assert (await route_unanswered_input_messages("line")).get(session_id) == frozenset({_MESSAGE})
+    assert await commands_taken_and_done(session_id, "input") == [(True, False)]
 
     await close_session(session_id, force=True)
-    await until_owed_replies_sent(session_id, frozenset({_MESSAGE}), engine_turns=False, bound_seconds=WAIT_TIMEOUT_S)
+    await until_commands_done(world, session_id, "input")
 
     assert replies.sent == [_line(session_id, sent["input_id"], "error")]
-    assert await unanswered_input_messages(session_id) == frozenset()
-    assert session_id not in await route_unanswered_input_messages("line")
+    assert await commands_taken_and_done(session_id, "input") == [(True, True)]
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["stopped"] is True
     await world.released(session_id)
@@ -423,18 +412,14 @@ async def test_an_engine_turn_s_final_is_owed_its_origin_until_its_command_is_do
 
     world.kind.interrupt = interrupt  # type: ignore[method-assign]
     await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="woke up")))
-    assert [command.kind for command in await pending_engine_turns(session_id)] == ["engine_turn"]
-    assert session_id in await pending_engine_turn_sessions(_ORIGIN_OF)
-    with pytest.raises(WaitBoundPassedError):
-        await until_owed_replies_sent(session_id, frozenset(), engine_turns=True, bound_seconds=0.2)
+    assert await commands_taken_and_done(session_id, "engine_turn") == [(True, False)]
 
     await close_session(session_id, force=True)
-    await until_owed_replies_sent(session_id, frozenset(), engine_turns=True, bound_seconds=WAIT_TIMEOUT_S)
+    await until_commands_done(world, session_id, "engine_turn")
 
     (final,) = await world.events_named(session_id, "message.final")
     assert replies.sent == [_final(session_id, final.seq, "woke up", engine=True)]
     assert await pending_engine_turns(session_id) == []
-    assert session_id not in await pending_engine_turn_sessions(_ORIGIN_OF)
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["stopped"] is True
     await world.released(session_id)

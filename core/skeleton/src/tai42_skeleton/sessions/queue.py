@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal, LiteralString
 
-from tai42_contract.sessions import SessionOrigin
-
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, sessions_read
@@ -63,22 +61,11 @@ _PENDING_SQL: Final = (
     "WHERE session_id = %s AND done_at IS NULL ORDER BY id"
 )
 
-_INPUT_MESSAGES_SQL: Final = (
-    "SELECT c.session_id, i.reply_to ->> 'message_id' FROM session_commands c "
+_QUEUED_INPUT_MESSAGES_SQL: Final = (
+    "SELECT i.reply_to ->> 'message_id' FROM session_commands c "
     "JOIN session_inputs i ON i.input_id = c.payload ->> 'input_id' "
-    "WHERE c.kind = 'input' AND c.done_at IS NULL AND i.reply_to ->> 'message_id' IS NOT NULL"
-)
-
-_SESSION_INPUT_MESSAGES_SQL: Final = _INPUT_MESSAGES_SQL + " AND c.session_id = %s"
-
-_QUEUED_INPUT_MESSAGES_SQL: Final = _SESSION_INPUT_MESSAGES_SQL + " AND c.taken_at IS NULL"
-
-_ROUTE_INPUT_MESSAGES_SQL: Final = _INPUT_MESSAGES_SQL + " AND i.reply_to ->> 'route' = %s"
-
-_ORIGIN_ENGINE_TURN_SESSIONS_SQL: Final = (
-    "SELECT DISTINCT c.session_id FROM session_commands c JOIN sessions s ON s.id = c.session_id "
-    "WHERE c.kind = 'engine_turn' AND c.done_at IS NULL AND s.origin -> 'record' ->> 'kind' = %s "
-    "AND s.origin -> 'record' ->> 'name' = %s AND s.origin ->> 'key' = %s"
+    "WHERE c.session_id = %s AND c.kind = 'input' AND c.done_at IS NULL AND c.taken_at IS NULL "
+    "AND i.reply_to ->> 'message_id' IS NOT NULL"
 )
 
 _ANSWER_WRITTEN_SQL: Final = (
@@ -155,51 +142,10 @@ async def pending_commands(session_id: str) -> list[Command]:
     return [_command(session_id, row) for row in rows]
 
 
-async def _input_messages(sql: LiteralString, params: tuple[str, ...]) -> list[tuple[str, str]]:
-    """The ``(session, message)`` pairs ``sql`` selects.
-
-    Each is of a command not done: its session and the route's record of its input's message.
-    """
-    async with sessions_read() as conn:
-        cursor = await conn.execute(sql, params)
-        rows = await cursor.fetchall()
-    return [(str(row[0]), str(row[1])) for row in rows]
-
-
 async def queued_input_messages(session_id: str) -> frozenset[str]:
     """The ids of the route's records of the messages whose inputs wait on the session's queue, not yet taken."""
-    return frozenset(message for _session, message in await _input_messages(_QUEUED_INPUT_MESSAGES_SQL, (session_id,)))
-
-
-async def unanswered_input_messages(session_id: str) -> frozenset[str]:
-    """The ids of the route's records of the messages whose inputs' commands are not done.
-
-    Each is queued, running, or ended and still owed a reply.
-    """
-    return frozenset(message for _session, message in await _input_messages(_SESSION_INPUT_MESSAGES_SQL, (session_id,)))
-
-
-async def route_unanswered_input_messages(route_name: str) -> dict[str, frozenset[str]]:
-    """Per session, the ids of route ``route_name``'s records of the messages whose inputs' commands are not done.
-
-    Each is queued, running, or ended and still owed a reply, whatever the session's state; a session owing none is
-    absent.
-    """
-    owed: dict[str, set[str]] = {}
-    for session_id, message_id in await _input_messages(_ROUTE_INPUT_MESSAGES_SQL, (route_name,)):
-        owed.setdefault(session_id, set()).add(message_id)
-    return {session_id: frozenset(messages) for session_id, messages in owed.items()}
-
-
-async def pending_engine_turn_sessions(origin: SessionOrigin) -> frozenset[str]:
-    """The sessions opened for ``origin`` with an ``engine_turn`` command not done.
-
-    Each owes the origin's key its turn's finals, or waits to open one.
-    """
     async with sessions_read() as conn:
-        cursor = await conn.execute(
-            _ORIGIN_ENGINE_TURN_SESSIONS_SQL, (origin.record.kind, origin.record.name, origin.key)
-        )
+        cursor = await conn.execute(_QUEUED_INPUT_MESSAGES_SQL, (session_id,))
         rows = await cursor.fetchall()
     return frozenset(str(row[0]) for row in rows)
 
@@ -259,14 +205,11 @@ __all__ = [
     "input_stop",
     "pending_command",
     "pending_commands",
-    "pending_engine_turn_sessions",
     "pending_engine_turns",
     "pending_fail",
     "queued_input",
     "queued_input_messages",
     "release_hold",
-    "route_unanswered_input_messages",
     "take_forked_hold",
     "take_hold",
-    "unanswered_input_messages",
 ]

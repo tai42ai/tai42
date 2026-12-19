@@ -85,7 +85,6 @@ from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.sessions import queue as queue_module
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.utils import redis_lease as redis_lease_module
@@ -542,20 +541,15 @@ AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
 
 @pytest.fixture(autouse=True)
 def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session, and none owes
-    an address a reply."""
+    """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session."""
     monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
     monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
-    monkeypatch.setattr(thread_sessions_module, "route_unanswered_input_messages", _areturn({}))
-    monkeypatch.setattr(thread_sessions_module, "pending_engine_turn_sessions", _areturn(frozenset()))
 
 
 @pytest.fixture
 def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No skeleton database is configured, and the reads of what a thread's sessions owe are the real ones."""
+    """No skeleton database is configured."""
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-    for read in (queue_module.route_unanswered_input_messages, queue_module.pending_engine_turn_sessions):
-        monkeypatch.setattr(thread_sessions_module, read.__name__, read)
 
 
 @pytest.fixture

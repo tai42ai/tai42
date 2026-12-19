@@ -1,14 +1,12 @@
 """A run's read of the turn its input started: the turn's state, never one event of it.
 
-The read answers the turn's end, the turn's oldest pending ask whose answer the answer door takes, or the input's
-drop; a delivering route's wait reads the turn's end or the drop alone, with no bound; a thread's teardown waits,
-bounded, until the session has sent what it owes the thread's address: its messages' replies and, for the session a
-route opened for that address, its engine's turns' finals. Each read of a turn takes the log of the input and its
-turn after the last ``seq`` read, and the interactions record of each ask of the turn the log has not ended: an ask the
-record no longer holds pending is passed over, and an ``external`` one by the ``answer_format`` its event carries, its
-record never read. Where the read finds nothing to answer it waits on the session's log and reads again when the log may
-hold more; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is,
-and a session removed meanwhile is refused as one the caller does not reach.
+The read answers the turn's end, the turn's oldest pending ask whose answer the answer door takes, or the input's drop;
+a delivering route's wait reads the turn's end or the drop alone, with no bound. Each read of a turn takes the log of
+the input and its turn after the last ``seq`` read, and the interactions record of each ask of the turn the log has not
+ended: an ask the record no longer holds pending is passed over, and an ``external`` one by the ``answer_format`` its
+event carries, its record never read. Where the read finds nothing to answer it waits on the session's log and reads
+again when the log may hold more; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is, and
+a session removed meanwhile is refused as one the caller does not reach.
 """
 
 from __future__ import annotations
@@ -32,7 +30,6 @@ from tai42_skeleton.sessions.ask_end_events import ASK_END_EVENTS
 from tai42_skeleton.sessions.event_wait import WaitBoundPassedError, WaitSessionRemovedError, wait_on_session_log
 from tai42_skeleton.sessions.inputs import read_input
 from tai42_skeleton.sessions.log import READ_LIMIT, LoggedEvent, read_input_events_after
-from tai42_skeleton.sessions.queue import pending_engine_turns, unanswered_input_messages
 from tai42_skeleton.sessions.settings import sessions_settings
 
 
@@ -192,33 +189,9 @@ async def until_input_ended(session_id: str, input_id: str) -> None:
         return
 
 
-async def until_owed_replies_sent(
-    session_id: str, message_ids: frozenset[str], *, engine_turns: bool, bound_seconds: float
-) -> None:
-    """Return once the session has sent the replies it owes the messages ``message_ids`` and, asked to, its origin.
-
-    No input of those messages and, where ``engine_turns``, no engine turn is then a command still to be done.
-    Each is then answered — the input's finals or its line, the engine turn's finals — or was never delivered; a
-    session removed meanwhile owes nothing. Past ``bound_seconds`` the wait raises ``WaitBoundPassedError``.
-    """
-
-    async def sent() -> bool | None:
-        if await unanswered_input_messages(session_id) & message_ids:
-            return None
-        if engine_turns and await pending_engine_turns(session_id):
-            return None
-        return True
-
-    try:
-        await wait_on_session_log(session_id, sent, bound_seconds=bound_seconds)
-    except WaitSessionRemovedError:
-        return
-
-
 __all__ = [
     "TurnWaitBoundError",
     "input_not_yours",
     "until_input_ended",
-    "until_owed_replies_sent",
     "wait_for_input_turn",
 ]
