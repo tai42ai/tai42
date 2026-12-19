@@ -35,6 +35,7 @@ from ._bridge_support import (
     TWILIO_INBOUND_PATH,
     TWILIO_STATUS_PATH,
     BridgeHarness,
+    answer_record,
     post_inbound,
     transcript_path,
     wait_channel_send_count,
@@ -66,19 +67,6 @@ _LONG_ANSWER_TOKENS = 500
 
 def _long_answer(marker: str) -> str:
     return " ".join(f"{marker}-{index:04d}" for index in range(_LONG_ANSWER_TOKENS))
-
-
-async def _answer_record(bridge: BridgeHarness, route_name: str, marker: str) -> dict | None:
-    """The route owner's transcript item for the answer carrying ``marker`` under ``route_name``,
-    or ``None`` while none is written yet. The whole record, so it carries ``delivery_status`` and
-    ``pending_receipt``."""
-    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
-    for thread in listing["items"]:
-        transcript = await bridge.api().get(transcript_path(route_name, thread["thread_id"]))
-        for item in transcript["items"]:
-            if marker in (item.get("answer") or ""):
-                return item
-    return None
 
 
 async def test_receipt_before_provisional_is_parked_and_applied(
@@ -119,7 +107,7 @@ async def test_receipt_before_provisional_is_parked_and_applied(
             resp = await post_inbound(bridge.stack, TWILIO_STATUS_PATH, status, port=port)
             ack_codes.append(resp.status_code)
             snapshot = await wait_for_async(
-                lambda: _answer_record(bridge, route_name, marker),
+                lambda: answer_record(bridge, route_name, marker),
                 deadline=10.0,
                 message="answer record never appeared in the transcript while the send was held",
             )

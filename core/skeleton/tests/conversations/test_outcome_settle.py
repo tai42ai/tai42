@@ -229,11 +229,13 @@ async def test_a_failed_settle_is_logged_at_error_and_never_raised(
 ) -> None:
     verbs.raises = ConnectionError("states store down")
     with caplog.at_level(logging.ERROR, logger=settle_mod.__name__):
-        await settle_mod.settle_outcome_writes(_first_landing(_channel(delivery_status=DeliveryStatus.DELIVERED)))
-    assert verbs.calls == [("release", "m-1", "delivered")]
+        await settle_mod.settle_outcome_writes(
+            _channel(delivery_status=DeliveryStatus.DELIVERED, first_announced_status=DeliveryStatus.PROVISIONAL)
+        )
+    assert verbs.calls == [("release", "m-1", "provisional")]
     [entry] = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert "turn m-1" in entry.getMessage()
-    assert "'delivered'" in entry.getMessage()
+    assert "landing in 'delivered' (first announced 'provisional')" in entry.getMessage()
     assert entry.exc_info is not None
 
 

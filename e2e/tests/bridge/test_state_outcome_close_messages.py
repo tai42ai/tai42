@@ -13,6 +13,9 @@ states drain bound fails that turn with the route's error text, and the held sav
 A turn whose tool parks on an ask lands with its reply pending: its held mark is listed ``parked``
 and holds up nothing, so the next message on the thread runs at once. The answer's resumed reply
 re-arms the mark and applies it with that reply's status.
+
+A reply whose status a later turn reads gets no automatic receipt: the test posts its ``delivered`` once the
+record stands ``provisional``, so ``provisional`` is the first status it announces.
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.state_records import declare_state
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
+from ._bridge_support import TWILIO_INBOUND_PATH, TWILIO_STATUS_PATH, BridgeHarness, answer_record, post_inbound
 
 pytestmark = [
     pytest.mark.needs(
@@ -109,12 +112,13 @@ async def _route(
     state_binding: dict[str, Any],
     reply_expr: str | None = None,
     reply_texts: dict[str, str] | None = None,
-) -> None:
-    """A twilio route on ``identity`` serving ``tool`` under ``state_binding``."""
+) -> str:
+    """A twilio route on ``identity`` serving ``tool`` under ``state_binding``; return its name."""
     runs_as = uniq("om-runs-as")
+    route_name = uniq("om-route").replace("_", "-")
     await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
-        route_name=uniq("om-route").replace("_", "-"),
+        route_name=route_name,
         tool=tool,
         runs_as=runs_as,
         channel="twilio",
@@ -124,16 +128,17 @@ async def _route(
         reply_texts=reply_texts,
     )
     await bridge.set_target_config(target_kind="tool", target_name=tool, state_binding=state_binding)
+    return route_name
 
 
 async def _bound_route(
     bridge: BridgeHarness, uniq: Callable[[str], str], identity: str, reply_texts: dict[str, str] | None = None
-) -> str:
-    """Bind a twilio tool route on ``identity`` that holds a ``mark`` for the reply's outcome; return its state."""
+) -> tuple[str, str]:
+    """Bind a twilio tool route on ``identity`` that holds a ``mark`` for the reply's outcome; ``(state, route)``."""
     state, template = await _declare_mark(bridge, uniq)
     update = {"template_jq": f"{template}.mark", "adapter": {"content": '{label: "asked"}'}, "on": "outcome"}
     binding = {"states": [{"state": state, "input_injections": [_injection("payload")], "updates": [update]}]}
-    await _route(
+    route = await _route(
         bridge,
         uniq,
         identity,
@@ -142,18 +147,18 @@ async def _bound_route(
         state_binding=binding,
         reply_texts=reply_texts,
     )
-    return state
+    return state, route
 
 
-async def _parking_route(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> str:
-    """Bind a twilio route on ``identity`` whose tool holds a ``mark`` for the reply, then parks; return its state.
+async def _parking_route(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> tuple[str, str]:
+    """Bind a twilio route on ``identity`` whose tool holds a ``mark`` for the reply, then parks; ``(state, route)``.
 
     Each turn's question is the message prefixed with the mark it read; the answer is the reply.
     """
     state, template = await _declare_mark(bridge, uniq)
     binding = {"states": [{"state": state, "input_injections": [_injection("marker")]}]}
     start = f"{{marker: .message, state: {json.dumps(state)}, program: {json.dumps(template + '.mark')}}}"
-    await _route(
+    route = await _route(
         bridge,
         uniq,
         identity,
@@ -162,7 +167,7 @@ async def _parking_route(bridge: BridgeHarness, uniq: Callable[[str], str], iden
         state_binding=binding,
         reply_expr=".result.answer",
     )
-    return state
+    return state, route
 
 
 def _hold_bodies_with(bridge: BridgeHarness, needle: str, released: threading.Event) -> Callable[[], Awaitable[None]]:
@@ -187,6 +192,23 @@ async def _sends_matching(bridge: BridgeHarness, text: str) -> list[dict[str, ob
     return bridge.fake_twilio.sends_matching(text)
 
 
+async def _deliver_once_provisional(bridge: BridgeHarness, route_name: str, text: str) -> None:
+    """Post ``delivered`` for the withheld reply carrying ``text`` once its record stands ``provisional``.
+
+    The receipt also releases the thread's next send, which holds for this reply's delivery.
+    """
+    send = await wait_one_send(bridge.fake_twilio, text, deadline=20.0)
+
+    async def provisional() -> dict[str, Any] | None:
+        record = await answer_record(bridge, route_name, text)
+        return record if record is not None and record["delivery_status"] == "provisional" else None
+
+    await wait_for_async(provisional, deadline=20.0, message=f"the reply carrying {text!r} never stood provisional")
+    port = bridge.stack.port_b
+    status = bridge.twilio_status(message_sid=send["sid"], status="delivered", port=port)
+    assert (await post_inbound(bridge.stack, TWILIO_STATUS_PATH, status, port=port)).status_code == 204
+
+
 async def _text(bridge: BridgeHarness, identity: str, text: str, client: str = BRIDGE_TWILIO_CLIENT) -> None:
     port = bridge.stack.port_b
     inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=text, port=port)
@@ -196,9 +218,10 @@ async def _text(bridge: BridgeHarness, identity: str, text: str, client: str = B
 async def test_the_next_message_waits_for_the_held_reply_and_reads_its_mark(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM)
+    _, route = await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM)
     first, second = uniq("om-first"), uniq("om-second")
     released = threading.Event()
+    bridge.fake_twilio.receipts.withhold(first)
     bridge.fake_twilio.send_barrier = _hold_bodies_with(bridge, first, released)
     try:
         await _text(bridge, BRIDGE_TWILIO_FROM, first)
@@ -208,6 +231,7 @@ async def test_the_next_message_waits_for_the_held_reply_and_reads_its_mark(
             lambda: _sends_matching(bridge, second), window=2.0, message="message 2 was answered while reply 1 was held"
         )
         released.set()
+        await _deliver_once_provisional(bridge, route, f"none|{first}")
         reply = await wait_one_send(bridge.fake_twilio, second, deadline=30.0)
     finally:
         released.set()
@@ -219,7 +243,7 @@ async def test_a_reply_held_past_the_drain_bound_fails_the_next_turn_naming_the_
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     error_text = uniq("om-error")
-    state = await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM_B, reply_texts={"error": error_text})
+    state, _ = await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM_B, reply_texts={"error": error_text})
     first, second = uniq("om-held"), uniq("om-after")
     released = threading.Event()
     bridge.fake_twilio.send_barrier = _hold_bodies_with(bridge, first, released)
@@ -258,9 +282,11 @@ async def test_a_parked_turn_holds_up_no_message_and_its_resumed_reply_applies_t
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, client = _fresh_number(), _fresh_number()
-    state = await _parking_route(bridge, uniq, identity)
+    state, route = await _parking_route(bridge, uniq, identity)
     first, second, third = uniq("op-first"), uniq("op-second"), uniq("op-third")
     answer_1, answer_2 = uniq("op-answer-1"), uniq("op-answer-2")
+    bridge.fake_twilio.receipts.withhold(answer_1)
+    bridge.fake_twilio.receipts.withhold(answer_2)
 
     await _text(bridge, identity, first, client)
     await wait_decoded_records(bridge.stack, f"tool_target_park:none|{first}", deadline=20.0)
@@ -278,9 +304,9 @@ async def test_a_parked_turn_holds_up_no_message_and_its_resumed_reply_applies_t
     )
 
     await _answer_park(bridge, f"none|{first}", answer_1)
-    await wait_one_send(bridge.fake_twilio, answer_1, deadline=20.0)
+    await _deliver_once_provisional(bridge, route, answer_1)
     await _answer_park(bridge, f"none|{second}", answer_2)
-    await wait_one_send(bridge.fake_twilio, answer_2, deadline=20.0)
+    await _deliver_once_provisional(bridge, route, answer_2)
 
     async def settled() -> bool | None:
         return True if await _held_statuses(bridge, state) == [] else None

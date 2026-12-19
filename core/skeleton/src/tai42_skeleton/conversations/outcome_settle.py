@@ -91,7 +91,6 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
     turn_id = turn_id_of(record)
     if record.origin == "send" or turn_id is None or record.delivery_status is DeliveryStatus.SHED:
         return
-    status = record.delivery_status.value
     try:
         if record.reply_pending:
             parked = await park_outcome_writes(turn_id)
@@ -109,7 +108,7 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
                     "conversations: turn %s landed without its reply (status %r, answer %r); the %d set(s) of "
                     "state writes it held for the reply's outcome are finished unmade",
                     turn_id,
-                    status,
+                    record.delivery_status.value,
                     record.answer_status,
                     unmade,
                 )
@@ -117,9 +116,11 @@ async def settle_outcome_writes(record: ConversationRecord) -> None:
             await release_outcome_writes(turn_id, _first_announced(record))
     except Exception:
         logger.error(
-            "conversations: the state writes turn %s held for its reply's outcome were not settled on status %r",
+            "conversations: the state writes turn %s held for its reply's outcome were not settled on its landing in "
+            "%r (first announced %r)",
             turn_id,
-            status,
+            record.delivery_status.value,
+            record.first_announced_status and record.first_announced_status.value,
             exc_info=True,
         )
 
@@ -146,9 +147,9 @@ async def settle_replied_turn_writes(
                     unmade,
                 )
             return
-        landed = next((reply for reply in replies if reply.first_announced_status is not None), None)
-        if landed is not None:
-            await release_outcome_writes(turn_id, _first_announced(landed))
+        first = next((reply.first_announced_status for reply in replies if reply.first_announced_status), None)
+        if first is not None:
+            await release_outcome_writes(turn_id, first.value)
     except Exception:
         logger.error(
             "conversations: the state writes turn %s held after its replies were sent were not settled",

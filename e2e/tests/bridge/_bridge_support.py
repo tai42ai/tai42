@@ -685,6 +685,18 @@ def transcript_path(route_name: str, thread_id: str, **query: object) -> str:
     return f"/api/conversations/{route_name}/transcript?{encoded}"
 
 
+async def answer_record(bridge: BridgeHarness, route_name: str, text: str) -> dict[str, Any] | None:
+    """The route owner's transcript item for the answer carrying ``text`` under ``route_name``, or ``None`` while
+    none is written yet. The whole record, so it carries ``delivery_status`` and ``pending_receipt``."""
+    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
+    for thread in listing["items"]:
+        transcript = await bridge.api().get(transcript_path(route_name, thread["thread_id"]))
+        for item in transcript["items"]:
+            if text in (item.get("answer") or ""):
+                return item
+    return None
+
+
 def thread_delete_path(route_name: str, thread_id: str) -> str:
     """The thread-delete door's URL for ``thread_id`` on ``route_name``."""
     return f"/api/conversations/{route_name}/thread?{urlencode({'thread_id': thread_id})}"
