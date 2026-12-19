@@ -222,9 +222,10 @@ a change to a shared root, sets `run_e2e`):
   tests marked `claude_code_real` run turns on the real Claude Code engine: the suite
   deselects them, and the arq leg's `sandbox-engine` entry runs them through
   `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. The
-  langfuse monitoring profile runs on the arq leg only when the `run_monitoring`
-  gate is on (a change under `plugins/monitoring-langfuse`, `core`, or `e2e`, or a
-  manual `workflow_dispatch`). When the private-repo token is present it also runs
+  langfuse monitoring profile runs on the arq leg's suite shards only when the
+  `run_monitoring` gate is on (a change under `plugins/monitoring-langfuse`, `core`,
+  or `e2e`, a manual `workflow_dispatch` of the `full` lane, or the weekly
+  schedule). When the private-repo token is present it also runs
   the marketplace suite (`TAI_E2E_MARKETPLACE=1`), installing the git-sourced
   `tai42-marketplace` and booting it as harness processes.
 - `ui-e2e` — needs `e2e`; boots redis + postgres, clones `tai-studio`, builds the
