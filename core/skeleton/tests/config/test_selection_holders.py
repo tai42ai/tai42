@@ -52,7 +52,8 @@ pytestmark = pytest.mark.usefixtures("admin_caller")
 _URL = "https://example.com/mcp"
 _TAIL = "remove those references first, or keep those tools picked"
 _NOTIFY_MESSAGE = (
-    "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n- preset 'notify', which uses 'acme_send'\n" + _TAIL
+    "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
+    "- preset 'notify' has base tool 'acme_send'\n" + _TAIL
 )
 
 
@@ -133,7 +134,7 @@ class _World:
         async def referee(candidates: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
             if tool not in candidates:
                 return {}
-            return {tool: [holder_kind.holder(name=name, summary=f"{kind} {name!r}")]}
+            return {tool: [holder_kind.holder(name=name, summary=f"{kind} {name!r} uses {tool!r}")]}
 
         instance.app.tools.register_rename_referee(referee)
 
@@ -375,8 +376,7 @@ async def test_a_registered_rename_referee_refuses_the_unpick(world: _World) -> 
         await _tool_filter(world, _entry(include=["acme_read"]))
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- schedule 'nightly', which uses 'acme_send'\n" + _TAIL
+        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n- schedule 'nightly' uses 'acme_send'\n" + _TAIL
     )
     assert world.stored()["include"] == []
 
@@ -392,7 +392,7 @@ async def test_a_role_member_reads_the_holders_its_role_reads_and_a_count_of_the
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- preset 'notify', which uses 'acme_send'\n"
+        "- preset 'notify' has base tool 'acme_send'\n"
         "- schedule: 1 not readable with your role\n"
         f"{_TAIL}; the others need someone with access to 'schedules'"
     )
@@ -435,7 +435,7 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- 3 state records under target tool/acme_send, which uses 'acme_send'\n" + _TAIL
+        "- 3 state records under target tool/acme_send\n" + _TAIL
     )
     assert world.stored()["include"] == []
 
@@ -495,7 +495,7 @@ async def test_an_env_write_that_points_a_setting_at_the_tool_it_unpicks_is_refu
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        f"- setting {HANDLER_ENV!r} names 'acme_send' at handler, which uses 'acme_send'\n" + _TAIL
+        f"- setting {HANDLER_ENV!r} names 'acme_send' at handler\n" + _TAIL
     )
     assert setting_world.store.env_writes == []
 
@@ -549,8 +549,8 @@ async def test_from_every_tool_to_an_include_list_finds_a_served_tool_no_list_na
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send', 'acme_write' — held by:\n"
-        "- preset 'notify', which uses 'acme_send'\n"
-        "- schedule 'nightly', which uses 'acme_write'\n" + _TAIL
+        "- preset 'notify' has base tool 'acme_send'\n"
+        "- schedule 'nightly' uses 'acme_write'\n" + _TAIL
     )
     assert world.admin.listed == ["acme"]
 
@@ -779,7 +779,7 @@ async def test_unpick_holders_lists_a_preset_once_when_both_legs_name_it(world: 
     )
 
     assert [(h.kind, h.name, h.summary) for h in holders["acme_send"]] == [
-        ("preset", "notify", "preset 'notify', which uses 'acme_send'")
+        ("preset", "notify", "preset 'notify' has base tool 'acme_send'")
     ]
 
 
@@ -826,7 +826,11 @@ async def test_a_check_over_many_leaving_names_asks_each_referee_once(world: _Wo
     async def referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(names)
         return {
-            "acme_b": [ReferenceHolder(kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'")]
+            "acme_b": [
+                ReferenceHolder(
+                    kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly' uses 'acme_b'"
+                )
+            ]
         }
 
     instance.app.tools.register_rename_referee(referee)
@@ -837,8 +841,7 @@ async def test_a_check_over_many_leaving_names_asks_each_referee_once(world: _Wo
         await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_b' — held by:\n"
-        "- schedule 'nightly', which uses 'acme_b'\n" + _TAIL
+        "tool selection of 'acme' cannot unpick 'acme_b' — held by:\n- schedule 'nightly' uses 'acme_b'\n" + _TAIL
     )
     assert asked == [frozenset({"acme_send", "acme_a", "acme_b", "acme_c"})]
 

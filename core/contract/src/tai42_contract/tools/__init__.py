@@ -158,8 +158,9 @@ TemplateRefsExtractor = Callable[[dict[str, Any]], Iterable[TemplateRef]]
 #: name it holds nothing on is left out or maps to an empty list (no objection); a key that was
 #: not asked is the referee's bug and fails the rename. It answers holders and has no side
 #: effect: the rename preview calls it. It is asked once per gather, for all of those names
-#: together. A referee raising is a hard failure of the rename — never a silent bypass. The
-#: platform gathers every registered referee's answers and blocks the rename when any holds.
+#: together, and a holder's summary names the name it holds. A referee raising is a hard failure
+#: of the rename — never a silent bypass. The platform gathers every registered referee's answers
+#: and blocks the rename when any holds.
 ToolRenameReferee = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
 
 #: A rename cascade: given the old and the new name of one tool a rename moves, re-keys

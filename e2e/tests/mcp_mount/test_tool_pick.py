@@ -112,7 +112,7 @@ async def test_a_pick_is_read_written_and_bound_on_every_replica(stack: TaiStack
     assert refused.status_code == 409, refused.text
     payload = refused.json()
     assert f"cannot unpick {_ECHO!r}" in payload["error"], payload
-    assert f"preset {preset!r}, which uses {_ECHO!r}" in payload["error"], payload
+    assert f"- preset {preset!r} has base tool {_ECHO!r}\n" in payload["error"], payload
     assert [(holder["kind"], holder["name"]) for holder in payload["holders"]] == [("preset", preset)], payload
     await _wait_tools(stack, present={_PING, _ECHO}, absent={_REFLECT})
     for port in _ports(stack):

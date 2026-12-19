@@ -31,28 +31,33 @@ _TAIL = "remove those references first, or keep those tools picked"
 
 
 async def unpick_holders(names: Sequence[str], config: JudgedConfig) -> dict[str, list[ReferenceHolder]]:
-    """Who still uses each tool in ``names`` in ``config``, keyed by tool, each summary naming the tool.
+    """Who still uses each tool in ``names`` in ``config``, keyed by tool; each summary names the tool it holds.
 
     For each tool: every preset in ``config`` whose ``base_tool`` is that tool, then everything
     :func:`rename_holders_by_tool` names for it and the extension branches this worker has bound
-    off it in ``config``; a holder both legs name is listed once. Every rename referee is
-    asked once, for all of ``names`` together.
+    off it in ``config``; a holder both legs name (one kind, name and place) is listed once, as the
+    first leg names it. Every rename referee is asked once, for all of ``names`` together.
     """
     renamed = await rename_holders_by_tool({name: instance.app.tools.branches_of(name) for name in names}, config)
     by_tool: dict[str, list[ReferenceHolder]] = {}
     for name in names:
         holders = [
-            holder_kinds.PRESET.holder(name=preset, summary=f"preset {preset!r}")
+            holder_kinds.PRESET.holder(name=preset, summary=f"preset {preset!r} has base tool {name!r}")
             for preset, body in sorted(config.presets.bodies.items())
             if body.base_tool == name
         ]
+        listed = {_place(holder) for holder in holders}
         for holder in renamed[name]:
-            if holder not in holders:
+            if _place(holder) not in listed:
+                listed.add(_place(holder))
                 holders.append(holder)
-        by_tool[name] = [
-            holder.model_copy(update={"summary": f"{holder.summary}, which uses {name!r}"}) for holder in holders
-        ]
+        by_tool[name] = holders
     return by_tool
+
+
+def _place(holder: ReferenceHolder) -> tuple[str, str, str, tuple[tuple[str, str | int], ...]]:
+    """Which reference ``holder`` is, whatever its summary says of it."""
+    return holder.kind, holder.tag, holder.name, tuple(sorted(holder.locator.items()))
 
 
 def _listed_names(entry: TaiMCPConfig) -> list[str]:
