@@ -16,7 +16,7 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_acts import close_reached
 from tai42_skeleton.operations.sessions.session_map import map_entry
 from tai42_skeleton.operations.sessions.session_views import reached_session
-from tai42_skeleton.operations.sessions.turn_wait import until_messages_answered
+from tai42_skeleton.operations.sessions.turn_wait import until_owed_replies_sent
 from tai42_skeleton.sessions.event_wait import WaitBoundPassedError
 from tai42_skeleton.sessions.queue import unanswered_input_messages
 
@@ -97,16 +97,19 @@ def _thread_owed_reply(thread_id: str, session_id: str, seconds: float) -> Unava
 
 
 async def _until_thread_answered(route_names: list[str], thread_id: str) -> None:
-    """Under the thread's hold, return once no session the thread's messages go to still owes one of them a reply.
+    """Under the thread's hold, return once no session the thread's messages go to still owes the thread's address.
 
-    The holder sends what a stopped or failed turn, or a dropped input, owes its address after the end that released
-    the thread's order, so the teardown waits for it; past ``sync_door_wait_seconds`` the wait is the retriable 503.
+    A session owes the address the replies of the thread's messages it took; the ``agent`` target's session, opened for
+    the thread's address, owes it its engine's turns' finals too, while a ``session`` target's session answers the
+    thread from the thread's messages alone. The holder sends what a stopped or failed turn, or a dropped input, owes
+    after the end that released the thread's order, so the teardown waits for it; past ``sync_door_wait_seconds`` the
+    wait is the retriable 503.
     """
     from tai42_skeleton.conversations.caps import get_turn_caps
 
     store = _require_backend().records
     seconds = get_turn_caps().settings.sync_door_wait_seconds
-    for _kind, session_id in await _agent_and_session_target_sessions(route_names, thread_id):
+    for kind, session_id in await _agent_and_session_target_sessions(route_names, thread_id):
         owed = frozenset(
             [
                 message_id
@@ -114,10 +117,11 @@ async def _until_thread_answered(route_names: list[str], thread_id: str) -> None
                 if (record := await store.get_record(message_id)) is not None and record.thread_id == thread_id
             ]
         )
-        if not owed:
+        engine_turns = kind == "agent"
+        if not owed and not engine_turns:
             continue
         try:
-            await until_messages_answered(session_id, owed, bound_seconds=seconds)
+            await until_owed_replies_sent(session_id, owed, engine_turns=engine_turns, bound_seconds=seconds)
         except WaitBoundPassedError as exc:
             raise _thread_owed_reply(thread_id, session_id, seconds) from exc
 

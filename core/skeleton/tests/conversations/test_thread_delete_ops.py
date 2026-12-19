@@ -618,10 +618,16 @@ def _closes(
     async def unanswered_input_messages(session_id: str) -> frozenset[str]:
         return frozenset()
 
+    async def until_owed_replies_sent(
+        session_id: str, message_ids: frozenset[str], *, engine_turns: bool, bound_seconds: float
+    ) -> None:
+        return None
+
     monkeypatch.setattr(thread_sessions_module, "map_entry", map_entry)
     monkeypatch.setattr(thread_sessions_module, "reached_session", reached_session)
     monkeypatch.setattr(thread_sessions_module, "close_reached", close_reached)
     monkeypatch.setattr(thread_sessions_module, "unanswered_input_messages", unanswered_input_messages)
+    monkeypatch.setattr(thread_sessions_module, "until_owed_replies_sent", until_owed_replies_sent)
     return closed
 
 

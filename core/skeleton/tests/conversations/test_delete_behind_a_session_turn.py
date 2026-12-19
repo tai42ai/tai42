@@ -2,13 +2,15 @@
 
 The message is accepted at the real door and its turn scheduled for real, so the thread's order is held to the end of
 the session's turn; the delete and the erase are the real operations. The sessions are faked at the hand-over, at the
-close and at the read of what they owe: a forced close ends the turn, and the line an ended turn owes its address is the
-real reply, its record written into the thread and its send recorded.
+close and at the read of what they owe: a forced close ends the turn, and what an ended turn owes its address, a
+message's line or the final of a turn the engine opened, is the real reply, its record written into the thread and its
+send recorded.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import pytest
@@ -60,8 +62,9 @@ _THREAD = route_thread_id(LINE.route_name, _STRANGER)
 class _Sessions(FakeSessions):
     """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded.
 
-    An ended turn owes its address a line where the test says so: ``line_delay`` seconds after the end it is sent, or
-    with ``None`` only by the test's own ``send_line``.
+    An ended turn owes its address a line, and a stopped engine turn its final, where the test says so: ``line_delay``
+    seconds after the end it is sent, or with ``None`` only by the test's own ``send_line`` or ``send_engine_final``.
+    Each wait for what a session owes is recorded with whether it read the engine's turns.
     """
 
     def __init__(self) -> None:
@@ -75,6 +78,9 @@ class _Sessions(FakeSessions):
         self.line_sent: list[str] = []
         self.line_tasks: list[asyncio.Task[None]] = []
         self.owed: dict[str, set[str]] = {}
+        self.stopped_engine_turn_owes_a_final = False
+        self.engine_final_owed: set[str] = set()
+        self.waits: list[tuple[str, bool]] = []
         self._ended: dict[str, asyncio.Event] = {}
         self._answered: dict[str, asyncio.Event] = {}
         self._taken: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -90,7 +96,9 @@ class _Sessions(FakeSessions):
 
     async def deliver_input(self, session_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         self.states[session_id] = "waiting"
+        self._ended[session_id] = asyncio.Event()
         taken = await super().deliver_input(session_id, *args, **kwargs)
+        taken = {**taken, "input_id": f"in-{len(self.inputs)}"}
         self._taken[session_id] = (taken["input_id"], kwargs["reply_to"])
         return taken
 
@@ -114,6 +122,8 @@ class _Sessions(FakeSessions):
         self.closed.append((record.id, force))
         if force and self.stopped_turn_owes_a_line and self.states[record.id] == "waiting":
             self.owe_line(record.id)
+        if force and self.stopped_engine_turn_owes_a_final and self.states[record.id] == "running":
+            self.owe_engine_final(record.id, "build finished")
         self.states[record.id] = self.state_after_close
         self.end(record.id)
         return {}
@@ -121,9 +131,13 @@ class _Sessions(FakeSessions):
     async def unanswered_input_messages(self, session_id: str) -> frozenset[str]:
         return frozenset(self.owed.get(session_id, ()))
 
-    async def until_messages_answered(
-        self, session_id: str, message_ids: frozenset[str], *, bound_seconds: float
+    async def until_owed_replies_sent(
+        self, session_id: str, message_ids: frozenset[str], *, engine_turns: bool, bound_seconds: float
     ) -> None:
+        self.waits.append((session_id, engine_turns))
+        line_owed = bool(self.owed.get(session_id, set()) & message_ids)
+        if not line_owed and not (engine_turns and session_id in self.engine_final_owed):
+            return
         try:
             async with asyncio.timeout(bound_seconds):
                 await park_until(self._answered[session_id])
@@ -162,6 +176,38 @@ class _Sessions(FakeSessions):
         self.owed[session_id].clear()
         self._answered[session_id].set()
 
+    def engine_final_id(self, session_id: str) -> str:
+        """The id of the record of the final the session's engine turn owes its origin."""
+        return f"session-{session_id}-40"
+
+    def owe_engine_final(self, session_id: str, text: str) -> None:
+        """The session's engine turn owes its origin the final ``text`` from now until it is sent."""
+        self.engine_final_owed.add(session_id)
+        self._answered[session_id] = asyncio.Event()
+        if self.line_delay is not None:
+            self.line_tasks.append(
+                asyncio.create_task(self._send_engine_final_after(self.line_delay, session_id, text))
+            )
+
+    async def _send_engine_final_after(self, delay: float, session_id: str, text: str) -> None:
+        await asyncio.sleep(delay)
+        await self.send_engine_final(session_id, text)
+
+    async def send_engine_final(self, session_id: str, text: str) -> None:
+        ((route_name, key),) = [entry for entry, entered in self.entries.items() if entered == session_id]
+        await session_replies_module.send_session_reply(
+            SessionReply(
+                reply_id=self.engine_final_id(session_id),
+                route_name=route_name,
+                address=key,
+                text=text,
+                engine_originated=True,
+                session_id=session_id,
+            )
+        )
+        self.engine_final_owed.discard(session_id)
+        self._answered[session_id].set()
+
 
 @pytest.fixture
 def sessions(world, monkeypatch) -> _Sessions:
@@ -174,7 +220,7 @@ def sessions(world, monkeypatch) -> _Sessions:
         "reached_session",
         "close_reached",
         "unanswered_input_messages",
-        "until_messages_answered",
+        "until_owed_replies_sent",
     ):
         monkeypatch.setattr(thread_sessions_module, name, getattr(fake, name))
 
@@ -186,25 +232,35 @@ def sessions(world, monkeypatch) -> _Sessions:
 
 
 async def _all_settled(sessions: _Sessions) -> None:
-    """The spawned turns ended and every line task done, a failed one raised."""
+    """The spawned turns ended and every owed reply's task done, a failed one raised."""
     await asyncio.gather(*sessions.line_tasks)
     await _settle()
 
 
-async def _waiting_message(address: str) -> str:
-    """A message of ``address`` on ``line`` that its session took, the turn on it waiting; its id."""
-    message_id = await turn_module.accept(
+async def _accepted(address: str, text: str, provider_id: str) -> str:
+    """A message of ``address`` accepted on ``line``; its id."""
+    return await turn_module.accept(
         "twilio",
         LINE_IDENTITY,
         address,
         address,
-        "hi",
-        f"PID-{address}",
+        text,
+        provider_id,
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
+
+
+async def _waiting_message(address: str) -> str:
+    """A message of ``address`` on ``line`` that its session took, the turn on it waiting; its id."""
+    message_id = await _accepted(address, "hi", f"PID-{address}")
     await poll_until(lambda: record_is(message_id, DeliveryStatus.SILENT))
     return message_id
+
+
+async def _listed_threads(world) -> list[str]:
+    """The threads of the route ``line``."""
+    return await world.redis.zrange(world.settings.keyspace.route_threads_key(LINE.route_name), 0, -1)
 
 
 def _now() -> float:
@@ -307,6 +363,7 @@ async def test_a_forced_delete_waits_for_the_line_the_stopped_turn_owes_and_forg
     await _all_settled(sessions)
     assert await standing_records(world, [message_id, line_id]) == []
     assert result["removed"] == 2
+    assert sessions.waits == [("s-1", True)]
     assert {session_id for session_id, _force in sessions.closed} == {"s-1"}
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
     assert again["removed"] == 0
@@ -335,6 +392,62 @@ async def test_a_forced_delete_whose_session_never_answers_is_the_503_naming_it_
     await _all_settled(sessions)
 
 
+@in_virtual_time
+async def test_a_message_accepted_while_a_forced_delete_waits_is_the_409_and_a_retry_forgets_it_with_its_reply(
+    world, sessions
+):
+    sessions.stopped_turn_owes_a_line = True
+    sessions.line_delay = 3
+    await world.routes(LINE)
+    first = await _waiting_message(_STRANGER)
+    first_line = sessions.line_id("s-1")
+    delete = asyncio.create_task(ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True))
+    await asyncio.sleep(1)
+    assert not delete.done()
+
+    second = await _accepted(_STRANGER, "are you there?", "PID-second")
+
+    with pytest.raises(ConflictError, match="has a turn in flight; retry once it drains"):
+        await delete
+    assert sessions.closed == [("s-1", True), ("s-1", True)]
+    assert sessions.line_sent == [first_line]
+    assert await standing_records(world, [first, second, first_line]) == [first, second, first_line]
+    await poll_until(lambda: record_is(second, DeliveryStatus.SILENT))
+
+    again = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    await _all_settled(sessions)
+    second_line = sessions.line_id("s-1")
+    assert sessions.line_sent == [first_line, second_line]
+    assert again["removed"] == 4
+    assert await standing_records(world, [first, first_line, second, second_line]) == []
+    assert await _listed_threads(world) == []
+
+
+@pytest.mark.parametrize("delay", [0, 0.05])
+@in_virtual_time
+async def test_a_forced_delete_waits_for_the_final_the_stopped_engine_turn_sends_and_forgets_it_with_the_thread(
+    world, sessions, delay
+):
+    sessions.stopped_engine_turn_owes_a_final = True
+    sessions.line_delay = delay
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    sessions.end_turns()
+    await _settle()
+    sessions.states["s-1"] = "running"
+
+    result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+
+    await _all_settled(sessions)
+    final_id = sessions.engine_final_id("s-1")
+    assert sessions.line_sent == [final_id]
+    assert result["removed"] == 2
+    assert await standing_records(world, [message_id, final_id]) == []
+    assert await _listed_threads(world) == []
+    assert sessions.waits == [("s-1", True)]
+
+
 _SESSION_LINE = LINE.model_copy(update={"target_kind": "session", "target_name": "s-own"})
 
 
@@ -351,6 +464,7 @@ async def test_a_session_route_s_delete_waits_for_the_line_the_ended_turn_owes(w
     await _all_settled(sessions)
     assert result["removed"] == 2
     assert await standing_records(world, [message_id, sessions.line_id("s-own")]) == []
+    assert sessions.waits == [("s-own", False)]
     assert sessions.closed == []
 
 
@@ -439,6 +553,36 @@ async def test_an_erase_waits_for_the_line_a_thread_s_session_owes(world, sessio
     assert (result["removed"], result["erased"]) == (2, True)
     message_id = sessions.inputs[0][2]["message_id"]
     assert await standing_records(world, [message_id, sessions.line_id("s-1")]) == []
+    assert sessions.waits == [("s-1", True)]
+
+
+@in_virtual_time
+async def test_a_message_accepted_while_an_erase_s_route_thread_wait_runs_is_its_409_and_nothing_is_torn_down(
+    world, sessions
+):
+    sessions.line_delay = 3
+    await world.routes(LINE)
+    await world.seed(person(P, channel_address(LINE, P1), channel_address(LINE, P2), age_days=1), state=False)
+    thread = await _route_thread_waiting(world)
+    first = sessions.inputs[0][2]["message_id"]
+    line_id = sessions.line_id("s-1")
+    sessions.owe_line("s-1")
+    sessions.end_turns()
+    sessions.states["s-1"] = "idle"
+    erase = asyncio.create_task(ops.delete_conversation_person(P))
+    await asyncio.sleep(1)
+    assert not erase.done()
+
+    second = await _accepted(P1, "are you there?", "PID-second")
+
+    with pytest.raises(ConflictError, match=re.escape(f"has a turn in flight in thread {thread!r}")):
+        await erase
+    assert await world.lua_env.manager.persons.is_erasing(P) is False
+    assert sessions.line_sent == [line_id]
+    assert await standing_records(world, [first, second, line_id]) == [first, second, line_id]
+    await poll_until(lambda: record_is(second, DeliveryStatus.SILENT))
+    sessions.end_turns()
+    await _all_settled(sessions)
 
 
 @in_virtual_time

@@ -456,7 +456,7 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
         return "idle"
 
     world.kind.attach = attach  # type: ignore[method-assign]
-    read = engine_turns_module.pending_commands
+    read = engine_turns_module.pending_engine_turns
     reads: list[str] = []
 
     async def removed_at_the_open_turn_s_command_read(read_id: str) -> list[Any]:
@@ -465,7 +465,7 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
         await _removed_by_another_holder(read_id)
         return await read(read_id)
 
-    monkeypatch.setattr(engine_turns_module, "pending_commands", removed_at_the_open_turn_s_command_read)
+    monkeypatch.setattr(engine_turns_module, "pending_engine_turns", removed_at_the_open_turn_s_command_read)
     holder = await hold_and_serve(session_id)
     assert holder is not None
     failure = await hold_ended(holder.task)

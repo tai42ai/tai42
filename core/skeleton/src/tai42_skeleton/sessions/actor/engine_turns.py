@@ -53,7 +53,7 @@ from tai42_skeleton.sessions.actor.turns import (
 from tai42_skeleton.sessions.ended import ended_detail, has_ended
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 from tai42_skeleton.sessions.log import newest_event
-from tai42_skeleton.sessions.queue import Command, pending_commands
+from tai42_skeleton.sessions.queue import Command, pending_engine_turns
 from tai42_skeleton.sessions.tool_reach import compute_tool_reach, keep_tool_reach
 from tai42_skeleton.sessions.writes import SessionWrite
 
@@ -278,7 +278,11 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
     """Hold the engine turn a lost holder left open, before the compute is read: a take-up from ``attach`` reads it."""
     held = holder.held
     identity = await session_identity(held.record)
-    taken = [command for command in await _engine_commands(holder) if command.payload.get("frame_id") == frame_id]
+    taken = [
+        command
+        for command in await pending_engine_turns(held.session_id)
+        if command.payload.get("frame_id") == frame_id
+    ]
     if not taken:
         raise LookupError(f"session {held.session_id}: no engine_turn command opened turn {number}")
     turn = RunningTurn(
@@ -295,10 +299,6 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
-
-
-async def _engine_commands(holder: Holder) -> list[Command]:
-    return [command for command in await pending_commands(holder.held.session_id) if command.kind == "engine_turn"]
 
 
 async def emit_for_engine_turn(holder: Holder, turn: int, event: KindEvent) -> None:

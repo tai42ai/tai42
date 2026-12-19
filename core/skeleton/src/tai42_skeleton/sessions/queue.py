@@ -165,6 +165,14 @@ async def unanswered_input_messages(session_id: str) -> frozenset[str]:
     return await _input_messages(session_id, _INPUT_MESSAGES_SQL)
 
 
+async def pending_engine_turns(session_id: str) -> list[Command]:
+    """The session's ``engine_turn`` commands not done.
+
+    Each opened a turn that runs, or that ended still owing its origin a final, or waits to open one.
+    """
+    return [command for command in await pending_commands(session_id) if command.kind == "engine_turn"]
+
+
 async def _first_command(
     session_id: str, sql: LiteralString, params: tuple[Any, ...], write: SessionWrite | None
 ) -> Command | None:
@@ -212,6 +220,7 @@ __all__ = [
     "input_stop",
     "pending_command",
     "pending_commands",
+    "pending_engine_turns",
     "pending_fail",
     "queued_input",
     "queued_input_messages",
