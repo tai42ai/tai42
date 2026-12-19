@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_contract.conversations import TurnSupersededError
+from tai42_contract.interactions import ParkRunTakenDownError, ResumeBuffered, RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, wait_reached
 
@@ -184,6 +185,67 @@ async def test_a_drive_that_lost_its_lease_records_no_end(rig: Rig) -> None:
     assert await pause_index().read_resolution(_THREAD_KEY, step) is None
     assert await pause_index().live_steps(_THREAD_KEY) == [step]
     assert await rig.redis.get(pause_index().lease_key(_THREAD_KEY, step)) == "another worker"
+
+
+def _places(rig: Rig) -> list[Any]:
+    """What stands in the tool calls' places of thread ``t``."""
+    latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": _STORED_NAME}})
+    assert latest is not None
+    return [m.content for m in latest.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]
+
+
+async def test_a_failed_resume_that_lost_its_lease_writes_nothing_to_the_thread(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    paused = _places(rig)
+    del rig.tools.tools["ask"]
+    lease_key, get_tools = pause_index().lease_key(_THREAD_KEY, step), rig.tools.get_tools
+
+    async def taken_over() -> dict[str, Any]:
+        await rig.redis.set(lease_key, "another worker")
+        return await get_tools()
+
+    monkeypatch.setattr(rig.tools, "get_tools", taken_over)
+    rig.script()
+    with pytest.raises(LeaseLostError):
+        await resume_model_call("q1", "blue")
+
+    assert _places(rig) == paused
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+
+
+async def _resumed_into(rig: Rig, raised: BaseException) -> str:
+    """A paused call whose resumed run's tool raises ``raised``, ready to be resumed; the id of its step."""
+
+    def fails() -> None:
+        raise raised
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="fails", run=fails))
+    rig.script(call("fails", "c9"), answer("never asked for"))
+    return step
+
+
+async def test_a_resume_of_a_run_taken_down_records_no_end_and_leaves_the_step_to_the_kill(rig: Rig) -> None:
+    step = await _resumed_into(rig, ParkRunTakenDownError("the run was taken down"))
+
+    with pytest.raises(ParkRunTakenDownError, match="the run was taken down"):
+        await resume_model_call("q1", "blue")
+
+    assert await pause_index().read_resolution(_THREAD_KEY, step) is None
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+
+
+async def test_a_resumed_run_whose_turn_was_superseded_ends_aborted(rig: Rig) -> None:
+    step = await _resumed_into(rig, TurnSupersededError("m2"))
+    aborted = RunFailed(outcome={"status": "aborted", "reason": "TurnSupersededError"})
+
+    assert await resume_model_call("q1", "blue") == aborted
+
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("aborted", aborted)
+    assert await pause_index().live_steps(_THREAD_KEY) == []
 
 
 @textless_errors

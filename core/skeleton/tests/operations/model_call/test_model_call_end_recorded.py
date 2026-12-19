@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import ChainedResume, RunFailed, RunTerminalFailed, SuspendedInteraction
 from tai42_kit.interactions.outcome_text import failed_outcome_text
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
+from tai42_skeleton.interactions import continuation
 from tai42_skeleton.operations.model_call.pause import resume
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
@@ -176,6 +177,45 @@ async def test_a_cancelled_resume_records_its_end_and_tells_its_holder_before_th
     assert await platform.live_steps("t") == []
 
 
+async def test_a_resume_cancelled_again_while_its_holder_is_told_still_tells_it(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    question, _chain = await _holding_a_nested_question(platform, "slow", to="caller")
+    platform.stores.script(step(tool_call("slow", "n2")))
+    holder = platform.stores.script(answer("went on without it"))
+    fire, telling, released = resume.fire_terminal_chain, asyncio.Event(), asyncio.Event()
+    cut: list[ChainedResume] = []
+
+    async def _held_fire(routing: ChainedResume, result: Any) -> Any:
+        telling.set()
+        try:
+            await park_until(released)
+        except asyncio.CancelledError:
+            cut.append(routing)
+            raise
+        return await fire(routing, result)
+
+    monkeypatch.setattr(resume, "fire_terminal_chain", _held_fire)
+    resuming = asyncio.create_task(platform.resume(question, "blue"))
+    await wait_reached(held.running, "the resumed run's tool call")
+    resuming.cancel()
+    await wait_reached(telling, "the holder's notice")
+    resuming.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resuming
+    assert cut == []
+    released.set()
+
+    async def told() -> bool:
+        return await platform.live_steps("t") == []
+
+    await poll_until(told)
+    assert len(holder.sent) == 1
+    assert platform.tool_lines("t") == [failed_outcome_text({"status": "aborted", "reason": "CancelledError"})]
+
+
 async def test_a_holders_failed_end_raised_by_the_fire_comes_back_as_the_outermost_outcome(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -195,3 +235,56 @@ async def test_a_holders_failed_end_raised_by_the_fire_comes_back_as_the_outermo
 
     assert outermost == RunFailed(outcome={"holder": "failed"}, reply="Sorry, that did not work.")
     assert await platform.ends("n") == [nested_end]
+
+
+async def _cancelled_run_on(platform: AskingPlatform, tool: str, **arguments: Any) -> None:
+    """Another run of ``tool`` that pauses on a question of its own and is cancelled."""
+    platform.stores.script(step(ask_call("b1")))
+    assert isinstance(await platform.run(tool, input={"text": "another run"}, **arguments), SuspendedInteraction)
+    await platform.cancel((await platform.questions())[-1])
+
+
+async def test_a_run_taken_down_leaves_the_undelivered_end_of_another_run_on_its_thread(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_t: dict[str, Any] = {"thread": "t", "checkpoint_provider": DURABLE, "tools": ["ask"]}
+    platform.stores.script(step(ask_call("a1")))
+    await platform.run(input={"text": "first run"}, **on_t)
+    [question] = await platform.questions()
+
+    async def _lost(*_arguments: Any, **_fields: Any) -> None:
+        raise ConnectionError("the worker was lost before the delivery")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(continuation, "deliver_run_outcome", _lost)
+        platform.stores.script(answer("the first run's answer"))
+        with pytest.raises(ConnectionError, match="the worker was lost before the delivery"):
+            await platform.answer(question, "blue")
+
+    await _cancelled_run_on(platform, "model_call", **on_t)
+    await platform.redeliver_resume(question)
+
+    assert ("finished", "the first run's answer") in await platform.waiting_outcomes()
+    assert sorted(end.resolution for end in await platform.ends("t")) == ["aborted", "terminal"]
+
+
+async def test_a_run_taken_down_leaves_the_end_a_nested_run_on_its_thread_owes_its_holder(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question, _chain = await _holding_a_nested_question(platform)
+
+    async def _cut(_routing: ChainedResume, _result: Any) -> Any:
+        raise ConnectionError("the worker was lost in the fire")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(resume, "fire_terminal_chain", _cut)
+        platform.stores.script(answer("nested done"))
+        with pytest.raises(ConnectionError, match="the worker was lost in the fire"):
+            await platform.answer(question, "blue")
+
+    await _cancelled_run_on(platform, "nested")
+    platform.stores.script(answer("outer done"))
+    await platform.redeliver_resume(question)
+
+    assert await platform.live_steps("t") == []
+    assert ("finished", "outer done") in await platform.waiting_outcomes()

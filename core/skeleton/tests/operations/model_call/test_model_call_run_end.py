@@ -4,8 +4,9 @@ marked finished however it ended."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +16,7 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.operations.model_call import prepare, thread_store
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError, UsageMissingError
@@ -26,7 +27,7 @@ from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
 
 from ..._fakes.scripted_chat import answer, call
-from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
+from ._rig import DURABLE, HeldTool, Rig, RigTool, asking_tool, rig_bound
 
 
 @pytest.fixture
@@ -53,11 +54,11 @@ def _asking_without_figures() -> Any:
     return answer(tool_calls=[{"id": "c1", "name": "ask", "args": {}}], usage=None)
 
 
-async def _paused_on_a_minted_thread(rig: Rig) -> tuple[str, str]:
+async def _paused_on_a_minted_thread(rig: Rig, *tools: str) -> tuple[str, str]:
     """A call with no thread paused on ``q1``; the provider and the stored name of the thread minted for it."""
     rig.tools.add(asking_tool("q1"))
     rig.script(call("ask"))
-    assert isinstance(await rig.call(input={"text": "ask me"}, tools=["ask"]), SuspendedInteraction)
+    assert isinstance(await rig.call(input={"text": "ask me"}, tools=["ask", *tools]), SuspendedInteraction)
     assert rig.finished == []
     entry = await pause_index().read_entry("q1")
     assert entry is not None
@@ -118,6 +119,128 @@ async def test_a_resumed_run_that_asks_again_without_usage_figures_leaves_no_que
     assert withdrawn == ["q2"]
     assert await pause_index().live_steps(thread_key(*minted)) == []
     assert rig.finished == [minted]
+
+
+async def test_a_resumed_run_that_is_cancelled_after_it_asked_leaves_no_question_and_its_end_recorded(
+    rig: Rig, withdrawn: list[str]
+) -> None:
+    held = HeldTool()
+    rig.tools.add(held.tool)
+    minted = await _paused_on_a_minted_thread(rig, "slow")
+    rig.tools.add(asking_tool("q2"))
+    asking = {"id": "c2", "name": "ask", "args": {}}
+    rig.script(answer(tool_calls=[asking, {"id": "c3", "name": "slow", "args": {}}]))
+    resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    await wait_reached(held.running, "the resumed run's slow tool")
+    resumed.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resumed
+
+    assert withdrawn == ["q2"]
+    assert await pause_index().live_steps(thread_key(*minted)) == []
+    assert await resume_model_call("q1", "blue") == RunFailed(outcome={"status": "aborted", "reason": "CancelledError"})
+    assert rig.finished == [minted]
+
+
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, ConnectionError])
+async def test_a_resumed_run_that_ends_as_its_pause_is_indexed_leaves_no_question_and_no_pause(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, withdrawn: list[str], failure: type[BaseException]
+) -> None:
+    minted = await _paused_on_a_minted_thread(rig)
+    persist = ParkIndex.persist
+
+    async def _ended_once_written(self: ParkIndex, **step: Any) -> None:
+        await persist(self, **step)
+        raise failure
+
+    monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
+    rig.tools.add(asking_tool("q2"))
+    rig.script(call("ask", "c2"))
+    with contextlib.suppress(asyncio.CancelledError):
+        await resume_model_call("q1", "blue")
+
+    assert withdrawn == ["q2"]
+    assert await pause_index().live_steps(thread_key(*minted)) == []
+    late = await resume_model_call("q2", "red")
+    assert late == RunFailed(outcome={"status": "aborted", "reason": drive.LEFT_STEP_CAUSE})
+
+
+@dataclass
+class _HeldWithdrawal:
+    """A withdrawal that waits until released, and the questions it then withdrew."""
+
+    reached: asyncio.Event = field(default_factory=asyncio.Event)
+    released: asyncio.Event = field(default_factory=asyncio.Event)
+    withdrawn: list[str] = field(default_factory=list)
+
+    async def withdraw(self, interaction_id: str) -> str:
+        self.reached.set()
+        await park_until(self.released)
+        self.withdrawn.append(interaction_id)
+        return "pruned"
+
+
+@pytest.fixture
+def withdrawal(monkeypatch: pytest.MonkeyPatch) -> _HeldWithdrawal:
+    held = _HeldWithdrawal()
+    monkeypatch.setattr(drive, "withdraw_left_question", held.withdraw)
+    return held
+
+
+async def test_a_call_cancelled_while_its_question_is_withdrawn_still_withdraws_it(
+    rig: Rig, withdrawal: _HeldWithdrawal
+) -> None:
+    rig.tools.add(asking_tool("q1"))
+    rig.script(_asking_without_figures())
+    running = asyncio.create_task(rig.call(input={"text": "ask me"}, tools=["ask"]))
+    await wait_reached(withdrawal.reached, "the withdrawal")
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    withdrawal.released.set()
+
+    async def withdrawn() -> bool:
+        return withdrawal.withdrawn == ["q1"]
+
+    await poll_until(withdrawn)
+
+
+async def test_a_resumed_run_whose_question_cannot_be_withdrawn_has_its_end_recorded(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _paused_on_a_minted_thread(rig)
+
+    async def _down(_interaction_id: str) -> str:
+        raise ConnectionError("questions down")
+
+    monkeypatch.setattr(drive, "withdraw_left_question", _down)
+    rig.tools.add(asking_tool("q2"))
+    rig.script(_asking_without_figures())
+
+    end = await resume_model_call("q1", "blue")
+    assert isinstance(end, RunFailed)
+    assert end.outcome["error_type"] == "UsageMissingError"
+    assert await resume_model_call("q1", "blue") == end
+    assert "question q2 its drive stored and did not pause on could not be withdrawn" in caplog.text
+
+
+async def test_a_resumed_run_cancelled_while_its_question_is_withdrawn_has_its_end_recorded(
+    rig: Rig, withdrawal: _HeldWithdrawal
+) -> None:
+    await _paused_on_a_minted_thread(rig)
+    rig.tools.add(asking_tool("q2"))
+    rig.script(_asking_without_figures())
+    resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    await wait_reached(withdrawal.reached, "the withdrawal")
+    resumed.cancel()
+    await asyncio.sleep(0)
+    withdrawal.released.set()
+    with pytest.raises(asyncio.CancelledError):
+        await resumed
+
+    end = await resume_model_call("q1", "blue")
+    assert isinstance(end, RunFailed)
+    assert end.outcome["error_type"] == "UsageMissingError"
 
 
 async def test_a_minted_thread_is_finished_once_its_resumed_run_answers(rig: Rig) -> None:

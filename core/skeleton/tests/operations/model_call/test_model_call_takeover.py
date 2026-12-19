@@ -27,6 +27,8 @@ from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import PARK_SUPERSEDED_OUTCOME, new_chained_park_key
 
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_CHAIN_DELIVERY_TOOL
+from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
 
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
@@ -44,9 +46,13 @@ async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIte
         yield started
 
 
-async def _held_call_paused_on_its_caller(platform: AskingPlatform) -> str:
-    """A call on thread ``t``, on a door a caller ask lands on, holding a call paused on its caller's question."""
-    await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+async def _held_call_paused_on_its_caller(platform: AskingPlatform, output_map: str | None = None) -> str:
+    """A call on thread ``t``, on a door a caller ask lands on, holding a call paused on its caller's question.
+
+    The call held is a saved one, its result reshaped by ``output_map`` where one is given.
+    """
+    fixed = {"tools": ["ask"], "thread": "n", "checkpoint_provider": DURABLE}
+    await platform.app.preset_manager.register("nested", "model_call", fixed, [], "A call.", output_map=output_map)
     platform.stores.script(step(tool_call("nested", input={"text": "ask"})))
     platform.stores.script(step(ask_call("n1", to="caller")))
     with declare_caller_ask_landing(_DOOR_LANDS):
@@ -89,6 +95,35 @@ async def test_the_resumer_is_handed_the_calls_end_and_the_holder_reads_that_it_
 
     assert (outcome.kind, outcome.result) == ("result", "nested done")
     assert _read_by(holder) == ("error", failed_outcome_text(PARK_SUPERSEDED_OUTCOME))
+
+
+async def test_the_resumer_is_handed_the_calls_end_as_the_calls_output_map_shapes_it(platform: AskingPlatform) -> None:
+    question = await _held_call_paused_on_its_caller(platform, "{wrapped: .}")
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(answer("went on without it"))
+
+    with _a_run_of_another_driver():
+        outcome = await platform.resume(question, "blue")
+
+    assert (outcome.kind, outcome.result) == ("result", {"wrapped": "nested done"})
+
+
+async def test_a_resumer_bound_to_the_chain_that_holds_the_call_takes_nothing_over(platform: AskingPlatform) -> None:
+    question = await _held_call_paused_on_its_caller(platform)
+    entry = await pause_index().read_entry(question)
+    assert entry is not None
+    platform.stores.script(answer("nested done"))
+    holder = platform.stores.script(answer("went on with it"))
+
+    with _a_run_of_another_driver():
+        held_by = set_chained_resume(chain_from_entry(entry))
+        try:
+            outcome = await platform.resume(question, "blue")
+        finally:
+            reset_chained_resume(held_by)
+
+    assert (outcome.kind, outcome.result) == ("result", "went on with it")
+    assert _read_by(holder) == ("success", "nested done")
 
 
 async def test_the_holder_told_goes_on_under_its_doors_declaration_and_not_the_resumers(

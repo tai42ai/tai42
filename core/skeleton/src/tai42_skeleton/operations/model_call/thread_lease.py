@@ -13,15 +13,12 @@ from __future__ import annotations
 
 import asyncio
 from asyncio import AbstractEventLoop
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 from weakref import WeakKeyDictionary, WeakValueDictionary
-
-from tai42_contract.tools import get_run_delivery_id
 
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.operations.model_call.errors import (
@@ -154,18 +151,17 @@ def _chosen() -> _Choice:
     return _choice
 
 
-# The keys of the threads the calls around this one hold, each with the id of the outermost run that holds it.
-_NONE_HELD: Final[Mapping[str, str | None]] = MappingProxyType({})
-_held_around: ContextVar[Mapping[str, str | None]] = ContextVar("tai42_model_call_threads_held", default=_NONE_HELD)
+# The keys of the threads the calls around this one hold.
+_held_around: ContextVar[frozenset[str]] = ContextVar("tai42_model_call_threads_held", default=frozenset())
 
 
 def _held_by_own_call(thread: CallThread) -> bool:
     """Whether a call this one runs inside holds ``thread``, a hold that ends only after this one.
 
-    A run of its own started under that call, a background submit among them, is no part of it.
+    A run of its own started under that call, a background submit among them, starts in a fresh context: no hold is
+    around it.
     """
-    held = _held_around.get()
-    return thread.key in held and held[thread.key] == get_run_delivery_id()
+    return thread.key in _held_around.get()
 
 
 def refuse_own_calls_thread(thread: CallThread) -> None:
@@ -184,7 +180,7 @@ async def held_for_drive(thread: CallThread, bound: WaitBound) -> AsyncIterator[
     if hold is None:
         raise ThreadNeedsRedisError(thread.spoken_name)
     async with hold(thread, bound, lambda: ThreadDriveLostError(thread.spoken_name)):
-        token = _held_around.set({**_held_around.get(), thread.key: get_run_delivery_id()})
+        token = _held_around.set(_held_around.get() | {thread.key})
         try:
             yield
         finally:

@@ -567,7 +567,11 @@ class ParkIndex:
         return {step: json.loads(members) for step, members in raw.items()}
 
     async def drop_run_resolutions(self, thread_id: str, *, keep: str | None = None) -> None:
-        """Drop every resolved step of a thread but ``keep`` (member tombstones and record), then its index."""
+        """Drop every resolved step of a thread but ``keep`` (member tombstones and record), then its index.
+
+        It reaches the ends of every run of the thread, so a consumer whose threads outlive their runs drops other
+        runs' ends through it.
+        """
         resolved = await self.run_resolutions(thread_id)
         async with self._client() as client, client.pipeline(transaction=True) as pipe:
             for step, members in resolved.items():

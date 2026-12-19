@@ -11,8 +11,9 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.states import StateContext
+from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.operations import tool_runs
 from tai42_skeleton.operations.model_call import thread_lease
@@ -21,7 +22,7 @@ from tai42_skeleton.operations.tool_runs import supervisor
 from ..._fakes.scripted_chat import answer
 from ..._fakes.tool_runs_redis import FakeRedis as ToolRunsRedis
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
-from ._rig import DURABLE, HeldTool
+from ._rig import DURABLE, HeldTool, drive_key
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
 
@@ -151,3 +152,77 @@ async def test_two_calls_whose_tools_call_each_others_threads_are_ended_by_the_b
     assert any(refused.values())
     for mine, other in (("t", "u"), ("u", "t")):
         assert (("human", "nested") in platform.stores.lines(other)) is not refused[mine]
+
+
+_OWN_PAUSE = "thread n holds a paused call of this run: give it another thread, or none"
+
+
+async def _two_calls_side_by_side(platform: AskingPlatform, first: Any, second: Any) -> None:
+    """A call on thread ``t`` whose one step makes two calls of a saved call on thread ``n``, paused: the first call's
+    model answers ``first``; the second call is made once the first left the thread and answers ``second``."""
+    await platform.saved_call("inner", thread="n", checkpoint_provider=DURABLE, tools=["ask"])
+
+    async def first_ended() -> bool:
+        if DURABLE not in platform.stores.savers or ("human", "one") not in platform.stores.lines("n"):
+            return False
+        return await platform.stores.redis.get(drive_key("n")) is None
+
+    @platform.app.tools.tool(force=True, name="late_inner", meta={TOOL_META_PAUSES: True})
+    async def late_inner() -> Any:
+        """Make the saved call once the other call of the step left the thread."""
+        await poll_until(first_ended)
+        platform.stores.script(second)
+        return await platform.app.tools.run_tool("inner", {"input": {"text": "two"}})
+
+    platform.stores.script(step(tool_call("inner", "c1", input={"text": "one"}), tool_call("late_inner", "c2")))
+    platform.stores.script(first)
+    assert isinstance(await _outer(platform, "inner", "late_inner"), SuspendedInteraction)
+
+
+async def test_a_call_on_the_thread_its_own_run_paused_is_refused_and_the_run_ends_on_its_answer(
+    platform: AskingPlatform,
+) -> None:
+    await _two_calls_side_by_side(platform, step(ask_call("n1")), answer("never asked for"))
+
+    [question] = await platform.questions()
+    assert await platform.standing() == [question]
+    assert _OWN_PAUSE in platform.tool_lines("t")[1]
+    assert [text for kind, text in platform.stores.lines("n") if kind == "human"] == ["one"]
+    platform.stores.models.clear()
+    platform.stores.script(answer("inner done"))
+    platform.stores.script(answer("outer done"))
+
+    await platform.answer(question, "blue")
+
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]
+    first, second = platform.tool_lines("t")
+    assert first == "inner done"
+    assert _OWN_PAUSE in second
+    assert (await platform.live_steps("t"), await platform.live_steps("n")) == ([], [])
+
+
+async def test_a_call_that_pauses_after_its_runs_other_call_on_the_thread_answered_is_not_refused(
+    platform: AskingPlatform,
+) -> None:
+    await _two_calls_side_by_side(platform, answer("inner one"), step(ask_call("n1")))
+
+    [question] = await platform.questions()
+    assert await platform.standing() == [question]
+    assert platform.tool_lines("t")[0] == "inner one"
+    platform.stores.script(answer("inner two"))
+    platform.stores.script(answer("outer done"))
+    await platform.answer(question, "blue")
+
+    assert platform.tool_lines("t") == ["inner one", "inner two"]
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]
+
+
+async def test_another_runs_call_on_the_thread_takes_the_paused_run_down(platform: AskingPlatform) -> None:
+    await _two_calls_side_by_side(platform, step(ask_call("n1")), answer("never asked for"))
+    platform.stores.models.clear()
+    platform.stores.script(answer("the later call's answer"))
+
+    assert await platform.run("inner", input={"text": "another run"}) == "the later call's answer"
+
+    assert await platform.standing() == []
+    assert (await platform.live_steps("t"), await platform.live_steps("n")) == ([], [])

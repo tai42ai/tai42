@@ -14,9 +14,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import Any, Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TurnSupersededError
@@ -43,9 +44,11 @@ from tai42_kit.interactions.park_index import (
     LeaseLostError,
     ResolutionRecord,
 )
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
+from tai42_skeleton.operations.model_call.pause.drive import DrivePause, end_left
 from tai42_skeleton.operations.model_call.pause.errors import (
     PauseBarrierNotFoundError,
     PauseEntryNotFoundError,
@@ -103,9 +106,13 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
 
 @dataclass(frozen=True)
 class _Resumed:
-    """How a drive ended its run: its answer, its pause again or its failure, and the cancel that tore it down."""
+    """How a drive ended its run: its answer, its pause again or its failure, and the cancel that tore it down.
+
+    ``leave`` takes down what a drive that raised left; ``None`` where the drive raised nothing or never began.
+    """
 
     end: Any
+    leave: Callable[[], Coroutine[Any, Any, None]] | None = None
     aborted: bool = False
     cancelled: asyncio.CancelledError | None = None
 
@@ -149,30 +156,38 @@ async def tell_superseded_holder(routing: ChainedResume, entry: Mapping[str, Any
         await tai42_app.tools.run_tool(tool, payload, continues_chain=routing.asked_by)
 
 
+#: The raises of a resume that end no run: the platform redelivers the answer, or its kill ends the run. What the drive
+#: left stands.
+_ENDS_NO_RUN: Final = (LeaseLostError, ParkRunTakenDownError, ThreadBusyError, ThreadDriveLostError)
+
+
 async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, resume_map: dict[str, Any]) -> _Resumed:
     """Drive the step once; a raise of the resumed run is its failed end, but those that end no run here."""
     token = set_chained_resume(routing)
+    leave = None
     try:
         parts = await build_loop_parts(LoopFields.model_validate(entry["call"]))
+        pause = DrivePause()
+        leave = partial(end_left, parts.tools.questions, pause)
         thread = CallThread(
             provider=entry["provider"],
             stored_name=entry["stored_name"],
             given=None if entry["minted"] else entry["stored_name"],
         )
         async with held_for_drive(thread, WaitBound.from_now()):
-            end = await drive_call(parts, thread, can_pause=True, resume=resume_map)
-    except (LeaseLostError, ParkRunTakenDownError, ThreadBusyError, ThreadDriveLostError):
+            end = await drive_call(parts, thread, can_pause=True, pause=pause, resume=resume_map)
+    except _ENDS_NO_RUN:
         raise
     except asyncio.CancelledError as exc:
-        return _Resumed(aborted_outcome(type(exc).__name__), aborted=True, cancelled=exc)
+        return _Resumed(aborted_outcome(type(exc).__name__), leave, aborted=True, cancelled=exc)
     except TurnSupersededError as exc:
-        return _Resumed(aborted_outcome(type(exc).__name__), aborted=True)
+        return _Resumed(aborted_outcome(type(exc).__name__), leave, aborted=True)
     except RunTerminalFailed as exc:
-        return _Resumed(failed_end(exc))
+        return _Resumed(failed_end(exc), leave)
     except Exception as exc:
         logger.error("model call: the resumed run of %s raised; it ends failed", entry["thread_key"], exc_info=True)
         return _Resumed(
-            RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": error_text(exc)})
+            RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": error_text(exc)}), leave
         )
     finally:
         reset_chained_resume(token)
@@ -240,6 +255,16 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
         return await ending
 
 
+async def _recorded_then_left(
+    recording: Awaitable[ResolutionRecord], leave: Callable[[], Awaitable[None]] | None
+) -> ResolutionRecord:
+    """The recorded end, what the drive left then taken down; an end that could not be recorded leaves it standing."""
+    record = await recording
+    if leave is not None:
+        await leave()
+    return record
+
+
 async def _end_resumed(
     lease: DriveLease,
     barrier: Barrier,
@@ -258,7 +283,7 @@ async def _end_resumed(
     superseded = stored if taken_over else None
     if superseded is not None and not suspended:
         end = await tai42_app.interactions.settle_chained_terminal(superseded.chain_key, end)
-    record = await record_end(
+    recording = record_end(
         lease,
         barrier,
         end,
@@ -266,6 +291,9 @@ async def _end_resumed(
         withdrawn_for=failed_outcome_text(resumed.end.outcome) if isinstance(resumed.end, RunFailed) else None,
         entry=entry,
         aborted=resumed.aborted,
+    )
+    record = await finish_through_cancellation(
+        _recorded_then_left(recording, resumed.leave), what="recording the resumed run's end"
     )
     if superseded is not None:
         await tell_superseded_holder(superseded, entry)

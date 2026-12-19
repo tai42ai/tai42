@@ -1,8 +1,8 @@
 """One drive of a model call's loop: its first run or its resume, to an answer, a pause or a refusal.
 
 The loop is the kit's, with the pause's hook first where the run can pause. A drive that ends with neither an answer
-nor a pause leaves no question and no pause of its own, and ends with the refusal its cause maps to; a cause no
-refusal names propagates as it is.
+nor a pause ends with the refusal its cause maps to; a cause no refusal names propagates as it is. Whoever ends the
+run takes down what such a drive left.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from tai42_skeleton.operations.model_call.errors import (
     UnsupportedToolResultError,
     UsageMissingError,
 )
-from tai42_skeleton.operations.model_call.pause.drive import pause_drive, pending_pause
+from tai42_skeleton.operations.model_call.pause.drive import DrivePause, pause_bindings, pending_pause
 from tai42_skeleton.operations.model_call.pause.errors import PausedCheckpointMissingError
 from tai42_skeleton.operations.model_call.pause.middleware import PauseMiddleware, left_pause_ends
 from tai42_skeleton.operations.model_call.pause.persist import PauseIdentity
@@ -163,6 +163,7 @@ async def drive_call(
     thread: CallThread | None,
     *,
     can_pause: bool,
+    pause: DrivePause,
     messages: Sequence[BaseMessage] = (),
     resume: Any = None,
     sink: EventSink | None = None,
@@ -171,12 +172,13 @@ async def drive_call(
     """Drive the loop once: with ``messages`` written into the thread first, or ``resume`` answering its pause.
 
     The write of ``messages`` ends each pause left in the thread. A resume of a thread whose run has ended asks the
-    model nothing and ends with the answer the thread holds.
+    model nothing and ends with the answer the thread holds. ``pause`` is the caller's, and holds what the drive came to
+    of its pause; a drive that raises takes nothing down, its caller does where the raise ends the run.
     """
     with open_run_trace(input_=None) as root:
         loop = await _built_loop(parts, thread, can_pause, root.context)
         try:
-            async with pause_drive(can_pause, parts.tools.questions) as pause:
+            async with pause_bindings(can_pause, pause):
                 if resume is not None:
                     await _refuse_gone_thread(loop)
                 if thread is not None and messages:

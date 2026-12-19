@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
-from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
+from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions import kill
 from tai42_skeleton.operations.model_call import thread_lease, thread_store
 from tai42_skeleton.operations.model_call.errors import (
@@ -174,10 +174,9 @@ async def test_a_delete_by_a_run_of_its_own_started_inside_the_call_waits_for_it
         """Start the delete as a run of its own."""
 
         async def _delete() -> None:
-            with run_delivery(RunDelivery(run_delivery_id="another-run", delivery=None)):
-                await delete_call_thread(await target_thread("model_call", "alice", "t"))
+            await delete_call_thread(await target_thread("model_call", "alice", "t"))
 
-        started.append(asyncio.create_task(_delete()))
+        started.append(spawn_root_task(_delete()))
         return "submitted"
 
     platform.app.tools.tool(force=True, name="slow")(held.tool.run)

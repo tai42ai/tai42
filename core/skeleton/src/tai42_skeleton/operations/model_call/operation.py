@@ -37,6 +37,7 @@ from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.content import bind_uploads
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, NonBlank, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
+from tai42_skeleton.operations.model_call.pause.drive import DrivePause, end_left
 from tai42_skeleton.operations.model_call.pause.thread_wait import thread_held_for_call
 from tai42_skeleton.operations.model_call.prepare import PreparedCall, prepare_call
 from tai42_skeleton.operations.model_call.run import CallEnd, EventSink, drive_call
@@ -90,7 +91,10 @@ def _taken_for_this_call() -> Iterator[tuple[CallReport | None, Any]]:
 
 
 async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: Any) -> CallEnd:
-    """Drive a call that holds its thread, its uploads bound and its route told it runs."""
+    """Drive a call that holds its thread, its uploads bound and its route told it runs.
+
+    A first call is never redelivered, so every raise ends its run and takes down what its drive left.
+    """
     thread = prepared.thread
     if thread is not None and not thread.minted:
         await mark_thread_active(thread)
@@ -99,17 +103,21 @@ async def _driven(prepared: PreparedCall, report: CallReport | None, receipt: An
         context = current_state_context()
         report.run_id = context.run if context is not None else None
         report.ready.set()
-    pause_stands = False
+    pause, pause_stands = DrivePause(), False
     try:
         end = await drive_call(
             prepared.parts,
             thread,
             can_pause=prepared.can_pause,
+            pause=pause,
             messages=prepared.input.messages,
             sink=report.sink if report is not None else None,
             written=receipt.mark if receipt is not None else None,
         )
         pause_stands = end.pause is not None
+    except BaseException:
+        await asyncio.shield(end_left(prepared.parts.tools.questions, pause))
+        raise
     finally:
         if thread is not None and thread.minted and not pause_stands:
             await mark_minted_thread_finished(thread.provider, thread.stored_name)

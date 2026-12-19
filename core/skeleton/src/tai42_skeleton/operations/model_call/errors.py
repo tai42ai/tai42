@@ -86,6 +86,16 @@ class OwnCallsThreadError(ModelCallEndError, ConflictError):
         )
 
 
+class OwnRunsPauseError(ModelCallEndError, ConflictError):
+    """A call of this one's own run stands paused on the thread."""
+
+    code: ClassVar[str] = "engine_error"
+
+    def __init__(self, thread: str) -> None:
+        """Name the thread as the caller gave it."""
+        super().__init__(f"thread {thread} holds a paused call of this run: give it another thread, or none")
+
+
 class OwnCallsThreadDeleteError(ModelCallEndError, ConflictError):
     """The thread a delete names is held by a call the delete runs inside."""
 
@@ -155,6 +165,7 @@ __all__ = [
     "ModelCallEndError",
     "OwnCallsThreadDeleteError",
     "OwnCallsThreadError",
+    "OwnRunsPauseError",
     "ProviderRefusalError",
     "StepBoundReachedError",
     "StructuredOutputSpentError",

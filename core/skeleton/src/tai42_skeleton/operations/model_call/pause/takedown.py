@@ -1,4 +1,4 @@
-"""Ending a paused step without resuming it: its thread written, then the step finalized.
+"""Ending one paused step of one run without resuming it: its thread written, then the step finalized.
 
 Before a step is ended, each member's tool call place in the thread is written with the answer the step buffered for
 it, as the resume would have put it, else ``withdrawn: <cause>``; so no thread keeps a pause marker after a takedown.
@@ -69,7 +69,7 @@ async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
 
 
 async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> RunFailed:
-    """End the step ``lease`` holds as a takedown: its thread written, the run's other ends dropped, the step aborted.
+    """End the one step ``lease`` holds as a takedown: its thread written, the step aborted.
 
     ``entry`` is an entry of the step, by which a thread minted for the run is marked finished; ``None`` where none is
     left, or where the run's own end marks the thread. Returns the step's end.
@@ -79,7 +79,6 @@ async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | 
     if barrier is None:
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
     await write_member_ends(lease.thread_id, barrier, cause)
-    await index.drop_run_resolutions(lease.thread_id, keep=lease.step)
     ended = aborted_outcome(cause)
     await index.finalize(lease, member_ids=list(barrier.expected), resolution="aborted", value=ended)
     if entry is not None:

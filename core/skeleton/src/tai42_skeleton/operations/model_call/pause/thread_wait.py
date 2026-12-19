@@ -1,10 +1,11 @@
 """A later call on a busy thread: it goes on only when no drive runs on the thread and no run is paused on it.
 
-A drive that runs is waited for, by its lease. A run that is paused is ended, out loud: while the pause index names a
-step of the thread, each read does the first of three things that applies, then reads again: the run is taken down
-where a question of it is still pending; else the call waits while the platform still holds a park of the run; else
-the call ends the step itself under its lease. A step that ended while it was being read is a step that ended. The
-whole wait ends at the latest one redelivery horizon after it began, before the call writes anything.
+A drive that runs is waited for, by its lease. Another run's pause is ended, out loud; the call's own run's is refused.
+While the pause index names a step of the thread, each read refuses the call where the step's run is its own, else
+does the first of three things that applies, then reads again: the run is taken down where a question of it is still
+pending; else the call waits while the platform still holds a park of the run; else the call ends the step itself under
+its lease. A step that ended while it was being read is a step that ended. The whole wait ends at the latest one
+redelivery horizon after it began, before the call writes anything.
 """
 
 from __future__ import annotations
@@ -15,10 +16,12 @@ from contextlib import asynccontextmanager
 from typing import Final
 
 from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions.park_index import DriveInProgressError
 
 from tai42_skeleton.interactions.kill import kill_run_if_pending
 from tai42_skeleton.interactions.parked_runs import open_run_parks
+from tai42_skeleton.operations.model_call.errors import OwnRunsPauseError
 from tai42_skeleton.operations.model_call.pause.index import pause_index, pause_index_configured
 from tai42_skeleton.operations.model_call.pause.takedown import end_step
 from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive, refuse_own_calls_thread
@@ -52,7 +55,7 @@ async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> No
 
 
 async def _read_once(thread: CallThread, step: str) -> None:
-    """Do, for the step, the first of the three things that applies."""
+    """Refuse the call where the step is its own run's, else do the first of the three things that applies."""
     index = pause_index()
     barrier = await index.read_barrier(thread.key, step)
     if barrier is None:
@@ -65,6 +68,8 @@ async def _read_once(thread: CallThread, step: str) -> None:
             break
     run_delivery_id = entry["run_delivery_id"] if entry is not None else None
     if run_delivery_id is not None:
+        if run_delivery_id == get_run_delivery_id():
+            raise OwnRunsPauseError(thread.spoken_name)
         if await kill_run_if_pending(run_delivery_id, reason=LATER_CALL_CAUSE, terminal=PARK_COMPLETION_WITHDRAWN):
             return
         if await open_run_parks(run_delivery_id):

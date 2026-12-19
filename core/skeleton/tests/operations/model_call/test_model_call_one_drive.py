@@ -4,21 +4,26 @@ then goes on from what it left, over the thread's drive lease on the model call'
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import SuspendedInteraction
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.interactions.park_index import LeaseLostError
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.middleware import LEFT_PAUSE_END
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 from tai42_skeleton.utils import redis_lease
 
 from ..._fakes.scripted_chat import ScriptedChatModel, answer, call
+from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE, HeldTool, Rig, asking_tool, drive_key, rig_bound
 
 
@@ -215,3 +220,143 @@ async def test_a_release_that_fails_leaves_the_drives_own_end(
     assert await first == "first answer"
     assert 0 < await rig.redis.pttl(drive_key("t")) <= 60_000
     assert "releasing failed; its TTL is the hard bound" in caplog.text
+
+
+@pytest.fixture
+async def platform(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any, refreshed_at_once: None
+) -> AsyncIterator[AskingPlatform]:
+    async with asking_platform(monkeypatch, fake_redis) as started:
+        yield started
+
+
+async def _lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task[Any], held: HeldTool) -> None:
+    """Take thread ``t``'s hold from the drive ``running`` while its ``slow`` tool runs, the step's other call back."""
+    await wait_reached(held.running, "the drive's slow tool")
+    assert DURABLE in platform.stores.savers
+    thread: Any = {"configurable": {"thread_id": stored_thread_name("alice", "t")}}
+
+    async def other_call_back() -> bool:
+        latest = platform.stores.savers[DURABLE].get_tuple(thread)
+        return latest is not None and any(
+            channel == "messages" and isinstance(value, list) and isinstance(value[-1], ToolMessage)
+            for _task, channel, value in latest.pending_writes or []
+        )
+
+    await poll_until(other_call_back)
+    await platform.stores.redis.delete(drive_key("t"))
+    with pytest.raises(Exception, match="lost its hold on thread"):
+        await running
+    held.released.set()
+
+
+async def _answered(platform: AskingPlatform, tool: str, *steps: Any) -> tuple[str, asyncio.Task[Any], HeldTool]:
+    """A call on thread ``t`` paused on a question and answered, its resumed model answering ``steps``: the question,
+    the resume running and the ``slow`` tool it holds at."""
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(ask_call("c1")))
+    await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=list({"ask", "slow", tool}))
+    [question] = await platform.questions()
+    platform.stores.script(*steps)
+    return question, asyncio.create_task(platform.answer(question, "blue")), held
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+async def test_a_resume_that_loses_its_thread_leaves_its_question_for_the_redelivery_to_pause_on(
+    platform: AskingPlatform,
+) -> None:
+    first, resumed, held = await _answered(platform, "ask", step(ask_call("c2"), tool_call("slow", "c3")))
+    await _lost_while_a_tool_runs(platform, resumed, held)
+    [second] = await platform.standing()
+
+    platform.stores.script()
+    await platform.redeliver_resume(first)
+    assert await platform.standing() == [second]
+    assert len(await platform.live_steps("t")) == 1
+    assert await platform.waiting_outcomes() == []
+
+    platform.stores.script(answer("done at last"))
+    await platform.answer(second, "red")
+    assert await platform.waiting_outcomes() == [("finished", "done at last")]
+    assert await platform.live_steps("t") == []
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+@pytest.mark.parametrize("nested_ends_first", [False, True])
+async def test_a_resume_that_loses_its_thread_leaves_its_chained_call_for_the_redelivery_to_pause_on(
+    platform: AskingPlatform, nested_ends_first: bool
+) -> None:
+    await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+    nested_call = tool_call("nested", "c2", input={"text": "ask"})
+    platform.stores.models.clear()
+    first, resumed, held = await _answered(platform, "nested", step(nested_call, tool_call("slow", "c3")))
+    platform.stores.script(step(ask_call("n1")))
+    await _lost_while_a_tool_runs(platform, resumed, held)
+    [question] = await platform.standing()
+
+    platform.stores.script(answer("nested done"))
+    if nested_ends_first:
+        with pytest.raises(Exception, match="no model call pause entry"):
+            await platform.answer(question, "red")
+        platform.stores.script()
+        await platform.redeliver_resume(first)
+        platform.stores.script(answer("outer done"))
+        await platform.redeliver_resume(question)
+    else:
+        nested = platform.stores.models.pop()
+        platform.stores.script()
+        await platform.redeliver_resume(first)
+        platform.stores.models.append(nested)
+        platform.stores.script(answer("outer done"))
+        await platform.answer(question, "red")
+
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]
+    assert await platform.live_steps("t") == []
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+async def test_a_first_call_that_loses_its_thread_withdraws_its_question_and_the_next_call_ends_its_pause(
+    platform: AskingPlatform,
+) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    platform.stores.script(step(ask_call("c1"), tool_call("slow", "c2")))
+    on_t: dict[str, Any] = {"thread": "t", "checkpoint_provider": DURABLE}
+    running = asyncio.create_task(platform.run(input={"text": "go"}, tools=["ask", "slow"], **on_t))
+    await _lost_while_a_tool_runs(platform, running, held)
+
+    assert len(await platform.questions()) == 1
+    assert await platform.standing() == []
+    platform.stores.script(answer("went on"))
+    assert await platform.run(input={"text": "next"}, **on_t) == "went on"
+    assert LEFT_PAUSE_END in platform.tool_lines("t")
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+async def test_a_failed_resume_that_lost_its_step_leaves_its_question_for_the_redelivery_to_pause_on(
+    platform: AskingPlatform,
+) -> None:
+    index = pause_index()
+    thread = thread_key(DURABLE, stored_thread_name("alice", "t"))
+
+    @platform.app.tools.tool(force=True, name="seize")
+    async def seize() -> str:
+        """Take the resumed step's lease as another worker does."""
+        [resumed_step] = await index.live_steps(thread)
+        await platform.stores.redis.set(index.lease_key(thread, resumed_step), "another worker")
+        return "seized"
+
+    without_figures = answer(tool_calls=[ask_call("c2"), tool_call("seize", "c3")], usage=None)
+    first, resumed, _held = await _answered(platform, "seize", without_figures)
+    with pytest.raises(LeaseLostError):
+        await resumed
+    [second] = await platform.standing()
+
+    [resumed_step] = await index.live_steps(thread)
+    await platform.stores.redis.delete(index.lease_key(thread, resumed_step))
+    platform.stores.script()
+    await platform.redeliver_resume(first)
+    platform.stores.script(answer("done at last"))
+    await platform.answer(second, "red")
+    assert await platform.waiting_outcomes() == [("finished", "done at last")]

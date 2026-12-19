@@ -2,18 +2,18 @@
 
 Around a drive that can pause the resume tool is bound as the run's continuation, so an async ask under it is
 recorded to come back through it, with the claims ledger of the chained calls it makes; a run that cannot pause
-binds none, shadowing any its caller left bound. The drive keeps the questions its calls stored of their own; a drive
-that ends with neither an answer nor a pause withdraws each, and ends the step it had indexed. A drive that stopped on
-the pause interrupt has its step indexed and answers with the platform's sentinel.
+binds none, shadowing any its caller left bound. A drive that stopped on the pause interrupt has its step indexed and
+answers with the platform's sentinel. A drive that raises takes nothing down by itself: the questions its calls stored
+of their own, the chained calls it claimed and the step it indexed stand until whoever ends the run ends them, through
+:func:`end_left`.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
@@ -81,9 +81,14 @@ class PausedStep:
 
 @dataclass
 class DrivePause:
-    """The step a drive goes to pause on, set before the step is indexed; ``None`` where it came to no pause."""
+    """What a drive came to of its pause.
+
+    ``step`` is the step it goes to pause on, set before the step is indexed; ``None`` where it came to no pause.
+    ``claims`` is each chained call it claimed and has not paused on, with the nested run's deadline.
+    """
 
     step: PausedStep | None = None
+    claims: dict[str, datetime | None] = field(default_factory=dict)
 
 
 async def _end_left_step(paused: PausedStep) -> None:
@@ -103,52 +108,48 @@ async def _end_left_step(paused: PausedStep) -> None:
         )
 
 
-async def _end_left(questions: DriveQuestions, pause: DrivePause) -> None:
+async def _detach_claims(pause: DrivePause) -> None:
+    """Detach each chained call claimed and never paused on, so its nested run's end lands on a tombstone.
+
+    A detach that fails is logged as an error.
+    """
+    if not pause.claims:
+        return
+    try:
+        await pause_index().detach(sorted(pause.claims), expiry_ats=pause.claims.values())
+    except Exception:
+        logger.error(
+            "model call: %d chained call(s) its drive left unpaused could not be detached; their nested "
+            "runs' ends find no pause until the platform gives up on them",
+            len(pause.claims),
+            exc_info=True,
+        )
+
+
+async def end_left(questions: DriveQuestions, pause: DrivePause) -> None:
+    """Take down what a drive that raised left, its raise the run's end.
+
+    The chained calls it claimed are detached, its ``questions`` withdrawn and the step it had indexed ended.
+    """
+    await _detach_claims(pause)
     await questions.withdraw()
     if pause.step is not None:
         await _end_left_step(pause.step)
 
 
 @contextlib.asynccontextmanager
-async def pause_drive(can_pause: bool, questions: DriveQuestions) -> AsyncIterator[DrivePause]:
-    """Bind a drive to its pause: the bindings around it, and what it leaves where it ends by a raise.
-
-    A raise, a stop among them, leaves neither an answer nor a pause: the drive's ``questions`` are withdrawn and the
-    step it had indexed is ended, before the raise goes on.
-    """
-    pause = DrivePause()
-    try:
-        async with _pause_bindings(can_pause):
-            yield pause
-    except BaseException:
-        await asyncio.shield(_end_left(questions, pause))
-        raise
-
-
-@contextlib.asynccontextmanager
-async def _pause_bindings(can_pause: bool) -> AsyncIterator[None]:
+async def pause_bindings(can_pause: bool, pause: DrivePause) -> AsyncIterator[None]:
     """Bind the resume continuation where the run can pause, else none, with the drive's claims ledger.
 
-    On exit each chained call the drive claimed and never paused on is detached, so its nested run's end lands on a
-    tombstone; a detach that fails is logged, the drive's own end standing.
+    A drive that ends by no raise has each chained call it claimed and never paused on detached.
     """
-    claims: dict[str, datetime | None] = {}
     token = set_resume_continuation_tool(MODEL_CALL_RESUME_TOOL if can_pause else None)
     try:
-        with chained_park_claims(claims):
+        with chained_park_claims(pause.claims):
             yield
     finally:
         reset_resume_continuation_tool(token)
-        if claims:
-            try:
-                await pause_index().detach(sorted(claims), expiry_ats=claims.values())
-            except Exception:
-                logger.error(
-                    "model call: %d chained call(s) its drive left unpaused could not be detached; their nested "
-                    "runs' ends find no pause until the platform gives up on them",
-                    len(claims),
-                    exc_info=True,
-                )
+    await _detach_claims(pause)
 
 
 def _pause_payload(value: Any) -> dict[str, Any]:
@@ -200,4 +201,12 @@ async def pending_pause(
     )
 
 
-__all__ = ["LEFT_STEP_CAUSE", "DrivePause", "DriveQuestions", "PausedStep", "pause_drive", "pending_pause"]
+__all__ = [
+    "LEFT_STEP_CAUSE",
+    "DrivePause",
+    "DriveQuestions",
+    "PausedStep",
+    "end_left",
+    "pause_bindings",
+    "pending_pause",
+]
