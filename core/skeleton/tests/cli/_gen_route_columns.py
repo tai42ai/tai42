@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel, RootModel
+from pydantic.fields import FieldInfo
 
 from tai42_skeleton.app.route_registry import load_api_routes
 
@@ -63,6 +64,12 @@ def _is_model(annotation: Any) -> bool:
     return isinstance(annotation, type) and issubclass(annotation, BaseModel)
 
 
+def _body_fields(model: type[BaseModel]) -> dict[str, FieldInfo]:
+    """The fields ``model`` serializes into a response body, in declaration order: a
+    field marked ``exclude=True`` never reaches the client, so it is no column."""
+    return {name: field for name, field in model.model_fields.items() if not field.exclude}
+
+
 def _row_columns(item_type: Any) -> tuple[str, ...] | None:
     """The columns for a list whose element is ``item_type``, or ``None`` when the
     element is an open object (``dict``/``JsonValue``), a nested ``RootModel``, or a
@@ -78,7 +85,7 @@ def _row_columns(item_type: Any) -> tuple[str, ...] | None:
     if _is_model(item_type):
         if issubclass(item_type, RootModel):
             return None
-        return tuple(item_type.model_fields)
+        return tuple(_body_fields(item_type))
     if item_type in _SCALAR_TYPES:
         return ("value",)
     return None
@@ -108,7 +115,7 @@ def _has_non_pagination_scalar(model: type[BaseModel], list_name: str) -> bool:
     list-of-scalars envelope whose only extra fields count or paginate the rows."""
     return any(
         name != list_name and name not in _PAGINATION_FIELDS and _is_scalar(field.annotation)
-        for name, field in model.model_fields.items()
+        for name, field in _body_fields(model).items()
     )
 
 
@@ -128,7 +135,7 @@ def _shape_of(model: type[BaseModel]) -> RouteShape | None:
         return None if columns is None else RouteShape(items_key=None, columns=columns)
     list_fields = [
         (name, element)
-        for name, field in model.model_fields.items()
+        for name, field in _body_fields(model).items()
         if (element := _list_element(field.annotation)) is not None
     ]
     if len(list_fields) != 1:
@@ -143,7 +150,7 @@ def _shape_of(model: type[BaseModel]) -> RouteShape | None:
         # A bare-scalar list beside the model's own non-pagination scalar fields: a
         # summary object carrying an incidental list, whose ``("value",)`` column would
         # hide those fields. Surface every field under the whole-object shape instead.
-        return RouteShape(items_key=None, columns=tuple(model.model_fields))
+        return RouteShape(items_key=None, columns=tuple(_body_fields(model)))
     return RouteShape(items_key=name, columns=columns)
 
 

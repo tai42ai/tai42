@@ -253,3 +253,29 @@ def test_a_union_of_row_models_sharing_one_field_list_renders_those_fields() -> 
 
     assert gen._shape_of(_Shared) == gen.RouteShape(items_key="items", columns=("kind", "name"))
     assert gen._shape_of(_Mixed) is None
+
+
+def test_a_field_excluded_from_the_response_body_is_no_column() -> None:
+    from pydantic import BaseModel, Field
+
+    gen = _load_generator()
+
+    class _Row(BaseModel):
+        name: str
+        bookkeeping: str | None = Field(default=None, exclude=True)
+
+    class _Rows(BaseModel):
+        items: list[_Row]
+
+    class _Summary(BaseModel):
+        ids: list[str]
+        label: str
+        bookkeeping: str | None = Field(default=None, exclude=True)
+
+    class _Envelope(BaseModel):
+        ids: list[str]
+        stray: list[str] = Field(default_factory=list, exclude=True)
+
+    assert gen._shape_of(_Rows) == gen.RouteShape(items_key="items", columns=("name",))
+    assert gen._shape_of(_Summary) == gen.RouteShape(items_key=None, columns=("ids", "label"))
+    assert gen._shape_of(_Envelope) == gen.RouteShape(items_key="ids", columns=("value",))
