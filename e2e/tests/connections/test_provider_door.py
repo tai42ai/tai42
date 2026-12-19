@@ -239,7 +239,7 @@ async def test_the_uninstall_goes_through_beside_a_revoked_connection_its_owner_
     name = uniq("srv")
     await root.post("/api/marketplace/install", json={"address": server.mcp_url, "name": name})
     owner, _display = await create_principal(root, uniq, kind="service", role="admin")
-    token = (await mint_key_for(root, uniq, owner))[1]
+    token = (await mint_key_for(root, uniq, owner, scopes=["*"]))[1]
     owner_api = root.with_token(token)
     connection_id = await connect_oauth(owner_api, owner_api, name)
     revocations = len(server.counters().revocations)
