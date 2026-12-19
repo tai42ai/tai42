@@ -88,6 +88,9 @@ SESSION_ROUTES_THREAD_LEASE_REFRESH_SECONDS = 3
 #: The longest a run's read of its input's turn waits on the sessions stack, in seconds.
 SESSIONS_INPUT_WAIT_MAX_SECONDS = 5
 
+#: How often the sessions stack's interactions reaper passes: a session's ask is ended by its expiry only at a pass.
+SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS = 1
+
 
 def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The template family's stack with the sessions family mounted over the fake sandbox provider.
@@ -98,7 +101,9 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
     bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
     document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``, and a run's read of its input's turn
-    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the redis conversations backend holds the media door's metadata; the
+    at ``SESSIONS_INPUT_WAIT_MAX_SECONDS``; the interactions reaper passes every
+    ``SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS``, so an ask expires within seconds of its deadline; the redis
+    conversations backend holds the media door's metadata; the
     projected ``session_input`` is branched into
     ``session_input_schedule_task`` so a schedule's fire writes an input, and the builtin ``session_wait`` and
     ``connection_request`` load. The connections
@@ -145,6 +150,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         "TAI_SANDBOX_PUT_FILE_MAX_BYTES": str(SESSIONS_PUT_FILE_MAX_BYTES),
         "MEDIA_INGEST_MAX_DOCUMENT_BYTES": str(SESSIONS_MEDIA_DOCUMENT_MAX_BYTES),
         "TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS": str(SESSIONS_INPUT_WAIT_MAX_SECONDS),
+        "INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS": str(SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS),
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
@@ -265,6 +271,7 @@ __all__ = [
     "SESSIONS_CLOCK_LIFETIME_SECONDS",
     "SESSIONS_EVENT_RESULT_MAX_BYTES",
     "SESSIONS_EXCLUDED_FACE",
+    "SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS",
     "SESSIONS_FAST_WALK_SECONDS",
     "SESSIONS_INPUT_WAIT_MAX_SECONDS",
     "SESSIONS_MEDIA_DOCUMENT_MAX_BYTES",

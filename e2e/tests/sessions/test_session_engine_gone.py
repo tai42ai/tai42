@@ -198,7 +198,7 @@ async def test_a_report_inside_the_interrupt_of_an_ask_expired_with_kill_keeps_t
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "go"})
 
-    ended = await event(api, session_id, "turn.ended", deadline=SESSION_DEADLINE * 2)
+    ended = await event(api, session_id, "turn.ended")
     assert (ended["data"]["stopped"], ended["data"]["cause"]) == (True, "ask expired")
     await _the_loss(api, session_id)
     assert await _errors(api, session_id) == [GONE_ERROR]

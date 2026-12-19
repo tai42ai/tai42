@@ -14,7 +14,6 @@ import pytest
 
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
     close,
     event,
@@ -134,7 +133,7 @@ async def test_a_question_nobody_answers_reaches_the_model_expired_and_its_turn_
 ) -> None:
     api, session_id, number, raised = await _asking(short_ask_stack, llm_stub, uniq, _ASK_REGION)
 
-    expired = await event(api, session_id, "ask.expired", deadline=SESSION_DEADLINE * 2)
+    expired = await event(api, session_id, "ask.expired")
     assert expired["data"] == {"ask_id": raised["data"]["ask_id"], "on_expiry": "resume"}
     ended = await turn_ended(api, session_id, number)
     assert ended["data"]["stopped"] is False

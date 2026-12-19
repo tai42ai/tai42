@@ -32,7 +32,6 @@ from tai42_e2e.channel_recordings import channel_acts, post_channel_message, rec
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_owned
 from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
     account,
     close,
     event,
@@ -234,7 +233,7 @@ async def test_an_expired_ask_settles_nothing(session_routes_stack: TaiStack, un
     async with _asked(stack, uniq, channel=RECORDING_CHANNEL, ask={"expiry_seconds": 2}) as asked:
         await wait_channel_acts(stack, asked.sender, "deliver")
 
-        await event(asked.api, asked.session_id, "ask.expired", deadline=SESSION_DEADLINE * 2)
+        await event(asked.api, asked.session_id, "ask.expired")
         await event(asked.api, asked.session_id, "turn.ended")
 
         assert channel_acts(stack, asked.sender, "settle") == []

@@ -19,7 +19,6 @@ from tai42_e2e.interaction_records import stored_address
 from tai42_e2e.keys import create_service_owner, mint_admin_key, mint_key_for, provision_operator, provision_owner
 from tai42_e2e.pending_asks import find_pending, pending_items, streamed_ask, visible_pending
 from tai42_e2e.session_driving import (
-    SESSION_DEADLINE,
     TAKE_OVER_DEADLINE,
     attach_acknowledged,
     close,
@@ -118,7 +117,7 @@ async def test_the_expiry_reaches_the_kind_as_expired(sessions_stack: TaiStack, 
     api = person(sessions_stack, uniq)
     session_id, ask_id = await _asked(api, uniq, "Still there?", expiry_seconds=2)
 
-    expired = await event(api, session_id, "ask.expired", deadline=SESSION_DEADLINE * 2)
+    expired = await event(api, session_id, "ask.expired")
     assert expired["data"] == {"ask_id": ask_id, "on_expiry": "resume"}
     reply = json.loads((await turn_reply(api, session_id)).removeprefix("echo: "))
     assert reply == {"outcome": "expired"}
@@ -129,7 +128,7 @@ async def test_an_expiry_with_kill_stops_the_turn(sessions_stack: TaiStack, uniq
     api = person(sessions_stack, uniq)
     session_id, ask_id = await _asked(api, uniq, "Still there?", expiry_seconds=2, on_expiry="kill")
 
-    ended = await event(api, session_id, "turn.ended", deadline=SESSION_DEADLINE * 2)
+    ended = await event(api, session_id, "turn.ended")
     assert ended["data"]["stopped"] is True
     assert ended["data"]["cause"] == "ask expired"
     (expired,) = await events_named(api, session_id, "ask.expired")

@@ -129,7 +129,7 @@ async def test_a_sign_in_nobody_answers_ends_the_turn_s_login_with_the_expiry_s_
 ) -> None:
     api, session_id = await _login_session(short_ask_stack, uniq)
     number = await sent_turn(api, session_id, "hello")
-    await event(api, session_id, "ask.expired", deadline=SESSION_DEADLINE * 2)
+    await event(api, session_id, "ask.expired")
 
     await _login_failed(api, session_id, number, "nobody answered before the question expired", llm_stub)
     await close(api, session_id)
