@@ -62,6 +62,7 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.programs_attach_guard import schedule_holder
 
 from .._fakes.access_control_gate import set_access_control
@@ -278,6 +279,17 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
         await schedules_ops.create_schedule("tool", "send", {})
     assert caught.value.message == "schedule creation failed (unknown tool some_inner_tool)"
     assert_one_error_logged(caplog, schedule_creation.logger.name, "No such tool: some_inner_tool.")
+
+
+@pytest.mark.parametrize(("refusing", "error"), [("send", BadRequestError), ("inner", OperationFailedError)])
+async def test_a_create_answers_400_for_arguments_its_own_tool_refuses(install, refusing, error) -> None:
+    refused = ToolArgumentsRefusedError(refusing, "to: Missing required argument")
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=refused))
+    with pytest.raises(error) as caught:
+        await schedules_ops.create_schedule("tool", "send", {})
+    own = "Error calling tool 'send': invalid arguments: to: Missing required argument"
+    wrapped = "schedule creation failed (ToolArgumentsRefusedError)"
+    assert caught.value.message == (own if refusing == "send" else wrapped)
 
 
 async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_seams_refusal(install) -> None:

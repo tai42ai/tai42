@@ -2,7 +2,7 @@
 
 The leaving client's cases run the model call on the platform's own app, its run row on a recording runs index: one
 that leaves inside a tool call ends the run ``aborted`` with no model request after it; one that leaves once the run
-paused leaves it ``parked``.
+paused, before its ``result`` frame, leaves it ``parked``.
 """
 
 from __future__ import annotations
@@ -19,9 +19,11 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
 from tai42_contract.states import StateContext
 from tai42_kit.llm.stream_projection import LoopEvent
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
 import tai42_skeleton.routers.model_call as router
+from tai42_skeleton.interactions import visit
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import StepBoundReachedError, UsageMissingError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
@@ -258,6 +260,17 @@ async def test_a_client_leaving_the_stream_once_the_run_paused_leaves_it_parked(
     runs, stores = platform_stream
     stores.script(call("ask_once"))
     leaving = asyncio.Event()
+    cut: list[bool] = []
+
+    async def left_while_the_pause_is_read(*_read: Any) -> Any:
+        leaving.set()
+        try:
+            await park_until(asyncio.Event())
+        except asyncio.CancelledError:
+            cut.append(True)
+            raise
+
+    monkeypatch.setattr(visit, "_normalise", left_while_the_pause_is_read)
 
     async with on_the_platform(monkeypatch) as app:
 
@@ -276,11 +289,10 @@ async def test_a_client_leaving_the_stream_once_the_run_paused_leaves_it_parked(
         body = {"input": {"text": "hi"}, "tools": ["ask_once"], "thread": "t", "checkpoint_provider": DURABLE}
         with state_context(_DOOR):
             response = await router.call_model(_leaving_stream(body, leaving))
-            frames = _frames(await stream_chunks(response))
-            leaving.set()
-            await asyncio.sleep(0.05)
+            async with asyncio.timeout(20):
+                frames = _frames(await stream_chunks(response))
 
-    assert frames[-1][0] == "result"
-    assert "pause" in frames[-1][1]
+    assert cut == [True]
+    assert "result" not in [name for name, _ in frames]
     assert runs.outcomes == ["parked"]
     assert await pause_index().live_steps(thread_key(DURABLE, stored_thread_name("alice", "t"))) != []

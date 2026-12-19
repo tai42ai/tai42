@@ -9,13 +9,15 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from fastmcp import FastMCP
-from fastmcp.tools.base import ToolResult
+from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from makefun import create_function
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
@@ -37,6 +39,22 @@ class TransformedRun:
     value: Any
 
 
+def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]) -> None:
+    """Refuse ``arguments`` a transformed ``tool`` does not present, or that lack one it requires.
+
+    fastmcp refuses both by name before the tool it transforms runs, as a plain ``TypeError``. A
+    :class:`SchemaInputTool` is left to its own transform.
+    """
+    if not isinstance(tool, TransformedTool) or isinstance(tool, SchemaInputTool):
+        return
+    missing = [name for name in tool.parameters.get("required", []) if name not in arguments]
+    unknown = [name for name in arguments if name not in tool.parameters.get("properties", {})]
+    refusals = [f"{name}: Missing required argument" for name in missing]
+    refusals += [f"unknown field {name}" for name in unknown]
+    if refusals:
+        raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
+
+
 async def run_transformed_tool_with_result(
     fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]
 ) -> TransformedRun:
@@ -49,10 +67,11 @@ async def run_transformed_tool_with_result(
     :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per call: a failed
     attempt's gate state never leaks into the next.
     """
+    refuse_unpresented_arguments(tool, arguments)
     gate = InprocessRevealGate()
     token = inprocess_reveal_gate.set(gate)
     try:
-        with bridge_context(fastmcp):
+        with bridge_context(fastmcp), wording_refused_arguments(tool.name, tool, arguments):
             result = await tool.run(dict(arguments))
     finally:
         inprocess_reveal_gate.reset(token)

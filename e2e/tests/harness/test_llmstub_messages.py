@@ -1,4 +1,4 @@
-"""The scripted model server on the Anthropic Messages wire: what it streams, what it refuses, the hold a case
+"""The scripted model server on the Anthropic Messages wire: what it answers, what it refuses, the hold a case
 releases, and Claude Code itself running its turns against it."""
 
 from __future__ import annotations
@@ -138,15 +138,32 @@ def test_tool_calls_stream_as_tool_use_blocks_their_input_in_one_delta(stub: Llm
     assert stop == "tool_use"
 
 
-def test_an_unscripted_call_is_a_loud_500_and_a_call_that_asks_for_no_stream_a_400(stub: LlmStub) -> None:
-    unscripted = _call(stub, stream=True)
+@pytest.mark.parametrize("asked", [{"stream": True}, {}], ids=["streamed", "whole"])
+def test_an_unscripted_call_is_a_loud_500(stub: LlmStub, asked: dict[str, Any]) -> None:
+    unscripted = _call(stub, **asked)
     assert unscripted.status_code == 500
     assert unscripted.json()["error"]["message"] == "llmstub: no scripted turn for this call"
-    stub.script([{"content": "kept"}])
-    whole = _call(stub)
-    assert whole.status_code == 400
-    assert stub.requests[-1]["messages"] == []
-    assert _events(_call(stub, stream=True))[2][1]["delta"]["text"] == "kept"
+
+
+def test_a_call_that_asks_for_no_stream_is_answered_the_turn_as_one_message(stub: LlmStub) -> None:
+    stub.script(
+        [
+            {"thinking": "weighing it", "content": "Hello", "usage": {"input_tokens": 3, "output_tokens": 5}},
+            {"tool_call": {"name": "Bash", "arguments": {"command": "true"}}},
+        ]
+    )
+    answered = _call(stub)
+    assert answered.status_code == 200
+    message = answered.json()
+    thinking, text = message["content"]
+    assert (thinking["type"], thinking["thinking"], bool(thinking["signature"])) == ("thinking", "weighing it", True)
+    assert text == {"type": "text", "text": "Hello"}
+    assert (message["type"], message["role"], message["model"]) == ("message", "assistant", "a-model")
+    assert (message["stop_reason"], message["usage"]) == ("end_turn", {"input_tokens": 3, "output_tokens": 5})
+    called = _call(stub).json()
+    [block] = called["content"]
+    assert (block["type"], block["name"], block["input"]) == ("tool_use", "Bash", {"command": "true"})
+    assert called["stop_reason"] == "tool_use"
 
 
 def test_a_scripted_refusal_is_the_service_s_error_answer_and_takes_its_turn(stub: LlmStub) -> None:

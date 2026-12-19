@@ -26,6 +26,7 @@ from ._model_call_support import (
     CALL_TIMEOUT,
     MODEL_CALL_ROUTE,
     STREAM_ACCEPT,
+    TOOL_TIER_MODEL,
     called,
     ended_row,
     left_at,
@@ -119,10 +120,14 @@ async def test_the_structured_rail_s_call_is_in_no_frame(
 ) -> None:
     schema = {"title": "Place", "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
     llm_stub.reset()
-    llm_stub.script([{"content": '{"city": "Lisbon"}'}])
+    llm_stub.script([{"tool_call": {"name": "Place", "arguments": {"city": "Lisbon"}}}])
 
-    frames = await streamed(model_call_stack.api(), {"input": text_input(uniq("where")), "response_format": schema})
+    frames = await streamed(
+        model_call_stack.api(),
+        {"input": text_input(uniq("where")), "response_format": schema, "llm_kwargs": TOOL_TIER_MODEL},
+    )
 
+    assert [tool["function"]["name"] for tool in llm_stub.requests[-1]["tools"]] == ["Place"]
     assert [name for name, _ in frames if name in ("tool.call", "tool.result")] == []
     assert frames[-1][1]["answer"] == {"city": "Lisbon"}
 
@@ -163,6 +168,11 @@ async def test_a_client_that_leaves_once_the_run_has_paused_leaves_it_parked_and
     assert row["outcome"] == "parked", row
     answered = await api.post(f"/api/interactions/{row['interactionId']}/answer", json={"answer": "yes"})
     assert answered["status"] == "answered", answered
+
+    async def went_on() -> bool | None:
+        return True if len(llm_stub.requests) == 2 else None
+
+    await wait_for_async(went_on, deadline=SESSION_DEADLINE, message="the answered run never asked the model again")
 
 
 async def test_a_client_that_leaves_the_json_form_leaves_the_run_to_its_end(

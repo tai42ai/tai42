@@ -25,7 +25,9 @@ _PICTURE = b"\x89PNG stored picture"
 @pytest.fixture
 def stores(monkeypatch: pytest.MonkeyPatch) -> RigStores:
     """The model call's stores, beside a private stored picture of ``alice``'s."""
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage({_FILE: _PICTURE}))
+    files = InMemoryBytesStorage()
+    files.put(_FILE, _PICTURE, "image/png")
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", files)
     stage_another_makers_private_file(monkeypatch, _FILE, maker="alice")
     bound = RigStores()
     bind_rig_stores(monkeypatch, bound)

@@ -21,6 +21,7 @@ from tai42_skeleton.sessions.actor import bridge as bridge_module
 from tai42_skeleton.sessions.actor.bridge import ActingTurn, InFlightCall, SessionBridge, end_call
 from tai42_skeleton.sessions.actor.held import TurnBind
 
+from .._textless_errors import textless_errors
 from .conftest import call_held_between, no_asker, resolved_connection
 
 
@@ -180,6 +181,24 @@ async def test_a_call_whose_turn_can_no_longer_be_bound_is_answered_that_error_a
     assert [entry["error"] for entry in log.entries] == [unbound]
     (child,) = log.children
     assert child.exception() is None
+
+
+@textless_errors
+async def test_a_tool_s_error_whose_text_cannot_be_read_is_answered_by_its_type(
+    log: _Log, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+            raise error
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    result = await _bridge(log, acting).call("c-1", "notes", {})
+    assert (result.ok, result.error) == (False, type(error).__name__)
+    assert log.events == ["bridge.call", "bridge.result"]
 
 
 async def test_an_end_met_while_a_call_writes_its_own_end_changes_nothing(log: _Log) -> None:

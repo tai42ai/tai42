@@ -217,6 +217,8 @@ def test_a_session_input_carries_text_and_media_ids() -> None:
     body = SessionInput.model_validate({"text": "hi", "attachments": ["m-1"]})
     assert (body.text, body.attachments, body.is_empty) == ("hi", ["m-1"], False)
     assert SessionInput().is_empty
+    assert SessionInput(text="").is_empty
+    assert not SessionInput(text="", attachments=["m-1"]).is_empty
     assert not SessionInput(attachments=["m-1"]).is_empty
     with pytest.raises(ValidationError):
         SessionInput.model_validate({"text": "hi", "bytes": "x"})

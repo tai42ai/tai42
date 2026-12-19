@@ -27,6 +27,7 @@ from tai42_contract.interactions import (
 from tai42_kit.interactions.park_adoption import chained_park_claims
 from tai42_kit.interactions.park_index import step_id
 
+from tai42_skeleton.interactions.ask.park import notify_repark
 from tai42_skeleton.interactions.parked_runs import withdraw_left_question
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
 from tai42_skeleton.operations.model_call.pause.errors import PauseMarkerError
@@ -165,7 +166,9 @@ async def pending_pause(
 ) -> SuspendedInteraction | None:
     """Index the step a stopped drive paused on and answer with the sentinel; ``None`` where it did not pause.
 
-    The read is of the thread's latest checkpoint. The step is set on ``pause`` before it is indexed.
+    The read is of the thread's latest checkpoint. The step is set on ``pause`` before it is indexed. A holder waiting
+    on the call is told the deadline of its pausing again: an ask of the call's tools runs under that tool call's own
+    chain routing, so the ask tells the holder nothing.
     """
     configurable = {
         key: value
@@ -187,9 +190,11 @@ async def pending_pause(
     written = await persist_pause(identity, step, parks)
     ids = sorted(written)
     deadlines = [datetime.fromisoformat(value) for value in written.values() if value is not None]
+    expiry_at = max(deadlines) if deadlines else None
+    await notify_repark(expiry_at, interaction_id=ids[0])
     return SuspendedInteraction(
         interaction_id=ids[0],
-        expiry_at=max(deadlines) if deadlines else None,
+        expiry_at=expiry_at,
         interaction_ids=ids,
         caller_interaction_ids=sorted(caller_ids & set(written)),
     )

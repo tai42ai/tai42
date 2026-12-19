@@ -41,13 +41,14 @@ async def test_an_input_through_a_door_the_registry_does_not_hold_is_refused_in_
     assert str(raised.value) == "input through door api:nowhere, which the registry does not hold"
 
 
-async def test_an_empty_input_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("body", [SessionInput(), SessionInput(text="")], ids=["no text", "an empty text"])
+async def test_an_empty_input_is_refused(monkeypatch: pytest.MonkeyPatch, body: SessionInput) -> None:
     monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
     with (
         state_context(SESSIONS_DOOR),
         pytest.raises(BadRequestError, match=r"^empty input$"),
     ):
-        await deliver_input(_ID, SessionInput())
+        await deliver_input(_ID, body)
 
 
 @pytest.fixture

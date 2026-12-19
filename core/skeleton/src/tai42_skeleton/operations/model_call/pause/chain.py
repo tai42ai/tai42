@@ -14,29 +14,47 @@ from datetime import datetime
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_REPARKED, PARK_COMPLETION_SUCCEEDED
+from tai42_contract.interactions import (
+    PARK_COMPLETION_FAILED,
+    PARK_COMPLETION_REPARKED,
+    PARK_COMPLETION_SUCCEEDED,
+    reset_chained_resume,
+    set_chained_resume,
+)
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, TOOL_META_RUN_KIND
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 
+from tai42_skeleton.interactions.ask.park import notify_repark
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_CHAIN_DELIVERY_TOOL, MODEL_CALL_RUN_KIND
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import park_error_answer
-from tai42_skeleton.operations.model_call.pause.persist import chained_pause_horizon
+from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry, chained_pause_horizon
 from tai42_skeleton.operations.model_call.pause.resume import as_outcome, resume_model_call
 
 logger = logging.getLogger(__name__)
 
 
 async def _extend_horizon(chain_token: str, expiry_at: str | None) -> dict[str, Any]:
-    """Move a pause on a chained call out to the nested run's new deadline, clamped as the pause's was."""
+    """Move a pause on a chained call out to the nested run's new deadline, clamped as the pause's was.
+
+    The holder waiting on this call waits on the same end, so it is told the deadline the pause now stands to.
+    """
     index = pause_index()
     entry = await index.read_entry(chain_token)
     if entry is None or index.tombstone_kind(entry) == "resolved":
         return {"status": "not_parked"}
-    retention = entry.get("retention_bound") if index.tombstone_kind(entry) == "live" else None
+    live = index.tombstone_kind(entry) == "live"
+    retention = entry["retention_bound"] if live else None
     horizon = chained_pause_horizon(expiry_at, datetime.fromisoformat(retention) if retention else None)
-    if not await index.extend_horizon(chain_token, datetime.fromisoformat(horizon)):
+    deadline = datetime.fromisoformat(horizon)
+    if not await index.extend_horizon(chain_token, deadline):
         return {"status": "not_parked"}
+    if live:
+        holder = set_chained_resume(chain_from_entry(entry))
+        try:
+            await notify_repark(deadline, interaction_id=chain_token)
+        finally:
+            reset_chained_resume(holder)
     return {"status": "extended", "expiry_at": horizon}
 
 

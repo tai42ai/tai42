@@ -73,6 +73,7 @@ from tai42_kit.utils.render import resolve_schema_body
 from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.output_stage import apply_output_stage_live
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 from tai42_skeleton.tools.binding.transformed_run import SchemaInputTool
 from tai42_skeleton.tools.stage_frames import stage_frame
@@ -300,16 +301,17 @@ def _merge_fixed(mapped: dict[str, Any], fixed: dict[str, Any], *, preset: str, 
     return merged
 
 
-def _validate_caller_object(caller_object: dict[str, Any], input_schema: dict[str, Any]) -> None:
-    """Validate the caller's object against the authored ``input_schema``.
+def _validate_caller_object(preset: str, caller_object: dict[str, Any], input_schema: dict[str, Any]) -> None:
+    """Validate the caller's object against the authored ``input_schema`` of ``preset``.
 
     A custom ``transform_fn`` bypasses FastMCP's own argument validation, so a mismatch is
-    re-raised as FastMCP's ValidationError: a client error, reaching the caller unmasked.
+    re-raised as the refusal of the preset's arguments, reaching the caller unmasked.
     """
     try:
         validate_against_json_schema(caller_object, input_schema)
     except JsonSchemaValidationError as exc:
-        raise FastMCPValidationError(f"caller input does not match the preset's input_schema: {exc}") from exc
+        refusal = f"caller input does not match the preset's input_schema: {exc}"
+        raise ToolArgumentsRefusedError(preset, refusal) from exc
 
 
 def _bind_mapped_input(
@@ -338,7 +340,7 @@ def _bind_mapped_input(
 
     async def _route(**kwargs: Any) -> Any:
         caller_object = dict(kwargs)
-        _validate_caller_object(caller_object, input_schema)
+        _validate_caller_object(name, caller_object, input_schema)
         try:
             mapped = await run_jq_first(input_map, caller_object, variables={"fixed": stored_fixed})
         except (JqProgramError, TypeError) as exc:
@@ -502,7 +504,7 @@ def _bind_with_input_schema(
     async def _route(**kwargs: Any) -> Any:
         caller_object = dict(kwargs)
         # Step 1: validate the caller's OWN object, so a caller mistake surfaces verbatim.
-        _validate_caller_object(caller_object, input_schema)
+        _validate_caller_object(name, caller_object, input_schema)
         if baked_payload_present:
             # The baked payload is a set of DEFAULTS: deep-merge the caller OVER it,
             # caller-wins-per-key. The merged object is what the base tool actually sees.

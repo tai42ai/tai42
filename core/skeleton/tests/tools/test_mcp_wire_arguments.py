@@ -154,7 +154,7 @@ def test_a_key_the_root_does_not_admit_is_refused_before_sending(
     door: Any, input_schema: dict[str, Any], arguments: dict[str, Any]
 ) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused)):
         asyncio.run(door(input_schema, client, arguments))
     assert client.sent == []
 
@@ -205,7 +205,7 @@ def test_an_explicit_null_for_an_optional_nullable_argument_reaches_the_wire(doo
 @pytest.mark.parametrize("door", _DOORS)
 def test_a_null_for_an_optional_argument_that_admits_no_null_is_refused_before_sending(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused)):
         asyncio.run(door(_OPTIONALS, client, {"tags": None}))
     assert client.sent == []
 
@@ -513,7 +513,7 @@ def test_a_value_other_than_the_authored_default_is_validated_and_sent(door: Any
     client = WireClient(tool_result())
     asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "cursor": "c", "limit": 2}))
     assert client.sent == [{"q": "a", "cursor": "c", "limit": 2}]
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "limit": "x"}))
     assert len(client.sent) == 1
 
@@ -522,7 +522,7 @@ def test_a_value_other_than_the_authored_default_is_validated_and_sent(door: Any
 @pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_a_null_for_an_argument_whose_authored_null_default_misfits_its_type_is_refused(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "cursor": None}))
     assert client.sent == []
 
@@ -587,7 +587,7 @@ def test_an_argument_given_equal_to_its_authored_default_is_sent(door: Any) -> N
 @pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_a_value_its_constraint_refuses_is_refused_for_an_argument_with_an_authored_default(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_FITTING_DEFAULTS, client, {"q": "a", "size": 0}))
     assert client.sent == []
 
@@ -707,7 +707,7 @@ def test_a_task_branch_refuses_an_argument_its_tool_refuses_before_queueing(
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
             app.tools.tool(force=True)(branch)
-            with pytest.raises((ValidationError, ClientToolError)):
+            with pytest.raises((ArgumentsRefused, ClientToolError)):
                 await call(branch.__name__, {"q": "a", "tags": 5})
             assert door.jobs == []
             assert await call(branch.__name__, {"q": "a"}) == {"task_id": "task-0", "status": "submitted"}

@@ -32,6 +32,7 @@ from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 from .._refused_characters import refused_characters
+from .._textless_errors import textless_errors
 from .conftest import (
     FakeChannel,
     FakeManager,
@@ -134,6 +135,21 @@ async def test_a_tool_turn_s_failure_is_recorded_with_the_characters_a_store_ref
 
     assert record is not None
     assert (record.answer_status, record.error) == ("error", f"turn error: {held}")
+    assert [n.message for n in channel.sends] == [ROUTE_TEXT]
+
+
+@textless_errors
+async def test_a_tool_turn_s_failure_whose_text_cannot_be_read_is_recorded_by_its_type(
+    error, conversations_env, monkeypatch
+):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire_tool(monkeypatch, raising(error))
+
+    record = await _store().get_record(await accept_turn())
+
+    assert record is not None
+    assert (record.answer_status, record.error) == ("error", f"turn error: {type(error).__name__}")
     assert [n.message for n in channel.sends] == [ROUTE_TEXT]
 
 

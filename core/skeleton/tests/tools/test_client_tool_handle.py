@@ -15,7 +15,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 from tai42_contract.interactions import (
     ResumeBuffered,
     SuspendedInteraction,
@@ -30,7 +29,7 @@ from tests.tools._client_handle_counter import BODY_RUNS, OVERLONG_NAME
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
 
 from .._fakes.mcp_surface import clean_server
 
@@ -167,12 +166,12 @@ def test_validation_accepts_and_refuses_exactly_as_run_tool(arguments):
             engine = await _engine("five_fields")
             try:
                 expected = await app.tools.run_tool("five_fields", dict(arguments))
-            except ValidationError:
-                with pytest.raises(
-                    ClientToolError, match="Error calling tool 'five_fields': invalid arguments"
-                ) as caught:
+            except ToolArgumentsRefusedError as exc:
+                words = str(exc)
+                with pytest.raises(ClientToolError) as caught:
                     await engine.call("five_fields", arguments)
-                assert isinstance(caught.value.__cause__, ValidationError)
+                assert str(caught.value) == words
+                assert isinstance(caught.value.__cause__, ToolArgumentsRefusedError)
                 assert caught.value.tool_name == "five_fields"
             else:
                 assert await engine.call("five_fields", arguments) == expected
@@ -209,7 +208,7 @@ def test_a_preset_serves_its_baked_constant_and_refuses_a_baked_key(preset_manag
             engine = await _engine("paris")
             assert await engine.call("paris", {"city": "paris"}) == {"city": "paris", "units": "imperial"}
             with pytest.raises(
-                ClientToolError, match=r"^Error calling tool 'paris': Got unexpected keyword argument\(s\): units"
+                ClientToolError, match=r"^Error calling tool 'paris': invalid arguments: unknown field units$"
             ):
                 await engine.call("paris", {"city": "paris", "units": "metric"})
 

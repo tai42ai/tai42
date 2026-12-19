@@ -33,7 +33,7 @@ from tai42_skeleton.app import tool_referees
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.backup.schedules_section import _export_schedules, _import_schedules
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import NotFoundError, OperationFailedError
+from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.operations.schedule_creation import derived_schedule_name
@@ -235,7 +235,7 @@ async def test_a_subject_inside_tool_kwargs_fails_for_a_tool_without_a_subject_p
     # A client that sends the schedule's subject inside ``tool_kwargs`` hands it to the tool as an
     # argument; ``demo_report`` has no ``subject`` parameter, so the real binding refuses the create.
     async with app.app_context(_manifest()):
-        with pytest.raises(OperationFailedError):
+        with pytest.raises(BadRequestError, match="unknown field subject"):
             await schedules_ops.create_schedule("tool", "demo_report", {"subject": _SUBJECT}, cadence=_CRON)
         captured = list(_captured())
     assert captured == []

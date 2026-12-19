@@ -54,6 +54,7 @@ from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.door_run import door_arguments
 
 if TYPE_CHECKING:
@@ -331,7 +332,7 @@ async def _run_tool_turn(
             return _tool_error(f"turn denied: {exc}"), _target_action(acts, receipt)
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
-            return _tool_error(f"turn error: {exc}"), _target_action(acts, receipt)
+            return _tool_error(f"turn error: {error_text(exc)}"), _target_action(acts, receipt)
         turn = cast("dict[str, object]", payload["turn"])
         return await _outcome_of_visit(route, outcome, turn=turn, parked=parked), _target_action(acts, receipt)
 

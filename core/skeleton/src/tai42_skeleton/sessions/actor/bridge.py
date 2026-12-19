@@ -39,7 +39,7 @@ from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import CallConnection, noting_call_connection, noting_connections
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls, nested_call_entry, recorded_digest
-from tai42_skeleton.runs.recorded_values import failure_text, recordable, row_value
+from tai42_skeleton.runs.recorded_values import error_text, failure_text, recordable, row_value
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
@@ -340,7 +340,7 @@ class SessionBridge:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            return BridgeCallResult(ok=False, error=str(exc) or type(exc).__name__)
+            return BridgeCallResult(ok=False, error=error_text(exc))
         return BridgeCallResult(ok=True, result=to_jsonable_python(raw, fallback=str))
 
     async def _reach(self) -> list[tuple[str, Any]]:

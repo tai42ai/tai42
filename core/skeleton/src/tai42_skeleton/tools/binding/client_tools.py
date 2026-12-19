@@ -39,10 +39,12 @@ from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedError
+from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
 from tai42_skeleton.tools.binding.client_result import handed_function_result, handed_transformed_result
 from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
-from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError, UnknownToolError
 from tai42_skeleton.tools.binding.schema import _resolved_signature
 from tai42_skeleton.tools.binding.transformed_run import TransformedRun, run_transformed_tool_with_result
 from tai42_skeleton.tools.context_bridge import bridge_context
@@ -53,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 # The seam's refusals of a call before the tool's body runs: the tier fence, the caller's reach
 # (a no-caller dispatch, a preset out of reach or disabled), the identity's authorization, the call's
-# connection, and the tool no longer registered under its name.
+# connection, the tool no longer registered under its name, and the arguments its signature does not take.
 _SEAM_REFUSALS = (
     ForbiddenError,
     PermissionDeniedError,
@@ -61,6 +63,7 @@ _SEAM_REFUSALS = (
     RecordDisabledError,
     ConnectionRefusedByResolverError,
     UnknownToolError,
+    ToolArgumentsRefusedError,
 )
 
 
@@ -99,11 +102,12 @@ def _argument_validator(resolved_fn: Callable[..., Any]) -> Callable[..., dict[s
 
 
 def _validated_arguments(tool_name: str, target: Callable[..., Any], arguments: dict[str, Any]) -> dict[str, Any]:
-    """``arguments`` validated against ``target``'s signature; a refusal is the model-visible error."""
+    """``arguments`` validated against ``target``'s signature."""
+    validator = _argument_validator(target)
     try:
-        return get_cached_typeadapter(_argument_validator(target)).validate_python(arguments)
+        return get_cached_typeadapter(validator).validate_python(arguments)
     except ValidationError as exc:
-        raise ClientToolError(tool_name, f"Error calling tool {tool_name!r}: invalid arguments: {exc}") from exc
+        raise arguments_refused(tool_name, inspect.signature(validator), arguments, exc) from exc
 
 
 async def _invoke_tool_body(target: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
@@ -128,8 +132,9 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
     words = tool_error_words(exc)
     if words is not None:
         return ClientToolError(tool_name, words)
-    logger.warning("in-process tool %r failed: %s", tool_name, exc, exc_info=exc)
-    return ClientToolError(tool_name, f"Error calling tool {tool_name!r}: {exc}")
+    text = error_text(exc)
+    logger.warning("in-process tool %r failed: %s", tool_name, text, exc_info=exc)
+    return ClientToolError(tool_name, f"Error calling tool {tool_name!r}: {text}")
 
 
 class _ClientToolCall:
@@ -177,7 +182,9 @@ class _ClientToolCall:
             # a tool error the model could route around.
             raise
         except Exception as exc:
-            self.body_failure = exc
+            # A transformed tool's own run refuses its arguments; one of another tool is a call the body made.
+            if not (isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == self._tool_obj.name):
+                self.body_failure = exc
             raise
         self._made = made
         return run.value(made)

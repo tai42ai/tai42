@@ -20,6 +20,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.mcp_surface import clean_server
+from .._textless_errors import textless_errors
 from .conftest import client_tool_handle
 
 pytestmark = [
@@ -65,6 +66,23 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
                 and "kaboom" in r.getMessage()
                 for r in caplog.records
             )
+
+    asyncio.run(run())
+
+
+@textless_errors
+def test_a_body_failure_whose_text_cannot_be_read_is_named_by_its_type(error: Exception) -> None:
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def boom(q: str) -> str:
+                """A tool whose body raises an error with no text."""
+                raise error
+
+            handle = await client_tool_handle("boom")
+            with pytest.raises(ClientToolError, match=f"^Error calling tool 'boom': {type(error).__name__}$"):
+                await handle.invoke({"q": "x"})
 
     asyncio.run(run())
 

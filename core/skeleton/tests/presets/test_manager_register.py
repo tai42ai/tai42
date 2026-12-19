@@ -10,6 +10,7 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
@@ -26,7 +27,7 @@ def test_register_binds_runnable_tool_and_rejects_baked_key(versioning_pg: FakeV
             # The baked value is served as a fixed constant...
             assert await app.tools.run_tool("paris", {"city": "paris"}) == {"city": "paris", "units": "imperial"}
             # ...and a caller that passes the baked key is REJECTED, never overriding it.
-            with pytest.raises(TypeError):
+            with pytest.raises(ToolArgumentsRefusedError, match=r": unknown field units$"):
                 await app.tools.run_tool("paris", {"city": "paris", "units": "metric"})
             # ``register`` binds the live tool only — it never writes a preset row
             # (boot seeds the default role documents, a different kind).

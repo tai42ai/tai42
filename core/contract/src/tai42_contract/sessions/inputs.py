@@ -20,8 +20,8 @@ class SessionInput(BaseModel):
 
     @property
     def is_empty(self) -> bool:
-        """Whether the input carries no text and no attachment."""
-        return self.text is None and not self.attachments
+        """Whether the input carries no text and no attachment; an empty text is none."""
+        return not self.text and not self.attachments
 
 
 __all__ = ["MediaRef", "SessionInput"]

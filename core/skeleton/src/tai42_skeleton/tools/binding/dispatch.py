@@ -10,12 +10,14 @@ from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from fastmcp.utilities.types import get_cached_typeadapter
+from pydantic import ValidationError
 from tai42_contract.connectors.call import bound_call_connection
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
@@ -234,7 +236,11 @@ class _DispatchMixin(_ResolutionMixin):
 
         async def run_validated_adapter(args):
             type_adapter = get_cached_typeadapter(safe_wrapper)
-            result = type_adapter.validate_python(args)
+            # The wrapper is async, so the validation alone runs here and the body under the await below.
+            try:
+                result = type_adapter.validate_python(args)
+            except ValidationError as exc:
+                raise arguments_refused(key, inspect.signature(safe_wrapper), args, exc) from exc
             if inspect.isawaitable(result):
                 return await result
             return result

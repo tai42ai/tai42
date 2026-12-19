@@ -39,8 +39,9 @@ execution — emit ``logger.exception`` (ERROR,
 with the caught exception's traceback); the last falls back to the exception's CLASS name
 when the message is empty, so the envelope always names something. The 404 for a tool that
 resolved at lookup and then did not resolve at dispatch emits a ``logger.warning``, so an
-anomaly answered as a plain 404 still leaves a server record. Three branches are silent: the 404
-for a name that never resolved at all (a caller's own typo, which the response answers),
+anomaly answered as a plain 404 still leaves a server record. Four branches are silent: the 404
+for a name that never resolved at all (a caller's own typo, which the response answers), the 400
+for arguments the tool asked for refuses before it runs (the caller's input too),
 the typed-``OperationError`` passthrough (the tool's own answer, delivered to the caller
 intact — a projected operation's ``ToolError`` raised from one answers that typed error, so a
 refusal such as the leaving ``503`` keeps its status and body), and a RESOLVE that fails for
@@ -90,6 +91,7 @@ from tai42_skeleton.operations.response_models.tools import (
 )
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 if TYPE_CHECKING:
@@ -352,6 +354,9 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
             return NotFoundError(f"unknown tool: {tool_name}")
         logger.exception("run-tool %r raised unknown-tool %r during execution", tool_name, exc.tool_name)
         return OperationFailedError(str(exc))
+    if isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == tool_name:
+        # The caller's own input; the arguments another tool refuses inside the run are the run's failure.
+        return BadRequestError(str(exc))
     if isinstance(exc, RunTerminalFailed):
         return _terminal_failure(tool_name, exc)
     if isinstance(exc, UndeclaredPauseError):

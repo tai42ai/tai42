@@ -179,6 +179,9 @@ def test_a_reaction_outside_any_dispatch_names_its_own_row(
     # The HTTP shape: the reaction's dispatch is the outermost one and opens its own row.
     async def run():
         async with app.app_context(_manifest()):
+            # The module declares its tools as it is imported, which needs the app the context binds.
+            from tests.presets._run_index_fixtures import react_as_a_parked_run
+
             return await react_as_a_parked_run()
 
     seen = asyncio.run(run())

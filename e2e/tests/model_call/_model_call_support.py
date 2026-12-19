@@ -23,6 +23,9 @@ MODEL_CALL_TOOL = "model_call"
 #: The header a caller asks for the run's events with.
 STREAM_ACCEPT = {"Accept": "text/event-stream"}
 
+#: The ``llm_kwargs`` of a model that declares no native structured output, so a ``response_format`` binds a tool.
+TOOL_TIER_MODEL = {"model": "e2e-scripted"}
+
 #: A call's synchronous wait on its route, past the scripted model's few requests.
 CALL_TIMEOUT = 60.0
 
@@ -186,6 +189,7 @@ __all__ = [
     "MODEL_CALL_ROUTE",
     "MODEL_CALL_TOOL",
     "STREAM_ACCEPT",
+    "TOOL_TIER_MODEL",
     "called",
     "ended_row",
     "holds",

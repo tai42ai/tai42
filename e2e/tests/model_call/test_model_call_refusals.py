@@ -14,7 +14,7 @@ import pytest
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.stack import TaiStack
 
-from ._model_call_support import refused, text_input
+from ._model_call_support import TOOL_TIER_MODEL, refused, text_input
 
 pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "setting:checkpoint:redis")
 
@@ -54,7 +54,12 @@ def _refusals(uniq: Callable[[str], str]) -> list[tuple[dict[str, Any], tuple[in
             (400, f"unknown tool {missing_tool}"),
         ),
         (
-            {"input": words, "tools": ["e2e_echo"], "response_format": {**_TITLED, "title": "e2e_echo"}},
+            {
+                "input": words,
+                "tools": ["e2e_echo"],
+                "response_format": {**_TITLED, "title": "e2e_echo"},
+                "llm_kwargs": TOOL_TIER_MODEL,
+            },
             (400, "duplicate tool name e2e_echo"),
         ),
         (
