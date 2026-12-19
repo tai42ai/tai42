@@ -55,16 +55,13 @@ async def reaches(roots: frozenset[str], target: str, references_of: ReferencesO
     return False
 
 
-async def _literal_names_read(
-    roots: frozenset[str], unread: frozenset[str], references_of: ReferencesOf
-) -> dict[str, frozenset[str]]:
+async def _literal_names_read(roots: frozenset[str], references_of: ReferencesOf) -> dict[str, frozenset[str]]:
     """The literal names of each text ``roots`` reach by literal names at any depth, ``roots`` included, by id.
 
-    Each text is read once; no id of ``unread`` is read, so the walk does not go on through one. A text that holds
-    no template names nothing.
+    Each text is read once. A text that holds no template names nothing.
     """
     names: dict[str, frozenset[str]] = {}
-    level = set(roots - unread)
+    level = set(roots)
     read: set[str] = set()
     while level:
         read |= level
@@ -74,13 +71,13 @@ async def _literal_names_read(
                 continue
             names[template_id] = references.literal
             following |= references.literal
-        level = following - read - unread
+        level = following - read
     return names
 
 
 async def reached_from(roots: frozenset[str], references_of: ReferencesOf) -> frozenset[str]:
     """Every id ``roots`` name by literal names at any depth; a root only where a text reached names it."""
-    return frozenset().union(*(await _literal_names_read(roots, frozenset(), references_of)).values())
+    return frozenset().union(*(await _literal_names_read(roots, references_of)).values())
 
 
 async def roots_reaching_each(
@@ -88,14 +85,15 @@ async def roots_reaching_each(
 ) -> dict[str, frozenset[str]]:
     """The ids of ``roots`` that reach each of ``targets`` by literal names at any depth, keyed by target.
 
-    Reads each text reachable from ``roots`` once, then follows the names read back from each
-    target. No id of ``targets`` is read or answered: a root among them is the caller's
-    already. A template a text names by an expression is known only at render and links nothing
-    here, where :func:`reaches` answers ``None`` for it instead: a delete has no arguments to
-    render with. Every target is a key, mapped to nothing where no root reaches it.
+    Reads each text reachable from ``roots`` once, targets included, then follows the names read
+    back from each target: a target is a text like any other, so a root reaches what a target it
+    reaches includes, and a root that is a target reaches itself only where a text names it. A
+    template a text names by an expression is known only at render and links nothing here, where
+    :func:`reaches` answers ``None`` for it instead: a delete has no arguments to render with.
+    Every target is a key, mapped to nothing where no root reaches it.
     """
     included_by: dict[str, set[str]] = {}
-    for template_id, names in (await _literal_names_read(roots, targets, references_of)).items():
+    for template_id, names in (await _literal_names_read(roots, references_of)).items():
         for name in names:
             included_by.setdefault(name, set()).add(template_id)
     reaching_each: dict[str, frozenset[str]] = {}

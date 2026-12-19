@@ -25,18 +25,25 @@ def _names(*literal: str, computed: bool = False) -> TemplateReferences:
     return TemplateReferences(frozenset(literal), computed)
 
 
-async def test_a_root_in_the_targets_is_neither_read_nor_answered() -> None:
-    texts = _Texts({"a": _names("b")})
+async def test_a_root_among_the_targets_is_read_and_reaches_itself_only_where_a_text_names_it() -> None:
+    texts = _Texts({"a": _names("b"), "b": _names("a")})
 
-    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a"}), texts) == {"a": frozenset()}
-    assert texts.read == []
+    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "c"}), _Texts({"a": _names("b")})) == {
+        "a": frozenset(),
+        "c": frozenset(),
+    }
+    assert await roots_reaching_each(frozenset({"a"}), frozenset({"a", "b"}), texts) == {
+        "a": frozenset({"a"}),
+        "b": frozenset({"a"}),
+    }
+    assert sorted(texts.read) == ["a", "b"]
 
 
 async def test_a_root_reaches_a_target_at_depth_two() -> None:
     texts = _Texts({"top": _names("a"), "a": _names("b"), "b": _names(), "other": _names("x")})
 
     assert await roots_reaching_each(frozenset({"top", "other"}), frozenset({"b"}), texts) == {"b": frozenset({"top"})}
-    assert sorted(texts.read) == ["a", "other", "top", "x"]
+    assert sorted(texts.read) == ["a", "b", "other", "top", "x"]
 
 
 async def test_a_cycle_ends_and_each_text_is_read_once() -> None:
@@ -67,17 +74,17 @@ async def test_each_target_is_answered_with_the_roots_reaching_it_alone() -> Non
         "a": frozenset({"top"}),
         "b": frozenset({"other"}),
     }
-    assert sorted(texts.read) == ["mid", "other", "top"]
+    assert sorted(texts.read) == ["a", "b", "mid", "other", "top"]
 
 
-async def test_the_targets_are_never_read() -> None:
+async def test_a_target_is_read_through_so_a_root_reaches_what_it_includes() -> None:
     texts = _Texts({"top": _names("t"), "t": _names("u")})
 
     assert await roots_reaching_each(frozenset({"top"}), frozenset({"t", "u"}), texts) == {
         "t": frozenset({"top"}),
-        "u": frozenset(),
+        "u": frozenset({"top"}),
     }
-    assert texts.read == ["top"]
+    assert sorted(texts.read) == ["t", "top", "u"]
 
 
 async def test_the_reached_set_holds_every_literal_name_at_any_depth_each_text_read_once() -> None:

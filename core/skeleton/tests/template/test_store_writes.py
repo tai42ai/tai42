@@ -299,6 +299,77 @@ async def test_a_set_whose_held_check_finds_a_holder_is_refused_whatever_a_later
     assert set(store.items) == {"dir/a.j2", "dir/b.j2"}
 
 
+# --- a set member held through another member is refused as its own delete is --------
+
+_INCLUDING_A = {"dir/a.j2": '{% include "dir/b.j2" %}', "dir/b.j2": "B"}
+
+_TOP_HOLDER = ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h' names 'top/h.j2' at condition")
+
+# ``top/h.j2`` includes ``top/x.j2``, which includes ``dir/c.j2``, which includes ``dir/d.j2``.
+_CHAIN = {
+    "top/h.j2": '{% include "top/x.j2" %}',
+    "top/x.j2": '{% include "dir/c.j2" %}',
+    "dir/c.j2": '{% include "dir/d.j2" %}',
+    "dir/d.j2": "D",
+}
+
+
+async def _holds_top_h() -> dict[str, list[ReferenceHolder]]:
+    return {"top/h.j2": [_TOP_HOLDER]}
+
+
+async def _held_error(delete: Awaitable[None]) -> StoredObjectHeldError:
+    with pytest.raises(StoredObjectHeldError) as caught:
+        await delete
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    ("items", "held_templates", "paths"),
+    [
+        pytest.param(_INCLUDING_A, _holds_dir_a, ["dir/b.j2", "dir/a.j2"], id="included-member-first"),
+        pytest.param(_INCLUDING_A, _holds_dir_a, ["dir/a.j2", "dir/b.j2"], id="including-member-first"),
+        pytest.param(_CHAIN, _holds_top_h, ["dir/d.j2", "dir/c.j2"], id="through-a-text-outside-the-set"),
+    ],
+)
+async def test_a_set_is_refused_with_the_error_a_delete_of_its_first_held_path_raises(
+    items: dict[str, str],
+    held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
+    paths: list[str],
+) -> None:
+    manager, store = _manager(items, held_templates=held_templates)
+
+    refused = await _held_error(manager.delete_objects(paths, standing=nullcontext()))
+    single = await _held_error(manager.delete_object(paths[0], standing=nullcontext()))
+
+    assert (refused.head, refused.holders) == (single.head, single.holders)
+    assert refused.head == f"file {paths[0]} cannot be deleted"
+    assert store.set_deletes == []
+    assert store.items == items
+
+
+@pytest.mark.parametrize(
+    ("items", "held_templates", "ids", "holders"),
+    [
+        pytest.param(_INCLUDING_A, _holds_dir_a, ["dir/a.j2", "dir/b.j2"], [_HOLDER], id="held-member"),
+        pytest.param(_CHAIN, _holds_top_h, ["dir/c.j2", "dir/d.j2"], [_TOP_HOLDER], id="through-a-text-outside"),
+    ],
+)
+async def test_a_directory_whose_members_one_holder_reaches_is_refused_naming_it_once(
+    items: dict[str, str],
+    held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
+    ids: list[str],
+    holders: list[ReferenceHolder],
+) -> None:
+    manager, store = _manager(items, held_templates=held_templates)
+
+    refused = await _held_error(manager.delete_template_dir("dir", ids, standing=nullcontext()))
+
+    assert refused.head == "directory 'dir' cannot be deleted"
+    assert refused.holders == holders
+    assert store.items == items
+
+
 async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:
     manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:

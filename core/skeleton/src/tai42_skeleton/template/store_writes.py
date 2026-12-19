@@ -43,7 +43,7 @@ class _Holds:
     """One read of what holds a set of stored ids, judged for any part of the set.
 
     ``held`` is every held stored id with its holders; ``reaching`` the held ids reaching each id of
-    the set; ``through_store`` the holders through the store of each id of the set.
+    the set, a held id of the set among them; ``through_store`` the holders through the store of each id of the set.
     """
 
     held: dict[str, list[ReferenceHolder]]
@@ -130,7 +130,7 @@ class StoreWrites:
         outside it, so a store fault propagates as itself.
         """
         held = await self._gathered(self._held_templates(), head)
-        reaching = await self._roots_reaching_each(frozenset(held) - ids, ids)
+        reaching = await self._roots_reaching_each(frozenset(held), ids)
         return _Holds(held, reaching, await self._held_through_store(ids))
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
