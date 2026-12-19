@@ -27,6 +27,7 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.sessions.address_reply import SessionReply
 
+from .._fakes.caller_identity import bound_caller_identity
 from .conftest import _fake_bind, _settle, admit_every_use, hold_thread_turn, record_is
 from .linked_erase import (
     LINE,
@@ -55,7 +56,10 @@ _THREAD = route_thread_id(LINE.route_name, _STRANGER)
 
 
 class _Sessions(FakeSessions):
-    """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded."""
+    """One session per record key, each input's turn waiting until a forced close ends it; the closes are recorded.
+
+    The map's open passes over an ended session, as the real one does.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -79,6 +83,8 @@ class _Sessions(FakeSessions):
         self.states[session_id] = "idle"
 
     async def record_key_session_opened(self, agent: str, claim: RecordKeyClaim) -> str:
+        if self.states[self.entry(claim.name, claim.key)] in {"closing", "closed"}:
+            self._open((claim.name, claim.key))
         return self.entry(claim.name, claim.key)
 
     async def deliver_input(self, session_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -235,9 +241,40 @@ async def test_a_forced_delete_whose_order_another_takes_is_the_503_and_a_retry_
     await _settle()
 
 
+async def _transcript(thread_id: str) -> list[dict[str, Any]]:
+    """The records of ``thread_id`` on ``line`` as the transcript door reads them for the route's owner."""
+    with bound_caller_identity(LINE.owner):
+        return (await ops.get_conversation_thread(LINE.route_name, thread_id))["items"]
+
+
+async def _listed(world) -> list[tuple[str, int]]:
+    """Each thread of ``line`` as the listing door reads it for the route's owner, with its record count."""
+    with bound_caller_identity(LINE.owner):
+        items = (await ops.list_conversation_threads(LINE.route_name))["items"]
+    return [(item["thread_id"], item["message_count"]) for item in items]
+
+
+def _late_reply(message_id: str, text: str | None) -> SessionReply:
+    """What ``s-1``'s stopped turn on ``message_id`` sends late: its ``error`` line, or a final of ``text``."""
+    if text is None:
+        reply_id, line, session_id = "session-s-1-input-in-1", "error", None
+    else:
+        reply_id, line, session_id = "session-s-1-3", None, "s-1"
+    return SessionReply(
+        reply_id=reply_id,
+        route_name=LINE.route_name,
+        address=_STRANGER,
+        text=text,
+        line=line,
+        turn_message_id=message_id,
+        session_id=session_id,
+    )
+
+
+@pytest.mark.parametrize("text", [None, "half an answer"])
 @in_virtual_time
 async def test_the_line_a_stopped_turn_owes_sent_after_the_forced_delete_is_a_record_of_the_address_s_thread(
-    world, sessions
+    world, sessions, text
 ):
     await world.routes(LINE)
     message_id = await _waiting_message(_STRANGER)
@@ -245,24 +282,41 @@ async def test_the_line_a_stopped_turn_owes_sent_after_the_forced_delete_is_a_re
     assert result["removed"] == 1
     assert await _listed_threads(world) == []
 
-    line_id = "session-s-1-input-in-1"
-    await session_replies_module.send_session_reply(
-        SessionReply(
-            reply_id=line_id,
-            route_name=LINE.route_name,
-            address=_STRANGER,
-            text=None,
-            line="error",
-            turn_message_id=message_id,
-        )
-    )
+    reply = _late_reply(message_id, text)
+    await session_replies_module.send_session_reply(reply)
 
-    assert sessions.line_sent == [line_id]
-    assert await standing_records(world, [message_id, line_id]) == [line_id]
+    assert sessions.line_sent == [reply.reply_id]
+    assert await standing_records(world, [message_id, reply.reply_id]) == [reply.reply_id]
     assert await _listed_threads(world) == [_THREAD]
+    assert await _listed(world) == [(_THREAD, 1)]
+    (late,) = await _transcript(_THREAD)
+    assert (late["message_id"], late["turn_message_id"]) == (reply.reply_id, None if text is None else message_id)
+    assert sessions.entries == {(LINE.route_name, _STRANGER): "s-1"}
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
     assert again["removed"] == 1
     assert await _listed_threads(world) == []
+    await _settle()
+
+
+@in_virtual_time
+async def test_the_address_s_next_message_after_a_forced_delete_and_its_late_line_opens_a_new_session(world, sessions):
+    await world.routes(LINE)
+    first = await _waiting_message(_STRANGER)
+    await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+    late = _late_reply(first, "half an answer")
+    await session_replies_module.send_session_reply(late)
+    again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
+    assert again["removed"] == 1
+    assert sessions.closed == [("s-1", True), ("s-1", True), ("s-1", False)]
+
+    second = await _accepted(_STRANGER, "are you there?", "PID-second")
+    await poll_until(lambda: record_is(second, DeliveryStatus.SILENT))
+
+    assert sessions.entries == {(LINE.route_name, _STRANGER): "s-2"}
+    assert [session_id for session_id, *_rest in sessions.inputs] == ["s-1", "s-2"]
+    assert await standing_records(world, [first, late.reply_id, second]) == [second]
+    assert [record["message_id"] for record in await _transcript(_THREAD)] == [second]
+    sessions.end_turns()
     await _settle()
 
 
