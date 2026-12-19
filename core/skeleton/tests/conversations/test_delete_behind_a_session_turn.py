@@ -19,7 +19,9 @@ from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
+from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations import conversations as ops
@@ -29,7 +31,17 @@ from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.sessions.address_reply import SessionReply
 
 from .._fakes.caller_identity import bound_caller_identity
-from .conftest import _connected, _fake_bind, _settle, admit_every_use, hold_thread_turn, record_is
+from .conftest import (
+    FakeChannel,
+    _connected,
+    _fake_bind,
+    _FakeApp,
+    _settle,
+    admit_every_use,
+    hold_thread_turn,
+    record_is,
+)
+from .delivery_harness import no_grace_timers
 from .linked_erase import (
     LINE,
     LINE_B,
@@ -346,6 +358,113 @@ async def test_the_line_a_stopped_turn_owes_minted_before_the_teardown_is_minted
     assert (late["message_id"], late["turn_message_id"]) == (reply.reply_id, None if text is None else message_id)
     assert sessions.entries == {(LINE.route_name, _STRANGER): "s-1"}
     await _settle()
+
+
+def _forget_thread_before(monkeypatch, owner: type, step: str, call: int) -> list[int]:
+    """Force-delete ``_THREAD`` once, right before ``owner``'s ``step`` runs for the ``call``-th time.
+
+    Returns how many records the delete removed, filled as it runs.
+    """
+    real = getattr(owner, step)
+    removed: list[int] = []
+    calls = 0
+
+    async def forgotten_first(self, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == call:
+            result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+            removed.append(result["removed"])
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(owner, step, forgotten_first)
+    return removed
+
+
+def _deliver_for_real(monkeypatch, channel: FakeChannel) -> list[bool]:
+    """Drive the replies through the real delivery on ``channel``; returns what each delivery answered."""
+    returned: list[bool] = []
+
+    async def delivered(reply_id: str) -> bool:
+        returned.append(await delivery_module.deliver(reply_id))
+        return returned[-1]
+
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    monkeypatch.setattr(session_replies_module, "deliver", delivered)
+    return returned
+
+
+@pytest.mark.parametrize("text", [None, "half an answer"])
+@pytest.mark.parametrize(
+    ("owner", "step", "call"),
+    [
+        pytest.param(ConversationRecordStore, "claim_delivery", 1, id="delivery-claim"),
+        pytest.param(ConversationRecordStore, "bump_attempt", 1, id="attempt"),
+        pytest.param(ChannelSendLedger, "sent_chunks", 1, id="ledger"),
+        pytest.param(ConversationRecordStore, "claim_delivery", 2, id="chunk-claim"),
+    ],
+)
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+@in_virtual_time
+async def test_a_reply_forgotten_on_the_way_to_its_first_chunk_is_minted_again_and_sent_once(
+    world, sessions, monkeypatch, caplog, owner, step, call, text
+):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    reply = _late_reply(_handed(sessions, message_id), text)
+    channel = FakeChannel()
+    returned = _deliver_for_real(monkeypatch, channel)
+    removed = _forget_thread_before(monkeypatch, owner, step, call)
+
+    await session_replies_module.send_session_reply(reply)
+
+    assert removed == [2]
+    assert returned == [False, True]
+    assert len(channel.sends) == 1
+    record = await world.lua_env.store.get_record(reply.reply_id)
+    assert record is not None
+    assert (record.delivery_status, record.attempts) == (DeliveryStatus.PROVISIONAL, 1)
+    assert await _listed(world) == [(_THREAD, 1)]
+    assert not any("lost the delivery lease" in message for message in caplog.messages)
+    await _settle()
+
+
+class _ForgettingChannel(FakeChannel):
+    """Force-deletes ``_THREAD`` while it takes a chunk."""
+
+    async def notify(self, notification):
+        await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+        return await super().notify(notification)
+
+
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+@in_virtual_time
+async def test_a_reply_forgotten_after_its_first_chunk_was_accepted_is_not_sent_again(
+    world, sessions, monkeypatch, caplog
+):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    reply = _late_reply(_handed(sessions, message_id), "half an answer " * 200)
+    channel = _ForgettingChannel()
+    returned = _deliver_for_real(monkeypatch, channel)
+
+    await session_replies_module.send_session_reply(reply)
+
+    assert returned == [True]
+    assert len(channel.sends) == 1
+    assert await standing_records(world, [message_id, reply.reply_id]) == []
+    assert not any("lost the delivery lease" in message for message in caplog.messages)
+    assert any(reply.reply_id in message and "after 1/2 chunk(s)" in message for message in caplog.messages)
+    await _settle()
+
+
+@in_virtual_time
+async def test_an_attempt_counted_on_a_record_that_is_gone_makes_no_row(world):
+    store = world.lua_env.store
+
+    assert await store.bump_attempt("gone-1") == -1
+
+    assert await world.redis.exists(world.settings.keyspace.record_key("gone-1")) == 0
 
 
 async def _waiting_event() -> str:

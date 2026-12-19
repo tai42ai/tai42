@@ -166,6 +166,18 @@ def expire_delivery_claim(fake: FakeRecordRedis, message_id: str) -> None:
     fake._hashes[key]["claim"] = f"{token}:{time.time() - 1}"
 
 
+def forget_record_before(monkeypatch: pytest.MonkeyPatch, message_id: str, step: str) -> None:
+    """Forget ``message_id`` right before the record store's ``step`` runs."""
+    owner = records_module.ConversationRecordStore
+    real = getattr(owner, step)
+
+    async def forgotten_first(self, *args, **kwargs):
+        assert await self.delete_record(await stored_record(self, message_id))
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(owner, step, forgotten_first)
+
+
 async def stored_record(store: ConversationRecordStore, message_id: str) -> ConversationRecord:
     """The stored record of ``message_id``, which must exist."""
     record = await store.get_record(message_id)

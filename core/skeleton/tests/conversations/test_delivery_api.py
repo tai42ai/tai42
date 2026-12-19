@@ -28,6 +28,7 @@ from .delivery_harness import (
     delivery_redis,
     delivery_settings_env,
     expire_delivery_claim,
+    forget_record_before,
     stored_record,
 )
 from .fake_record_redis import FakeRecordRedis
@@ -304,3 +305,73 @@ async def test_a_no_callback_api_record_delivers_readable_without_a_post(monkeyp
     assert delivered.attempts == 0  # no send attempt was spent
     # The poll door reads the answer back off the terminal record.
     assert delivered.caller_view()["answer"] == "the answer"
+
+
+async def test_an_api_record_forgotten_before_its_callback_answers_gone_and_posts_nothing(monkeypatch, store):
+    await create_record(store, _api_record("m-forgotten", "the answer"))
+
+    async def _ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200)
+
+    requests, _ = _wire_callback(monkeypatch, _ok)
+    forget_record_before(monkeypatch, "m-forgotten", "bump_attempt")
+
+    assert await delivery_module.deliver("m-forgotten") is False
+
+    assert requests == []
+    assert await store.get_record("m-forgotten") is None
+
+
+@pytest.mark.parametrize("step", ["bump_attempt", "mark_failed"])
+async def test_an_api_record_forgotten_before_its_failure_for_a_gone_route_answers_gone(monkeypatch, store, step):
+    await create_record(store, _api_record("m-forgotten", "the answer"))
+    monkeypatch.setattr(delivery_module, "get_conversations_manager", FakeManager)
+    forget_record_before(monkeypatch, "m-forgotten", step)
+
+    assert await delivery_module.deliver("m-forgotten") is False
+
+    assert await store.get_record("m-forgotten") is None
+
+
+async def test_a_poll_only_api_record_forgotten_before_it_turns_readable_answers_gone(monkeypatch, store):
+    await create_record(store, _no_callback_api_record("m-forgotten", "the answer"))
+    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_no_callback_api_route()))
+    forget_record_before(monkeypatch, "m-forgotten", "mark_delivered")
+
+    assert await delivery_module.deliver("m-forgotten") is False
+
+    assert await store.get_record("m-forgotten") is None
+
+
+@pytest.mark.parametrize("forgotten_in", ["the-post", "the-backoff"])
+async def test_an_api_record_forgotten_after_its_callback_was_posted_is_not_posted_again(
+    monkeypatch, store, caplog, forgotten_in
+):
+    monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
+    monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
+    store = ConversationRecordStore(ConversationsSettings())
+    await create_record(store, _api_record("m-forgotten", "the answer"))
+    record = await stored_record(store, "m-forgotten")
+    real_sleep = asyncio.sleep
+
+    async def _forget() -> None:
+        assert await store.delete_record(record)
+
+    async def _refuse(request: httpx.Request) -> httpx.Response:
+        if forgotten_in == "the-post":
+            await _forget()
+        return httpx.Response(500)
+
+    async def _backoff(seconds: float) -> None:
+        if forgotten_in == "the-backoff":
+            await _forget()
+        await real_sleep(0)
+
+    requests, _ = _wire_callback(monkeypatch, _refuse)
+    monkeypatch.setattr(delivery_api_module.asyncio, "sleep", _backoff)
+
+    assert await delivery_module.deliver("m-forgotten") is True
+
+    assert len(requests) == 1
+    assert await store.get_record("m-forgotten") is None
+    assert not any("lost the delivery lease" in message for message in caplog.messages)

@@ -404,6 +404,13 @@ redis.call('HDEL', KEYS[1], '{_F_TURN_HANDED}')
 return 1
 """
 
+# Count one more send attempt on the record: the new count, -1 gone. KEYS[1]=record key.
+_BUMP_ATTEMPT_LUA = f"""
+-- conversations:record:bump_attempt
+if redis.call('HEXISTS', KEYS[1], '{_F_DATA}') == 0 then return -1 end
+return redis.call('HINCRBY', KEYS[1], '{_F_ATTEMPTS}', 1)
+"""
+
 # Take (or refresh) the exactly-once delivery lease under a worker token: 1 won, 0 the
 # record is already sent (provisional) or terminal or a DIFFERENT worker holds a live lease,
 # -1 gone, -2 still at intake and carrying no answer. Only a pending_delivery record is

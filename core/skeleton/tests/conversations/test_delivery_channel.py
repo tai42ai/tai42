@@ -56,6 +56,7 @@ from .delivery_harness import (
     delivery_settings_env,
     drain_spawned_deliveries,
     expire_delivery_claim,
+    forget_record_before,
     leftover_deliveries_cancelled,
     no_grace_timers,
     stored_record,
@@ -965,6 +966,34 @@ async def test_deliver_refuses_a_record_that_is_not_pending_after_the_claim(monk
     with pytest.raises(RuntimeError, match="not pending_delivery"):
         await delivery_module.deliver("m-guard")
     assert channel.sends == []
+
+
+async def test_a_refused_reply_forgotten_before_its_failure_is_written_answers_gone_with_no_notice(monkeypatch, store):
+    monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
+    store = ConversationRecordStore(ConversationsSettings())
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-forgotten", "x" * (10 * CHUNK_CHARS)))
+    record = await stored_record(store, "m-forgotten")
+    forget_record_before(monkeypatch, "m-forgotten", "mark_failed")
+
+    assert await delivery_channel_module._deliver_channel(store, record, "worker-1") is False
+
+    assert channel.sends == []
+    assert await store.get_record("m-forgotten") is None
+
+
+async def test_a_resumed_send_forgotten_at_its_attempt_is_not_taken_for_unsent(monkeypatch, store, caplog):
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await create_record(store, answered_channel_record("m-forgotten", "aaaaaaaaaabbbbbbbbbb"))
+    await ChannelSendLedger(ConversationsSettings()).append("m-forgotten", CHUNK_CHARS, ["w0-1"])
+    forget_record_before(monkeypatch, "m-forgotten", "bump_attempt")
+
+    assert await delivery_module.deliver("m-forgotten") is True
+
+    assert channel.sends == []
+    assert any("m-forgotten is gone" in message and "after 1/2 chunk(s)" in message for message in caplog.messages)
 
 
 async def test_a_transient_ledger_read_error_leaves_the_record_deliverable(monkeypatch, delivery_redis, store):

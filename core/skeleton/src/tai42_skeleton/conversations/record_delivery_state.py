@@ -16,9 +16,9 @@ from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
+    _BUMP_ATTEMPT_LUA,
     _CLAIM_DELIVERY_LUA,
     _DELIVERED_LUA,
-    _F_ATTEMPTS,
     _FAILED_LUA,
     _PROVISIONAL_LUA,
     _RECEIPT_LUA,
@@ -62,9 +62,12 @@ class RecordDeliveryMixin(RecordStoreBase):
             )
 
     async def bump_attempt(self, message_id: str) -> int:
-        """Increment and return the record's attempt count — one per send attempt."""
+        """Increment and return the record's attempt count — one per send attempt.
+
+        -1 when the record is gone, and nothing is written.
+        """
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(await awaited(r.hincrby(self.settings.keyspace.record_key(message_id), _F_ATTEMPTS, 1)))
+            return int(await eval_script(r, _BUMP_ATTEMPT_LUA, 1, self.settings.keyspace.record_key(message_id)))
 
     async def mark_provisional(
         self, message_id: str, sends: list[SentMessage], attempts: int, now: float, token: str

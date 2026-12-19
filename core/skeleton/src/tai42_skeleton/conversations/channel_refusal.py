@@ -121,12 +121,13 @@ async def admit_channel_send(
     max_chars: int,
     attempts: int,
     token: str,
-) -> bool:
+) -> int | None:
     """The pre-first-chunk admission refusals for a fresh send.
 
-    Returns ``True`` when the send must stop (the record was refused), ``False`` when it may
-    proceed. Refuses — before any chunk goes out — a part whose media/template/options the channel
-    cannot render, a template or form part the channel's own checks refuse
+    Returns ``None`` when the send may proceed, and the failed write's code
+    (:meth:`~tai42_skeleton.conversations.records.ConversationRecordStore.mark_failed`) when the
+    record was refused and the send must stop. Refuses — before any chunk goes out — a part whose
+    media/template/options the channel cannot render, a template or form part the channel's own checks refuse
     (:func:`~tai42_skeleton.channels.capabilities.check_channel_part`: the template hook, the subset
     walk, the form hook), and an answer whose total chunk count is over the fan-out cap. Each
     refusal fails the record and sends the uniform notice. All are ADMISSION decisions, never
@@ -137,8 +138,7 @@ async def admit_channel_send(
     """
     missing = unsupported_rich_capability(channel, parts)
     if missing is not None:
-        await _refuse_unrenderable_parts(store, record, channel, missing, attempts, token)
-        return True
+        return await _refuse_unrenderable_parts(store, record, channel, missing, attempts, token)
     final_chunks = {part_index: chunk for part_index, chunk, final in pending if final}
     for part_index, part in enumerate(parts):
         if part.template is None and part.schema is None:
@@ -146,17 +146,15 @@ async def admit_channel_send(
         try:
             check_channel_part(channel, message=final_chunks[part_index], template=part.template, schema=part.schema)
         except ValueError as exc:
-            await _refuse_undrawable_part(store, record, channel, part_index, exc, attempts, token)
-            return True
+            return await _refuse_undrawable_part(store, record, channel, part_index, exc, attempts, token)
     # The cap counts the chunks of EVERY part (each part is chunked independently — its
     # boundaries are message boundaries), so the whole ordered answer is bounded by one knob.
     from tai42_skeleton.conversations import delivery as _pkg
 
     answer_chunks = sum(len(_pkg.split_message(text, max_chars)) for text in part_texts)
     if answer_chunks > store.settings.max_outbound_chunks:
-        await _refuse_oversized_answer(store, record, channel, answer_chunks, attempts, token)
-        return True
-    return False
+        return await _refuse_oversized_answer(store, record, channel, answer_chunks, attempts, token)
+    return None
 
 
 async def _refuse_oversized_answer(
@@ -166,12 +164,13 @@ async def _refuse_oversized_answer(
     chunk_count: int,
     attempts: int,
     token: str,
-) -> None:
+) -> int:
     """Refuse an answer past the fan-out cap: fail the record loudly, then notify the participant.
 
     The whole answer is refused rather than fanned out or truncated. When THIS worker's write
     terminalises the record, the reachable participant is told the uniform could-not-deliver notice
     through the same channel; a foreign takeover owns the record, so this worker sends no notice.
+    Returns the failed write's code.
     """
     settings = store.settings
     logger.error(
@@ -185,6 +184,7 @@ async def _refuse_oversized_answer(
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
     if failed == 1:
         await notify_refusal(store, record, channel)
+    return failed
 
 
 async def _refuse_unrenderable_parts(
@@ -194,14 +194,14 @@ async def _refuse_unrenderable_parts(
     missing: str,
     attempts: int,
     token: str,
-) -> None:
+) -> int:
     """Fail a record whose parts need a richer-send capability the channel does not advertise, then notify.
 
     Covers a media/template/options/schema part routed to a text-only channel: the record fails
     loudly and terminally so it is never re-driven, and no half-rendered send goes out. The channel
     is reachable but refused this reply's shape, so — when THIS worker's write terminalises the
     record — the participant is told the uniform could-not-deliver notice through the same channel;
-    the missing capability itself stays an operator signal in the log.
+    the missing capability itself stays an operator signal in the log. Returns the failed write's code.
     """
     logger.error(
         "conversations: record %s carries a part needing %s, which channel %r does not advertise support for; "
@@ -213,6 +213,7 @@ async def _refuse_unrenderable_parts(
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
     if failed == 1:
         await notify_refusal(store, record, channel)
+    return failed
 
 
 async def _refuse_undrawable_part(
@@ -223,7 +224,7 @@ async def _refuse_undrawable_part(
     refusal: ValueError,
     attempts: int,
     token: str,
-) -> None:
+) -> int:
     """Fail a record with a template or form part the channel's own checks refuse, then notify.
 
     The channel advertises the part's capability but cannot draw this part (a form outside the
@@ -231,7 +232,7 @@ async def _refuse_undrawable_part(
     cannot map). The record fails loudly and terminally so it is never re-driven, and no part of
     the reply goes out. When THIS worker's write terminalises the record, the participant is told
     the uniform could-not-deliver notice through the same channel; the refusal itself, naming the
-    property, parameter or limit, stays an operator signal in the log.
+    property, parameter or limit, stays an operator signal in the log. Returns the failed write's code.
     """
     logger.error(
         "conversations: record %s part %d cannot be drawn on channel %r: %s; failing the record before any "
@@ -244,6 +245,7 @@ async def _refuse_undrawable_part(
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
     if failed == 1:
         await notify_refusal(store, record, channel)
+    return failed
 
 
 __all__ = ["admit_channel_send", "notify_refusal", "unsupported_rich_capability"]

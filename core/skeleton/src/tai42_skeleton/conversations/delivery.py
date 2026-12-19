@@ -92,8 +92,8 @@ async def deliver(message_id: str) -> bool:
 
     Takes the atomic claim FIRST, so a record already terminal, gone, or under another
     worker's live lease is left untouched. A record still at intake carries no answer and
-    refuses loudly. Returns whether the record was there: ``False`` only where it is gone, so
-    nothing was sent.
+    refuses loudly. Returns ``False`` only where the record was found gone before anything of
+    it was sent; a record gone later, its send begun, is ``True``.
     """
     store = get_conversations_manager().records
     token = uuid4().hex
@@ -145,10 +145,8 @@ async def deliver(message_id: str) -> bool:
         )
         return True
     if conversation_door_kind(record.door) == "channel":
-        await _deliver_channel(store, record, token)
-    else:
-        await _deliver_api(store, record, token)
-    return True
+        return await _deliver_channel(store, record, token)
+    return await _deliver_api(store, record, token)
 
 
 async def _ledgered_sends(message_id: str, door: str) -> list[SentMessage]:

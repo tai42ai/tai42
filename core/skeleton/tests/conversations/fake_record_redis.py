@@ -479,12 +479,6 @@ class FakeRecordRedis:
         self._strings[key] = str(new)
         return new
 
-    async def hincrby(self, key: str, field: str, amount: int) -> int:
-        target = self._hashes.setdefault(key, {})
-        new = int(target.get(field, "0")) + amount
-        target[field] = str(new)
-        return new
-
     def scan_iter(self, match: str) -> AsyncIterator[str]:
         prefix = match.rstrip("*")
 
@@ -603,6 +597,14 @@ class FakeRecordRedis:
             return -1
         self._hdel(keys[0], "turn_handed")
         return 1
+
+    def _bump_attempt_script(self, keys: list[str], argv: list[str]) -> int:
+        target = self._hashes.get(keys[0], {})
+        if "data" not in target:
+            return -1
+        attempts = int(target.get("attempts", "0")) + 1
+        self._hset(keys[0], "attempts", str(attempts))
+        return attempts
 
     def _delete_script(self, keys: list[str], argv: list[str]) -> int:
         removed = self._delete_row(keys, keys[0], argv[0])
@@ -964,6 +966,7 @@ class FakeRecordRedis:
             "conversations:record:delete": self._delete_script,
             "conversations:record:turn_handed": self._turn_handed_script,
             "conversations:record:turn_taken_back": self._turn_taken_back_script,
+            "conversations:record:bump_attempt": self._bump_attempt_script,
             "conversations:record:begin_send": self._begin_send_script,
             "conversations:record:complete_send": self._complete_send_script,
             "conversations:record:end_send": self._end_send_script,
