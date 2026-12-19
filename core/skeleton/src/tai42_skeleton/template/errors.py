@@ -84,6 +84,21 @@ class HolderUnreadableError(Exception):
         super().__init__(f"{head}: a holder could not be read ({fault_type})")
 
 
+class StoredFileHoldUnreadableError(OperationError):
+    """A stored-file delete refused in a process whose holders' readers no start armed.
+
+    What holds a stored file is read by referees a started app registers; a process that never
+    started cannot tell held from free, so nothing is deleted.
+    """
+
+    status: ClassVar[int] = 501
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self) -> None:
+        """Build the error with its fixed text."""
+        super().__init__("stored files cannot be deleted here: what holds them is read only by a running server")
+
+
 class PartialDirectoryDeleteError(Exception):
     """A directory delete failed once the provider had begun deleting.
 

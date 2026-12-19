@@ -46,7 +46,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage, install_provider_records
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_use import EveryStoredIdUsable
-from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee, fresh_referees
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
 from .._stopped_boot import boot_stopped_at
@@ -302,6 +302,8 @@ async def test_a_store_making_no_directories_whose_operator_made_the_records_dir
     (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
 
     await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
+    # The stopped boot leaves the un-booted app; its delete check reads holds as a start opens them.
+    fresh_referees(monkeypatch)
 
     assert (await _upload("a.txt", "hello")).status_code == 200
     assert await _listed() == ["a.txt"]
@@ -330,6 +332,8 @@ async def test_an_upload_whose_record_s_directory_a_store_making_no_directories_
     (tmp_path / STORED_FILE_RECORDS_PREFIX.rstrip("/")).mkdir()
     (tmp_path / "notes").mkdir()
     await boot_stopped_at(monkeypatch, "_spawn_sessions_reaper", Manifest())
+    # The stopped boot leaves the un-booted app; the refused upload's removal reads holds as a start opens them.
+    fresh_referees(monkeypatch)
 
     with caplog.at_level(logging.ERROR):
         refused = await _served_upload("notes/a.txt", "hello")

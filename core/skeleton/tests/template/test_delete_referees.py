@@ -11,6 +11,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
+from tai42_skeleton.template.errors import StoredFileHoldUnreadableError
 
 from .._fakes.template_holders import fresh_referees
 from ..app._fixtures.reload import reload_with
@@ -58,11 +59,30 @@ def test_a_second_registration_of_one_referee_raises() -> None:
         reg.register(_first)
 
 
-async def test_reset_clears_the_registry() -> None:
+async def test_a_closed_registry_refuses_the_gather_and_asks_no_referee() -> None:
+    asked: list[str] = []
+
+    async def _asked() -> dict[str, list[ReferenceHolder]]:
+        asked.append("asked")
+        return {}
+
+    reg = TemplateDeleteRefereeRegistry()
+    reg.register(_asked)
+    with pytest.raises(
+        StoredFileHoldUnreadableError,
+        match=r"^stored files cannot be deleted here: what holds them is read only by a running server$",
+    ):
+        await reg.held_templates()
+    assert asked == []
+
+
+async def test_opening_clears_the_registry_and_the_gather_answers() -> None:
     reg = TemplateDeleteRefereeRegistry()
     reg.register(_first)
-    reg.reset()
+    reg.open()
     assert await reg.held_templates() == {}
+    reg.register(_first)
+    assert await reg.held_templates() == {"jq/gate": [_holder("a")]}
 
 
 async def test_the_storage_facet_registers_into_the_registry(registry: TemplateDeleteRefereeRegistry) -> None:

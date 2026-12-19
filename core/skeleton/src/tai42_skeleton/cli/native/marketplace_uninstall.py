@@ -8,7 +8,9 @@ stored env and builds the worker bus, and the process app bound as a server bind
 host-side config pipeline (:meth:`~tai42_skeleton.config.service.ConfigService.host_side`): the
 install-store row, the plugin environments and the manifest change exactly as a running server's
 uninstall changes them. Nothing reloads here: a server loads the uninstall on its next start, and a
-server that is running keeps what it loaded until then. A refusal is rendered by
+server that is running keeps what it loaded until then. A plugin whose skill files are stored is
+refused before anything is removed: what holds a stored file is read only by a running server, so
+it is uninstalled through one. A refusal is rendered by
 :func:`~tai42_skeleton.cli.native.host_boot.run_host_command`: its text and each note added to
 it, such as the unwind's note that the previous plugin environment was restored.
 """

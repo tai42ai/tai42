@@ -681,6 +681,18 @@ def _stored_file_records_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _template_delete_referees_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the process app an empty template-delete referee registry, opened as a start opens it.
+
+    Most tests reach a stored-file delete on the process app without entering its lifespan; a test
+    of a process that never started installs a closed registry of its own.
+    """
+    from tests._fakes.template_holders import fresh_referees
+
+    fresh_referees(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def person_limits(monkeypatch: pytest.MonkeyPatch) -> MemoryPersonLimits:
     """Keep the per-person overrides in memory, empty; a test of their Postgres store installs its own."""
     return install_person_limits(monkeypatch, MemoryPersonLimits())

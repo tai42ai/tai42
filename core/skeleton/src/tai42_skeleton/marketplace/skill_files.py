@@ -97,7 +97,8 @@ async def delete_skill_items(names: Collection[str]) -> None:
 
     The files are the store's records under ``.tai42-skills/<item>/``; none read deletes nothing. A
     record naming one of them refuses the whole delete, nothing deleted, with the store's ``409``
-    naming the holders in the caller's view.
+    naming the holders in the caller's view. In a process no start armed to read the holders, any
+    file read refuses the whole delete, nothing deleted.
     """
     await _delete_folders(installed_skill_item_folder(name) for name in names)
 

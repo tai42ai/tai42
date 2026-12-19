@@ -363,7 +363,8 @@ class _InstallFlow(_InstallerBase):
         Order: read the stored record (unknown ref → not-installed); reconstruct the spec
         from LOCAL truth; refuse a shipped connector with a connection in use; delete every
         installed version's folder of each ``skill`` item, all or none under the store's hold (a
-        held file refuses the uninstall, nothing removed); for a packaged
+        held file refuses the uninstall, nothing removed, and so does every stored file in a
+        process no start armed to read the hold); for a packaged
         plugin, rebuild the layer without it and swap it in (an ``mcp-server`` package builds
         nothing and its ``current`` is withdrawn); unpatch the manifest through the one door and
         converge it the way this installer's door converges — the fleet reloads now, or the

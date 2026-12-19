@@ -774,7 +774,9 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
     app = instance.build_app()
     monkeypatch.setattr(app._storage_registry, "_provider", provider)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
-    monkeypatch.setattr(app._serving_core, "_template_delete_referee_registry", TemplateDeleteRefereeRegistry())
+    referees = TemplateDeleteRefereeRegistry()
+    referees.open()
+    monkeypatch.setattr(app._serving_core, "_template_delete_referee_registry", referees)
     resource_manager = app.storage.resource_manager
 
     result = await ingest_media(

@@ -437,7 +437,8 @@ def uninstall(
             "--offline",
             help="Run on the deployment host with no server: remove the plugin from the install store, the "
             "plugin environments and the manifest under the fleet lock; a server loads the change on its "
-            "next start. Needs the server package (tai42-skeleton) installed with the CLI.",
+            "next start. A plugin whose skill files are stored is refused: uninstall it through the running "
+            "server. Needs the server package (tai42-skeleton) installed with the CLI.",
         ),
     ] = False,
 ) -> None:

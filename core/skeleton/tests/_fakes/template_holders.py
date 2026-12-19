@@ -97,8 +97,9 @@ def held_records_shared_with_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def fresh_referees(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    """Install an empty template-delete referee registry on the app for one test."""
+    """Install an empty template-delete referee registry on the app for one test, opened as a start opens it."""
     registry = TemplateDeleteRefereeRegistry()
+    registry.open()
     monkeypatch.setattr(instance.app._serving_core, "_template_delete_referee_registry", registry)
     return registry
 

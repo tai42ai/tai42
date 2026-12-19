@@ -28,7 +28,7 @@ from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
 from tai42_skeleton.storage import ownership as ownership_module
 
 from ..marketplace._installer_fakes import Harness, layer_inputs
-from ..marketplace._skill_files_world import SkillWorld, skill_spec, skill_world, version_folder
+from ..marketplace._skill_files_world import SkillWorld, skill_spec, skill_world
 
 _REF = "tai42/toolbox"
 _TOOL = {"kind": "tool", "name": "gen-uuid", "module": "pkg.tools.uuid", "description": "d"}
@@ -190,24 +190,6 @@ def _serve_skill_world(monkeypatch: pytest.MonkeyPatch, world: SkillWorld) -> No
     monkeypatch.setattr(marketplace_uninstall, "deployment", _booted)
     monkeypatch.setattr(ConfigService, "host_side", lambda: world.h.svc)
     monkeypatch.setattr(marketplace_uninstall, "Installer", lambda **kw: world.h.installer(converge=kw["converge"]))
-
-
-def test_an_offline_uninstall_of_a_held_skill_file_exits_non_zero_with_the_store_s_refusal(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with skill_world(monkeypatch) as world:
-        _serve_skill_world(monkeypatch, world)
-        head = world.hold(monkeypatch, f"{version_folder('1.0.0')}/SKILL.md")
-
-        result = _invoke()
-
-    assert result.exit_code == 1, result.output
-    assert result.output == (
-        f"Error: {head} — held by:\n- hook: 1 not readable with your role\n"
-        "ask someone with access to 'hooks' to remove those references first\n"
-    )
-    assert world.stored(version_folder("1.0.0"))
-    assert _REF in world.h.store.rows
 
 
 def test_an_offline_uninstall_where_no_stored_files_are_kept_exits_non_zero_with_the_store_s_text(

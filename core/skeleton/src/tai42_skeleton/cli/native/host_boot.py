@@ -73,10 +73,11 @@ def run_host_command[T](main: Coroutine[Any, Any, T]) -> T:
 
     One loop runs the boot read and the command, so a pooled client the boot read opens is used
     on the loop that created it. A marketplace refusal (the plugins directory's included), an
-    operation refusal (a stored file a record holds, a store this deployment does not keep), an
-    unset setting, an incomplete database setting, an unreachable database, and a refusal of the boot
-    preflight (a pending schema, an unreadable migrations chain, a plugin the boot refuses, an
-    installed distribution's unreadable metadata) is a :class:`click.ClickException` carrying
+    operation refusal (a stored file's delete, whose holders only a running server reads; a store
+    this deployment does not keep), an unset setting, an incomplete database setting, an
+    unreachable database, and a refusal of the boot preflight (a pending schema, an unreadable
+    migrations chain, a plugin the boot refuses, an installed distribution's unreadable
+    metadata) is a :class:`click.ClickException` carrying
     the operator text: the error's message, then each note added to it (a pip failure's message
     is followed by pip's report).
     """
