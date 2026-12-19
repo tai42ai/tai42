@@ -209,7 +209,7 @@ in three jobs, each under a gate the `changes` job sets: `e2e` under `run_e2e`
 `ui-e2e` under `run_ui`, and `e2e-memory` under `run_memory`. `e2e` and `ui-e2e`
 also skip a release-please train (its branch, and its release merge on `main`) and a
 diff that carries only release bookkeeping (`needs_heavy`), but for a forced-full
-dispatch or the weekly schedule:
+dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
 
 - `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
   into suite shards; with no e2e target set, the arq leg adds two entries of its
