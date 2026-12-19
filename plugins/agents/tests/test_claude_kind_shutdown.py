@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
-from tai42_kit.llm.settings import model_replay_settings
+from tai42_kit.model_replay_settings import model_replay_settings
 
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE
 from tai42_agents.claude_code.engine.protocol import (
