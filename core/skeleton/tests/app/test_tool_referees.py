@@ -128,14 +128,14 @@ async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -
             kind="schedule",
             tag="schedules",
             name="nightly-cleanup",
-            summary="schedule 'nightly-cleanup'",
+            summary="schedule 'nightly-cleanup' fires 'echo'",
             owned_kind="schedules",
         ),
         ReferenceHolder(
             kind="schedule",
             tag="schedules",
             name="weekly-digest",
-            summary="schedule 'weekly-digest'",
+            summary="schedule 'weekly-digest' fires 'echo'",
             owned_kind="schedules",
         ),
     ]
@@ -155,12 +155,20 @@ async def test_schedule_referee_answers_every_asked_name_from_one_export(monkeyp
     assert answer == {
         "echo": [
             ReferenceHolder(
-                kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
+                kind="schedule",
+                tag="schedules",
+                name="nightly",
+                summary="schedule 'nightly' fires 'echo'",
+                owned_kind="schedules",
             )
         ],
         "alerts": [
             ReferenceHolder(
-                kind="schedule", tag="schedules", name="hourly", summary="schedule 'hourly'", owned_kind="schedules"
+                kind="schedule",
+                tag="schedules",
+                name="hourly",
+                summary="schedule 'hourly' fires 'alerts'",
+                owned_kind="schedules",
             )
         ],
     }
@@ -182,7 +190,11 @@ async def test_schedule_referee_reads_the_tool_field_whatever_the_backend_key(mo
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     assert await _ask(tool_referees._schedule_referee, "echo") == [
         ReferenceHolder(
-            kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'", owned_kind="schedules"
+            kind="schedule",
+            tag="schedules",
+            name="nightly",
+            summary="schedule 'nightly' fires 'echo'",
+            owned_kind="schedules",
         )
     ]
 
@@ -257,8 +269,33 @@ async def test_hook_referee_blocks_on_matching_tool(monkeypatch) -> None:
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
     holders = await _ask(tool_referees._hook_referee, "echo")
     assert holders == [
-        ReferenceHolder(kind="hook", tag="hooks", name="alerts-hook", summary="hook 'alerts-hook'", owned_kind="hooks")
+        ReferenceHolder(
+            kind="hook",
+            tag="hooks",
+            name="alerts-hook",
+            summary="hook 'alerts-hook' targets 'echo'",
+            owned_kind="hooks",
+        )
     ]
+
+
+async def test_hook_and_schedule_referees_name_the_branch_tool_they_hold(monkeypatch) -> None:
+    async def fake_list_hooks() -> dict[str, object]:
+        return {"h1": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="echo_ext")}
+
+    async def fake_export() -> list[ScheduleRecord]:
+        return [_record("nightly", "echo_ext")]
+
+    import tai42_skeleton.hooks.cache as hooks_cache
+    import tai42_skeleton.operations.schedules as schedules_mod
+
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
+    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
+    asked = frozenset({"echo", "echo_ext"})
+    hooks = await tool_referees._hook_referee(asked)
+    schedules = await tool_referees._schedule_referee(asked)
+    assert [holder.summary for holder in hooks["echo_ext"]] == ["hook 'relay-hook' targets 'echo_ext'"]
+    assert [holder.summary for holder in schedules["echo_ext"]] == ["schedule 'nightly' fires 'echo_ext'"]
 
 
 # -- platform referee: conversation routes -----------------------------------

@@ -201,7 +201,9 @@ async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
             ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
         )
     ]
-    assert holders == {"demo_report": [holder_kinds.SCHEDULE.holder(name="m", summary="schedule 'm'")]}
+    assert holders == {
+        "demo_report": [holder_kinds.SCHEDULE.holder(name="m", summary="schedule 'm' fires 'demo_report'")]
+    }
 
 
 async def test_the_backup_section_round_trips_through_the_fake_backend():

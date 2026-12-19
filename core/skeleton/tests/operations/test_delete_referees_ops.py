@@ -422,7 +422,7 @@ def _hook_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=list_hooks))
     registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
-    return "hook 'relay-hook'"
+    return "hook 'relay-hook' targets 'p'"
 
 
 def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -443,7 +443,7 @@ def _schedule_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
 
     monkeypatch.setattr(schedules_mod, "export_schedules_raw", export)
     registered_records(monkeypatch, {"schedules": {"nightly": FixtureRecord(owner="deployment")}})
-    return "schedule 'nightly'"
+    return "schedule 'nightly' fires 'p'"
 
 
 def _park_holds_p(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -625,7 +625,7 @@ def test_a_base_missing_record_named_by_a_hook_is_refused(versioning_pg, monkeyp
             registered_records(monkeypatch, {"hooks": {"relay-hook": FixtureRecord(owner="deployment")}})
             with pytest.raises(ConflictError) as caught:
                 await preset_ops.delete_preset("relay")
-            assert "- hook 'relay-hook'\n" in caught.value.message
+            assert "- hook 'relay-hook' targets 'relay'\n" in caught.value.message
             assert instance.app.preset_manager.is_quarantined("relay")
 
     asyncio.run(run())

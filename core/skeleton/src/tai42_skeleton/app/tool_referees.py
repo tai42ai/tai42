@@ -5,9 +5,11 @@ the same public seams plugins use. Asked once for every tool name an action move
 each referee answers, keyed by name, one :class:`~tai42_contract.tools.ReferenceHolder` per live
 reference its store still has on that name: a schedule firing it, a hook targeting it, a
 conversation route pointing at it, a parked interaction whose resume continuation is it, a
-pending state save under it, or state records keyed under it as a ``tool`` subject target. The
-settings and the tool-extensions map are not referees: they are the holder gather's own legs
-over the configuration it judges (:class:`~tai42_skeleton.operations.holders.JudgedConfig`).
+pending state save under it, or state records keyed under it as a ``tool`` subject target. A
+referee is asked a set of names and cannot tell a preset from its branches, so each holder's
+summary names the tool it holds. The settings and the tool-extensions map are not referees:
+they are the holder gather's own legs over the configuration it judges
+(:class:`~tai42_skeleton.operations.holders.JudgedConfig`).
 Every referee only reads (the previews and the unpick check of a config write call them). An
 empty answer is no objection; a raising referee fails the gate loudly: an unreadable holder
 store must never let a stranding rename or delete through.
@@ -63,7 +65,9 @@ async def _schedule_referee(names: frozenset[str]) -> dict[str, list[ReferenceHo
     return _by_name(
         (
             record.target_name,
-            holder_kinds.SCHEDULE.holder(name=record.name, summary=f"schedule {record.name!r}"),
+            holder_kinds.SCHEDULE.holder(
+                name=record.name, summary=f"schedule {record.name!r} fires {record.target_name!r}"
+            ),
         )
         for record in records
         if record.target_kind == "tool" and record.target_name in names
@@ -75,15 +79,16 @@ async def _hook_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder
 
     hooks = await get_hooks_manager().list_hooks()
     return _by_name(
-        (params.target_name, holder_kinds.HOOK.holder(name=params.name, summary=f"hook {params.name!r}"))
+        (
+            params.target_name,
+            holder_kinds.HOOK.holder(name=params.name, summary=f"hook {params.name!r} targets {params.target_name!r}"),
+        )
         for params in hooks.values()
         if params.target_kind == "tool" and params.target_name in names
     )
 
 
 async def _conversation_route_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    # A referee is asked a set of names and cannot tell the preset from its branches, so each
-    # holder names the route's target.
     from tai42_skeleton.operations.reference_graph import routes_bound_to
 
     routes = await routes_bound_to(set(names))
