@@ -11,7 +11,7 @@ import base64
 import mimetypes
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 from urllib.parse import urlsplit
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
@@ -46,8 +46,10 @@ class _ImageBlocksMixin(_ChatModel):
     A vendor's hook may call another of them, so a block already in that form is handed on as it is.
     """
 
-    @staticmethod
-    def _handed(block: dict[str, Any]) -> dict[str, Any]:
+    _provider: ClassVar[str]
+
+    @classmethod
+    def _handed(cls, block: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError
 
     def _generate(
@@ -103,8 +105,8 @@ class _ImageBlocksMixin(_ChatModel):
 class _GoogleBlocks(_ImageBlocksMixin):
     """Gemini fetches a file by its URI: the vendor's class downloads a ``url`` and sends a ``file_id`` as that URI."""
 
-    @staticmethod
-    def _handed(block: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _handed(cls, block: dict[str, Any]) -> dict[str, Any]:
         url = _url_of(block)
         if url is None:
             return block
@@ -128,14 +130,14 @@ class _OllamaBlocks(_ImageBlocksMixin):
     Its client reads a text naming a file of the host as that file, so the image is handed as bytes, never as text.
     """
 
-    @staticmethod
-    def _handed(block: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _handed(cls, block: dict[str, Any]) -> dict[str, Any]:
         if block.get("type") not in ("image", "image_url"):
             return block
         url = _url_of(block)
         if url is not None:
             if not is_data_uri(url):
-                check_image_links("ollama")
+                check_image_links(cls._provider)
                 return block
             return {"type": "image", "base64": read_data_uri(url).content()}
         encoded = block.get("base64") or block.get("data")
@@ -145,8 +147,8 @@ class _OllamaBlocks(_ImageBlocksMixin):
 class _ChatCompletionsBlocks(_ImageBlocksMixin):
     """The API takes the chat-completions image; the vendor's class sends the library's own on as it is."""
 
-    @staticmethod
-    def _handed(block: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _handed(cls, block: dict[str, Any]) -> dict[str, Any]:
         if block.get("type") == "image" and is_data_content_block(block):
             return convert_to_openai_image_block(block)
         return block
@@ -197,7 +199,7 @@ def _intake(provider: str) -> _ImageIntake:
 def image_handing_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[M]:
     """The class to build ``provider``'s models from: ``vendor``, handed each image in the form its API takes."""
     hooks = _intake(provider).hooks
-    return vendor if hooks is None else with_hooks(vendor, hooks)
+    return vendor if hooks is None else with_hooks(vendor, hooks, _provider=provider)
 
 
 def check_image_links(provider: str) -> None:

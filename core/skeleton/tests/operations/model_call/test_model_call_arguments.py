@@ -85,6 +85,24 @@ _AT_BOTH_FACES = [
     pytest.param(
         {"llm_provider": 5}, _ROUTE_PREFIX, "llm_provider: Input should be a valid string", id="a value of a wrong type"
     ),
+    pytest.param(
+        {"input": {"text": "hi"}, "thread": " "},
+        _ROUTE_PREFIX,
+        "thread: String should match pattern '\\S'",
+        id="a blank thread",
+    ),
+    pytest.param(
+        {"input": {"text": "hi"}, "thread": "t", "checkpoint": " "},
+        _ROUTE_PREFIX,
+        "checkpoint: String should match pattern '\\S'",
+        id="a blank checkpoint",
+    ),
+    pytest.param(
+        {"input": {"text": "hi"}, "thread": "t", "checkpoint_provider": " "},
+        _ROUTE_PREFIX,
+        "checkpoint_provider: String should match pattern '\\S'",
+        id="a blank checkpoint_provider",
+    ),
 ]
 
 
@@ -112,11 +130,3 @@ async def test_both_faces_name_every_refusal_of_the_arguments_in_the_same_words(
 ) -> None:
     assert await _route_refusal(arguments) == route_prefix + refusals
     assert await _tool_refusal(monkeypatch, arguments) == _TOOL_PREFIX + refusals
-
-
-@pytest.mark.usefixtures("preset_use_admitted", "door_context", "preset_manager_restored")
-async def test_a_blank_thread_is_refused_at_both_faces_in_the_same_words(monkeypatch: pytest.MonkeyPatch) -> None:
-    arguments = {"input": {"text": "hi"}, "thread": " "}
-    refusal = "invalid model call: thread: String should match pattern '\\S'"
-    assert await _route_refusal(arguments) == refusal
-    assert await _tool_refusal(monkeypatch, arguments) == refusal

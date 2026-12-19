@@ -35,7 +35,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.content import bind_uploads
-from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, ToolsReach
+from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, NonBlank, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 from tai42_skeleton.operations.model_call.pause.thread_wait import thread_held_for_call
 from tai42_skeleton.operations.model_call.prepare import PreparedCall, prepare_call
@@ -152,9 +152,9 @@ async def model_call(
     llm_provider: str | None = None,
     llm_kwargs: dict[str, Any] | None = None,
     max_steps: PositiveInt | None = None,
-    thread: str | None = None,
-    checkpoint: str | None = None,
-    checkpoint_provider: str | None = None,
+    thread: NonBlank | None = None,
+    checkpoint: NonBlank | None = None,
+    checkpoint_provider: NonBlank | None = None,
     system_content_kwargs: dict[str, Any] | None = None,
     user_content_kwargs: dict[str, Any] | None = None,
 ) -> Any:
