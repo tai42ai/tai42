@@ -87,12 +87,13 @@ def split_message(text: str, max_chars: int) -> list[str]:
 # -- one-record delivery -----------------------------------------------------
 
 
-async def deliver(message_id: str) -> None:
+async def deliver(message_id: str) -> bool:
     """Drive one record's delivery to a terminal or provisional state, exactly once.
 
     Takes the atomic claim FIRST, so a record already terminal, gone, or under another
     worker's live lease is left untouched. A record still at intake carries no answer and
-    refuses loudly.
+    refuses loudly. Returns whether the record was there: ``False`` only where it is gone, so
+    nothing was sent.
     """
     store = get_conversations_manager().records
     token = uuid4().hex
@@ -105,11 +106,11 @@ async def deliver(message_id: str) -> None:
     if claimed != 1:
         # Not an error: terminal, gone, or held by another worker's live lease.
         logger.debug("conversations: record %s was not claimed for delivery (claim returned %d)", message_id, claimed)
-        return
+        return claimed != -1
     record = await store.get_record(message_id)
     if record is None:
         # Deleted between the claim and this re-read.
-        return
+        return False
     if record.delivery_status is not DeliveryStatus.PENDING_DELIVERY:
         # The claim admits only pending_delivery; a provisional record is fully sent and
         # awaits a receipt. Reaching here means the claim and this guard disagree.
@@ -142,11 +143,12 @@ async def deliver(message_id: str) -> None:
             record.attempts,
             outcome,
         )
-        return
+        return True
     if conversation_door_kind(record.door) == "channel":
         await _deliver_channel(store, record, token)
     else:
         await _deliver_api(store, record, token)
+    return True
 
 
 async def _ledgered_sends(message_id: str, door: str) -> list[SentMessage]:

@@ -6,14 +6,15 @@ minted as an ``operator`` record of the address's conversation, keyed by what it
 as its target, so the thread reads it as the session's own, and a text of a turn on a route's message names that
 message's record as its turn, so the message's held state writes settle on it — and driven through the delivery
 machine before the call returns: a send made again for the same key finds the record and drives the delivery
-it began, so the address reads a reply twice only where the medium accepted it twice. A route with a reply program
+it began, so the address reads a reply twice only where the medium accepted it twice; a record forgotten with its thread
+between its mint and its send is minted again, in the thread the address goes by then. A route with a reply program
 builds a text's parts from ``{text, structured?}`` as it builds them from a tool's result, under a ``$turn`` rebuilt
 from the route's record of the message with the session's read of its thread as of the reply: its null makes the reply
 silence, a record that names no turn, and its failure the reply's failed record, the sender reading the route's error
 line. A reply to a structured event's input carries the event's kind: no participant sent the event, so no catalogue
 line answers it — none is owed it, its reply's failure sends none and a part the channel refuses earns no notice. A
-linked person's key goes where the person last wrote from on the route. A route that no longer exists carries no
-reply: the reply is logged at ERROR and nothing is sent.
+linked person's key goes where the person last wrote from on the route. A route that no longer exists carries no reply:
+the reply is logged at ERROR and nothing is sent.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import deliver
+from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.conversations.turn.outcome import (
@@ -51,7 +53,8 @@ async def send_session_reply(reply: SessionReply) -> None:
     """Mint ``reply``'s record where it is not yet, then drive its delivery.
 
     A gone route, and a key whose address the route no longer holds, send nothing, logged at ERROR; a catalogue line
-    owed a structured event's input sends nothing, logged: no participant sent it.
+    owed a structured event's input sends nothing, logged: no participant sent it. A record forgotten with its thread
+    before its send is minted again, in the thread the address goes by then.
     """
     manager = cache.get_conversations_manager()
     route = await manager.get_route(reply.route_name)
@@ -62,56 +65,70 @@ async def send_session_reply(reply: SessionReply) -> None:
             reply.route_name,
         )
         return
-    if await manager.records.get_record(reply.reply_id) is None:
-        answered = None if reply.turn_message_id is None else await manager.records.get_record(reply.turn_message_id)
-        inbound_kind = "message" if answered is None else answered.inbound_kind
-        if reply.text is None and inbound_kind == "event":
-            logger.info(
-                "conversations: session reply %s is the %r line owed the event %s on route %r; no participant sent "
-                "the event, so nothing is sent",
-                reply.reply_id,
-                reply.line,
-                reply.turn_message_id,
-                reply.route_name,
-            )
+    while True:
+        if await manager.records.get_record(reply.reply_id) is None and not await _mint_reply_record(
+            manager, route, reply
+        ):
             return
-        address = await key_address(manager.records, route.route_name, reply.address)
-        if address is None:
-            logger.error(
-                "conversations: session reply %s goes to %r on route %r, which holds no address of it; nothing is sent",
-                reply.reply_id,
-                reply.address,
-                reply.route_name,
-            )
+        if await deliver(reply.reply_id):
             return
-        outcome = await _reply_outcome(route, reply, answered, address)
-        multichannel = await _multichannel_context(route, address=address, accountable=address)
-        record = _new_record(
-            route=route,
-            message_id=reply.reply_id,
-            thread_id=await _resolve_thread_id(route, multichannel, address),
-            client_address=address,
-            caller_principal=SESSION_REPLY_PRINCIPAL,
-            provider_message_id=None,
-            inbound_text="",
-            inbound_kind=inbound_kind,
-            origin="operator",
-            engine_originated=reply.engine_originated,
-            turn_message_id=None
-            if isinstance(outcome, _SilentOutcome) or reply.text is None
-            else reply.turn_message_id,
-            **_outcome_fields(
-                route.door,
-                outcome,
-                route,
-                inbound_kind=inbound_kind,
-                target_action=None,
-                target=None if reply.session_id is None else ("session", reply.session_id),
-                unseen_pending=None,
-            ),
+        logger.info(
+            "conversations: session reply %s was forgotten with its thread before its send; it is minted again in "
+            "the thread %r goes by now",
+            reply.reply_id,
+            reply.address,
         )
-        await manager.records.create_record(record, route=route, refresh_mode=True)
-    await deliver(reply.reply_id)
+
+
+async def _mint_reply_record(manager: BaseConversationsManager, route: ConversationRoute, reply: SessionReply) -> bool:
+    """Create ``reply``'s record; ``False`` where the send ends with nothing sent, logged."""
+    answered = None if reply.turn_message_id is None else await manager.records.get_record(reply.turn_message_id)
+    inbound_kind = "message" if answered is None else answered.inbound_kind
+    if reply.text is None and inbound_kind == "event":
+        logger.info(
+            "conversations: session reply %s is the %r line owed the event %s on route %r; no participant sent "
+            "the event, so nothing is sent",
+            reply.reply_id,
+            reply.line,
+            reply.turn_message_id,
+            reply.route_name,
+        )
+        return False
+    address = await key_address(manager.records, route.route_name, reply.address)
+    if address is None:
+        logger.error(
+            "conversations: session reply %s goes to %r on route %r, which holds no address of it; nothing is sent",
+            reply.reply_id,
+            reply.address,
+            reply.route_name,
+        )
+        return False
+    outcome = await _reply_outcome(route, reply, answered, address)
+    multichannel = await _multichannel_context(route, address=address, accountable=address)
+    record = _new_record(
+        route=route,
+        message_id=reply.reply_id,
+        thread_id=await _resolve_thread_id(route, multichannel, address),
+        client_address=address,
+        caller_principal=SESSION_REPLY_PRINCIPAL,
+        provider_message_id=None,
+        inbound_text="",
+        inbound_kind=inbound_kind,
+        origin="operator",
+        engine_originated=reply.engine_originated,
+        turn_message_id=None if isinstance(outcome, _SilentOutcome) or reply.text is None else reply.turn_message_id,
+        **_outcome_fields(
+            route.door,
+            outcome,
+            route,
+            inbound_kind=inbound_kind,
+            target_action=None,
+            target=None if reply.session_id is None else ("session", reply.session_id),
+            unseen_pending=None,
+        ),
+    )
+    await manager.records.create_record(record, route=route, refresh_mode=True)
+    return True
 
 
 async def _reply_outcome(

@@ -15,6 +15,7 @@ from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
 
+from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
@@ -125,8 +126,9 @@ def sessions(world, monkeypatch) -> _Sessions:
     for name in ("map_entry", "reached_session", "close_reached"):
         monkeypatch.setattr(thread_sessions_module, name, getattr(fake, name))
 
-    async def line_delivered(reply_id: str) -> None:
+    async def line_delivered(reply_id: str) -> bool:
         fake.line_sent.append(reply_id)
+        return True
 
     monkeypatch.setattr(session_replies_module, "deliver", line_delivered)
     return fake
@@ -295,6 +297,41 @@ async def test_the_line_a_stopped_turn_owes_sent_after_the_forced_delete_is_a_re
     again = await ops.delete_conversation_thread(LINE.route_name, _THREAD)
     assert again["removed"] == 1
     assert await _listed_threads(world) == []
+    await _settle()
+
+
+@pytest.mark.parametrize("text", [None, "half an answer"])
+@in_virtual_time
+async def test_the_line_a_stopped_turn_owes_minted_before_the_teardown_is_minted_again_and_sent_once(
+    world, sessions, monkeypatch, text
+):
+    await world.routes(LINE)
+    message_id = await _waiting_message(_STRANGER)
+    reply = _late_reply(message_id, text)
+    calls = 0
+
+    async def torn_down_before_the_first_send(reply_id: str) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            sessions.line_sent.append(reply_id)
+            return True
+        minted = await world.lua_env.store.get_record(reply_id)
+        assert minted is not None
+        assert minted.thread_id == _THREAD
+        result = await ops.delete_conversation_thread(LINE.route_name, _THREAD, force=True)
+        assert result["removed"] == 2
+        return await delivery_module.deliver(reply_id)
+
+    monkeypatch.setattr(session_replies_module, "deliver", torn_down_before_the_first_send)
+    await session_replies_module.send_session_reply(reply)
+
+    assert sessions.line_sent == [reply.reply_id]
+    assert await standing_records(world, [message_id, reply.reply_id]) == [reply.reply_id]
+    assert await _listed(world) == [(_THREAD, 1)]
+    (late,) = await _transcript(_THREAD)
+    assert (late["message_id"], late["turn_message_id"]) == (reply.reply_id, None if text is None else message_id)
+    assert sessions.entries == {(LINE.route_name, _STRANGER): "s-1"}
     await _settle()
 
 

@@ -363,6 +363,20 @@ async def test_an_operator_hand_send_fires_with_no_turn(lua_env, hooks, channel)
     assert payload["provider_message_ids"] == ["out-1"]
 
 
+async def test_deliver_reports_a_record_that_is_gone_as_not_there(lua_env):
+    assert await delivery_module.deliver("no-such-record") is False
+
+
+async def test_deliver_reports_a_record_already_sent_as_there(lua_env, hooks, channel):
+    await lua_env.manager.put_route(_channel_route())
+    await create_record(lua_env.store, _reply("m-1"))
+    assert await delivery_module.deliver("m-1") is True
+
+    assert await delivery_module.deliver("m-1") is True
+
+    assert len(channel.sends) == 1
+
+
 # -- the api door -------------------------------------------------------------------
 
 
