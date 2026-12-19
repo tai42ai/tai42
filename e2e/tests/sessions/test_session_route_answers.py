@@ -51,12 +51,12 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
     key = person_key(ownership_stack, uniq)
     api = key.api(ownership_stack.base_url())
     agent = await template(api, uniq, kind_settings={"hold": True, "unanswered_after_hold": True})
-    route = await _route(api, uniq, key.key_id, "agent", agent)
-    user = uniq("end-user")
-    await route_message(api, route, user, "held", wait_seconds=20)
-    session_id = await route_opened_session(api, route)
+    session_id = await opened(api, agent)
+    route = await _route(api, uniq, key.key_id, "session", session_id)
+    # A thread's next message waits for its turn's end, so the queued input is another address's.
+    held = await route_message(api, route, uniq("end-user"), "held", wait_seconds=20)
     await event(api, session_id, "turn.started")
-    await route_message(api, route, user, "queued", wait_seconds=20)
+    queued = await route_message(api, route, uniq("end-user"), "queued", wait_seconds=20)
     inputs = await input_ids(api, session_id, 2)
 
     await close(api, session_id)
@@ -64,8 +64,9 @@ async def test_a_turn_a_forced_close_stops_answers_error_and_the_input_it_drops_
     stopped = await route_reply(api, route, f"session-{session_id}-input-{inputs['held']}")
     dropped = await route_reply(api, route, f"session-{session_id}-input-{inputs['queued']}")
     assert (stopped["answer"], dropped["answer"]) == (ERROR_ANSWER_TEXT, UNAVAILABLE_TEXT)
-    origin = (await api.get(f"/api/sessions/{session_id}"))["origin"]
-    assert stopped["client_address"] == dropped["client_address"] == origin["key"]
+    for reply, sent in ((stopped, held), (dropped, queued)):
+        message = await api.get(f"/api/conversations/{route}/messages/{sent['message_id']}")
+        assert reply["client_address"] == message["client_address"]
 
 
 async def test_a_turn_that_fails_answers_error(ownership_stack: TaiStack, uniq: Callable[[str], str]) -> None:
