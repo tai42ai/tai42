@@ -370,6 +370,27 @@ async def test_a_directory_whose_members_one_holder_reaches_is_refused_naming_it
     assert store.items == items
 
 
+@pytest.mark.parametrize(
+    "delete",
+    [
+        pytest.param(lambda m: m.delete_object("dir/a.j2", standing=nullcontext()), id="object"),
+        pytest.param(lambda m: m.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext()), id="objects"),
+        pytest.param(
+            lambda m: m.delete_template_dir("dir", ["dir/a.j2", "dir/b.j2"], standing=nullcontext()), id="dir"
+        ),
+    ],
+)
+async def test_a_held_object_refused_as_itself_is_never_read(
+    delete: Callable[[ResourceManager], Awaitable[None]],
+) -> None:
+    manager, store = _manager(_INCLUDING_A, held_templates=_holds_dir_a)
+
+    refused = await _held_error(delete(manager))
+
+    assert refused.holders == [_HOLDER]
+    assert store.loads == []
+
+
 async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:
     manager, store = _manager({"dir/a.j2": "A", "dir/b.j2": "B"}, held_templates=_unreadable)
     with pytest.raises(HolderUnreadableError) as caught:

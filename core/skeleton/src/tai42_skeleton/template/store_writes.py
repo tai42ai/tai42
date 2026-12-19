@@ -42,8 +42,9 @@ def _file_delete_head(path: str) -> str:
 class _Holds:
     """One read of what holds a set of stored ids, judged for any part of the set.
 
-    ``held`` is every held stored id with its holders; ``reaching`` the held ids reaching each id of
-    the set, a held id of the set among them; ``through_store`` the holders through the store of each id of the set.
+    ``held`` is every held stored id with its holders; ``reaching`` the held ids the walk started
+    from that reach each id of the set; ``through_store`` the holders through the store of each id
+    of the set.
     """
 
     held: dict[str, list[ReferenceHolder]]
@@ -122,20 +123,22 @@ class StoreWrites:
         if holders:
             raise refusal(head, holders)
 
-    async def _holds(self, ids: frozenset[str], head: str) -> _Holds:
-        """What holds ``ids``, read once.
+    async def _holds(self, ids: frozenset[str], head: str, judged_first: frozenset[str]) -> _Holds:
+        """What holds ``ids``, read once, for a check that judges ``judged_first`` before any other id.
 
-        The holders' records are read under their fault mapping, ``head`` naming the refused change;
-        the held texts, what they include and the holders through the store are read after them and
-        outside it, so a store fault propagates as itself.
+        The walk starts from every held id outside ``judged_first``: a held one of those is refused as
+        itself before any id it reaches is judged, so its text is never read. The holders' records are
+        read under their fault mapping, ``head`` naming the refused change; the held texts, what they
+        include and the holders through the store are read after them and outside it, so a store fault
+        propagates as itself.
         """
         held = await self._gathered(self._held_templates(), head)
-        reaching = await self._roots_reaching_each(frozenset(held), ids)
+        reaching = await self._roots_reaching_each(frozenset(held) - judged_first, ids)
         return _Holds(held, reaching, await self._held_through_store(ids))
 
     async def _refuse_held(self, ids: frozenset[str], head: str) -> None:
         """Raise :class:`StoredObjectHeldError` under ``head`` naming every holder of ``ids``; nothing held passes."""
-        self._refuse((await self._holds(ids, head)).of(ids), head, StoredObjectHeldError)
+        self._refuse((await self._holds(ids, head, ids)).of(ids), head, StoredObjectHeldError)
 
     async def _refuse_write(self, path: str, content: str | bytes) -> None:
         """Raise :class:`StoredTextRefusedError` naming every holder of ``path`` that refuses ``content``.
@@ -195,7 +198,7 @@ class StoreWrites:
         """
         if not paths:
             return
-        holds = await self._holds(frozenset(paths), _file_delete_head(paths[0]))
+        holds = await self._holds(frozenset(paths), _file_delete_head(paths[0]), frozenset(paths[:1]))
         for path in paths:
             self._refuse(holds.of(frozenset({path})), _file_delete_head(path), StoredObjectHeldError)
 
