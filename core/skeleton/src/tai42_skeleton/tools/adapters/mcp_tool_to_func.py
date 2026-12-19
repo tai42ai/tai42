@@ -9,6 +9,7 @@ from inspect import Parameter, Signature
 from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
+from fastmcp.tools.base import ToolResult
 from makefun import create_function
 from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
@@ -149,11 +150,15 @@ def _unwrap_result_envelope(output: Any) -> Any:
 
     Applied only when the child advertised the wrap (see
     :func:`_wraps_result_envelope`). A ``{"result": <value>}`` dict yields its
-    inner value; any other shape — an error response (a ``CallToolResult``, not a
-    plain dict) or a value the child did not wrap — passes through untouched.
+    inner value; a ``ToolResult`` whose structured content is that envelope keeps it,
+    marked wrapped as FastMCP marks a wrapped result, so its reader unwraps it; any
+    other shape — an error response (a ``CallToolResult``, not a plain dict) or a
+    value the child did not wrap — passes through untouched.
     """
     if isinstance(output, dict) and set(output) == {"result"}:
         return output["result"]
+    if isinstance(output, ToolResult) and set(output.structured_content or {}) == {"result"}:
+        return output.model_copy(update={"meta": {"fastmcp": {"wrap_result": True}}})
     return output
 
 

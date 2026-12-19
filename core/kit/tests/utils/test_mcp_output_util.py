@@ -3,6 +3,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from tai42_kit.utils.data.mcp_output_util import extract_tool_error, extract_tool_output, tool_has_error
 
 
@@ -125,3 +127,72 @@ def test_a_text_only_result_is_parsed_once_per_block(monkeypatch):
 
     assert extract_tool_output(response) == [{"part": 0}, {"part": 1}, {"part": 2}]
     assert count[0] == 3
+
+
+# -- a server's answer holding blocks other than text ------------------------------------------
+
+_IMAGE = {"type": "image", "data": "aW1n", "mimeType": "image/png"}
+_AUDIO = {"type": "audio", "data": "YXVk", "mimeType": "audio/wav"}
+_LINK = {"type": "resource_link", "uri": "file:///notes.txt", "name": "notes"}
+
+
+def _answer(*blocks: dict, structured: dict | None = None, is_error: bool = False):
+    from mcp.types import CallToolResult
+
+    return CallToolResult.model_validate(
+        {"content": list(blocks), "structuredContent": structured, "isError": is_error}
+    )
+
+
+def _text(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def test_an_image_answer_is_the_image_block_itself():
+    from mcp.types import ImageContent
+
+    answer = _answer(_IMAGE)
+    assert extract_tool_output(answer) is answer.content[0]
+    assert isinstance(answer.content[0], ImageContent)
+
+
+def test_a_text_beside_an_audio_is_the_parsed_text_and_the_audio_block():
+    from mcp.types import AudioContent
+
+    answer = _answer(_text('{"caption": "hi"}'), _AUDIO)
+    out = extract_tool_output(answer)
+    assert out == [{"caption": "hi"}, answer.content[1]]
+    assert isinstance(out[1], AudioContent)
+
+
+def test_a_resource_link_answer_is_the_link_block_itself():
+    from mcp.types import ResourceLink
+
+    answer = _answer(_LINK)
+    out = extract_tool_output(answer)
+    assert isinstance(out, ResourceLink)
+    assert out is answer.content[0]
+
+
+def test_structured_content_alone_is_returned_unparsed():
+    structured = {"rows": [1, 2]}
+    answer = _answer(structured=structured)
+    assert extract_tool_output(answer) is answer.structuredContent
+
+
+def test_structured_content_beside_an_image_is_the_answer_whole_as_a_tool_result():
+    from fastmcp.tools.base import ToolResult
+
+    answer = _answer(_text('{"n": 1}'), _IMAGE, structured={"n": 1})
+    out = extract_tool_output(answer)
+    assert isinstance(out, ToolResult)
+    assert out.content == answer.content
+    assert out.structured_content == {"n": 1}
+    assert out.meta is None
+    assert out.is_error is False
+
+
+@pytest.mark.parametrize("blocks", [(_text("boom"),), (_text("boom"), _IMAGE), (_text("boom"), _AUDIO)])
+def test_an_error_answer_is_returned_whole(blocks):
+    answer = _answer(*blocks, is_error=True)
+    assert extract_tool_output(answer) is answer

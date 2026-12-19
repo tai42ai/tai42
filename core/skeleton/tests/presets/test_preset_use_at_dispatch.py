@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetOwnership, PresetSpec
+from tai42_contract.tools import ClientToolError
 from tests.tools._client_handle_counter import BODY_RUNS
 
 import tai42_skeleton.operations._authority as authority
@@ -196,8 +197,9 @@ def test_a_disabled_preset_is_refused_at_the_client_tool_handle_before_its_body(
     async def body() -> None:
         await _store("p", "five_fields", _DISABLED, a=1, b="x")
         (handle,) = await app.tools.get_client_tools(["p"])
-        with pytest.raises(RecordDisabledError, match=r"^preset p is disabled$"):
+        with pytest.raises(ClientToolError, match=r"^preset p is disabled$") as caught:
             await handle.invoke({})
+        assert isinstance(caught.value.__cause__, RecordDisabledError)
 
     _in_app(body)
     assert BODY_RUNS == {}

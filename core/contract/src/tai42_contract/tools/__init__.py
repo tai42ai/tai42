@@ -225,12 +225,17 @@ class ClientTool(Protocol):
 
     ``name`` is the full registered name (never truncated); ``input_schema`` is the JSON Schema of
     the arguments, the schema the MCP edge advertises. ``invoke`` returns the tool's value with
-    secrets masked, or a ``SuspendedInteraction`` / ``ResumeBuffered`` (by type, unadapted) when a
-    tool that declares it can pause parked; it raises :class:`ClientToolError` for a failure the
-    model should see (the body raised, a driver reached a FAILED terminal, the result cannot be
-    JSON-encoded, the arguments do not validate), and raises every other error raw (tier refusal,
-    authorization, unknown or vanished tool, a park signal from a tool that does not declare it can
-    pause — :class:`UndeclaredPauseError` — cancellation).
+    secrets masked — a result that holds a media block and is no error as its MCP content, a list
+    of MCP content blocks; any other result as the JSON-native value a run of the tool makes, an
+    error result as its whole MCP envelope with its ``isError`` — or a ``SuspendedInteraction`` /
+    ``ResumeBuffered`` (by type, unadapted) when a tool that declares it can pause parked. It
+    raises :class:`ClientToolError` for a failure the model should see: the arguments do not
+    validate; the call is refused before the body runs (the tier fence, the caller's reach, the
+    identity's authorization, the call's connection, the tool no longer registered), in the
+    refusal's own words; the body raised; a driver reached a FAILED terminal; the result cannot be
+    handed (it cannot be JSON-encoded, or a media content block is nested inside a value). Every
+    other error is raised raw (a park signal from a tool that does not declare it can pause —
+    :class:`UndeclaredPauseError` —, a dispatch under no door context, cancellation).
     """
 
     @property
