@@ -27,24 +27,13 @@ from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import _held_through_no_store, _InMemoryStorage, _manager, _no_holders, _no_write_referee
 
 
-class _FaultyStorage(_InMemoryStorage):
-    """Answers from the map, raises ``fault`` for ``faulty`` and a decode error for ``binary``."""
-
-    def __init__(self, items: dict[str, str], *, faulty: str = "", fault: Exception | None = None) -> None:
-        super().__init__(items)
-        self.faulty = faulty
-        self.fault = fault
-
-    async def load(self, path: str) -> str:
-        if path == self.faulty and self.fault is not None:
-            raise self.fault
-        if path == "binary.png":
-            raise UnicodeDecodeError("utf-8", b"\x89", 0, 1, "invalid start byte")
-        return await super().load(path)
-
-
 def _faulty_manager(items: dict[str, str], *, faulty: str = "", fault: Exception | None = None) -> ResourceManager:
-    store = _FaultyStorage(items, faulty=faulty, fault=fault)
+    """A manager over ``items`` whose store raises ``fault`` reading ``faulty`` and a decode error reading
+    ``binary.png``."""
+    store = _InMemoryStorage(items)
+    store.failures["binary.png"] = UnicodeDecodeError("utf-8", b"\x89", 0, 1, "invalid start byte")
+    if fault is not None:
+        store.failures[faulty] = fault
     return ResourceManager(
         store,
         on_evicted=lambda _eviction: None,

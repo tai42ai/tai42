@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from tai42_contract.storage import StoredObject
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
@@ -53,10 +54,10 @@ def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
     return records
 
 
-def _objects() -> dict[str, bytes]:
+def _objects() -> dict[str, StoredObject]:
     provider = instance.app.storage.provider
     assert isinstance(provider, InMemoryBytesStorage)
-    return dict(provider.items)
+    return provider.stored_objects()
 
 
 async def _as_deployment(act: Callable[[], Awaitable[Any]]) -> Any:

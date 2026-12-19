@@ -447,7 +447,7 @@ async def test_a_held_object_judged_first_is_never_read(
     refused = await _held_error(delete(manager))
 
     assert refused.holders == holders
-    assert store.loads == loads
+    assert store.calls == [("load", path) for path in loads]
 
 
 async def test_an_unreadable_holder_of_a_set_names_its_first_path() -> None:

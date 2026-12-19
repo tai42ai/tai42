@@ -39,7 +39,7 @@ def _record_render_starts(manager: ResourceManager, store: _InMemoryStorage) -> 
     def recording_scope(
         loop: asyncio.AbstractEventLoop, preload: DependencyPreload, uses: StoredUses
     ) -> Iterator[None]:
-        started.append(",".join(sorted(set(store.loads) - {"page.j2"})))
+        started.append(",".join(sorted({call[1] for call in store.calls} - {"page.j2"})))
         with scope(loop, preload, uses):
             yield
 
@@ -64,7 +64,12 @@ async def test_the_includes_of_a_template_load_in_one_round() -> None:
         release.set()
     assert await render == "ABC"
     assert store.max_in_flight == 3
-    assert Counter(store.loads) == {"page.j2": 1, "lib/a.j2": 1, "lib/b.j2": 1, "lib/c.j2": 1}
+    assert Counter(store.calls) == {
+        ("load", "page.j2"): 1,
+        ("load", "lib/a.j2"): 1,
+        ("load", "lib/b.j2"): 1,
+        ("load", "lib/c.j2"): 1,
+    }
 
 
 async def test_nested_includes_resolve_and_each_distinct_id_is_read_once() -> None:
@@ -78,7 +83,13 @@ async def test_nested_includes_resolve_and_each_distinct_id_is_read_once() -> No
         }
     )
     assert await manager.render_by_id("page.j2") == "[a(c(d))|b(c(d))]"
-    assert Counter(store.loads) == {"page.j2": 1, "lib/a.j2": 1, "lib/b.j2": 1, "lib/c.j2": 1, "lib/d.j2": 1}
+    assert Counter(store.calls) == {
+        ("load", "page.j2"): 1,
+        ("load", "lib/a.j2"): 1,
+        ("load", "lib/b.j2"): 1,
+        ("load", "lib/c.j2"): 1,
+        ("load", "lib/d.j2"): 1,
+    }
 
 
 async def test_extends_and_import_targets_are_loaded_before_the_render() -> None:
@@ -118,7 +129,7 @@ async def test_concurrent_renders_share_one_read_of_a_common_include() -> None:
     finally:
         release.set()
     assert await asyncio.gather(*renders) == ["Pa", "Oa"]
-    assert store.loads.count("lib/a.j2") == 1
+    assert store.calls.count(("load", "lib/a.j2")) == 1
 
 
 async def test_a_warm_render_reads_nothing() -> None:
@@ -130,9 +141,9 @@ async def test_a_warm_render_reads_nothing() -> None:
         }
     )
     assert await manager.render_by_id("page.j2") == "ac"
-    reads_after_the_first_render = list(store.loads)
+    reads_after_the_first_render = list(store.calls)
     assert await manager.render_by_id("page.j2") == "ac"
-    assert store.loads == reads_after_the_first_render
+    assert store.calls == reads_after_the_first_render
 
 
 async def test_a_required_missing_include_raises_naming_it_and_is_remembered_absent() -> None:
@@ -141,7 +152,7 @@ async def test_a_required_missing_include_raises_naming_it_and_is_remembered_abs
         await manager.render_by_id("page.j2")
     with pytest.raises(TemplateNotFoundError):
         await manager.render_by_id("page.j2")
-    assert store.loads.count("lib/none.j2") == 1
+    assert store.calls.count(("load", "lib/none.j2")) == 1
 
 
 async def test_ignore_missing_renders_blank_under_the_closure_load() -> None:
@@ -149,7 +160,7 @@ async def test_ignore_missing_renders_blank_under_the_closure_load() -> None:
         {"page.j2": 'X[{% include ["lib/none.j2", "lib/a.j2"] ignore missing %}]', "lib/a.j2": "a"}
     )
     assert await manager.render_by_id("page.j2") == "X[a]"
-    assert Counter(store.loads) == {"page.j2": 1, "lib/none.j2": 1, "lib/a.j2": 1}
+    assert Counter(store.calls) == {("load", "page.j2"): 1, ("load", "lib/none.j2"): 1, ("load", "lib/a.j2"): 1}
 
 
 _UNTAKEN = '{% if false %}{% include "lib/bad.j2" %}{% endif %}{% include "lib/ok.j2" %}'
@@ -182,7 +193,7 @@ async def test_a_storage_error_on_a_reached_dependency_raises_as_itself_without_
     store.failures["lib/bad.j2"] = ConnectionError("store down")
     with pytest.raises(ConnectionError, match="store down"):
         await manager.render_by_id("page.j2")
-    assert store.loads.count("lib/bad.j2") == 1
+    assert store.calls.count(("load", "lib/bad.j2")) == 1
 
 
 async def test_a_reached_dependency_that_is_not_text_is_refused_naming_its_parent() -> None:
@@ -192,7 +203,7 @@ async def test_a_reached_dependency_that_is_not_text_is_refused_naming_its_paren
         TemplateNotTextError, match=r"^references stored id 'page.j2', which could not be rendered: .*lib/bad.j2"
     ):
         await manager.render_by_id("page.j2")
-    assert store.loads.count("lib/bad.j2") == 1
+    assert store.calls.count(("load", "lib/bad.j2")) == 1
 
 
 async def test_a_dependency_that_does_not_parse_is_not_descended_into() -> None:
@@ -200,7 +211,7 @@ async def test_a_dependency_that_does_not_parse_is_not_descended_into() -> None:
         {"page.j2": _UNTAKEN, "lib/bad.j2": '{% include "lib/c.j2" %}{% if %}', "lib/ok.j2": "ok"}
     )
     assert await manager.render_by_id("page.j2") == "ok"
-    assert "lib/c.j2" not in store.loads
+    assert all(call[1] != "lib/c.j2" for call in store.calls)
 
 
 async def test_cancelling_a_render_cancels_the_reads_of_its_dependencies() -> None:
@@ -211,7 +222,7 @@ async def test_cancelling_a_render_cancels_the_reads_of_its_dependencies() -> No
         await store.until_in_flight(1)
         render.cancel()
         async with asyncio.timeout(WAIT_TIMEOUT_S):
-            while "lib/a.j2" not in store.cancelled_loads:
+            while "lib/a.j2" not in store.cancelled_reads:
                 await asyncio.sleep(0)
     finally:
         release.set()
@@ -257,7 +268,7 @@ async def test_an_inline_render_loads_its_includes_before_it_begins() -> None:
     text = TemplatedText(content='{% include "lib/a.j2" %}{% include "lib/b.j2" %}')
     assert await manager.render_templated_text(text) == "ab"
     assert started == ["lib/a.j2,lib/b.j2"]
-    assert Counter(store.loads) == {"lib/a.j2": 1, "lib/b.j2": 1}
+    assert Counter(store.calls) == {("load", "lib/a.j2"): 1, ("load", "lib/b.j2"): 1}
 
 
 async def test_template_reads_records_every_include_and_probe_under_concurrent_renders() -> None:
@@ -282,7 +293,7 @@ async def test_template_reads_records_every_include_and_probe_under_concurrent_r
 async def _until_reading(manager: ResourceManager, store: _InMemoryStorage, template_id: str) -> None:
     """Return once a second render reads ``template_id``, by joining the read in flight or starting its own."""
     async with asyncio.timeout(WAIT_TIMEOUT_S):
-        while store.loads.count(template_id) < 2:
+        while store.calls.count(("load", template_id)) < 2:
             flight = manager._loads_in_flight._flights.get((asyncio.get_running_loop(), template_id))
             if flight is not None and flight.waiters >= 2:
                 return
@@ -332,7 +343,7 @@ async def test_a_missing_dependency_is_read_once_per_render_with_the_cache_off(m
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0, max_size=0))
     manager, store = _manager({"page.j2": '{% include "lib/x.j2" ignore missing %}ok'})
     assert await manager.render_by_id("page.j2") == "ok"
-    assert store.loads == ["page.j2", "lib/x.j2"]
+    assert store.calls == [("load", "page.j2"), ("load", "lib/x.j2")]
 
 
 async def test_renders_outnumbering_the_default_pool_finish_when_their_loads_need_it() -> None:

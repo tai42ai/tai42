@@ -1,8 +1,8 @@
-"""A ResourceManager over an in-memory ``Storage`` double that records every load, delete and set delete, and
+"""A ResourceManager over an in-memory ``Storage`` double that records every delete and set delete, and
 the count of its compiled-template cache.
 
-A load of a held path waits until the test releases it, so a test can see which loads are in flight
-together; a path given a failure raises it when loaded.
+A read of a held path waits until the test releases it, so a test can see which reads are in flight
+together; a path given a failure raises it when read.
 """
 
 from __future__ import annotations
@@ -27,31 +27,29 @@ class _InMemoryStorage(InMemoryTextStorage):
         super().__init__(items)
         self.deleted: list[str] = []
         self.set_deletes: list[list[str]] = []
-        self.loads: list[str] = []
-        self.cancelled_loads: list[str] = []
+        self.cancelled_reads: list[str] = []
         self.failures: dict[str, Exception] = {}
         self.in_flight = 0
         self.max_in_flight = 0
         self._held: dict[str, asyncio.Event] = {}
 
     def hold(self, *paths: str) -> asyncio.Event:
-        """Hold every load of ``paths`` until the returned event is set."""
+        """Hold every read of ``paths`` until the returned event is set."""
         release = asyncio.Event()
         for path in paths:
             self._held[path] = release
         return release
 
     async def until_in_flight(self, count: int) -> None:
-        """Return once ``count`` loads are in flight together; a second's wait means they are not."""
+        """Return once ``count`` reads are in flight together; a second's wait means they are not."""
         async with asyncio.timeout(WAIT_TIMEOUT_S):
             while self.in_flight < count:
                 await asyncio.sleep(0)
 
-    async def load(self, path: str) -> str:
-        self.loads.append(path)
+    async def read_stored(self, path: str) -> str:
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
-        # A load answers the text stored when it began, as a read that a write lands behind does.
+        # A read answers the text stored when it began, as a read that a write lands behind does.
         stored = self.items.get(path)
         try:
             held = self._held.get(path)
@@ -63,7 +61,7 @@ class _InMemoryStorage(InMemoryTextStorage):
                 raise FileNotFoundError(path)
             return stored
         except asyncio.CancelledError:
-            self.cancelled_loads.append(path)
+            self.cancelled_reads.append(path)
             raise
         finally:
             self.in_flight -= 1

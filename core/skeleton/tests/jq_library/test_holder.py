@@ -85,7 +85,7 @@ class _Stored:
         return StoredJqLibrary(lambda: self.manager, lambda: self.bus)
 
     def loads_of(self, path: str) -> int:
-        return self.store.loads.count(path)
+        return self.store.calls.count(("load", path))
 
 
 class _CountingPool:

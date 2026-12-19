@@ -10,14 +10,13 @@ from tai42_contract.storage import ObjectStat, StoredObject
 from .memory_storage import InMemoryBytesStorage, InMemoryStorage, InMemoryTextStorage
 
 
-def _calls_on_a_missing_path(storage: InMemoryStorage) -> list[Callable[[], Awaitable[object]]]:
+def _reads(storage: InMemoryStorage, path: str) -> list[Callable[[], Awaitable[object]]]:
     return [
-        lambda: storage.load("absent.txt"),
-        lambda: storage.load_bytes("absent.txt"),
-        lambda: storage.load_range("absent.txt", 0, 1),
-        lambda: storage.stat("absent.txt"),
-        lambda: storage.load_object("absent.txt"),
-        lambda: storage.delete("absent.txt"),
+        lambda: storage.load(path),
+        lambda: storage.load_bytes(path),
+        lambda: storage.load_range(path, 0, 1),
+        lambda: storage.stat(path),
+        lambda: storage.load_object(path),
     ]
 
 
@@ -32,6 +31,18 @@ async def test_the_bytes_double_answers_the_stored_type_alone() -> None:
     assert await storage.load_object("untagged.png") == StoredObject(data=b"untagged", content_type=None)
 
 
+def test_the_bytes_double_peeks_each_object_with_its_stored_type() -> None:
+    storage = InMemoryBytesStorage()
+    storage.put("tagged.txt", b"tagged", "application/x-tagged")
+    storage.put("untagged.png", b"untagged")
+
+    assert storage.stored_objects() == {
+        "tagged.txt": StoredObject(data=b"tagged", content_type="application/x-tagged"),
+        "untagged.png": StoredObject(data=b"untagged", content_type=None),
+    }
+    assert storage.calls == []
+
+
 async def test_the_text_double_types_an_object_by_its_path() -> None:
     storage = InMemoryTextStorage({"page.html": "<p>"})
     await storage.upload_bytes("notes", b"plain")
@@ -43,7 +54,8 @@ async def test_the_text_double_types_an_object_by_its_path() -> None:
 
 @pytest.mark.parametrize("kind", [InMemoryTextStorage, InMemoryBytesStorage], ids=["text", "bytes"])
 async def test_every_read_and_delete_of_a_missing_path_raises(kind: type[InMemoryStorage]) -> None:
-    for call in _calls_on_a_missing_path(kind()):
+    storage = kind()
+    for call in [*_reads(storage, "absent.txt"), lambda: storage.delete("absent.txt")]:
         with pytest.raises(FileNotFoundError, match=r"^absent\.txt$"):
             await call()
 
@@ -92,3 +104,16 @@ async def test_calls_logs_one_entry_per_read_and_listing_call(
         ("load_object", "d/a.txt"),
         ("list", "d"),
     ]
+
+
+class _UnreachableStorage(InMemoryTextStorage):
+    async def read_stored(self, path: str) -> str:
+        raise ConnectionError(path)
+
+
+async def test_every_read_takes_its_object_through_read_stored() -> None:
+    storage = _UnreachableStorage({"a.txt": "abc"})
+
+    for read in _reads(storage, "a.txt"):
+        with pytest.raises(ConnectionError):
+            await read()

@@ -16,8 +16,8 @@ from .listing import keys_under
 class InMemoryStorage[T](Storage):
     """``items`` maps each path to its stored object. ``calls`` holds one entry per read or listing call, in call
     order: ``("load", path)``, ``("load_bytes", path)``, ``("load_range", path, start, length)``,
-    ``("stat", path)``, ``("load_object", path)``, ``("list", directory)``. Reading or deleting a missing path
-    raises ``FileNotFoundError``."""
+    ``("stat", path)``, ``("load_object", path)``, ``("list", directory)``. Every read takes its object through
+    ``read_stored``. Reading or deleting a missing path raises ``FileNotFoundError``."""
 
     def __init__(self, items: dict[str, T] | None = None) -> None:
         self.items: dict[str, T] = dict(items or {})
@@ -29,29 +29,46 @@ class InMemoryStorage[T](Storage):
         except KeyError as exc:
             raise FileNotFoundError(path) from exc
 
-    @abstractmethod
     def stored_bytes(self, path: str) -> bytes:
-        """The bytes of the object at ``path``."""
+        return self.encoded(self.stored(path))
+
+    async def read_stored(self, path: str) -> T:
+        """The object a read of ``path`` answers."""
+        return self.stored(path)
+
+    @abstractmethod
+    def encoded(self, stored: T) -> bytes:
+        """The bytes of a stored object."""
+
+    @abstractmethod
+    def decoded(self, stored: T) -> str:
+        """The text of a stored object."""
 
     @abstractmethod
     def stored_type(self, path: str) -> str | None:
-        """The content type ``stat`` answers for the object at ``path``."""
+        """The content type ``stat`` answers for the object held at ``path``."""
+
+    async def load(self, path: str) -> str:
+        self.calls.append(("load", path))
+        return self.decoded(await self.read_stored(path))
 
     async def load_bytes(self, path: str) -> bytes:
         self.calls.append(("load_bytes", path))
-        return self.stored_bytes(path)
+        return self.encoded(await self.read_stored(path))
 
     async def load_range(self, path: str, start: int, length: int) -> bytes:
         self.calls.append(("load_range", path, start, length))
-        return self.stored_bytes(path)[start : start + length]
+        return self.encoded(await self.read_stored(path))[start : start + length]
 
     async def stat(self, path: str) -> ObjectStat:
         self.calls.append(("stat", path))
-        return ObjectStat(content_type=self.stored_type(path), size=len(self.stored_bytes(path)))
+        data = self.encoded(await self.read_stored(path))
+        return ObjectStat(content_type=self.stored_type(path), size=len(data))
 
     async def load_object(self, path: str) -> StoredObject:
         self.calls.append(("load_object", path))
-        return StoredObject(data=self.stored_bytes(path), content_type=self.stored_type(path))
+        data = self.encoded(await self.read_stored(path))
+        return StoredObject(data=data, content_type=self.stored_type(path))
 
     async def list(self, directory: str | None = None) -> builtins.list[str]:
         self.calls.append(("list", directory))
@@ -73,17 +90,15 @@ class InMemoryTextStorage(InMemoryStorage[str]):
         storage.items = items
         return storage
 
-    def stored_bytes(self, path: str) -> bytes:
-        return self.stored(path).encode("utf-8")
+    def encoded(self, stored: str) -> bytes:
+        return stored.encode("utf-8")
+
+    def decoded(self, stored: str) -> str:
+        return stored
 
     def stored_type(self, path: str) -> str | None:
-        self.stored(path)
         content_type, _ = mimetypes.guess_type(path)
         return content_type
-
-    async def load(self, path: str) -> str:
-        self.calls.append(("load", path))
-        return self.stored(path)
 
     async def upload(self, path: str, content: str) -> None:
         self.items[path] = content
@@ -111,16 +126,18 @@ class InMemoryBytesStorage(InMemoryStorage[bytes]):
         else:
             self.content_types[path] = content_type
 
-    def stored_bytes(self, path: str) -> bytes:
-        return self.stored(path)
+    def stored_objects(self) -> dict[str, StoredObject]:
+        """Each held path's bytes and stored type."""
+        return {path: StoredObject(data=data, content_type=self.stored_type(path)) for path, data in self.items.items()}
+
+    def encoded(self, stored: bytes) -> bytes:
+        return stored
+
+    def decoded(self, stored: bytes) -> str:
+        return stored.decode("utf-8")
 
     def stored_type(self, path: str) -> str | None:
-        self.stored(path)
         return self.content_types.get(path)
-
-    async def load(self, path: str) -> str:
-        self.calls.append(("load", path))
-        return self.stored(path).decode("utf-8")
 
     async def upload(self, path: str, content: str) -> None:
         self.put(path, content.encode("utf-8"))

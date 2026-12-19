@@ -28,6 +28,7 @@ from starlette.requests import Request
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.storage import StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.app import instance, template_delete_referees
@@ -172,11 +173,11 @@ async def _wipe(manager: _FakeResourceManager) -> None:
         await manager.provider.delete(path)
 
 
-def _stored(manager: _FakeResourceManager) -> dict[str, tuple[bytes, str | None]]:
+def _stored(manager: _FakeResourceManager) -> dict[str, StoredObject]:
     """Each object of ``manager``'s bytes store: its bytes and its stored type."""
     provider = manager.provider
     assert isinstance(provider, InMemoryBytesStorage)
-    return {path: (data, provider.content_types.get(path)) for path, data in provider.items.items()}
+    return provider.stored_objects()
 
 
 class _FakeRouteConfig:
@@ -758,7 +759,9 @@ async def test_storage_roundtrip(monkeypatch, records):
     del expected["fanout"]
     assert storage_report == expected
     assert manager.cleared == 1
-    assert _stored(manager) == {"greeting.j2": (b"hello {{ name }}", "text/plain; charset=utf-8")}
+    assert _stored(manager) == {
+        "greeting.j2": StoredObject(data=b"hello {{ name }}", content_type="text/plain; charset=utf-8")
+    }
 
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -810,7 +813,7 @@ async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypa
         "template 'both.j2': entry must carry exactly one of content_text or content_base64",
         "template 'badb64.bin': content_base64 is not valid base64 (Only base64 data is allowed)",
     ]
-    assert _stored(manager) == {"ok.j2": (b"fine", "text/plain")}
+    assert _stored(manager) == {"ok.j2": StoredObject(data=b"fine", content_type="text/plain")}
 
 
 async def test_storage_import_binary_onto_a_text_only_store_is_a_per_path_rejection(monkeypatch):
