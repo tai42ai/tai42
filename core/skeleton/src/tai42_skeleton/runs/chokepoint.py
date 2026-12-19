@@ -71,7 +71,7 @@ from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
-from tai42_skeleton.runs.recorded_values import recordable_error
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 from tai42_skeleton.tools.turn_budget import spent_budget_error
@@ -431,7 +431,7 @@ async def record_outermost_run(
             finally:
                 outcome: RunOutcome = escape_outcome if escape_outcome is not None else record.outcome
                 ended = datetime.now(UTC)
-                error = None if failure is None else recordable_error(f"run {run_id}", failure).get("error")
+                error = None if failure is None else error_text(failure)
                 # Backfill the trace id only when START missed it — a body that opened its trace
                 # after START may make it sampleable now.
                 end_trace_id = None if start_trace_id is not None else _safe_trace_id()

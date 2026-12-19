@@ -37,6 +37,7 @@ from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import CallConnection, noting_call_connection, noting_connections
 from tai42_skeleton.runs.nested_calls import arguments_digest, collecting_nested_calls, nested_call_entry
+from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
@@ -155,16 +156,14 @@ async def end_bridge_call(
     """End a call: its ``bridge.result`` in the log and its entry on the ``calls`` of its turn's row, in one write.
 
     ``nested`` is the entries of the calls its tool made, written before its own. A figure the call never reported is
-    the entry's absent value: no attempts, no cost, no connection.
+    the entry's absent value: no attempts, no cost, no connection. An error is written in both as a failure's text is
+    stored.
     """
-    data: dict[str, Any] = {"call_id": made.call_id, "name": made.name, "ok": result.ok}
-    if result.ok:
-        data["result"] = result.result
-    else:
-        data["error"] = result.error
+    error = None if result.error is None else failure_text(result.error)
+    outcome = {"ok": True, "result": result.result} if result.ok else {"ok": False, "error": error}
+    data: dict[str, Any] = {"call_id": made.call_id, "name": made.name, **outcome}
     if result.cost_usd is not None:
         data["cost_usd"] = result.cost_usd
-    outcome = {"ok": True, "result": result.result} if result.ok else {"ok": False, "error": result.error}
     entry = nested_call_entry(
         call_id=made.call_id,
         name=made.name,

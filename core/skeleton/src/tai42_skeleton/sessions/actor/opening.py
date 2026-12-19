@@ -26,7 +26,7 @@ from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
 from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
-from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
+from tai42_skeleton.sessions.actor.failure import append_failure, command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.route_turns import settle_lost_route_turn, take_back_route_turn
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
@@ -146,12 +146,8 @@ async def _refuse_lost_engine_turns(holder: Holder, write: SessionWrite) -> None
     for command in await pending_engine_turns(holder.held.session_id):
         if command.taken_at is None:
             frame_id = command.payload.get("frame_id")
-            await write.append(
-                holder.held.session_id,
-                0,
-                "error",
-                {"code": "engine_turn_refused", "message": f"engine turn {frame_id} was lost with its worker"},
-            )
+            message = f"engine turn {frame_id} was lost with its worker"
+            await append_failure(write, holder.held.session_id, 0, "error", "engine_turn_refused", message)
             await write.done(command.id)
 
 
@@ -252,7 +248,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
 
         async def worker_lost(write: SessionWrite) -> None:
             message = f"turn {number} was lost with its worker"
-            await write.append(held.session_id, number, "error", {"code": "worker_lost", "message": message})
+            await append_failure(write, held.session_id, number, "error", "worker_lost", message)
 
         end = TurnEnd(
             number=number,

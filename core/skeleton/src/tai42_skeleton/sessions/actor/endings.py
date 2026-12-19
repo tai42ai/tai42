@@ -17,6 +17,7 @@ from tai42_contract.agent_kinds import WithdrawCause
 from tai42_contract.sessions import SESSION_KIND
 
 from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
+from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.sessions.actor.compute import end_compute, running_handle, sleep_compute
 from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.failure import (
@@ -51,7 +52,9 @@ def _removal_after(ended_at: datetime) -> datetime:
     return ended_at + timedelta(seconds=sessions_settings().retention_seconds)
 
 
-async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
+async def _owner_notified(holder: Holder, end: str, failure: str) -> None:
+    """Tell the owner the shutdown's ``failure`` at ``end``, then log ``kind.shutdown_failed``; one text in both."""
+    cause = failure_text(failure)
     record = holder.held.record
     if end == "closed":
         text = f"Your session {record.id} ({record.agent}) was closed; its engine's shutdown failed: {cause}."

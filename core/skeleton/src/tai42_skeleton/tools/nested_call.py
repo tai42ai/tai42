@@ -22,6 +22,7 @@ from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, record
 from tai42_skeleton.tools.door_run import outermost_run
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_return_value
+from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 
 def _run_value(key: str, result: Any) -> Any:
@@ -39,7 +40,7 @@ async def recording_a_nested_call(key: str, arguments: dict[str, Any], dispatch:
 
     The outermost dispatch is the run's row itself, a call its caller records has its entry there, and a run no row
     records collects none: each is run as it is. An entry is added however the dispatch ends, a refusal before the
-    tool ran and a cancel among them.
+    tool ran and a cancel among them; one the turn's spent budget ended holds the error the turn's caller gets.
     """
     with taking_engine_call_id() as call_id:
         entries = open_nested_calls()
@@ -55,7 +56,7 @@ async def recording_a_nested_call(key: str, arguments: dict[str, Any], dispatch:
             try:
                 result = await dispatch()
             except BaseException as exc:
-                outcome = recorded_error(key, exc)
+                outcome = recorded_error(spent_budget_error(exc) or exc)
                 raise
             else:
                 outcome = recorded_result(key, result, lambda answered: _run_value(key, answered))

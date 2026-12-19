@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.endings import shutdown_engine_between_turns
 from tai42_skeleton.sessions.actor.engine import start_engine
-from tai42_skeleton.sessions.actor.failure import close_open_work, nothing_more
+from tai42_skeleton.sessions.actor.failure import append_failure, close_open_work, nothing_more
 from tai42_skeleton.sessions.actor.turn_stop import ENGINE_GONE_CAUSE
 from tai42_skeleton.sessions.ended import has_ended
 from tai42_skeleton.sessions.writes import SessionWrite
@@ -44,7 +44,7 @@ async def write_engine_loss(held: HeldSession, write: SessionWrite, message: str
     turn ``0``.
     """
     await close_open_work(held, write, ENGINE_GONE_CAUSE)
-    await write.append(held.session_id, 0, "error", {"code": ENGINE_GONE_CODE, "message": message})
+    await append_failure(write, held.session_id, 0, "error", ENGINE_GONE_CODE, message)
 
 
 async def report_engine_gone(held: HeldSession, message: str) -> None:

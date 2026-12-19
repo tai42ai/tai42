@@ -154,9 +154,8 @@ async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Ex
 
 
 async def _write_failure(holder: Holder, turn: RunningTurn, code: str, message: str) -> str:
-    """Write the turn's failure as its ``error {code, message}``; the ``message``, which its end carries."""
-    await write_error(holder.held, turn.number, code, message)
-    return message
+    """Write the turn's failure as its ``error {code, message}``; the text the event holds, which its end carries."""
+    return await write_error(holder.held, turn.number, code, message)
 
 
 def _failure_code(failure: Exception) -> str:

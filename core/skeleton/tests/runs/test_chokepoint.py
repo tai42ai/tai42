@@ -14,7 +14,6 @@ WHICH dispatches enter it (the outermost alone) is covered by
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -170,18 +169,18 @@ async def test_exception_records_error_with_its_text_and_propagates(wire, raised
     assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", text)
 
 
-async def test_an_error_text_the_row_cannot_hold_is_logged_and_left_out_of_it(wire, caplog):
+@pytest.mark.parametrize(
+    ("text", "recorded"),
+    [("cut\x00off", "cut\ufffdoff"), ("lone \ud83d", "lone \ufffd")],
+    ids=["NUL", "lone surrogate"],
+)
+async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_replaced(wire, text, recorded):
     store = wire(store=RecordingRunIndexStore())
-    with (
-        caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs"),
-        pytest.raises(ValueError, match="cut"),
-    ):
-        async with _record("wx", 1, arguments={}) as run:
-            raise ValueError("cut\x00off")
-    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", None)
-    assert [record.getMessage() for record in caplog.records] == [
-        f"runs-index: the error of run {run.run_id} cannot be recorded"
-    ]
+    with pytest.raises(ValueError) as caught:  # noqa: PT011 the text itself is asserted
+        async with _record("wx", 1, arguments={}):
+            raise ValueError(text)
+    assert str(caught.value) == text
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", recorded)
 
 
 async def test_cancellation_records_aborted_and_propagates(wire):

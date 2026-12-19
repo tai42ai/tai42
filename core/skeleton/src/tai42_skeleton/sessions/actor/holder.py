@@ -37,6 +37,7 @@ from typing import Any
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.sessions.actor import ask_ends, endings, engine_gone, engine_turns, forking, moves, opening, turns
 from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
@@ -522,7 +523,7 @@ class Holder:
         Refused, raising and writing nothing, as the fence refuses once the hold has ended.
         """
         async with self.held.fenced() as write:
-            await write.write_command(self.held.session_id, "fail", {"code": code, "message": message})
+            await write.write_command(self.held.session_id, "fail", {"code": code, "message": failure_text(message)})
         self.poke()
 
     async def report_engine_gone(self, message: str) -> None:

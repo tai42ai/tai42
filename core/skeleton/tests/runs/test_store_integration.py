@@ -33,7 +33,7 @@ from tests._store_sql import execute_store_sql
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.nested_calls import recorded_result
-from tai42_skeleton.runs.recorded_values import recordable_error
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._env_gated_tiers import require_real_pg
@@ -388,19 +388,21 @@ async def test_the_terminal_write_sets_the_error_s_text(store: tuple[PostgresRun
     assert rows == {f"{token}-failed": "it broke", f"{token}-fine": None}
 
 
-@pytest.mark.parametrize("text", ["cut\x00off", "lone \ud83d"], ids=["NUL", "lone surrogate"])
-async def test_an_error_text_the_column_refuses_leaves_the_row_s_terminal_written(
-    store: tuple[PostgresRunIndexStore, str], text: str
+@pytest.mark.parametrize(
+    ("text", "held"), [("cut\x00off", "cut\ufffdoff"), ("lone \ud83d", "lone \ufffd")], ids=["NUL", "lone surrogate"]
+)
+async def test_an_error_text_the_column_refuses_is_held_with_those_characters_replaced(
+    store: tuple[PostgresRunIndexStore, str], text: str, held: str
 ) -> None:
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run)
     with pytest.raises((DataError, UnicodeEncodeError)):
         await s.update_outcome(run, "error", _iso(1), error=text)
-    await s.update_outcome(run, "error", _iso(1), **recordable_error(run, ValueError(text)))
+    await s.update_outcome(run, "error", _iso(1), error=error_text(ValueError(text)))
     row = await s.get(run)
     assert row is not None
-    assert (row.outcome, row.error) == ("error", None)
+    assert (row.outcome, row.error) == ("error", held)
 
 
 @pytest.mark.parametrize("payload", ["cut\x00off", "lone \ud83d", float("nan")])

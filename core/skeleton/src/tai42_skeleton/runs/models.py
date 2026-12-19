@@ -45,8 +45,8 @@ class RunRow:
     ``interaction_id`` is the lifecycle-correlation key: a row parked on a ``SuspendedInteraction``
     carries the interaction id it parked on, and the later resume dispatch's row carries the SAME
     id, so one equality query joins a logical run's parked and resume rows. ``error`` is the
-    failure's text on a run whose ``outcome`` is ``error`` (``None`` on every other, and where the
-    row cannot hold the text). ``ended_at`` is ``None`` while the run is still ``running``.
+    failure's text on a run whose ``outcome`` is ``error`` (``None`` on every other), each character
+    the row cannot hold replaced by U+FFFD. ``ended_at`` is ``None`` while the run is still ``running``.
     ``cost_usd``, ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``:
     none reported); ``attempts`` each attempt's outcome; ``calls`` one entry per nested call the run
     made, flat at every depth, in the order they ended: an entry's cost holds the cost of the calls

@@ -1,9 +1,13 @@
-"""A value as a run's row holds it; one the row cannot hold is left out and logged, so a record never fails its run."""
+"""A value and a failure's text as Postgres holds them, so a record never fails what it records.
+
+A value it refuses is left out and logged; a failure's text is always recorded, each character it refuses replaced.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +15,9 @@ from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_contract.secrets import mask_secrets
 
 logger = logging.getLogger(__name__)
+
+# A text and a JSON string of Postgres refuse these characters.
+_REFUSED_CHARACTER = re.compile("[\x00\ud800-\udfff]")
 
 
 def json_value(value: Any) -> Any:
@@ -52,13 +59,14 @@ def recordable[V](owner: str, part: str, encode: Callable[[V], Any], value: V) -
         return {}
 
 
-def _error_text(error: BaseException) -> str:
-    return row_value(str(error) or type(error).__name__)
+def failure_text(text: str) -> str:
+    """A failure's ``text`` as it is stored: each NUL and each lone surrogate replaced by U+FFFD."""
+    return _REFUSED_CHARACTER.sub("\ufffd", text)
 
 
-def recordable_error(owner: str, error: BaseException) -> dict[str, Any]:
-    """``owner``'s ``error``: its text, its type's name where it has none; left out, and logged, where it cannot be."""
-    return recordable(owner, "error", _error_text, error)
+def error_text(error: BaseException) -> str:
+    """The text ``error`` is recorded by: its own, its type's name where it has none, as a failure's text is stored."""
+    return failure_text(str(error) or type(error).__name__)
 
 
-__all__ = ["json_value", "recordable", "recordable_error", "row_value"]
+__all__ = ["error_text", "failure_text", "json_value", "recordable", "row_value"]

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from tai42_skeleton.runs.recorded_values import json_value, recordable, recordable_error, row_value
+from tai42_skeleton.runs.recorded_values import error_text, json_value, recordable, row_value
 
 # One shared list: a task created inside the armed block runs on a copy of the context and adds to the same list.
 _nested_calls: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_nested_calls", default=None)
@@ -83,9 +83,9 @@ def recorded_result(name: str, result: Any, value_of: Callable[[Any], Any]) -> d
     return {"ok": True, **recordable(_called(name), "result", lambda given: row_value(value_of(given)), result)}
 
 
-def recorded_error(name: str, error: BaseException) -> dict[str, Any]:
-    """The outcome of nested call ``name`` that raised ``error``: its text, its type's name where it has none."""
-    return {"ok": False, **recordable_error(_called(name), error)}
+def recorded_error(error: BaseException) -> dict[str, Any]:
+    """The outcome of a nested call that ended on ``error``: its text, its type's name where it has none."""
+    return {"ok": False, "error": error_text(error)}
 
 
 def nested_call_entry(

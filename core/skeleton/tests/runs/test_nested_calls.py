@@ -25,7 +25,10 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import report_dispatch_usage
 
+from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.settings.turn import TurnSettings
+from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.binding import dispatch as dispatch_module
 from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
@@ -340,6 +343,20 @@ async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_o
     assert platform.terminal["connections"] == [entry["connection"]]
 
 
+async def test_a_failed_call_s_error_is_recorded_with_the_characters_the_row_refuses_replaced(
+    platform: _Platform,
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def cut_off() -> str:
+        """Fail with a text Postgres refuses."""
+        raise RuntimeError("cut\x00off \ud83d")
+
+    with pytest.raises(RuntimeError, match="cut"):
+        await platform.app.tools.run_tool("relay", {"tool": "cut_off"})
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("cut_off", False, "cut\ufffdoff \ufffd")
+
+
 async def test_a_call_the_tool_gate_refuses_is_an_entry_with_its_refusal(
     platform: _Platform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -419,3 +436,56 @@ async def test_an_aborted_run_writes_the_calls_it_made(platform: _Platform) -> N
     assert [(entry["name"], entry["ok"]) for entry in platform.calls] == [("echo", True), ("hang", False)]
     assert platform.calls[1]["error"] == "CancelledError"
     assert platform.terminal["usage"].input_tokens == 7
+
+
+_SPENT = "turn exceeded the 0.2s turn timeout"
+_OVER_A_QUESTION = f"{_SPENT} while waiting on an unanswered question (interaction i-1): "
+
+
+@pytest.mark.parametrize(
+    ("sensitive", "text"),
+    [
+        (None, _SPENT),
+        (False, f"{_OVER_A_QUESTION}what is the code?"),
+        (True, f"{_OVER_A_QUESTION}[sensitive question]"),
+    ],
+    ids=["no question", "a question", "a sensitive question"],
+)
+async def test_a_call_the_turn_budget_cut_is_an_entry_with_the_error_the_run_s_caller_gets(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch, sensitive: bool | None, text: str
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def waiting() -> None:
+        """Wait until cancelled, on a question where the test asks one."""
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError as exc:
+            if sensitive is not None:
+                turn_budget_module.mark_parked_question(exc, "i-1", "what is the code?", sensitive)
+            raise
+
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=0.2))
+    with pytest.raises(TurnTimeoutError) as caught:
+        await platform.app.tools.run_tool("relay", {"tool": "waiting"})
+    assert str(caught.value) == text
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("waiting", False, text)
+    assert (platform.terminal["outcome"], platform.terminal["error"]) == ("error", text)
+
+
+async def test_a_call_its_caller_cancelled_within_the_turn_budget_keeps_its_own_text(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def call_off() -> str:
+        """Call ``hang`` and cancel the call."""
+        calling = asyncio.create_task(platform.app.tools.run_tool("hang", {}))
+        await asyncio.wait_for(platform.hanging.wait(), 10)
+        calling.cancel("a sibling failed")
+        await asyncio.wait([calling])
+        return "called off"
+
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=3600))
+    assert await platform.app.tools.run_tool("call_off", {}) == "called off"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["error"]) == ("hang", False, "a sibling failed")
