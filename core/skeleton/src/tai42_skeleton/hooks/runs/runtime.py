@@ -65,9 +65,10 @@ def stopping() -> bool:
 
 
 def spawns_attempts_now() -> bool:
-    """Whether an accept spawns its attempts at once: on the serving loop, the shutdown stop not begun.
+    """Whether an accept or an operator's retry spawns its attempts at once.
 
-    Otherwise its jobs are written unclaimed and due now, for any process's sweep.
+    It does on the serving loop with the shutdown stop not begun; otherwise its runs are written unclaimed and due
+    now, for any process's sweep.
     """
     from tai42_skeleton.app.instance import on_serving_loop
 
