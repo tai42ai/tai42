@@ -8,7 +8,8 @@ Over ``doors_stack`` (the default router set, the stub channel registered, acces
 - the system door is the platform's own: identity ``platform``, a one-shot run of its own that
   starts a tool run, no Studio page, owned by the app lifecycle;
 - every door that runs a tool starts the model call beside the tool run, and every management door
-  whose request dispatches a backend tool starts a tool run;
+  whose request dispatches a backend tool starts a tool run, one-shot but on ``api:schedules``, whose
+  run-once create at a session or an agent writes an input;
 - the doors outside ``/api/*`` start nothing and continue nothing.
 """
 
@@ -40,6 +41,9 @@ _OUTSIDE_API_IDENTITIES = {
     "client-identity": "public",
     "studio": "public",
 }
+
+# The management doors whose thread is not ``one-shot``.
+_MANAGEMENT_DOOR_THREADS = {"api:schedules": "session"}
 
 
 async def test_every_door_the_stack_registers_is_served(doors_stack: TaiStack) -> None:
@@ -77,7 +81,7 @@ async def test_tool_doors_start_the_model_call_and_management_doors_a_tool_run(d
         assert {"tool-run", "model-call"} <= set(served[name]["may_start"]), served[name]
     for name in sorted(MANAGEMENT_DOORS):
         assert served[name]["may_start"] == ["tool-run"], served[name]
-        assert served[name]["thread"] == "one-shot", served[name]
+        assert served[name]["thread"] == _MANAGEMENT_DOOR_THREADS.get(name, "one-shot"), served[name]
 
 
 async def test_the_doors_outside_the_api_start_nothing(doors_stack: TaiStack) -> None:
