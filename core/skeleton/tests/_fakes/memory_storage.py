@@ -22,14 +22,14 @@ class PathTypedStorage(Storage):
         return (await self.load_bytes(path))[start : start + length]
 
 
-class InMemoryTextStorage(PathTypedStorage):
-    """``items`` maps each path to its text. Reading a missing path raises ``FileNotFoundError``; deleting one
-    is a no-op."""
+class InMemoryStorage[T](PathTypedStorage):
+    """``items`` maps each path to its stored object. Reading or deleting a missing path raises
+    ``FileNotFoundError``."""
 
-    def __init__(self, items: dict[str, str] | None = None) -> None:
-        self.items: dict[str, str] = dict(items or {})
+    def __init__(self, items: dict[str, T] | None = None) -> None:
+        self.items: dict[str, T] = dict(items or {})
 
-    async def load(self, path: str) -> str:
+    def stored(self, path: str) -> T:
         try:
             return self.items[path]
         except KeyError as exc:
@@ -37,35 +37,52 @@ class InMemoryTextStorage(PathTypedStorage):
 
     async def list(self, directory: str | None = None) -> builtins.list[str]:
         return keys_under(sorted(self.items), directory)
+
+    async def delete(self, path: str) -> None:
+        self.stored(path)
+        del self.items[path]
+
+
+class InMemoryTextStorage(InMemoryStorage[str]):
+    """Each path's text."""
+
+    async def load(self, path: str) -> str:
+        return self.stored(path)
 
     async def upload(self, path: str, content: str) -> None:
         self.items[path] = content
 
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
 
-
-class InMemoryBytesStorage(PathTypedStorage):
-    """``items`` maps each path to its bytes; ``load`` decodes them strictly as UTF-8. Reading a missing path
-    raises ``FileNotFoundError``; deleting one is a no-op."""
+class InMemoryBytesStorage(InMemoryStorage[bytes]):
+    """Each path's bytes, as a binary-native backend keeps them: ``load`` decodes them strictly as UTF-8, and
+    ``content_types`` holds the type an ``upload_bytes`` tagged, which ``stat`` answers over the path's."""
 
     def __init__(self, items: dict[str, bytes] | None = None) -> None:
-        self.items: dict[str, bytes] = dict(items or {})
+        super().__init__(items)
+        self.content_types: dict[str, str] = {}
 
     async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
+        return self.stored(path)
 
     async def load(self, path: str) -> str:
         return (await self.load_bytes(path)).decode("utf-8")
 
-    async def list(self, directory: str | None = None) -> builtins.list[str]:
-        return keys_under(sorted(self.items), directory)
-
     async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content.encode("utf-8")
+        await self.upload_bytes(path, content.encode("utf-8"))
+
+    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
+        self.items[path] = data
+        if content_type is None:
+            self.content_types.pop(path, None)
+        else:
+            self.content_types[path] = content_type
 
     async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
+        await super().delete(path)
+        self.content_types.pop(path, None)
+
+    async def stat(self, path: str) -> ObjectStat:
+        path_typed = await super().stat(path)
+        if path not in self.content_types:
+            return path_typed
+        return ObjectStat(content_type=self.content_types[path], size=path_typed.size)

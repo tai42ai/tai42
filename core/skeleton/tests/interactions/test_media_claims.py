@@ -38,7 +38,7 @@ from tai42_skeleton.interactions.served_media import held_media_ids
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_holders import fresh_referees
 from ..conversations.conftest import media_meta_on_fakeredis
 
@@ -47,27 +47,6 @@ pytestmark = pytest.mark.usefixtures("process_app_bound")
 _TEXT = b"plain notes"
 _NOTE = "note"
 _TTL = 600
-
-
-class _Storage:
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.blobs[path] = data
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
-
-    async def delete(self, path: str) -> None:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        del self.blobs[path]
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(self.blobs, directory)
 
 
 class _Notes:
@@ -116,8 +95,8 @@ def _referees(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def storage(monkeypatch: pytest.MonkeyPatch) -> _Storage:
-    provider = _Storage()
+def storage(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
+    provider = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
     return provider
@@ -437,7 +416,7 @@ async def test_the_reaper_removes_a_claimed_upload_whose_write_never_ran(store, 
     assert await _claim(media_id, "n-1") is MediaClaimed.MADE
     assert await _reap(clock, at=time.time() + _TTL + 1) == 1
     assert await store.get(media_id) is None
-    assert storage.blobs == {}
+    assert storage.items == {}
 
 
 async def test_the_reaper_settles_a_written_unsettled_claim_and_keeps_the_media(store, notes, storage, clock):
@@ -446,7 +425,7 @@ async def test_the_reaper_settles_a_written_unsettled_claim_and_keeps_the_media(
     assert await _reap(clock, at=time.time() + _TTL + 1) == 0
     assert await _owner(store, media_id) == (False, _NOTE, "n-1")
     assert await store.score(media_id) is None
-    assert list(storage.blobs) == [f"inbound-media/{media_id}"]
+    assert list(storage.items) == [f"inbound-media/{media_id}"]
 
 
 async def test_a_claim_made_late_in_the_upload_s_life_moves_its_horizon_past_the_upload_s_own(
@@ -486,7 +465,7 @@ async def test_a_media_claimed_again_between_the_reaper_s_read_and_its_removal_i
     meta = await store.get(media_id)
     assert meta is not None
     assert meta.claims == (MediaClaim(kind=_NOTE, record_id="n-1"), MediaClaim(kind=_NOTE, record_id="n-2"))
-    assert list(storage.blobs) == [f"inbound-media/{media_id}"]
+    assert list(storage.items) == [f"inbound-media/{media_id}"]
 
 
 async def test_a_kind_with_a_retention_gives_its_settled_media_that_horizon(store, monkeypatch, clock):

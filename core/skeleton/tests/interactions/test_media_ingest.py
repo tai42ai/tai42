@@ -38,7 +38,7 @@ from tai42_skeleton.interactions.media_ingest import _sniff_isobmff, bind_media,
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from ..conversations.conftest import media_meta_on_fakeredis
 
 # -- magic-byte fixtures (a valid header is enough for filetype) ---------------
@@ -96,27 +96,6 @@ async def _gen(data: bytes, chunk: int = 4096) -> AsyncIterator[bytes]:
         yield data[i : i + chunk]
 
 
-class _FakeStorage:
-    def __init__(self) -> None:
-        self.blobs: dict[str, tuple[bytes, str | None]] = {}
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.blobs[path] = (data, content_type)
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path][0]
-
-    async def delete(self, path: str) -> None:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        del self.blobs[path]
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(self.blobs, directory)
-
-
 # -- fixtures -----------------------------------------------------------------
 
 
@@ -139,8 +118,8 @@ def meta(client: aioredis.FakeRedis) -> InboundMediaMetaStore:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> _FakeStorage:
-    store = _FakeStorage()
+def provider(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
+    store = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     return store
 
@@ -183,7 +162,7 @@ async def test_ingests_image_returns_served_item(provider, meta, client):
     import hashlib
 
     assert result.sha256 == hashlib.sha256(_PNG).hexdigest()
-    assert provider.blobs[f"inbound-media/{result.media_id}"][0] == _PNG
+    assert provider.items[f"inbound-media/{result.media_id}"] == _PNG
     # The meta hash carries NO Redis TTL; the durable index member is scored at the record horizon.
     assert await client.pttl(meta.meta_key(result.media_id)) == -1
     score = await meta.score(result.media_id)
@@ -335,7 +314,7 @@ async def test_declared_size_over_cap_raises_before_read(provider, monkeypatch):
             origin=_origin(),
         )
     assert consumed is False
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch):
@@ -351,7 +330,7 @@ async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch
             declared_size=None,
             origin=_origin(),
         )
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 async def test_an_over_cap_body_closes_the_ingest_reader_before_the_raise(provider, monkeypatch):
@@ -400,7 +379,7 @@ async def test_sniffed_kind_cap_applies_after_early_sniff(provider, monkeypatch)
             declared_size=None,
             origin=_origin(),
         )
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 # -- sniff policy -------------------------------------------------------------
@@ -435,7 +414,7 @@ async def test_declared_image_sniffs_different_image_accepted_as_sniffed(provide
     stored = await meta.get(result.media_id)
     assert stored is not None
     assert stored.mime == "image/jpeg"
-    assert provider.blobs[f"inbound-media/{result.media_id}"][1] == "image/jpeg"
+    assert provider.content_types[f"inbound-media/{result.media_id}"] == "image/jpeg"
 
 
 async def test_declared_image_sniffs_cross_top_level_rejected(provider):
@@ -625,7 +604,7 @@ async def test_source_fault_raises_source_read_error(provider):
 
 
 async def test_upload_fault_after_record_write_raises_typed_and_leaves_record_for_reaper(meta, monkeypatch):
-    class _FailingUpload(_FakeStorage):
+    class _FailingUpload(InMemoryBytesStorage):
         async def upload_bytes(self, path, data, content_type=None):
             raise RuntimeError("store boundary fault")
 
@@ -645,7 +624,7 @@ async def test_upload_fault_after_record_write_raises_typed_and_leaves_record_fo
     assert len(due) == 1
     stored = await meta.get(due[0])
     assert stored is not None
-    assert due[0] not in failing.blobs
+    assert due[0] not in failing.items
 
 
 # -- two-phase pending / bind -------------------------------------------------
@@ -806,11 +785,11 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
         declared_size=None,
         origin=_origin(),
     )
-    assert list(provider.blobs) == [meta_module.inbound_media_blob_path(result.media_id)]
+    assert list(provider.items) == [meta_module.inbound_media_blob_path(result.media_id)]
 
     await _reap_one_media(resource_manager, meta, result.media_id)
 
-    assert provider.blobs == {}
+    assert provider.items == {}
     assert await meta.get(result.media_id) is None
 
 

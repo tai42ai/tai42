@@ -35,7 +35,7 @@ from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media, release_input_media
 from tai42_skeleton.states.context import state_context
 
-from .._fakes.listing import keys_under
+from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.template_holders import fresh_referees
 from .conftest import SESSIONS_DOOR, SessionWorld, conversations_on_the_real_redis, until_commands_done
 
@@ -44,27 +44,9 @@ pytestmark = pytest.mark.integration
 _PRINCIPAL = DEPLOYMENT_IDENTITY.principal or "deployment"
 
 
-class _Blobs:
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
-
-    async def delete(self, path: str) -> None:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        del self.blobs[path]
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(self.blobs, directory)
-
-
 @pytest.fixture
-def blobs(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> _Blobs:
-    stored = _Blobs()
+def blobs(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
+    stored = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", stored)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
     fresh_referees(monkeypatch)
@@ -72,7 +54,9 @@ def blobs(world: SessionWorld, monkeypatch: pytest.MonkeyPatch) -> _Blobs:
 
 
 @pytest.fixture
-def media_store(world: SessionWorld, blobs: _Blobs, monkeypatch: pytest.MonkeyPatch) -> InboundMediaMetaStore:
+def media_store(
+    world: SessionWorld, blobs: InMemoryBytesStorage, monkeypatch: pytest.MonkeyPatch
+) -> InboundMediaMetaStore:
     """The media door's metadata store on the live Redis of these tests, the input kind's reader registered."""
     conversations_on_the_real_redis(monkeypatch)
     monkeypatch.setattr(media_claims, "_KINDS", {})
@@ -80,7 +64,9 @@ def media_store(world: SessionWorld, blobs: _Blobs, monkeypatch: pytest.MonkeyPa
     return get_conversations_manager().media_meta
 
 
-async def _upload(store: InboundMediaMetaStore, blobs: _Blobs, *, owner: str = _PRINCIPAL, life: float = 3600) -> str:
+async def _upload(
+    store: InboundMediaMetaStore, blobs: InMemoryBytesStorage, *, owner: str = _PRINCIPAL, life: float = 3600
+) -> str:
     """A pending file of ``owner`` uploaded through the media door, ``life`` seconds before its horizon."""
     media_id = uuid.uuid4().hex + uuid.uuid4().hex[:11]
     await store.put(
@@ -98,7 +84,7 @@ async def _upload(store: InboundMediaMetaStore, blobs: _Blobs, *, owner: str = _
         expiry_at=time.time() + life,
         owner_principal=owner,
     )
-    blobs.blobs[f"inbound-media/{media_id}"] = b"notes"
+    blobs.items[f"inbound-media/{media_id}"] = b"notes"
     return media_id
 
 
@@ -114,7 +100,7 @@ async def _owner(store: InboundMediaMetaStore, media_id: str) -> tuple[bool, str
 
 
 async def test_an_input_naming_an_expired_upload_is_refused_and_its_other_upload_is_taken_by_the_next_input(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: InMemoryBytesStorage
 ) -> None:
     session_id = await world.opened()
     a = await _upload(media_store, blobs)
@@ -131,7 +117,7 @@ async def test_an_input_naming_an_expired_upload_is_refused_and_its_other_upload
 
 
 async def test_an_input_naming_a_media_another_input_owns_holds_its_id_and_the_media_stays_the_first_s(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: InMemoryBytesStorage
 ) -> None:
     first_session = await world.opened()
     media_id = await _upload(media_store, blobs)
@@ -149,7 +135,7 @@ async def test_an_input_naming_a_media_another_input_owns_holds_its_id_and_the_m
 
 
 async def test_an_input_naming_another_principal_s_upload_is_refused(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: InMemoryBytesStorage
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs, owner="bob")
@@ -159,7 +145,10 @@ async def test_an_input_naming_another_principal_s_upload_is_refused(
 
 
 async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_settled_owning_it(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs, monkeypatch: pytest.MonkeyPatch
+    world: SessionWorld,
+    media_store: InboundMediaMetaStore,
+    blobs: InMemoryBytesStorage,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
@@ -182,7 +171,10 @@ async def test_two_inputs_naming_one_upload_at_once_are_both_written_the_first_s
 
 
 async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_owned_by_the_written_input(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs, monkeypatch: pytest.MonkeyPatch
+    world: SessionWorld,
+    media_store: InboundMediaMetaStore,
+    blobs: InMemoryBytesStorage,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
@@ -202,7 +194,7 @@ async def test_a_retry_naming_the_upload_a_lost_settle_still_claims_finds_it_own
 
 
 async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_and_owns_it(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: InMemoryBytesStorage
 ) -> None:
     session_id = await world.opened()
     media_id = await _upload(media_store, blobs)
@@ -229,7 +221,7 @@ async def test_a_retry_naming_the_upload_a_lost_write_still_claims_is_written_an
 
 
 async def test_the_input_s_reader_answers_over_its_own_attachments(
-    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: _Blobs
+    world: SessionWorld, media_store: InboundMediaMetaStore, blobs: InMemoryBytesStorage
 ) -> None:
     session_id = await world.opened()
     named, other = await _upload(media_store, blobs), await _upload(media_store, blobs)
@@ -242,7 +234,7 @@ async def test_the_input_s_reader_answers_over_its_own_attachments(
 async def test_an_input_whose_write_is_held_past_its_claim_s_horizon_is_written_logged_and_fails_at_the_placement(
     world: SessionWorld,
     media_store: InboundMediaMetaStore,
-    blobs: _Blobs,
+    blobs: InMemoryBytesStorage,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
