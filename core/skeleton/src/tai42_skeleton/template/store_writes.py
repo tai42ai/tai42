@@ -109,8 +109,10 @@ class StoreWrites:
     async def _gathered[T](gather: Awaitable[T], head: str) -> T:
         """What ``gather`` answers from the holders' records.
 
-        A referee's own ``OperationError`` propagates as it is. Any other fault is logged and
-        raised as :class:`HolderUnreadableError`, whose text carries only the fault's type.
+        An ``OperationError`` propagates as it is: a referee's own, and the registry's
+        :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError`
+        in a process no start armed to read the holders. Any other fault is logged and raised as
+        :class:`HolderUnreadableError`, whose text carries only the fault's type.
         """
         try:
             return await gather
@@ -198,7 +200,8 @@ class StoreWrites:
         The holder check a delete of the set runs, for a caller that must know every delete of a set
         may proceed before it writes any of the set. What holds the set is read once and every path
         is judged on that one read. A holder record that cannot be read raises
-        :class:`HolderUnreadableError` naming the first path.
+        :class:`HolderUnreadableError` naming the first path; a process no start armed to read the
+        holders raises :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError`.
         """
         if not paths:
             return
@@ -210,8 +213,10 @@ class StoreWrites:
         """Delete the stored object at ``path`` unless a holder names it, directly or through a held text.
 
         A held object raises :class:`StoredObjectHeldError` naming its holders and deletes
-        nothing; a holder record that cannot be read raises :class:`HolderUnreadableError`; a missing
-        object raises ``FileNotFoundError``. ``standing`` is entered first: the held check and the
+        nothing; a holder record that cannot be read raises :class:`HolderUnreadableError`; a process
+        no start armed to read the holders raises
+        :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError`; a missing object
+        raises ``FileNotFoundError``. ``standing`` is entered first: the held check and the
         provider's delete run inside it, so the holders are read while the stored files' records
         are locked and a configuration's write naming the object has committed or waits.
         """

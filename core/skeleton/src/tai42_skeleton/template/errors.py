@@ -2,9 +2,9 @@
 
 A refusal the operations door answers with a status carries the contract's ``ErrorKind``
 (``__tai_error_kind__``), so a caller with no HTTP door classifies it the same way.
-:class:`NoStorageProviderError` is the one that carries its status itself: every door
-reaches storage through the resource manager or the provider lookup, not only the
-operations door, so the condition answers the same ``501`` wherever it is raised.
+:class:`NoStorageProviderError` and :class:`StoredFileHoldUnreadableError` carry their status
+themselves: every door reaches storage through the resource manager or the provider lookup, not
+only the operations door, so each condition answers the same ``501`` wherever it is raised.
 """
 
 from collections.abc import Sequence

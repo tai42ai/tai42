@@ -103,6 +103,18 @@ def test_each_epoch_holds_the_platform_referees_once_and_drops_a_plugins() -> No
     asyncio.run(run())
 
 
+def test_a_started_process_gathers_its_holds_at_boot_and_after_a_reload() -> None:
+    manifest = Manifest.model_validate({})
+
+    async def run() -> None:
+        async with instance.app.app_context(manifest):
+            assert await instance.app._template_delete_referee_registry.held_templates() == {}
+            await reload_with(instance.app, manifest)
+            assert await instance.app._template_delete_referee_registry.held_templates() == {}
+
+    asyncio.run(run())
+
+
 async def test_the_gather_merges_every_referees_holdings_by_id_in_registration_order(
     registry: TemplateDeleteRefereeRegistry,
 ) -> None:

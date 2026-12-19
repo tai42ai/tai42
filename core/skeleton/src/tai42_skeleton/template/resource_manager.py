@@ -697,8 +697,9 @@ class ResourceManager:
         passes its holders on to it.
         A held object raises :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`
         naming its holders and deletes nothing; a holder that cannot be read raises
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`; a missing object raises
-        ``FileNotFoundError``. ``standing`` is entered first: the held check and the provider's
+        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`; a process no start armed to
+        read the holders raises :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError`;
+        a missing object raises ``FileNotFoundError``. ``standing`` is entered first: the held check and the provider's
         delete run inside it, so the holders are read while the stored files' records are locked.
         """
         await self._store_writes.delete_object(path, standing=standing)
@@ -716,8 +717,10 @@ class ResourceManager:
     async def refuse_held_objects(self, paths: list[str]) -> None:
         """Raise what :meth:`delete_object` raises for the first held path of ``paths``; delete nothing.
 
-        :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders, or
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read.
+        :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders,
+        :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read, or
+        :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError` in a process no start
+        armed to read the holders.
         """
         await self._store_writes.refuse_held_objects(paths)
 
