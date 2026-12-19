@@ -435,7 +435,7 @@ async def _holds_dir_x_and_m() -> dict[str, list[ReferenceHolder]]:
         ),
     ],
 )
-async def test_a_held_object_refused_as_itself_is_never_read(
+async def test_a_held_object_judged_first_is_never_read(
     items: dict[str, str],
     held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
     delete: Callable[[ResourceManager], Awaitable[None]],
