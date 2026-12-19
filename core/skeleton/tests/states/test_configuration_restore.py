@@ -572,6 +572,22 @@ async def test_a_skip_restore_leaves_a_held_state_its_attachments_and_its_templa
     assert dict(_rows(gated).attachments) == held["attachments"]
 
 
+async def test_a_skip_restore_refuses_an_attachment_a_held_state_does_not_hold(gated: StatesService) -> None:
+    payload = await _source(gated)
+    with bound_caller_identity("x"):
+        await gated.detach("alerts", "frag-by-id")
+    held = dict(_rows(gated).declarations)
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload, mode="skip")
+
+    assert report.errors == ["attachment 'alerts' ← 'frag-by-id': its state 'alerts' is kept as stored without it"]
+    assert report.details["declarations"] == {"created": 0, "updated": 0, "skipped_existing": 1, "failed": 0}
+    assert report.details["attachments"] == {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 1}
+    assert dict(_rows(gated).attachments) == {}
+    assert dict(_rows(gated).declarations) == held
+
+
 async def test_a_skip_restore_lands_a_new_state_on_a_kept_template(gated: StatesService) -> None:
     payload = await _source(gated)
     fresh = _fresh()

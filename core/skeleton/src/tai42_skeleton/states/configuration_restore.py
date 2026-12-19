@@ -21,7 +21,8 @@ fixpoint, each refusal naming its reason or the row it fell with; every row the 
 reach lands. The surviving rows are written in one transaction under the declaration locks.
 
 Under the ``skip`` import mode a template or declaration the target holds is left as stored, with
-every attachment on such a state. A kept template whose body equals the payload's is unchanged to the
+every attachment on such a state; a payload attachment the kept state does not hold is refused, since
+landing it would change the kept composition. A kept template whose body equals the payload's is unchanged to the
 closure; one whose body differs refuses every attachment the restore would write on it, and so every
 payload state attaching it, since the backup's composition of that state is not the one the target keeps.
 """
@@ -300,10 +301,12 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], de
         except _ROW_ERRORS as exc:
             decision.refused.attachments[key] = str(exc)
             continue
-        if state in decision.kept.declarations:
+        if state not in decision.kept.declarations:
+            decision.rows.attachments[key] = entry
+        elif await service._store.get_attachment(state, template) is not None:
             decision.kept.attachments.add(key)
         else:
-            decision.rows.attachments[key] = entry
+            decision.refused.attachments[key] = f"its state {state!r} is kept as stored without it"
 
 
 def _check_refs(check: TemplatedText) -> list[TemplateRef]:
