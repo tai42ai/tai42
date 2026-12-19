@@ -41,6 +41,8 @@ env:
   # The e2e sets of every plugins/agents agent but claude_code: out of the e2e member's
   # collection and of the e2e job's run, as plugins/agents is out of the member matrix.
   E2E_IGNORED_SETS: --ignore=tests/agents --ignore=tests/agents_deep_durable
+  # The shards each backend leg's e2e suite is split into.
+  E2E_SHARDS: 10
 
 jobs:
   # An identical tree already proven green by a pull-request run is not re-tested; the run still concludes success for the release gate.
@@ -67,7 +69,7 @@ jobs:
   # it forces core=true and every downstream gate on. `lane=ui-e2e` and
   # `lane=memory` invert that — every gate off and every matrix empty, so the one
   # job the lane names is the only one that runs. The dynamic `check_matrix` /
-  # `process_namespace_matrix` / `e2e_backends` outputs, plus the `run_monitoring` /
+  # `process_namespace_matrix` / `e2e_matrix` outputs, plus the `run_monitoring` /
   # `run_ui` / `run_browsers` / `run_memory` gates, are computed from these booleans so an unchanged member never runs a
   # silent green no-op.
   changes:
@@ -75,14 +77,20 @@ jobs:
     if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The running stack the e2e jobs drive instead of building one — an origin or the
+      # name of a file in e2e/targets, from the dispatch input or the repository
+      # variable; empty, they build their own.
+      E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
     outputs:
+      e2e_target: ${{ env.E2E_TARGET }}
       core: ${{ steps.assemble.outputs.core }}
       check_matrix: ${{ steps.assemble.outputs.check_matrix }}
       process_namespace_matrix: ${{ steps.assemble.outputs.process_namespace_matrix }}
       check_skeleton: ${{ steps.assemble.outputs.check_skeleton }}
       frontend_matrix: ${{ steps.assemble.outputs.frontend_matrix }}
       run_e2e: ${{ steps.assemble.outputs.run_e2e }}
-      e2e_backends: ${{ steps.assemble.outputs.e2e_backends }}
+      e2e_matrix: ${{ steps.assemble.outputs.e2e_matrix }}
       run_monitoring: ${{ steps.assemble.outputs.run_monitoring }}
       run_ui: ${{ steps.assemble.outputs.run_ui }}
       run_browsers: ${{ steps.assemble.outputs.run_browsers }}
@@ -193,7 +201,7 @@ jobs:
               echo 'check_skeleton=false'
               echo 'frontend_matrix={"include":[]}'
               echo 'run_e2e=false'
-              echo 'e2e_backends=[]'
+              echo 'e2e_matrix={"include":[]}'
               echo 'run_monitoring=false'
               echo "run_ui=$UI_LANE"
               echo "run_browsers=$lane_browsers"
@@ -294,6 +302,17 @@ jobs:
           else
             backends='[]'
           fi
+          # The e2e job's entries: each backend leg's suite in its shards and, where the job
+          # builds its stacks, the sets that run on the default (arq) leg alone, each in an
+          # entry of its own so that no suite shard carries them: the variant
+          # identity/storage axes, and the sets on the sandbox engine.
+          e2e_matrix=$(jq -c --argjson shards "$E2E_SHARDS" --arg target "$E2E_TARGET" '
+            [.[] as $backend | range(1; $shards + 1) | {backend: $backend, sets: "suite", shard: ., part: "shard-\(.)"}]
+            + if $target == "" and any(.[]; . == "arq") then
+                [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
+                 {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
+              else [] end
+            | {include: .}' <<<"$backends")
           # Members carrying a self-contained pnpm toolchain, gated on the same
           # per-member booleans as the python matrix.
           # frontend table: name|dir|dist — dist is the committed bundle the
@@ -370,7 +389,7 @@ jobs:
             echo "check_skeleton=$(jq -r 'any(.[]; .dir == "core/skeleton")' <<<"$entries")"
             echo "frontend_matrix=$(jq -c '{include: .}' <<<"$frontends")"
             echo "run_e2e=$run_e2e"
-            echo "e2e_backends=$backends"
+            echo "e2e_matrix=$e2e_matrix"
             echo "run_monitoring=$run_monitoring"
             # Outside the browser lane the ui suite follows the python e2e gate.
             echo "run_ui=$run_e2e"
@@ -885,36 +904,29 @@ jobs:
       - name: Gate first-party scoped npm majors
         uses: ./.github/actions/first-party-npm-majors
 
-  # Each backend leg is split 10 ways by pytest-split into contiguous runs of the
-  # collection order, cut by the committed per-test durations in
-  # e2e/.test_durations; unknown/new tests get the average duration. The suite's
-  # stacks are module-scoped, so a split that dealt a module's tests to several
-  # shards would boot its stacks once on each: the contiguous cut keeps each module
-  # on one shard, bar the nine cut points. The first test of a module carries its
-  # stack boot in the durations. Refresh that file from CI junit data when the
-  # shards drift out of balance.
+  # The suite's stacks are module-scoped: its shards are contiguous cuts of the
+  # collection order, so a module boots its stacks on one shard (two where a cut falls
+  # inside it), and e2e/.test_durations puts a module's boot on its first test.
   e2e:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_e2e == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
-    name: e2e (${{ matrix.backend }}, shard ${{ matrix.shard }})
+    name: e2e (${{ matrix.backend }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        backend: ${{ fromJSON(needs.changes.outputs.e2e_backends) }}
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      matrix: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     services:
       # The services back the stacks this job builds; a run against a target builds
       # none and touches no store, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -924,7 +936,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis-agents:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:8' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:8' || '' }}
         ports: ["6380:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -938,10 +950,8 @@ jobs:
       TAI_E2E_IDENTITY: redis
       TAI_E2E_STORAGE: local
       TAI_E2E_FLEET: "1"
-      # The e2e target: a running stack to drive instead of building one — an origin
-      # or the name of a file in e2e/targets, from the dispatch input or the
-      # repository variable. TAI_E2E_KEY is its login key.
-      TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+      # TAI_E2E_KEY is the e2e target's login key.
+      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
       # The owner the marketplace registry is installed from: the repository variable,
       # else this repository's own owner.
@@ -1003,7 +1013,7 @@ jobs:
         # The langfuse observability suite is backendless, so it runs only on the
         # default leg — and only when its own paths changed or the run is manual
         # (the `run_monitoring` gate).
-        if: ${{ env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && needs.changes.outputs.run_monitoring == 'true' }}
+        if: ${{ env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets == 'suite' && needs.changes.outputs.run_monitoring == 'true' }}
         working-directory: e2e
         # Name only the langfuse services (their infra deps come via depends_on).
         # A bare `--profile monitoring up` also starts the profile-less core redis
@@ -1046,19 +1056,17 @@ jobs:
       - name: Run the suite
         # The real Claude Code legs run in a step of their own, which alone holds their
         # credentials.
+        if: matrix.sets == 'suite'
         working-directory: e2e
         run: >-
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true ${{ env.E2E_IGNORED_SETS }}
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
-          --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
+          --splits ${{ env.E2E_SHARDS }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
         # switch itself is exercised rather than pinned to one provider. Only the
         # identity/storage-bearing suites — the other seams do not touch these axes.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        # The variant axes configure stacks this job builds, so these extra legs run
-        # only when it builds them.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        if: matrix.sets == 'variant-axes'
         working-directory: e2e
         env:
           TAI_E2E_IDENTITY: fixture
@@ -1072,8 +1080,7 @@ jobs:
         # compose `storage` profile up here; the variant defaults (endpoint :9002,
         # user minio / secret miniosecret) match the compose service, so no coordinate
         # env is needed. Only the storage suite touches this axis.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        if: matrix.sets == 'variant-axes'
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: s3
@@ -1084,8 +1091,7 @@ jobs:
         # Fourth storage-axis value: the github provider against the in-process fake
         # GitHub REST stub (brought up by tests/storage/conftest; variant default base
         # :9099), so no external infra. Only the storage suite touches this axis.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        if: matrix.sets == 'variant-axes'
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: github
@@ -1093,7 +1099,7 @@ jobs:
       - name: Bring up the sandbox engine (default leg)
         # The real rootless container engine the next two steps run the docker sandbox
         # provider against.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        if: matrix.sets == 'sandbox-engine'
         working-directory: e2e
         run: |
           scripts/compose-up.sh sandbox sandbox-engine
@@ -1105,8 +1111,8 @@ jobs:
         # provider's own filter through reloads and engine restarts, and the
         # environment image. The process-based fake sandbox carries the sandbox
         # surface on every other leg, so this is backend-invariant and one leg
-        # suffices: the default (arq) leg, shard 1.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        # suffices: the default (arq) leg.
+        if: matrix.sets == 'sandbox-engine'
         working-directory: e2e
         run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
       - name: Run the real Claude Code legs (default leg)
@@ -1115,7 +1121,7 @@ jobs:
         # run sees either secret; the script runs the legs whose credential is present,
         # the others skipping with their reason in pytest's summary.
         if: >-
-          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          matrix.sets == 'sandbox-engine'
           && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')
         env:
           ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
@@ -1126,20 +1132,20 @@ jobs:
       - name: Warn that the real Claude Code legs did not run (default leg)
         # A run that sees neither secret (a fork's pull request) is green without them.
         if: >-
-          env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+          matrix.sets == 'sandbox-engine'
           && env.HAS_CLAUDE_CODE_CREDENTIAL != 'true' && env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL != 'true'
         run: |
           echo "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
           echo "::warning::the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)"
       - name: Stop the sandbox engine (default leg)
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        if: matrix.sets == 'sandbox-engine'
         working-directory: e2e
         run: docker compose --profile sandbox down -v
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-junit-${{ matrix.backend }}-s${{ matrix.shard }}
+          name: e2e-junit-${{ matrix.backend }}-${{ matrix.part }}
           path: e2e/junit*.xml
           if-no-files-found: error
       - name: Summarize the JUnit report
@@ -1160,7 +1166,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-diagnostics-${{ matrix.backend }}-s${{ matrix.shard }}
+          name: e2e-diagnostics-${{ matrix.backend }}-${{ matrix.part }}
           path: |
             e2e/stacks-tmp/**/logs/
             !e2e/stacks-tmp/*current/**
@@ -1185,13 +1191,13 @@ jobs:
       # The services back the stack this job boots; with the e2e target set no stack
       # is built, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1205,10 +1211,8 @@ jobs:
       TAI_E2E_PG_HOST: localhost
       TAI_E2E_PG_PASSWORD: postgres
       TAI_E2E_KEEP_STACKS: "1"
-      # The e2e target: a running stack to drive instead of building one — an origin
-      # or the name of a file in e2e/targets, from the dispatch input or the
-      # repository variable. TAI_E2E_KEY is its login key.
-      TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+      # TAI_E2E_KEY is the e2e target's login key.
+      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
       # The owner the marketplace registry is installed from: the repository variable,
       # else this repository's own owner.
