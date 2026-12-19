@@ -12,9 +12,6 @@ import json
 import re
 from typing import Any
 
-from fastmcp.tools.base import ToolResult
-from mcp.types import ContentBlock, TextContent
-
 
 def _safe_get(obj: Any, camel_key: str, snake_key: str | None = None, default: Any = None) -> Any:
     if snake_key is None:
@@ -51,6 +48,9 @@ def extract_tool_error(response: Any) -> str:
 
 def _is_kept_block(item: Any) -> bool:
     """Whether a content item is an MCP content block other than text, kept as itself."""
+    # Imported at the call, so the module itself loads no MCP stack.
+    from mcp.types import ContentBlock, TextContent
+
     return isinstance(item, ContentBlock) and not isinstance(item, TextContent)
 
 
@@ -83,6 +83,8 @@ def extract_tool_output(response: Any) -> Any:
     content = _safe_get(response, "content", default=None)
     if structured is not None:
         if isinstance(content, (list, tuple)) and any(_is_kept_block(item) for item in content):
+            from fastmcp.tools.base import ToolResult
+
             return ToolResult(content=list(content), structured_content=structured)
         return structured
 

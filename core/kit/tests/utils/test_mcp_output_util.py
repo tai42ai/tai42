@@ -1,6 +1,8 @@
 """mcp_output_util: pure reduction of an MCP tool response to a plain value."""
 
 import json
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -196,3 +198,9 @@ def test_structured_content_beside_an_image_is_the_answer_whole_as_a_tool_result
 def test_an_error_answer_is_returned_whole(blocks):
     answer = _answer(*blocks, is_error=True)
     assert extract_tool_output(answer) is answer
+
+
+def test_the_package_imports_without_the_mcp_stack() -> None:
+    child = "import sys, tai42_kit.utils.data; assert not {'mcp', 'fastmcp'} & sys.modules.keys()"
+    result = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
