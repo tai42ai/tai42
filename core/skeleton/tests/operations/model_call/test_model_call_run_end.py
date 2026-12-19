@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import ToolMessage
 from tai42_contract.errors import ErrorKind
-from tai42_contract.interactions import RunFailed, RunTerminalFailed, SuspendedInteraction
+from tai42_contract.interactions import RunFailed, SuspendedInteraction
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
 
@@ -112,8 +112,7 @@ async def test_a_resumed_run_that_asks_again_without_usage_figures_leaves_no_que
     rig.tools.add(asking_tool("q2"))
     rig.script(_asking_without_figures())
 
-    with pytest.raises(RunTerminalFailed):
-        await resume_model_call("q1", "blue")
+    assert isinstance(await resume_model_call("q1", "blue"), RunFailed)
 
     assert withdrawn == ["q2"]
     assert await pause_index().live_steps(thread_key(*minted)) == []
@@ -133,8 +132,7 @@ async def test_a_minted_thread_is_finished_once_its_resumed_run_fails(rig: Rig) 
     minted = await _paused_on_a_minted_thread(rig)
     rig.script(RuntimeError("provider down"))
 
-    with pytest.raises(RunTerminalFailed):
-        await resume_model_call("q1", "blue")
+    assert isinstance(await resume_model_call("q1", "blue"), RunFailed)
 
     assert rig.finished == [minted]
 

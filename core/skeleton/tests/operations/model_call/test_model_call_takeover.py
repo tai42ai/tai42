@@ -12,6 +12,7 @@ from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
+    RunFailed,
     RunTerminalFailed,
     SuspendedInteraction,
     declare_caller_ask_landing,
@@ -21,8 +22,11 @@ from tai42_contract.interactions import (
     set_chained_resume,
     set_resume_continuation_tool,
 )
+from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import PARK_SUPERSEDED_OUTCOME, new_chained_park_key
+
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_CHAIN_DELIVERY_TOOL
 
 from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
@@ -55,12 +59,12 @@ async def _held_call_paused_on_its_caller(platform: AskingPlatform) -> str:
 
 
 @contextlib.contextmanager
-def _a_run_of_another_driver() -> Iterator[None]:
-    """The bindings of a run of another driver around a call it chains; it takes no question of its."""
-    routing = ChainedResume(delivery_tool="other_deliver", chain_key=new_chained_park_key(), asked_by=("other",))
-    driver, chained = set_resume_continuation_tool("other_resume"), set_chained_resume(routing)
+def _a_run_of_another_driver(name: str = "other", landing: CallerAskLanding = _RESUMER_CANNOT_LAND) -> Iterator[None]:
+    """The bindings of a run of the driver ``name`` around a call it chains, declaring ``landing``."""
+    routing = ChainedResume(delivery_tool=f"{name}_deliver", chain_key=new_chained_park_key(), asked_by=(name,))
+    driver, chained = set_resume_continuation_tool(f"{name}_resume"), set_chained_resume(routing)
     try:
-        with declare_holder_caller_ask_landing(_RESUMER_CANNOT_LAND):
+        with declare_holder_caller_ask_landing(landing):
             yield
     finally:
         reset_chained_resume(chained)
@@ -115,3 +119,70 @@ async def test_the_failed_end_of_a_call_taken_over_is_raised_to_the_resumer(plat
 
     assert raised.value.outcome["error_type"] == "ProviderRefusalError"
     assert _read_by(holder) == ("error", failed_outcome_text(PARK_SUPERSEDED_OUTCOME))
+
+
+async def test_a_holder_that_ends_failed_once_told_leaves_the_resumer_the_calls_own_end(
+    platform: AskingPlatform,
+) -> None:
+    question = await _held_call_paused_on_its_caller(platform)
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(ConnectionError("the holder's provider is out of reach"))
+
+    with _a_run_of_another_driver():
+        outcome = await platform.resume(question, "blue")
+
+    assert (outcome.kind, outcome.result) == ("result", "nested done")
+    assert await platform.live_steps("n") == []
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value, nested_end.chain) == ("terminal", "nested done", None)
+    [holders_end] = await platform.ends("t")
+    assert (holders_end.resolution, holders_end.chain) == ("terminal", None)
+    assert isinstance(holders_end.value, RunFailed)
+    assert holders_end.value.outcome["error_type"] == "ProviderRefusalError"
+
+
+async def test_a_notice_to_the_superseded_holder_that_raises_is_raised_to_the_resumer_after_the_calls_end_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, platform: AskingPlatform
+) -> None:
+    question = await _held_call_paused_on_its_caller(platform)
+    platform.stores.script(answer("nested done"))
+    run_tool = platform.app.tools.run_tool
+
+    async def _notice_fails(tool: str, *arguments: Any, **named: Any) -> Any:
+        if tool == MODEL_CALL_CHAIN_DELIVERY_TOOL:
+            raise ConnectionError("the holder's worker is out of reach")
+        return await run_tool(tool, *arguments, **named)
+
+    monkeypatch.setattr(platform.app.tools, "run_tool", _notice_fails)
+    with _a_run_of_another_driver(), pytest.raises(ConnectionError, match="the holder's worker is out of reach"):
+        await platform.resume(question, "blue")
+
+    assert await platform.live_steps("n") == []
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value) == ("terminal", "nested done")
+
+
+async def test_a_superseded_holder_of_another_driver_whose_delivery_tool_raises_its_failed_end_leaves_the_resumer_the_calls_own_end(  # noqa: E501
+    platform: AskingPlatform,
+) -> None:
+    told: list[tuple[str, Any]] = []
+
+    @platform.app.tools.tool(force=True, name="holder_deliver", meta={TOOL_META_PAUSES: True})
+    async def holder_deliver(chain_token: str, status: str, result: dict[str, Any]) -> Any:
+        """Go on with the held call's end, and fail."""
+        told.append((status, result))
+        raise RunTerminalFailed({"holder": "failed"})
+
+    platform.stores.script(step(ask_call("n1", to="caller")))
+    with _a_run_of_another_driver("holder", _DOOR_LANDS):
+        paused = await platform.run(input={"text": "go"}, thread="n", checkpoint_provider=DURABLE, tools=["ask"])
+    assert isinstance(paused, SuspendedInteraction)
+    [question] = await platform.questions()
+    platform.stores.script(answer("nested done"))
+
+    with _a_run_of_another_driver():
+        outcome = await platform.resume(question, "blue")
+
+    assert (outcome.kind, outcome.result) == ("result", "nested done")
+    assert told == [("failed", PARK_SUPERSEDED_OUTCOME)]
+    assert await platform.live_steps("n") == []

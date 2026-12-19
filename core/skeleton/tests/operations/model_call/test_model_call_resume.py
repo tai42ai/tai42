@@ -4,16 +4,19 @@ it, and a redelivered answer given the end the run already had."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from collections.abc import Iterator, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from tai42_contract.interactions import ResumeBuffered, RunFailed, RunTerminalFailed, SuspendedInteraction
-from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError
+from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
 from tai42_kit.time_testing import park_until, wait_reached
 
+from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
@@ -32,14 +35,14 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
         yield bound
 
 
-async def _paused(rig: Rig, *tools: RigTool) -> str:
+async def _paused(rig: Rig, *tools: RigTool, **fields: Any) -> str:
     """A call on thread ``t`` paused on each of ``tools`` that asks; the id of its step."""
     for tool in tools:
         rig.tools.add(tool)
     asks = [tool.name for tool in tools if tool.pauses]
     rig.script(answer(tool_calls=[{"id": f"c{i}", "name": name, "args": {}} for i, name in enumerate(asks)]))
     paused = await rig.call(
-        input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=[tool.name for tool in tools]
+        input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=[tool.name for tool in tools], **fields
     )
     assert isinstance(paused, SuspendedInteraction)
     [step] = await pause_index().live_steps(_THREAD_KEY)
@@ -193,10 +196,84 @@ async def test_a_resumed_run_that_raises_an_error_that_gives_no_text_ends_failed
     name = type(error).__name__
     outcome = {"status": "error", "error_type": name, "error": name}
 
-    with pytest.raises(RunTerminalFailed) as raised:
-        await resume_model_call("q1", "blue")
-
-    assert raised.value.outcome == outcome
+    assert await resume_model_call("q1", "blue") == RunFailed(outcome=outcome)
     record = await pause_index().read_resolution(_THREAD_KEY, step)
     assert record is not None
     assert (record.resolution, record.value) == ("terminal", RunFailed(outcome=outcome))
+
+
+_COLOUR = {"title": "Colour", "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+
+
+@pytest.fixture
+def traced(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The output each drive recorded on its run's trace, in order."""
+    outputs: list[Any] = []
+    opened = run.open_run_trace
+
+    @contextlib.contextmanager
+    def _opened(**arguments: Any) -> Iterator[Any]:
+        with opened(**arguments) as root:
+
+            def _record(output: Any) -> None:
+                outputs.append(output)
+                root.record_output(output)
+
+            yield SimpleNamespace(context=root.context, record_output=_record)
+
+    monkeypatch.setattr(run, "open_run_trace", _opened)
+    return outputs
+
+
+@pytest.mark.parametrize(
+    ("fields", "reply", "end"),
+    [
+        ({}, answer("blue it is"), "blue it is"),
+        (
+            {"response_format": _COLOUR},
+            answer(tool_calls=[{"id": "r1", "name": "Colour", "args": {"name": "blue"}}]),
+            {"name": "blue"},
+        ),
+    ],
+    ids=["text", "structured"],
+)
+async def test_a_redelivery_after_the_graphs_end_answers_with_the_stored_answer_and_records_its_output(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, traced: list[Any], fields: dict[str, Any], reply: AIMessage, end: Any
+) -> None:
+    await _paused(rig, asking_tool("q1"), **fields)
+    rig.script(reply)
+
+    async def _lost(*_arguments: Any, **_named: Any) -> None:
+        raise ConnectionError("the pause index is out of reach")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ParkIndex, "finalize", _lost)
+        with pytest.raises(ConnectionError):
+            await resume_model_call("q1", "blue")
+    thread: Any = {"configurable": {"thread_id": _STORED_NAME}}
+    before = [point.checkpoint["id"] for point in rig.savers[DURABLE].list(thread)]
+    model = rig.script(answer("asked again"))
+    traced.clear()
+
+    assert await resume_model_call("q1", "blue") == end
+
+    assert model.sent == []
+    assert [point.checkpoint["id"] for point in rig.savers[DURABLE].list(thread)] == before
+    assert traced == [end]
+
+
+async def test_a_resume_of_a_thread_that_holds_no_checkpoint_fails_naming_the_thread(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    await rig.savers[DURABLE].adelete_thread(_STORED_NAME)
+    model = rig.script(answer("an answer of no run"))
+
+    failed = await resume_model_call("q1", "blue")
+
+    assert failed == RunFailed(
+        outcome={
+            "status": "error",
+            "error_type": "PausedCheckpointMissingError",
+            "error": f"model call thread {_STORED_NAME!r} holds no stored checkpoint to resume",
+        }
+    )
+    assert model.sent == []

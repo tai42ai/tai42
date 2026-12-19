@@ -29,7 +29,7 @@ from tai42_skeleton.operations.model_call.names import MODEL_CALL_CHAIN_DELIVERY
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import park_error_answer
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry, chained_pause_horizon
-from tai42_skeleton.operations.model_call.pause.resume import as_outcome, resume_model_call
+from tai42_skeleton.operations.model_call.pause.resume import raise_failed_end, resume_model_call
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,7 @@ async def model_call_deliver_chained(
             f"unknown chain status {status!r}; expected one of {PARK_COMPLETION_SUCCEEDED!r}, "
             f"{PARK_COMPLETION_FAILED!r}, {PARK_COMPLETION_REPARKED!r}"
         )
-    return as_outcome(await resume_model_call(chain_token, answer), raise_failed=False)
+    return raise_failed_end(await resume_model_call(chain_token, answer))
 
 
 def register_model_call_chain_tool() -> None:

@@ -254,18 +254,18 @@ async def test_a_nested_run_that_pauses_again_while_waited_for_is_taken_down_at_
 async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_the_questions_place(
     platform: AskingPlatform, waits: asyncio.Event, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    end_failed, gave_up = resume_tool.end_failed, []
+    record_end, gave_up = resume_tool.record_end, []
 
     async def _fails_once(*arguments: Any, **named: Any) -> Any:
-        gave_up.append(named["cause"])
+        gave_up.append(named["withdrawn_for"])
         if len(gave_up) == 1:
             raise ConnectionError("the thread's store is out of reach")
-        return await end_failed(*arguments, **named)
+        return await record_end(*arguments, **named)
 
     async def _never_driven(_interaction_id: str, _value: Any) -> Any:
         raise ConnectionError("the pause index is out of reach")
 
-    monkeypatch.setattr(resume_tool, "end_failed", _fails_once)
+    monkeypatch.setattr(resume_tool, "record_end", _fails_once)
     monkeypatch.setattr(resume_tool, "resume_model_call", _never_driven)
     question = await _paused_on_a_question(platform)
     with pytest.raises(ConnectionError, match="the pause index is out of reach"):
@@ -410,3 +410,24 @@ async def test_a_step_that_ends_between_the_waits_reads_is_a_step_that_ended(
     }
     assert platform.tool_lines("t") == places[end]
     assert await pause_index().live_steps(_THREAD_KEY) == []
+
+
+async def test_a_holder_that_uses_the_nested_calls_thread_again_after_its_end_goes_on_at_once(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    horizon = platform.settings.model_copy(update={"idle_ttl_seconds": 1})
+    monkeypatch.setattr(thread_lease, "interactions_settings", lambda: horizon)
+    await platform.saved_call("inner", thread="n", checkpoint_provider=DURABLE, tools=["ask"])
+    platform.stores.script(step(tool_call("inner", input={"text": "one"})))
+    platform.stores.script(step(ask_call("n1")))
+    paused = await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["inner"])
+    assert isinstance(paused, SuspendedInteraction)
+    [question] = await platform.questions()
+    platform.stores.script(answer("inner one"))
+    platform.stores.script(step(tool_call("inner", "c2", input={"text": "two"})), answer("outer done"))
+    platform.stores.script(answer("inner two"))
+
+    await platform.answer(question, "blue")
+
+    assert platform.tool_lines("t") == ["inner one", "inner two"]
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]

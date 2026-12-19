@@ -1,0 +1,197 @@
+"""The end of a run nested in a model call is recorded on its own step before it is delivered to the call that holds it:
+whatever the holder then does, the nested step has ended, and a delivery cut off is made again."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from tai42_contract.interactions import ChainedResume, RunFailed, RunTerminalFailed, SuspendedInteraction
+from tai42_kit.interactions.outcome_text import failed_outcome_text
+from tai42_kit.time_testing import wait_reached
+
+from tai42_skeleton.operations.model_call.pause import resume
+from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
+
+from ..._fakes.scripted_chat import answer
+from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._rig import DURABLE, HeldTool
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+
+_NO_PROVIDER = "the outer provider is out of reach"
+_REFUSED = {
+    "status": "error",
+    "error_type": "ProviderRefusalError",
+    "error": f"the model refused the request: {_NO_PROVIDER}",
+}
+
+
+@pytest.fixture
+async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIterator[AskingPlatform]:
+    async with asking_platform(monkeypatch, fake_redis) as started:
+        yield started
+
+
+async def _holding_a_nested_question(
+    platform: AskingPlatform, *tools: str, to: str = "user", minted: bool = False
+) -> tuple[str, ChainedResume]:
+    """A call on thread ``t`` holding a saved call, on ``n`` or on a thread ``minted`` for it, paused on a question: the
+    question, and the chain the call is under."""
+    thread = {} if minted else {"thread": "n", "checkpoint_provider": DURABLE}
+    await platform.saved_call("nested", tools=["ask", *tools], **thread)
+    platform.stores.script(step(tool_call("nested", input={"text": "ask"})))
+    platform.stores.script(step(ask_call("n1", to=to)))
+    paused = await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["nested"])
+    assert isinstance(paused, SuspendedInteraction)
+    [question] = await platform.questions()
+    entry = await pause_index().read_entry(question)
+    assert entry is not None
+    chain = chain_from_entry(entry)
+    assert chain is not None
+    return question, chain
+
+
+async def test_a_nested_runs_end_whose_outer_call_then_fails_ends_the_nested_step(platform: AskingPlatform) -> None:
+    question, chain = await _holding_a_nested_question(platform)
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(ConnectionError(_NO_PROVIDER))
+
+    await platform.answer(question, "blue")
+
+    assert await platform.waiting_outcomes() == [("failed", _REFUSED)]
+    assert await platform.live_steps("n") == []
+    assert await platform.live_steps("t") == []
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value, nested_end.chain) == ("terminal", "nested done", chain)
+
+
+async def test_a_nested_runs_end_is_recorded_with_the_chain_it_is_owed_along_before_it_is_fired(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question, chain = await _holding_a_nested_question(platform)
+    fire, seen = resume.fire_terminal_chain, []
+
+    async def _fired(routing: ChainedResume, result: Any) -> Any:
+        if routing == chain:
+            [record] = await platform.ends("n")
+            seen.append((record.resolution, record.value, record.chain, await platform.live_steps("n")))
+        return await fire(routing, result)
+
+    monkeypatch.setattr(resume, "fire_terminal_chain", _fired)
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(answer("outer done"))
+
+    await platform.answer(question, "blue")
+
+    assert seen == [("terminal", "nested done", chain, [])]
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]
+
+
+async def test_a_redelivered_answer_of_a_nested_run_whose_fire_was_cut_fires_its_end_again_once(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question, _chain = await _holding_a_nested_question(platform)
+    nested = platform.stores.script(answer("nested done"))
+
+    async def _cut(_routing: ChainedResume, _result: Any) -> Any:
+        raise ConnectionError("the worker was lost in the fire")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(resume, "fire_terminal_chain", _cut)
+        with pytest.raises(ConnectionError, match="the worker was lost in the fire"):
+            await platform.answer(question, "blue")
+    assert await platform.store.continuation_due_present(platform.redis, question)
+    assert await platform.waiting_outcomes() == []
+    holder = platform.stores.script(answer("outer done"))
+
+    await platform.redeliver_resume(question)
+
+    assert await platform.waiting_outcomes() == [("finished", "outer done")]
+    assert not await platform.store.continuation_due_present(platform.redis, question)
+    assert (len(nested.sent), len(holder.sent)) == (1, 1)
+    assert platform.tool_lines("t") == ["nested done"]
+
+
+async def test_the_outermost_failure_through_two_levels_ends_every_step(platform: AskingPlatform) -> None:
+    await platform.saved_call("inner", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+    await platform.saved_call("middle", tools=["inner"], thread="m", checkpoint_provider=DURABLE)
+    platform.stores.script(step(tool_call("middle", input={"text": "between"})))
+    platform.stores.script(step(tool_call("inner", input={"text": "ask"})))
+    platform.stores.script(step(ask_call("n1")))
+    paused = await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["middle"])
+    assert isinstance(paused, SuspendedInteraction)
+    [question] = await platform.questions()
+    platform.stores.script(answer("inner done"))
+    platform.stores.script(answer("middle done"))
+    platform.stores.script(ConnectionError(_NO_PROVIDER))
+
+    await platform.answer(question, "blue")
+
+    assert await platform.waiting_outcomes() == [("failed", _REFUSED)]
+    assert [await platform.live_steps(thread) for thread in ("n", "m", "t")] == [[], [], []]
+    ends = {thread: await platform.ends(thread) for thread in ("n", "m", "t")}
+    assert [(end.resolution, end.value) for end in ends["n"]] == [("terminal", "inner done")]
+    assert [(end.resolution, end.value) for end in ends["m"]] == [("terminal", "middle done")]
+    assert [(end.resolution, end.value) for end in ends["t"]] == [("terminal", RunFailed(outcome=_REFUSED))]
+
+
+async def test_a_minted_nested_thread_is_finished_though_its_holder_then_fails(platform: AskingPlatform) -> None:
+    question, _chain = await _holding_a_nested_question(platform, minted=True)
+    entry = await pause_index().read_entry(question)
+    assert entry is not None
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(ConnectionError(_NO_PROVIDER))
+    assert platform.stores.finished == []
+
+    await platform.answer(question, "blue")
+
+    assert platform.stores.finished == [(entry["provider"], entry["stored_name"])]
+    assert await pause_index().live_steps(entry["thread_key"]) == []
+
+
+async def test_a_cancelled_resume_records_its_end_and_tells_its_holder_before_the_cancel_goes_on(
+    platform: AskingPlatform,
+) -> None:
+    held = HeldTool()
+    platform.app.tools.tool(force=True, name="slow")(held.tool.run)
+    question, chain = await _holding_a_nested_question(platform, "slow", to="caller")
+    platform.stores.script(step(tool_call("slow", "n2")))
+    holder = platform.stores.script(answer("went on without it"))
+    resuming = asyncio.create_task(platform.resume(question, "blue"))
+    await wait_reached(held.running, "the resumed run's tool call")
+
+    resuming.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resuming
+
+    aborted = {"status": "aborted", "reason": "CancelledError"}
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value, nested_end.chain) == ("aborted", RunFailed(outcome=aborted), chain)
+    assert len(holder.sent) == 1
+    assert platform.tool_lines("t") == [failed_outcome_text(aborted)]
+    assert await platform.live_steps("t") == []
+
+
+async def test_a_holders_failed_end_raised_by_the_fire_comes_back_as_the_outermost_outcome(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question, chain = await _holding_a_nested_question(platform)
+
+    async def _holder_fails(_routing: ChainedResume, _result: Any) -> Any:
+        raise RunTerminalFailed({"holder": "failed"}, reply="Sorry, that did not work.")
+
+    monkeypatch.setattr(resume, "fire_terminal_chain", _holder_fails)
+    platform.stores.script(answer("nested done"))
+    await platform.answer(question, "blue")
+    assert await platform.waiting_outcomes() == [("failed", {"holder": "failed"})]
+    [nested_end] = await platform.ends("n")
+    assert (nested_end.resolution, nested_end.value, nested_end.chain) == ("terminal", "nested done", chain)
+
+    outermost = await resume.deliver_end(nested_end)
+
+    assert outermost == RunFailed(outcome={"holder": "failed"}, reply="Sorry, that did not work.")
+    assert await platform.ends("n") == [nested_end]

@@ -51,13 +51,16 @@ from tai42_kit.interactions._park_types import (
     ResolutionMissingError,
     ResolutionRecord,
     StepAlreadyResolvedError,
+    decode_chain,
     decode_value,
+    encode_chain,
     encode_value,
     validated_resolution,
 )
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
+    from tai42_contract.interactions import ChainedResume
 
     from tai42_kit.clients.settings import RedisConnectionSettings
 
@@ -490,12 +493,16 @@ class ParkIndex:
         member_ids: Sequence[str],
         resolution: Resolution,
         value: Any,
+        chain: ChainedResume | None = None,
     ) -> None:
         """Resolve a step under ``lease``: tombstone its members, store its record, drop its barrier and lease.
 
         One guarded write: it lands only while ``lease`` still holds the step, and it also
         records the step in its thread's run-resolution index and leaves the thread's live
         set. On success the lease is consumed and its heartbeat stopped.
+
+        ``chain``: the routing the step's end is still to be fired along; a redelivery of the
+        resolved step fires it again.
 
         Raises:
             LeaseLostError: ``lease`` no longer holds the step (or never did).
@@ -510,7 +517,7 @@ class ParkIndex:
         thread_id, step = lease.thread_id, lease.step
         members = list(member_ids)
         tombstone = json.dumps({RESOLVED_FIELD: True, _TOMBSTONE_THREAD_FIELD: thread_id, _TOMBSTONE_STEP_FIELD: step})
-        record = json.dumps({"resolution": resolution, "value": encode_value(value)})
+        record = json.dumps({"resolution": resolution, "value": encode_value(value), "chain": encode_chain(chain)})
         async with self._client() as client:
             landed = await cast(
                 "Awaitable[int]",
@@ -543,10 +550,12 @@ class ParkIndex:
         if raw is None:
             return None
         record = json.loads(raw)
-        if not isinstance(record, dict) or "value" not in record:
+        if not isinstance(record, dict) or not {"value", "chain"} <= record.keys():
             raise ParkIndexCorruptError(f"resolution record {key!r} is malformed")
         return ResolutionRecord(
-            resolution=validated_resolution(record.get("resolution")), value=decode_value(record["value"])
+            resolution=validated_resolution(record.get("resolution")),
+            value=decode_value(record["value"]),
+            chain=decode_chain(record["chain"]),
         )
 
     async def run_resolutions(self, thread_id: str) -> dict[str, list[str]]:

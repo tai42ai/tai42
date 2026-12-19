@@ -22,7 +22,12 @@ from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, M
 from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index, pause_index_configured
 from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
-from tai42_skeleton.operations.model_call.pause.resume import as_outcome, end_failed, resume_model_call
+from tai42_skeleton.operations.model_call.pause.resume import (
+    deliver_end,
+    raise_failed_end,
+    record_end,
+    resume_model_call,
+)
 from tai42_skeleton.operations.model_call.pause.takedown import end_step
 
 logger = logging.getLogger(__name__)
@@ -40,7 +45,7 @@ async def model_call_resume(interaction_id: str, ask_result: Any, answered_by: s
         answered_by: Who resolved the question; the run goes on the same whoever it was.
     """
     await tai42_app.interactions.assert_resume_authorized(interaction_id)
-    return as_outcome(await resume_model_call(interaction_id, ask_result), raise_failed=True)
+    return raise_failed_end(await resume_model_call(interaction_id, ask_result))
 
 
 def register_model_call_resume_tool() -> None:
@@ -88,7 +93,10 @@ async def model_call_kill_handler(node: str, reason: str) -> bool:
 
 
 async def model_call_giveup_handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
-    """End a step the platform gave up resuming: its thread written with the give-up's cause, the run failed."""
+    """End a step the platform gave up resuming: its thread written with the give-up's cause, the run failed.
+
+    A step resolved before delivers its recorded end again.
+    """
     entry = await _owned_entry(interaction_id)
     if entry is None:
         return None
@@ -101,22 +109,22 @@ async def model_call_giveup_handler(interaction_id: str, failure: ParkGiveUpFail
         record = await index.read_resolution(thread_key, step)
         if record is None:
             raise ResolutionMissingError(thread_key, step)
-        return ParkGiveUpOutcome(as_outcome(record.value, raise_failed=False))
+        return ParkGiveUpOutcome(await deliver_end(record))
     thread_key, step = entry["thread_key"], entry["superstep_id"]
     async with index.claim(thread_key, step) as lease:
         barrier = await index.read_barrier(thread_key, step)
         if barrier is None:
             raise PauseBarrierNotFoundError(thread_key, step)
-        outcome = await end_failed(
+        record = await record_end(
             lease,
             barrier,
             RunFailed(outcome=dict(failure.outcome)),
             chain_from_entry(entry),
-            cause=failure.message,
+            withdrawn_for=failure.message,
             entry=entry,
             aborted=False,
         )
-    return ParkGiveUpOutcome(as_outcome(outcome, raise_failed=False))
+    return ParkGiveUpOutcome(await deliver_end(record))
 
 
 register_park_kill_handler(model_call_kill_handler, continuation_tool=MODEL_CALL_RESUME_TOOL)

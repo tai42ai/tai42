@@ -19,16 +19,18 @@ from tai42_contract.interactions import ResumeItem, VisitOutcome
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.interactions.park_index import ResolutionRecord
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import authorization, parked_runs
+from tai42_skeleton.interactions import authorization, parked_runs, reaper
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
-from tai42_skeleton.operations.model_call.names import stored_thread_name
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ..._fakes.scripted_chat import answer
 from ..._interactions_store import configure_interactions_store
@@ -118,6 +120,12 @@ class AskingPlatform:
         """Let the time the platform leaves before it tries a failed give-up again pass."""
         await self._age_resume(interaction_id, self.settings.redelivery_delay_seconds * 2 + 1)
 
+    async def redeliver_resume(self, interaction_id: str) -> None:
+        """Let the platform redeliver an answered question's owed resume, and let the resume end."""
+        await self._age_resume(interaction_id, self.settings.redelivery_delay_seconds * 2 + 1)
+        await reaper.redeliver_due_continuations_once()
+        await await_continuation_tasks()
+
     async def _age_resume(self, interaction_id: str, seconds: float) -> None:
         await age_owed_record(
             SimpleNamespace(fake=self.redis),
@@ -148,6 +156,16 @@ class AskingPlatform:
         with subject_context():
             entries = await parked_runs.list_parked()
         return [(entry.status, entry.result) for entry in entries if entry.status in ("finished", "failed")]
+
+    async def live_steps(self, thread: str) -> list[str]:
+        """The paused steps the pause index holds of ``alice``'s thread ``thread``."""
+        return await pause_index().live_steps(thread_key(DURABLE, stored_thread_name("alice", thread)))
+
+    async def ends(self, thread: str) -> list[ResolutionRecord]:
+        """What each resolved step of ``alice``'s thread ``thread`` recorded."""
+        key = thread_key(DURABLE, stored_thread_name("alice", thread))
+        records = [await pause_index().read_resolution(key, step) for step in await pause_index().run_resolutions(key)]
+        return [record for record in records if record is not None]
 
     def tool_lines(self, thread: str) -> list[str]:
         """What stands in the tool calls' places of ``alice``'s thread ``thread``, in order."""

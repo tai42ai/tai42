@@ -135,20 +135,10 @@ async def _built_loop(parts: LoopParts, thread: CallThread | None, can_pause: bo
     )
 
 
-async def _stored_answer(loop: ModelLoop, parts: LoopParts) -> CallEnd | None:
-    """The answer a thread already ended on, where the resumed graph has finished; ``None`` where a step is left to end.
-
-    The snapshot's tasks tell it: its ``next`` is empty too at a step whose writes are stored and its checkpoint not.
-    """
-    snapshot = await loop.graph.aget_state(loop.config)
-    if snapshot.created_at is None:
+async def _refuse_gone_thread(loop: ModelLoop) -> None:
+    """Raise where the resumed thread holds no checkpoint: run, the graph would start another run of it."""
+    if (await loop.graph.aget_state(loop.config)).created_at is None:
         raise PausedCheckpointMissingError(str(loop.config.get("configurable", {}).get("thread_id")))
-    if snapshot.tasks:
-        return None
-    values = snapshot.values or {}
-    messages = values.get("messages") or []
-    text = messages[-1].text if messages else ""
-    return CallEnd(usage=_usage(loop), answer=_answer(parts, text, values.get("structured_response")))
 
 
 async def _driven(
@@ -179,14 +169,15 @@ async def drive_call(
 ) -> CallEnd:
     """Drive the loop once: with ``messages`` written into the thread first, or ``resume`` answering its pause.
 
-    The write of ``messages`` ends each pause left in the thread.
+    The write of ``messages`` ends each pause left in the thread. A resume of a thread whose run has ended asks the
+    model nothing and ends with the answer the thread holds.
     """
     with open_run_trace(input_=None) as root:
         loop = await _built_loop(parts, thread, can_pause, root.context)
         try:
             async with pause_drive(can_pause, parts.tools.questions) as pause:
-                if resume is not None and (stored := await _stored_answer(loop, parts)) is not None:
-                    return stored
+                if resume is not None:
+                    await _refuse_gone_thread(loop)
                 if thread is not None and messages:
                     await loop.write([*left_pause_ends(await loop.history()), *messages])
                     if written is not None:

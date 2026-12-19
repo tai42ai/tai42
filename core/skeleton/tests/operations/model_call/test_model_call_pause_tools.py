@@ -10,6 +10,9 @@ import pytest
 from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
+    RunFailed,
+    RunTerminalFailed,
+    SuspendedInteraction,
     current_caller_ask_landing,
     declare_holder_caller_ask_landing,
 )
@@ -99,6 +102,24 @@ async def test_a_nested_runs_end_is_handed_to_the_call_it_was_nested_in(
         assert answer == handed
     else:
         assert answer == chain.park_error_answer(chain.failed_outcome_text(result))
+
+
+async def test_the_chain_delivery_tool_raises_a_failed_end_as_the_terminal_failure(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig
+) -> None:
+    ends: list[Any] = [RunFailed(outcome={"why": "no such record"}, reply="Sorry, that did not work.")]
+
+    async def _resume(_interaction_id: str, _answer: Any) -> Any:
+        return ends.pop()
+
+    monkeypatch.setattr(chain, "resume_model_call", _resume)
+    with pytest.raises(RunTerminalFailed) as raised:
+        await chain.model_call_deliver_chained("chain-1", "succeeded", "done")
+    assert (raised.value.outcome, raised.value.reply) == ({"why": "no such record"}, "Sorry, that did not work.")
+
+    for end in (SuspendedInteraction(interaction_id="q1"), {"outcome": "a value of the run's own"}, None):
+        ends.append(end)
+        assert await chain.model_call_deliver_chained("chain-1", "succeeded", "done") is end
 
 
 async def test_an_unknown_chain_status_raises(rig: Rig) -> None:

@@ -2,15 +2,17 @@
 
 The questions of one step resume it together: an answer before the last is held and the run stays paused. The last
 answer's worker wins the step's drive lease, builds the loop again from the entry's fields, puts each answer in its
-tool call's place and goes on from the thread's latest checkpoint. The run's end is returned to the platform, which
-delivers it; where the run answers to a chain, its end re-enters the holder through the chain's delivery tool. A
-resumer of another driver that waits inline and chains the run takes it over: the run that held it before is told so,
-under the door's declaration kept with the pause.
+tool call's place and goes on from the thread's latest checkpoint. The drive's end is recorded on its step, with the
+chain it is owed along, before it is delivered: along that chain, into the holder through the chain's delivery tool,
+or with none returned to the platform, which delivers it. A redelivery delivers the recorded end again. A resumer of
+another driver that waits inline and chains the run takes it over: the run that held it before is told so, under the
+door's declaration kept with the pause.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,7 +36,13 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_adoption import fire_terminal_chain, supersede_chain_notice
-from tai42_kit.interactions.park_index import Barrier, BarrierNotFoundError, DriveLease, LeaseLostError
+from tai42_kit.interactions.park_index import (
+    Barrier,
+    BarrierNotFoundError,
+    DriveLease,
+    LeaseLostError,
+    ResolutionRecord,
+)
 
 from tai42_skeleton.operations.model_call.errors import ThreadBusyError, ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
@@ -55,18 +63,24 @@ from tai42_skeleton.runs.recorded_values import error_text
 logger = logging.getLogger(__name__)
 
 
-def as_outcome(value: Any, *, raise_failed: bool) -> Any:
-    """What a resume face returns: a :class:`RunFailed` raised as the terminal failure where ``raise_failed``."""
-    if isinstance(value, RunFailed) and raise_failed:
-        raise RunTerminalFailed(value.outcome, reply=value.reply)
-    return value
+def raise_failed_end(end: Any) -> Any:
+    """``end`` as a resume face returns it: a :class:`RunFailed` is raised as the terminal failure."""
+    if isinstance(end, RunFailed):
+        raise RunTerminalFailed(end.outcome, reply=end.reply)
+    return end
+
+
+def failed_end(failure: RunTerminalFailed) -> RunFailed:
+    """The failed end ``failure`` raises, as a value: :func:`raise_failed_end`'s inverse."""
+    return RunFailed(outcome=failure.outcome, reply=failure.reply)
 
 
 async def resume_model_call(interaction_id: str, answer: Any) -> Any:
     """Buffer ``answer`` into its step and, at the last of the step's answers, drive it once; return the outcome.
 
-    A step resolved before replays its record; a detached tombstone is ``None``; a step still waiting for an answer
-    is :class:`ResumeBuffered`. An unknown question, a missing barrier and a lease another worker holds raise.
+    A step resolved before delivers its recorded end again; a detached tombstone is ``None``; a step still waiting
+    for an answer is :class:`ResumeBuffered`; a failed end is a :class:`RunFailed`. An unknown question, a missing
+    barrier and a lease another worker holds raise.
     """
     index = pause_index()
     entry = await index.read_entry(interaction_id)
@@ -74,7 +88,7 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
         raise PauseEntryNotFoundError(interaction_id)
     if index.tombstone_kind(entry) != "live":
         record = await index.read_tombstone_resolution(entry)
-        return None if record is None else record.value
+        return None if record is None else await deliver_end(record)
     thread_key, step = entry["thread_key"], entry["superstep_id"]
     try:
         progress = await index.buffer(thread_key, step, interaction_id, answer)
@@ -89,8 +103,9 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
 
 @dataclass(frozen=True)
 class _Resumed:
-    result: Any = None
-    failed: RunFailed | None = None
+    """How a drive ended its run: its answer, its pause again or its failure, and the cancel that tore it down."""
+
+    end: Any
     aborted: bool = False
     cancelled: asyncio.CancelledError | None = None
 
@@ -120,11 +135,17 @@ def _resumer_takeover(stored: ChainedResume | None) -> ChainedResume | None:
 async def tell_superseded_holder(routing: ChainedResume, entry: Mapping[str, Any]) -> None:
     """Tell the run that held the call before that a resumer took it over, under the door's declaration kept.
 
-    The resumer waits for the call's end and never for that run's, so its own declaration is not in force for it.
+    The resumer waits for the call's end and never for that run's, so its own declaration is not in force for it, and
+    the end that run comes to, an answer returned or a failure raised, reaches no resumer: it is dropped here. Any
+    other raise goes on.
     """
     tool, payload = supersede_chain_notice(routing)
     landing = landing_from_entry(entry)
-    with declare_caller_ask_landing(landing), declare_holder_caller_ask_landing(landing):
+    with (
+        declare_caller_ask_landing(landing),
+        declare_holder_caller_ask_landing(landing),
+        contextlib.suppress(RunTerminalFailed),
+    ):
         await tai42_app.tools.run_tool(tool, payload, continues_chain=routing.asked_by)
 
 
@@ -143,49 +164,62 @@ async def _run_resumed(entry: Mapping[str, Any], routing: ChainedResume | None, 
     except (LeaseLostError, ParkRunTakenDownError, ThreadBusyError, ThreadDriveLostError):
         raise
     except asyncio.CancelledError as exc:
-        return _Resumed(failed=aborted_outcome(type(exc).__name__), aborted=True, cancelled=exc)
+        return _Resumed(aborted_outcome(type(exc).__name__), aborted=True, cancelled=exc)
     except TurnSupersededError as exc:
-        return _Resumed(failed=aborted_outcome(type(exc).__name__), aborted=True)
+        return _Resumed(aborted_outcome(type(exc).__name__), aborted=True)
     except RunTerminalFailed as exc:
-        return _Resumed(failed=RunFailed(outcome=exc.outcome, reply=exc.reply))
+        return _Resumed(failed_end(exc))
     except Exception as exc:
         logger.error("model call: the resumed run of %s raised; it ends failed", entry["thread_key"], exc_info=True)
         return _Resumed(
-            failed=RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": error_text(exc)})
+            RunFailed(outcome={"status": "error", "error_type": type(exc).__name__, "error": error_text(exc)})
         )
     finally:
         reset_chained_resume(token)
-    return _Resumed(result=end.pause if end.pause is not None else end.answer)
+    return _Resumed(end.pause if end.pause is not None else end.answer)
 
 
-async def end_failed(
+async def record_end(
     lease: DriveLease,
     barrier: Barrier,
-    failed: RunFailed,
-    routing: ChainedResume | None,
+    end: Any,
+    chain: ChainedResume | None,
     *,
-    cause: str,
+    withdrawn_for: str | None,
     entry: Mapping[str, Any],
     aborted: bool,
-) -> Any:
-    """End a step as a failed end under ``lease``: fired up the chain where it has one, else recorded and returned.
+) -> ResolutionRecord:
+    """Record ``end`` as how the step ``lease`` holds ended, owed along ``chain``; the step stands no more.
 
-    Each member's place the thread still holds as a pause is written first: its answer, else withdrawn for ``cause``.
-    ``entry`` is an entry of the step, by which a thread minted for the run is marked finished.
+    Where ``withdrawn_for`` is given, each member's place the thread still holds as a pause is written first: its
+    answer, else withdrawn for that cause. ``entry`` is an entry of the step, by which a thread minted for the run is
+    marked finished once the run has ended.
     """
-    index = pause_index()
     if not await lease.holds():
         raise LeaseLostError(lease.thread_id, lease.step)
-    await write_member_ends(lease.thread_id, barrier, cause)
-    member_ids = list(barrier.expected)
-    if routing is not None:
-        outcome = await fire_terminal_chain(routing, failed)
-        await index.finalize(lease, member_ids=member_ids, resolution="terminal", value=outcome)
+    if withdrawn_for is not None:
+        await write_member_ends(lease.thread_id, barrier, withdrawn_for)
+    suspended = isinstance(end, SuspendedInteraction)
+    record = ResolutionRecord("suspended" if suspended else "aborted" if aborted else "terminal", end, chain)
+    await pause_index().finalize(
+        lease, member_ids=list(barrier.expected), resolution=record.resolution, value=record.value, chain=record.chain
+    )
+    if not suspended:
         await finish_minted_thread(entry)
-        return outcome
-    await index.finalize(lease, member_ids=member_ids, resolution="aborted" if aborted else "terminal", value=failed)
-    await finish_minted_thread(entry)
-    return failed
+    return record
+
+
+async def deliver_end(record: ResolutionRecord) -> Any:
+    """Deliver a recorded end: fired along its chain, the outermost run's outcome returned, else returned itself.
+
+    A holder's failed end, which its delivery tool raises, is returned as a :class:`RunFailed`.
+    """
+    if record.chain is None:
+        return record.value
+    try:
+        return await fire_terminal_chain(record.chain, record.value)
+    except RunTerminalFailed as failure:
+        return failed_end(failure)
 
 
 async def _drive_step(entry: Mapping[str, Any]) -> Any:
@@ -195,58 +229,47 @@ async def _drive_step(entry: Mapping[str, Any]) -> Any:
         barrier = await index.read_barrier(thread_key, step)
         if barrier is None:
             raise PauseBarrierNotFoundError(thread_key, step)
-        members = list(barrier.expected)
         resume_map = await _resume_map(barrier)
         stored = chain_from_entry(entry)
         takeover = _resumer_takeover(stored)
         resumed = await _run_resumed(entry, takeover or stored, resume_map)
-        terminal_routing = stored
-        if takeover is not None:
-            if stored is not None:
-                await tell_superseded_holder(stored, entry)
-            terminal_routing = None
-        if resumed.failed is not None:
-            ending = end_failed(
-                lease,
-                barrier,
-                resumed.failed,
-                terminal_routing,
-                cause=failed_outcome_text(resumed.failed.outcome),
-                entry=entry,
-                aborted=resumed.aborted,
-            )
-            if resumed.cancelled is not None:
-                await asyncio.shield(ending)
-                raise resumed.cancelled
-            outcome = await ending
-            if terminal_routing is None:
-                raise RunTerminalFailed(resumed.failed.outcome, reply=resumed.failed.reply)
-            return outcome
-        return await _end_resumed(lease, members, resumed.result, terminal_routing, stored, entry)
+        ending = _end_resumed(lease, barrier, resumed, entry, stored, taken_over=takeover is not None)
+        if resumed.cancelled is not None:
+            await asyncio.shield(ending)
+            raise resumed.cancelled
+        return await ending
 
 
 async def _end_resumed(
     lease: DriveLease,
-    members: list[str],
-    result: Any,
-    terminal_routing: ChainedResume | None,
-    stored: ChainedResume | None,
+    barrier: Barrier,
+    resumed: _Resumed,
     entry: Mapping[str, Any],
+    stored: ChainedResume | None,
+    *,
+    taken_over: bool,
 ) -> Any:
-    """Record a resumed step's pause again or its end, firing the end along the chain the call holds."""
-    index = pause_index()
-    if not await lease.holds():
-        raise LeaseLostError(lease.thread_id, lease.step)
-    if isinstance(result, SuspendedInteraction):
-        await index.finalize(lease, member_ids=members, resolution="suspended", value=result)
-        return result
-    if terminal_routing is not None:
-        result = await fire_terminal_chain(terminal_routing, result)
-    elif stored is not None:
-        result = await tai42_app.interactions.settle_chained_terminal(stored.chain_key, result)
-    await index.finalize(lease, member_ids=members, resolution="terminal", value=result)
-    await finish_minted_thread(entry)
-    return result
+    """Record the drive's end on its step, then deliver it: to the resumer that took the call over, else by its chain.
+
+    An end handed to that resumer is settled as the chain it leaves would have settled it.
+    """
+    end = resumed.end
+    suspended = isinstance(end, SuspendedInteraction)
+    superseded = stored if taken_over else None
+    if superseded is not None and not suspended:
+        end = await tai42_app.interactions.settle_chained_terminal(superseded.chain_key, end)
+    record = await record_end(
+        lease,
+        barrier,
+        end,
+        None if taken_over or suspended else stored,
+        withdrawn_for=failed_outcome_text(resumed.end.outcome) if isinstance(resumed.end, RunFailed) else None,
+        entry=entry,
+        aborted=resumed.aborted,
+    )
+    if superseded is not None:
+        await tell_superseded_holder(superseded, entry)
+    return await deliver_end(record)
 
 
-__all__ = ["as_outcome", "end_failed", "resume_model_call", "tell_superseded_holder"]
+__all__ = ["deliver_end", "raise_failed_end", "record_end", "resume_model_call", "tell_superseded_holder"]

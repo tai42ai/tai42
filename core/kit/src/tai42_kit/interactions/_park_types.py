@@ -8,10 +8,10 @@ from typing import Any, Final, Literal, cast, get_args
 
 from pydantic import BaseModel
 from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
-from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_contract.interactions import ChainedResume, ResumeBuffered, RunFailed, SuspendedInteraction
 
-# What a resolved step's record says it resolved as: ``terminal`` (the outermost outcome),
-# ``suspended`` (the run parked again), ``aborted`` (torn down by an abort or a kill).
+# What a resolved step's record says it resolved as: ``terminal`` (the run ended), ``suspended`` (the run parked again),
+# ``aborted`` (torn down by an abort or a kill).
 Resolution = Literal["terminal", "suspended", "aborted"]
 _RESOLUTIONS: Final[frozenset[str]] = frozenset(get_args(Resolution))
 
@@ -130,6 +130,26 @@ def decode_value(encoded: Any) -> Any:
     return _CONTRACT_TYPES[tag].model_validate(encoded["data"])
 
 
+def encode_chain(chain: ChainedResume | None) -> dict[str, Any] | None:
+    """Encode the chain a step's end is owed along as a JSON mapping."""
+    if chain is None:
+        return None
+    return {"delivery_tool": chain.delivery_tool, "chain_key": chain.chain_key, "asked_by": list(chain.asked_by)}
+
+
+def decode_chain(encoded: Any) -> ChainedResume | None:
+    """Rebuild a chain from its mapping (:func:`encode_chain`'s inverse).
+
+    Raises:
+        ParkIndexCorruptError: The mapping lacks a member of the chain.
+    """
+    if encoded is None:
+        return None
+    if not isinstance(encoded, dict) or not {"delivery_tool", "chain_key", "asked_by"} <= encoded.keys():
+        raise ParkIndexCorruptError(f"resolution record holds a malformed chain {encoded!r}")
+    return ChainedResume(encoded["delivery_tool"], encoded["chain_key"], tuple(encoded["asked_by"]))
+
+
 def validated_resolution(word: Any) -> Resolution:
     """``word`` as a :data:`Resolution`.
 
@@ -161,7 +181,11 @@ class BufferResult:
 
 @dataclass(frozen=True)
 class ResolutionRecord:
-    """What a resolved step stored: how it resolved and the value a redelivery replays."""
+    """What a resolved step stored: how it resolved, the value a redelivery replays, the chain it is fired along.
+
+    ``chain`` is ``None`` where the step's end is owed along no chain.
+    """
 
     resolution: Resolution
     value: Any
+    chain: ChainedResume | None = None

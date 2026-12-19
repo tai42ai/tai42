@@ -15,7 +15,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from tai42_contract.interactions import (
     SUSPENDED_INTERACTION_MARKER_KEY,
     MalformedParkMarkerError,
-    RunTerminalFailed,
+    RunFailed,
     SuspendedInteraction,
 )
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
@@ -208,7 +208,6 @@ async def test_a_resume_that_fails_before_its_loop_leaves_the_answer_given(rig: 
     rig.script(_calls("ask"))
     assert isinstance(await _call(rig, "ask me", tools=["ask"]), SuspendedInteraction)
     del rig.tools.tools["ask"]
-    with pytest.raises(RunTerminalFailed):
-        await resume_model_call("q1", "blue")
+    assert isinstance(await resume_model_call("q1", "blue"), RunFailed)
 
     assert await _read_by_the_next_call(rig) == {"ask": "blue"}
