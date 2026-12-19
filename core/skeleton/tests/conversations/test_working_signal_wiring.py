@@ -75,18 +75,12 @@ class _NoTools(DeclaresNoRunKind):
         raise UnknownToolError(key)
 
 
-class _NoAgents:
-    def all_agents(self) -> dict[str, object]:
-        return {}
-
-
 class _SignalApp:
-    """The app a tool turn reaches: the signal channel, no registered tool or agent, off the serving loop."""
+    """The app a tool turn reaches: the signal channel, no registered tool, off the serving loop."""
 
     def __init__(self, channel: _SignalChannel) -> None:
         self.channels = _SignalChannels(channel)
         self.tools = _NoTools()
-        self.agents = _NoAgents()
 
     def on_serving_loop(self) -> bool:
         return False

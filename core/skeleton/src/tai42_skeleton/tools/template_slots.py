@@ -1,8 +1,7 @@
 """Where the input a run of a tool validates can name stored references, and the stored ids and tool calls it names.
 
-The annotations are the ones the run validates against: a registered agent's ``ToolInput``
-fields, constraints included, else the resolved signature of a registered ``FunctionTool``
-(an extension branch's own included). A tool with no Python input to read, or a name the
+The annotations are the ones the run validates against: the resolved signature of a
+registered ``FunctionTool`` (an extension branch's own included). A tool with no Python input to read, or a name the
 registry does not serve, answers ``None`` and names nothing.
 """
 
@@ -18,7 +17,6 @@ from tai42_kit.model_refusals import refusals_text
 from tai42_kit.typed_stored_refs import (
     TemplatedTextAt,
     ToolCall,
-    field_annotation,
     field_names_stored_refs,
     field_stored_refs,
 )
@@ -33,9 +31,6 @@ async def tool_input_annotations(tool: str) -> Mapping[str, Any] | None:
 
     ``None`` for a tool with no Python input model to read.
     """
-    agent = instance.app.agents.all_agents().get(tool)
-    if agent is not None:
-        return {name: field_annotation(field) for name, field in agent.ToolInput.model_fields.items()}
     try:
         bound = await instance.app.tools.get_tool(tool)
     except UnknownToolError:

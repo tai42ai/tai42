@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_authoring_error`` and ``advisory_name_lock`` are read through it at
+# package). ``advisory_name_lock`` is read through it at
 # call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
 
@@ -314,13 +314,6 @@ async def _create_preset_core(
     # Ordered name pre-checks (name safety + the collision cascade) and the base rule.
     await _check_create_name(name)
     await _check_create_base(base_tool, mgr, output_schema, input_schema)
-
-    # When the base is an agent tool, this is an authored agent: every baked field
-    # must be preset-bakeable for the agent. Read through the package object so a
-    # monkeypatch bites.
-    authoring_error = await _pkg._agent_authoring_error(base_tool, fixed_kwargs)
-    if authoring_error is not None:
-        raise BadRequestError(authoring_error)
 
     body = validate_body(
         PresetBody,

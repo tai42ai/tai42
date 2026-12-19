@@ -71,8 +71,10 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(
         {
             "api_tools": {"enabled": True},
-            "tools": [{"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]}],
-            "agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["nested_tools"]}],
+            "tools": [
+                {"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]},
+                {"title": "nested", "module": "tests.authz._mid_call_dispatch_tools", "include": ["nested_tools"]},
+            ],
             # Probe router only: it carries both action-classes the matrix needs.
             "routers_modules": [_PROBE_ROUTER],
             "default_routers": "none",
@@ -433,9 +435,9 @@ def test_the_client_tool_seam_authorizes_an_extension_branch_by_its_full_name(ac
     asyncio.run(run())
 
 
-def test_a_tool_an_agent_resolves_mid_turn_is_governed_by_the_seam(ac) -> None:
-    # An agent resolves its own tools by name mid-turn, which no wrapping at the agent's call
-    # site can reach — the seam is the only place that dispatch can be governed.
+def test_a_tool_resolved_mid_call_is_governed_by_the_seam(ac) -> None:
+    # A tool resolves another tool by name during its own call, which no wrapping at the outer
+    # call site can reach — the seam is the only place that dispatch can be governed.
     async def run() -> None:
         async with app.app_context(_manifest()):
             nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}

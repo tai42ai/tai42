@@ -174,9 +174,7 @@ class _ResolutionMixin(_ToolBindingBase):
     async def declared_extras(self, name: str) -> frozenset[str]:
         """The door ``extras`` keys a dispatch of ``name`` is declared to read, resolved from the live target.
 
-        An AGENT target declares its keys through its ``extras_keys`` class attribute, so a name that
-        resolves to a registered agent answers from that attribute (an agent is not a tool). For a
-        tool, declared keys key on the REGISTERED tool name (the ``extras_keys`` parameter of
+        Declared keys key on the REGISTERED tool name (the ``extras_keys`` parameter of
         ``@app.tools.tool``). A preset-backed dispatch carries its own name but runs the base tool's
         body, so an undeclared transformed tool walks its ``parent_tool`` chain and inherits the
         first declared ancestor's keys — the base tool's declared read surface travels with the
@@ -184,9 +182,6 @@ class _ResolutionMixin(_ToolBindingBase):
         unknown name reads none — the caller's own dispatch surfaces the not-found, never this
         lookup.
         """
-        agent = self._app._agent_binding.all_agents().get(name)
-        if agent is not None:
-            return agent.extras_keys
         declared = self._tool_extras_registry.get(name)
         if declared is not None:
             return declared

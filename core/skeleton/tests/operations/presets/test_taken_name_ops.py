@@ -11,7 +11,7 @@ import pytest
 from tai42_contract.errors import OperationError
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, ConflictError
+from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 
 from .conftest import _create, _manifest
@@ -36,12 +36,6 @@ _HELD: dict[str, tuple[str, Callable[[pytest.MonkeyPatch], None], type[Operation
         "a quarantined preset 'echo' exists — delete the quarantined record first",
     ),
     "a live tool": ("echo", lambda _mp: None, ConflictError, "preset name 'echo' collides with an existing tool"),
-    "an agent tool name": (
-        "agentic",
-        lambda mp: mp.setattr(preset_ops, "_agent_tool_names", lambda: {"agentic"}),
-        BadRequestError,
-        "preset name 'agentic' collides with an agent tool name",
-    ),
 }
 
 

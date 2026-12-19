@@ -66,12 +66,12 @@ async def test_a_model_call_target_declares_the_routes_landing_and_a_plain_tool_
         callback_url="https://example.com/cb",
     )
     route = wired.rows["chat"]
-    landing = await caller_ask_landing_for_tool_route(route, model_call=await runs_model_call(route.target_name))
+    landing = caller_ask_landing_for_tool_route(route, model_call=await runs_model_call(route.target_name))
     assert landing is not None
     assert landing.can_land is False
     assert landing.label == "chat"
     plain = route.model_copy(update={"target_name": "echo-tool"})
-    assert await caller_ask_landing_for_tool_route(plain, model_call=await runs_model_call(plain.target_name)) is None
+    assert caller_ask_landing_for_tool_route(plain, model_call=await runs_model_call(plain.target_name)) is None
 
 
 async def test_a_targets_thread_is_on_the_store_its_preset_bakes(wired: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,4 @@
-"""The platform's own state-consumer listers (hooks / schedules / agents).
+"""The platform's own state-consumer listers (hooks / schedules / presets).
 
 Each family's matcher is pinned as a pure function (registry data in, rows out): a match,
 a non-match, and — for schedules — the no-backend ``unavailable`` row. The lister wiring
@@ -20,7 +20,6 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.states import consumers as consumers_mod
 from tai42_skeleton.states.consumers import (
-    agent_consumer_rows,
     hook_consumer_rows,
     preset_consumer_rows,
     schedule_consumer_rows,
@@ -114,29 +113,6 @@ def test_schedules_lister_returns_a_muted_row_with_no_backend(monkeypatch: pytes
     assert rows[0].name is None
 
 
-def test_agent_rows_match_an_agent_that_binds_a_state_builtin() -> None:
-    agents = {
-        "writer": SimpleNamespace(tool_names=["state_read", "echo"]),
-        "reader": SimpleNamespace(tool_names=["echo", "search"]),
-    }
-    rows = agent_consumer_rows(agents)  # type: ignore[arg-type]
-    assert [(r.kind, r.name, r.detail) for r in rows] == [("agent", "writer", "uses state_read")]
-    link = rows[0].link
-    assert link is not None
-    assert link.token == "agents"
-
-
-def test_agent_rows_skip_an_agent_that_declares_no_fixed_tool_set() -> None:
-    # An agent that resolves its tools per call declares ``tool_names = None`` (the contract default),
-    # so it binds no state tool statically — no row.
-    agents = {
-        "writer": SimpleNamespace(tool_names=["state_read", "echo"]),
-        "per-call": SimpleNamespace(tool_names=None),
-    }
-    rows = agent_consumer_rows(agents)  # type: ignore[arg-type]
-    assert [(r.kind, r.name, r.detail) for r in rows] == [("agent", "writer", "uses state_read")]
-
-
 def _preset(base_tool: str, tool_names: object) -> PresetBody:
     fixed_kwargs: dict = {} if tool_names is None else {"tool_names": tool_names}
     return PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs)
@@ -144,8 +120,8 @@ def _preset(base_tool: str, tool_names: object) -> PresetBody:
 
 def test_preset_rows_match_a_preset_that_bakes_a_state_builtin() -> None:
     bodies = {
-        "assistant": _preset("run_agent", ["state_merge", "echo", "state_read"]),
-        "reader": _preset("run_agent", ["echo", "search"]),
+        "assistant": _preset("run_tool_set", ["state_merge", "echo", "state_read"]),
+        "reader": _preset("run_tool_set", ["echo", "search"]),
     }
     rows = preset_consumer_rows(bodies)
     # Only the state builtins land in the detail, sorted; the non-state preset drops out.
@@ -156,15 +132,14 @@ def test_preset_rows_match_a_preset_that_bakes_a_state_builtin() -> None:
 
 
 def test_preset_rows_skip_a_preset_naming_a_non_state_tool() -> None:
-    assert preset_consumer_rows({"reader": _preset("run_agent", ["echo", "search"])}) == []
+    assert preset_consumer_rows({"reader": _preset("run_tool_set", ["echo", "search"])}) == []
 
 
 def test_preset_rows_skip_a_preset_with_no_baked_tool_names() -> None:
-    # A preset that bakes no ``tool_names`` (a non-agent base, or an agent left to resolve
-    # its tools at run time) binds no state tool statically — no row.
+    # A preset that bakes no ``tool_names`` list binds no state tool statically — no row.
     bodies = {
-        "no-kwargs": _preset("run_agent", None),
-        "not-a-list": _preset("run_agent", "state_read"),
+        "no-kwargs": _preset("run_tool_set", None),
+        "not-a-list": _preset("run_tool_set", "state_read"),
     }
     assert preset_consumer_rows(bodies) == []
 
@@ -236,24 +211,9 @@ def test_schedules_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyP
     assert _run(consumers_mod.schedules_lister("alerts")) == []
 
 
-def test_agents_lister_matches_state_tool_binders(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_app(
-        monkeypatch,
-        kinds={"thread"},
-        agents=SimpleNamespace(all_agents=lambda: {"writer": SimpleNamespace(tool_names=["state_read"])}),
-    )
-    rows = _run(consumers_mod.agents_lister("alerts"))
-    assert [r.name for r in rows] == ["writer"]
-
-
-def test_agents_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_app(monkeypatch, kinds=None)
-    assert _run(consumers_mod.agents_lister("alerts")) == []
-
-
 def test_presets_lister_reads_active_bodies_when_store_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _bodies():
-        return {"assistant": _preset("run_agent", ["state_merge"])}
+        return {"assistant": _preset("run_tool_set", ["state_merge"])}
 
     _fake_app(monkeypatch, kinds={"thread"}, presets=SimpleNamespace(list_active_bodies=_bodies))
     rows = _run(consumers_mod.presets_lister("alerts"))
@@ -273,13 +233,13 @@ def test_presets_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyPat
     assert _run(consumers_mod.presets_lister("alerts")) == []
 
 
-def test_register_platform_consumer_listers_arms_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_register_platform_consumer_listers_arms_all_three(monkeypatch: pytest.MonkeyPatch) -> None:
     registered: dict[str, object] = {}
     app = SimpleNamespace(
         states=SimpleNamespace(register_consumer_lister=lambda kind, lister: registered.__setitem__(kind, lister))
     )
     monkeypatch.setattr(consumers_mod.instance, "_app", app)
     consumers_mod.register_platform_consumer_listers()
-    assert set(registered) == {"hook", "schedule", "agent", "preset"}
+    assert set(registered) == {"hook", "schedule", "preset"}
     assert registered["hook"] is consumers_mod.hooks_lister
     assert registered["preset"] is consumers_mod.presets_lister

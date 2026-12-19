@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     import mcp
     from tai42_contract.conversations import TargetBindValidator
 
-    from tai42_skeleton.agent.binding import AgentBinding
     from tai42_skeleton.app.http import HttpSurface
     from tai42_skeleton.app.server import ServingCore
     from tai42_skeleton.app.sessions import SessionRegistry
@@ -225,10 +224,6 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _tool_binding(self) -> "ToolBinding":
         return self._serving_core._tool_binding
-
-    @property
-    def _agent_binding(self) -> "AgentBinding":
-        return self._serving_core._agent_binding
 
     @property
     def _backend_holder(self) -> "BackendHolder":

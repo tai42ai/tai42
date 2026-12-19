@@ -1,4 +1,4 @@
-"""Compute/registration provider facets: agents, agent kinds, backends, sandboxes, storage, extensions."""
+"""Compute/registration provider facets: agent kinds, backends, sandboxes, storage, extensions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
 
-from tai42_contract.agent import Agent
 from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.backend import Backend
 from tai42_contract.extensions import ExtensionKind
@@ -18,40 +17,7 @@ from tai42_contract.template.eviction import TemplateEviction
 if TYPE_CHECKING:
     from tai42_contract.tools import JqLibraryReferee, TemplateDeleteReferee
 
-_AgentT = TypeVar("_AgentT", bound=Agent)
 _StorageT = TypeVar("_StorageT", bound=Storage)
-
-
-@runtime_checkable
-class AppAgents(Protocol):
-    """The agent-provider namespace (``app.agents``)."""
-
-    def agent(
-        self, name: str, tags: set[str] | None = None, meta: dict[str, Any] | None = None
-    ) -> Callable[[type[_AgentT]], type[_AgentT]]:
-        """Register an :class:`Agent` subclass under ``name`` and auto-register its JSON ``run`` tool.
-
-        ``tags`` are the run tool's native tags, set on its constructed tool object.
-        ``meta`` is generic registration metadata threaded onto the same constructed
-        run-tool object (naming no consumer concept — a registrant attaches any key of
-        :mod:`tai42_contract.tools.meta`, e.g. ``TOOL_META_CRASH_RESUME``, which the
-        run-dispatch seam reads). The
-        decorator returns the class unchanged, so the decorated symbol keeps its
-        concrete subclass type.
-        """
-        ...
-
-    def get_agent(self, name: str) -> Agent:
-        """Fetch a registered agent instance by name; raise if missing."""
-        ...
-
-    def all_agents(self) -> dict[str, Agent]:
-        """Return every registered agent keyed by registration name.
-
-        The result is a shallow copy, so a caller iterating it cannot mutate the live registry. The preset
-        bind kernel reads the keys to detect an agent base (the run tool binds under the registration name).
-        """
-        ...
 
 
 @runtime_checkable

@@ -84,12 +84,10 @@ class Manifest(ManifestContract):
     # so non-None here.
     include_module_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
     exclude_module_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
-    include_module_agents_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
-    exclude_module_agents_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
     include_title_mcp_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
     exclude_title_mcp_tools_map: dict[str, frozenset[str]] = Field(default_factory=dict, exclude=True)
 
-    # Resolved include/exclude decisions recorded per config key as tools/agents/
+    # Resolved include/exclude decisions recorded per config key as tools and
     # mcp-tools are gated. Kept OUT of the emitted config (``exclude=True``) so
     # ``live_manifest`` reports the operator's original include/exclude lists
     # rather than being polluted with every auto-resolved base name.
@@ -103,11 +101,7 @@ class Manifest(ManifestContract):
             self.exclude_module_tools_map,
             self.tools_map,
         ) = self._build_map(self.tools, key="module")
-        (
-            self.include_module_agents_map,
-            self.exclude_module_agents_map,
-            self.agents_map,
-        ) = self._build_map(self.agents, key="module")
+        _, _, self.agents_map = self._build_map(self.agents, key="module")
         (
             self.include_title_mcp_tools_map,
             self.exclude_title_mcp_tools_map,
@@ -177,7 +171,7 @@ class Manifest(ManifestContract):
             try:
                 key = self._find_module(key, modules_set)
             except ImportError:
-                # A tool/agent registered by an explicitly-loaded plugin module —
+                # A tool registered by an explicitly-loaded plugin module —
                 # the backend/storage/monitoring module or a lifecycle module named
                 # directly in the manifest, not a ``tools:`` entry — has no
                 # include/exclude list to filter against. The module was loaded on
@@ -200,10 +194,6 @@ class Manifest(ManifestContract):
     def should_include_tool(self, name: str, module: str) -> bool:
         """Whether tool ``name`` from ``module`` passes the manifest's include/exclude filter."""
         return self._should_include(name, module, "module_tools", is_title_key=False)
-
-    def should_include_agent(self, name: str, module: str) -> bool:
-        """Whether agent ``name`` from ``module`` passes the manifest's include/exclude filter."""
-        return self._should_include(name, module, "module_agents", is_title_key=False)
 
     def should_include_mcp_tool(self, name: str, title: str) -> bool:
         """Whether MCP tool ``name`` under ``title`` passes the manifest's include/exclude filter."""
@@ -261,7 +251,7 @@ class Manifest(ManifestContract):
         """Whether ``module`` belongs to an explicitly-loaded plugin the manifest names directly.
 
         Such a plugin is the backend/sandbox/storage/monitoring module or a lifecycle
-        module, rather than a ``tools:`` entry. Its registered tools/agents are always
+        module, rather than a ``tools:`` entry. Its registered tools are always
         included — they carry no include/exclude list.
         """
         roots = [

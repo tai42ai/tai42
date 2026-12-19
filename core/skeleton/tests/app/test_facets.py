@@ -1,6 +1,6 @@
 """Facet forwarding: each ``tai42_contract.app`` facet is a thin view
 that forwards to its feature's impl collaborator (``ToolBinding``,
-``AgentBinding``, ``BackendHolder``, the extension registry, ``HttpSurface``) or
+``BackendHolder``, the extension registry, ``HttpSurface``) or
 to the app's remaining private members. These assert every facet method and
 property delegates to the right target with the right arguments.
 """
@@ -21,7 +21,6 @@ from tests._route_door import TEST_ROUTES_DOOR
 import tai42_skeleton.monitoring
 from tai42_skeleton.app.facets import (
     AdminFacet,
-    AgentsFacet,
     BackendsFacet,
     BackupFacet,
     ConfigFacet,
@@ -133,20 +132,6 @@ async def test_tools_facet_async_forwarding():
     app._tool_binding.run_tool.assert_awaited_once_with(
         "k", {"x": 1}, offload_sync=False, continues_chain=None, extras=None
     )
-
-
-# -- AgentsFacet --------------------------------------------------------------
-
-
-def test_agents_facet_forwarding():
-    app = _app()
-    f = AgentsFacet(app)
-    assert f.agent("n", {"agents"}, {"tai42/crash_resume": True}) is app._agent_binding.agent.return_value
-    app._agent_binding.agent.assert_called_once_with("n", {"agents"}, {"tai42/crash_resume": True})
-    assert f.get_agent("n") is app._agent_binding.get_agent.return_value
-    app._agent_binding.get_agent.assert_called_once_with("n")
-    assert f.all_agents() is app._agent_binding.all_agents.return_value
-    app._agent_binding.all_agents.assert_called_once_with()
 
 
 # -- WebhookVerifiers / Backup / Versioning / Presets facets ------------------

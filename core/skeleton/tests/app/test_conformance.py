@@ -10,7 +10,6 @@ from __future__ import annotations
 import pytest
 from tai42_contract.app import (
     AppAdmin,
-    AppAgents,
     AppBackends,
     AppBackup,
     AppChannels,
@@ -55,7 +54,6 @@ def test_app_satisfies_tai_app(app: TaiMCP) -> None:
     ("namespace", "protocol"),
     [
         ("tools", AppTools),
-        ("agents", AppAgents),
         ("backends", AppBackends),
         ("sandboxes", AppSandboxes),
         ("storage", AppStorage),

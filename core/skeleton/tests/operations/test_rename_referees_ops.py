@@ -43,10 +43,9 @@ _MANIFEST = {
         {
             "title": "fx",
             "module": "tests.presets._fixtures",
-            "include": ["weather", "echo"],
+            "include": ["weather", "echo", "plan_tool"],
         }
     ],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["authorable_agent"]}],
 }
 
 
@@ -215,7 +214,7 @@ def test_preview_door_returns_union_of_presets_and_referees(versioning_pg) -> No
             instance.app.tools.register_rename_referee(_echo_holder)
             # The preset-body leg: another preset whose active body composes ``leaf``.
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]
             # The full union: the referencing preset (preset-body leg) PLUS the registered
@@ -252,7 +251,7 @@ def test_the_preview_reports_exactly_the_holders_the_rename_gate_refuses_on(vers
             instance.app._rename_referee_registry.reset()
             instance.app.tools.register_rename_referee(_echo_holder)
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             preview = await preset_ops.preset_referees(name="leaf", action="rename")
             with pytest.raises(ConflictError) as ei:

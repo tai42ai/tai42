@@ -76,7 +76,7 @@ class _DispatchMixin(_ResolutionMixin):
         restores a parked run's chain); ``extras`` is set on the ``tool_call_frame`` this dispatch
         opens, ambient and read-only for that frame.
         """
-        # A synthesized signature (an agent run tool's, a branch runner's) defaults its
+        # A synthesized signature (a mounted MCP tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped
         # first so only supplied arguments reach the authorization, the tool and its own defaults.

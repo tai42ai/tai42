@@ -6,12 +6,11 @@ from __future__ import annotations
 import pytest
 
 
-def test_kind_enum_has_the_seventeen_kinds():
+def test_kind_enum_has_the_sixteen_kinds():
     from tai42_contract.plugins import PluginItemKind
 
     assert {k.value for k in PluginItemKind} == {
         "tool",
-        "agent",
         "agent-kind",
         "extension",
         "channel",
@@ -165,7 +164,6 @@ def test_every_kind_carries_one_mark():
     assert set(KIND_MARKS) == set(PluginItemKind)
     assert {kind for kind, mark in KIND_MARKS.items() if mark is KindMark.CAPABILITY} == {
         PluginItemKind.TOOL,
-        PluginItemKind.AGENT,
         PluginItemKind.AGENT_KIND,
         PluginItemKind.CHANNEL,
         PluginItemKind.MCP_SERVER,

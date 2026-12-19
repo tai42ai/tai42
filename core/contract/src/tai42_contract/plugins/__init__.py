@@ -4,7 +4,7 @@ Every installable TAI plugin ships a ``tai-plugin.yml`` — at its repo root and
 as package-data inside the built wheel. The file names the listing
 (``namespace/name``), the pip distribution that backs it, the tai42-contract
 compatibility range, declared capabilities, and the item-level ``provides``
-index: one entry per tool/agent/extension/... the package registers, because
+index: one entry per tool/agent kind/extension/... the package registers, because
 items are what users search for while the plugin is what gets installed.
 
 The models here are the one schema shared by the marketplace registry's

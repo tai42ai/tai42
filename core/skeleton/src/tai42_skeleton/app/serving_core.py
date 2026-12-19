@@ -10,7 +10,6 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import TokenVerifier
 from tai42_contract.doors import DoorDeclaration
 
-from tai42_skeleton.agent.binding import AgentBinding
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mcp_endpoints import record_sse_pairing
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -199,7 +198,6 @@ class ServingCore:
 
         # Per-feature impl collaborators — the bodies behind the facets.
         self._tool_binding = ToolBinding(app)
-        self._agent_binding = AgentBinding(app)
         self._backend_holder = BackendHolder()
         # The scalar sandbox-provider holder, rebuilt per epoch beside the backend
         # holder: a reload re-imports the ``sandbox_module`` and re-runs its

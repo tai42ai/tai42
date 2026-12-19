@@ -1,4 +1,4 @@
-"""The preset reference graph and the agent-name space.
+"""The preset reference graph.
 
 The one walk over a kwargs blob (every name it composes, as registry references), the
 references a typed value and the settings name through it, the uses / used_by maps every
@@ -8,12 +8,11 @@ stored walk builds from it, and the routes bound to a preset.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
-from tai42_contract.presets import PresetBody, PresetSpec
+from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_kit.model_refusals import refusals_text
@@ -22,7 +21,6 @@ from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
-from tai42_skeleton.presets.definition import PresetDefinitionError, require_preset_description
 from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
 from tai42_skeleton.tools.template_slots import annotated_stored_refs
@@ -35,8 +33,6 @@ MAX_REFERENCE_DEPTH = 32
 # The ``code`` a stored walk's 500 carries when an active preset body cannot be walked.
 STORED_PRESET_UNREADABLE = "stored-preset-unreadable"
 
-_INLINE_BASE_KIND = re.compile(r"^(?P<place>.+\.presets\[\d+\]) base_tool$")
-
 
 class ReferenceShapeError(ValueError):
     """A kwargs blob is off the shape its target reads names from; the text is value-free."""
@@ -44,18 +40,6 @@ class ReferenceShapeError(ValueError):
 
 class ExtractorFaultError(RuntimeError):
     """A base tool's ``tool_refs`` or ``template_refs`` extractor broke its contract: a plugin fault."""
-
-
-def _agent_tool_names() -> set[str]:
-    """Every registered agent's declared ``tool_name``.
-
-    A ``tool_name`` can differ from the decorator-registration name: the run tool
-    binds under the REGISTRATION name (so that name is already a live tool the
-    ``name_conflicts`` guard catches), but the ``tool_name`` may not be a bound tool.
-    Keeping the authored-agent name off BOTH sets keeps one unambiguous agent-name
-    space.
-    """
-    return {agent.tool_name for agent in instance.app.agents.all_agents().values()}
 
 
 def base_reference(base_tool: str) -> RegistryReference:
@@ -91,7 +75,7 @@ def settled_target(name: str) -> str | None:
     """The tool a blob handed to ``name`` is read over, or ``None`` when no leg reads it.
 
     A registered preset settles through its base, as the run does, until a name that is
-    not a preset (an agent, a base tool, an extension branch tool, or an unserved name the
+    not a preset (a base tool, an extension branch tool, or an unserved name the
     caller's own reference refuses). A preset with an authored input settles on ``None``:
     the run validates the blob against the authored schema and the preset routes it, never
     handing it to its base as given.
@@ -121,68 +105,6 @@ def _joined(*parts: str | None) -> str | None:
 
 def _too_deep(where: str, site: str | None) -> ReferenceShapeError:
     return ReferenceShapeError(_at(site, f"{where} nests more than {MAX_REFERENCE_DEPTH} levels deep"))
-
-
-def _tool_names_references(node: dict[str, Any], where: str, site: str | None) -> list[RegistryReference]:
-    tool_names = node.get("tool_names", [])
-    if not isinstance(tool_names, list):
-        raise ReferenceShapeError(_at(site, f"{where}.tool_names must be a list of tool names"))
-    refs: list[RegistryReference] = []
-    for tool_name in tool_names:
-        if not isinstance(tool_name, str):
-            raise ReferenceShapeError(_at(site, f"{where}.tool_names entries must be strings"))
-        refs.append(RegistryReference(f"{where}.tool_names entry", tool_name, "tool", site))
-    return refs
-
-
-def _inline_preset_references(
-    node: dict[str, Any], where: str, site: str | None, inline: list[tuple[str, PresetSpec]]
-) -> list[RegistryReference]:
-    presets = node.get("presets", [])
-    if not isinstance(presets, list):
-        raise ReferenceShapeError(_at(site, f"{where}.presets must be a list of preset specs"))
-    refs: list[RegistryReference] = []
-    for i, entry in enumerate(presets):
-        place = f"{where}.presets[{i}]"
-        try:
-            preset = PresetSpec.model_validate(entry)
-        except ValidationError as exc:
-            raise ReferenceShapeError(
-                _at(site, f"{place} is not a valid preset spec: {refusals_text(PresetSpec, exc)}")
-            ) from exc
-        try:
-            require_preset_description(preset.description)
-        except PresetDefinitionError as exc:
-            raise ReferenceShapeError(_at(site, f"{place}: {exc}")) from exc
-        refs.append(RegistryReference(f"{place} base_tool", preset.base_tool, "tool", site))
-        inline.append((place, preset))
-    return refs
-
-
-def _agent_spec_references(
-    node: dict[str, Any],
-    where: str,
-    site: str | None,
-    depth: int,
-    inline: list[tuple[str, PresetSpec]],
-) -> list[RegistryReference]:
-    """Leg (i): the ``tool_names`` entries and inline ``presets[i].base_tool`` of one agent spec node, at any depth.
-
-    Recurses ``subagents``; each inline preset that passes its shape legs is appended to
-    ``inline`` with its place, for the walk of its own ``fixed_kwargs``.
-    """
-    if depth > MAX_REFERENCE_DEPTH:
-        raise _too_deep(where, site)
-    refs = _tool_names_references(node, where, site)
-    refs.extend(_inline_preset_references(node, where, site, inline))
-    subagents = node.get("subagents", [])
-    if not isinstance(subagents, list):
-        raise ReferenceShapeError(_at(site, f"{where}.subagents must be a list of sub-agent specs"))
-    for i, entry in enumerate(subagents):
-        if not isinstance(entry, dict):
-            raise ReferenceShapeError(_at(site, f"{where}.subagents[{i}] must be an object"))
-        refs.extend(_agent_spec_references(entry, f"{where}.subagents[{i}]", site, depth + 1, inline))
-    return refs
 
 
 def _extracted_entries[Entry](
@@ -216,7 +138,7 @@ def _extracted_entries[Entry](
 async def _template_references(
     base: str, kwargs: dict[str, Any], site: str | None, place: str | None, depth: int
 ) -> list[RegistryReference]:
-    """Leg (iv): the names the blob's stored-reference slots hold: the base's declared extractor, else its annotations.
+    """Leg (ii): the names the blob's stored-reference slots hold: the base's declared extractor, else its annotations.
 
     The annotations' tool calls are read over their tools (:func:`typed_references`).
     """
@@ -279,13 +201,11 @@ async def kwargs_references(
     holder itself, so its place is left out of an extractor entry's site). The legs over
     ``settled_target(target)``, in order:
 
-    - (i) an agent: its spec's ``tool_names`` and inline ``presets[i].base_tool`` at any depth;
-    - (ii) a base declaring a ``tool_refs`` extractor: each entry it yields, then the walk of
+    - (i) a base declaring a ``tool_refs`` extractor: each entry it yields, then the walk of
       the ``tool_kwargs`` that entry passes, over the entry's tool;
-    - (iv) the stored template ids the blob names: the base's declared ``template_refs``
+    - (ii) the stored template ids the blob names: the base's declared ``template_refs``
       extractor when it has one, else the ``TemplatedText`` fields of its input annotations
-      and, over its tool, each tool call those annotations declare;
-    - (iii) each inline preset's own ``fixed_kwargs``, over its own base.
+      and, over its tool, each tool call those annotations declare.
 
     Raises ``ReferenceShapeError`` on a blob off a leg's shape (value-free text, prefixed
     ``at <site>: `` when a site is set) and ``ExtractorFaultError`` on a broken extractor.
@@ -297,10 +217,6 @@ async def kwargs_references(
         return []
     refs: list[RegistryReference] = []
 
-    inline: list[tuple[str, PresetSpec]] = []
-    if instance.app.agents.all_agents().get(base) is not None:
-        refs.extend(_agent_spec_references(kwargs, where, site, depth, inline))
-
     place = where if not body_root else None
     extractor = instance.app.tools.tool_refs_extractor(base)
     if extractor is not None:
@@ -309,13 +225,6 @@ async def kwargs_references(
             refs.extend(await _tool_call_references(entry.name, entry.tool_kwargs or {}, chained, depth))
 
     refs.extend(await _template_references(base, kwargs, site, place, depth))
-
-    for inline_place, preset in inline:
-        refs.extend(
-            await kwargs_references(
-                preset.base_tool, preset.fixed_kwargs, f"{inline_place}.fixed_kwargs", site, depth=depth + 1
-            )
-        )
     return refs
 
 
@@ -352,30 +261,14 @@ async def body_references(body: PresetBody) -> list[RegistryReference]:
     return await kwargs_references(body.base_tool, body.fixed_kwargs, "fixed_kwargs", body_root=True)
 
 
-def inline_base_refusal(refs: Iterable[RegistryReference]) -> str | None:
-    """The first inline preset base among ``refs`` that a registered preset stands behind, as a refusal, else ``None``.
-
-    An inline preset's base follows the create door's base rule; a stored walk only collects names.
-    """
-    presets = instance.app.preset_manager
-    for ref in refs:
-        match = _INLINE_BASE_KIND.match(ref.kind)
-        if match is None:
-            continue
-        refusal = presets.base_refusal(ref.name)
-        if refusal is not None:
-            return _at(ref.site, f"{match['place']} {refusal}")
-    return None
-
-
 async def assert_blob_references_resolve(
     head: RegistryReference, target: str, kwargs: dict[str, Any], where: str, *, body_root: bool = False
 ) -> list[RegistryReference]:
     """A write door's check of the blob it stores for ``target``: answers the blob's references when all resolve.
 
     ``head`` is the door's own reference (the base, the hook tool, the scheduled tool),
-    resolved with the blob's. A shape refusal, an inline preset base a preset stands behind,
-    or any unresolved name is a 400; an extractor fault is a 500.
+    resolved with the blob's. A shape refusal or any unresolved name is a 400; an extractor
+    fault is a 500.
     """
     try:
         refs = await kwargs_references(target, kwargs, where, body_root=body_root)
@@ -383,9 +276,6 @@ async def assert_blob_references_resolve(
         raise BadRequestError(str(exc)) from exc
     except ExtractorFaultError as exc:
         raise OperationFailedError(str(exc)) from exc
-    refusal = inline_base_refusal(refs)
-    if refusal is not None:
-        raise BadRequestError(refusal)
     await assert_references_resolve([head, *refs])
     return refs
 

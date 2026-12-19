@@ -161,9 +161,7 @@ class ComponentImportMixin(LifecycleState):
 
         self._import_role(roles, "tools")
 
-        # Importing an agents-module fires its @tai42_app.agents.agent decorator, which
-        # registers the agent + auto-generates its run tool. Done after tools so
-        # an agent tool can reference a base tool already loaded above.
+        # Importing an agents-module registers its item's agent kind (``app.agent_kinds.register``).
         self._import_role(roles, "agents")
 
         await self._load_manifest_mcps()

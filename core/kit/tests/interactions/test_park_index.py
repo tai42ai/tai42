@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import ChainedResume, ResumeBuffered, RunFailed, SuspendedInteraction
 
@@ -580,8 +579,6 @@ class _Foreign(BaseModel):
         SuspendedInteraction(interaction_id="i-1"),
         ResumeBuffered(remaining_ids=["i-2"]),
         RunFailed(outcome={"status": "error"}),
-        RecursionLimitFinal(limit=8),
-        StructuredOutputUnresolvedFinal(schema_name="Answer", attempts=3, error="missing field"),
         {"plain": [1, "two", None]},
         None,
         "text",

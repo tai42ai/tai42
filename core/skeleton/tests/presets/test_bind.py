@@ -24,7 +24,7 @@ from tai42_kit.utils.render import SchemaBodyError
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
 
 from .._fakes.template_renderer import FakeTemplateRenderer
-from ._bind_app_fakes import NamedAgents, OneToolTools
+from ._bind_app_fakes import OneToolTools
 
 # The stored resources a by-id preset ``output_schema`` / ``input_schema`` names, id → rendered
 # text (parsed as JSON at the point of bind).
@@ -60,14 +60,6 @@ def _dict_base_tool() -> Tool:
     return Tool.from_function(report, name="report")
 
 
-def _agent_base_tool() -> Tool:
-    def agent_run(city: str, response_format: dict[str, Any] | None = None) -> dict:
-        """A stand-in agent run tool that echoes the response_format it was baked with."""
-        return {"city": city, "response_format": response_format}
-
-    return Tool.from_function(agent_run, name="agent_run")
-
-
 class _FakePresets:
     """Exposes the input-schema support lookup the bind kernel reads."""
 
@@ -79,14 +71,13 @@ class _FakePresets:
 
 
 class _FakeApp:
-    def __init__(self, tool: Tool, agent_names: tuple[str, ...] = (), support: object | None = None) -> None:
+    def __init__(self, tool: Tool, support: object | None = None) -> None:
         self.tools = OneToolTools(tool)
-        self.agents = NamedAgents(agent_names)
         self.presets = _FakePresets(support)
 
 
-def _app(tool: Tool, agent_names: tuple[str, ...] = (), support: object | None = None) -> TaiApp:
-    return cast("TaiApp", _FakeApp(tool, agent_names, support))
+def _app(tool: Tool, support: object | None = None) -> TaiApp:
+    return cast("TaiApp", _FakeApp(tool, support))
 
 
 def _payload_base_tool() -> Tool:
@@ -243,67 +234,6 @@ async def test_plain_tool_output_schema_violation_raises_on_constraint_keyword()
     tool = await preset_bind(_app(_dict_base_tool()), "report", {}, name="r", output_schema=schema)
     with pytest.raises(ToolError, match=r"^preset 'r' output does not match its output_schema: .*minimum of 100"):
         await tool.run({"city": "paris"})
-
-
-# -- output_schema front-door: agent-base FORCE (bake response_format) --------
-
-
-async def test_agent_base_bakes_response_format_and_injects_preset_name_as_title():
-    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}  # no title
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="my_preset",
-        output_schema=schema,
-    )
-    # Advertised output schema stays the authored, title-free value.
-    assert tool.output_schema == schema
-    assert "title" not in (tool.output_schema or {})
-    # response_format is baked (hidden) — removed from the exposed input schema.
-    assert "response_format" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    # The baked response_format carries the preset name injected as its title.
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content is not None
-    baked = out.structured_content["response_format"]
-    assert baked["title"] == "my_preset"
-    assert baked["properties"] == schema["properties"]
-
-
-async def test_agent_base_preserves_an_authored_title():
-    schema = {"type": "object", "title": "MyAnswer", "properties": {"answer": {"type": "string"}}}
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="my_preset",
-        output_schema=schema,
-    )
-    out = await tool.run({"city": "paris"})
-    # An authored title is preserved, never overwritten by the preset name.
-    assert out.structured_content is not None
-    assert out.structured_content["response_format"]["title"] == "MyAnswer"
-
-
-async def test_agent_base_does_not_double_validate():
-    # The agent path attaches NO validation wrapper (the agent's own drain is the
-    # only validator). The echo result lacks the required ``answer`` field, so a
-    # validation wrapper WOULD raise — the agent path must return it unchanged.
-    schema = {
-        "type": "object",
-        "properties": {"answer": {"type": "string"}},
-        "required": ["answer"],
-    }
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="p",
-        output_schema=schema,
-    )
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content is not None
-    assert out.structured_content["city"] == "paris"
 
 
 # -- input_schema mechanism ----------------------------------------------------
@@ -820,20 +750,10 @@ def _displayed(tool: Tool, annotations: ToolAnnotations | None = _BASE_ANNOTATIO
 
 
 _PATHS = [
-    pytest.param(_base_tool, (), None, {}, id="plain"),
-    pytest.param(
-        _dict_base_tool, (), None, {"output_schema": {"type": "object", "properties": {}}}, id="output-schema"
-    ),
-    pytest.param(
-        _agent_base_tool,
-        ("agent_run",),
-        None,
-        {"output_schema": {"type": "object", "properties": {"city": {"type": "string"}}}},
-        id="agent",
-    ),
+    pytest.param(_base_tool, None, {}, id="plain"),
+    pytest.param(_dict_base_tool, None, {"output_schema": {"type": "object", "properties": {}}}, id="output-schema"),
     pytest.param(
         _payload_base_tool,
-        (),
         _Support("payload"),
         {"input_schema": {"type": "object", "properties": {"a": {"type": "integer"}}}},
         id="input-schema",
@@ -841,13 +761,13 @@ _PATHS = [
 ]
 
 
-@pytest.mark.parametrize(("make_base", "agent_names", "support", "bind_kwargs"), _PATHS)
+@pytest.mark.parametrize(("make_base", "support", "bind_kwargs"), _PATHS)
 async def test_preset_serves_its_own_identity_and_its_base_behaviour_hints(
-    make_base: Any, agent_names: tuple[str, ...], support: object | None, bind_kwargs: dict[str, Any]
+    make_base: Any, support: object | None, bind_kwargs: dict[str, Any]
 ) -> None:
     base = make_base()
     tool = await preset_bind(
-        _app(_displayed(base), agent_names=agent_names, support=support),
+        _app(_displayed(base), support=support),
         base.name,
         {},
         name="my_other_preset",
@@ -860,13 +780,13 @@ async def test_preset_serves_its_own_identity_and_its_base_behaviour_hints(
     assert served.annotations == _BASE_HINTS, served
 
 
-@pytest.mark.parametrize(("make_base", "agent_names", "support", "bind_kwargs"), _PATHS)
+@pytest.mark.parametrize(("make_base", "support", "bind_kwargs"), _PATHS)
 async def test_preset_over_a_base_without_annotations_serves_none(
-    make_base: Any, agent_names: tuple[str, ...], support: object | None, bind_kwargs: dict[str, Any]
+    make_base: Any, support: object | None, bind_kwargs: dict[str, Any]
 ) -> None:
     base = make_base()
     tool = await preset_bind(
-        _app(_displayed(base, annotations=None), agent_names=agent_names, support=support),
+        _app(_displayed(base, annotations=None), support=support),
         base.name,
         {},
         name="p",

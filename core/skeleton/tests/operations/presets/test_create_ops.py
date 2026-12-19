@@ -201,9 +201,9 @@ def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
             created = await preset_ops.create_preset(
                 name="composer",
-                base_tool="authorable_agent",
+                base_tool="plan_tool",
                 description="d",
-                fixed_kwargs={"tool_names": ["leaf"]},
+                fixed_kwargs={"plan": {"refs": ["leaf"]}},
                 extensions=[],
                 output_schema=None,
             )

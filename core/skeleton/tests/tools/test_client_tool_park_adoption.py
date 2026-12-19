@@ -3,8 +3,8 @@
 A tool that async-parks returns the ``SuspendedInteraction`` sentinel; the handle returns it as it
 is — adopting it (this run's own park, a chained park on the call, or a refusal) is the agent
 engine's adapter's decision, made over the owner the sentinel carries. So the producers are pinned
-here: the real ``ask`` stamps the continuation bound around it, an agent run parked at its tool face
-stamps none, and a nested driver's park keeps its own owner. The handle also opens the tool's own
+here: the real ``ask`` stamps the continuation bound around it, and a nested driver's park keeps its
+own owner. The handle also opens the tool's own
 call frame, so an ask it raises records the tool in ``asked_by``.
 """
 
@@ -113,26 +113,6 @@ def test_a_real_ask_park_carries_the_continuation_bound_around_it() -> None:
     assert result.resume_owner == "agent_resume"
     assert result.interaction_ids == [result.interaction_id]
     assert result.caller_interaction_ids == []
-
-
-def test_an_agent_run_parked_at_its_tool_face_carries_no_owner() -> None:
-    # The parked run holds its own resume state, so the sentinel its tool face mints names no
-    # owner: no caller may adopt it.
-    async def run() -> Any:
-        manifest = Manifest.model_validate(
-            {"agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["parking"]}]}
-        )
-        async with app.app_context(manifest):
-            [handle] = await app.tools.get_client_tools(["parking"])
-            token = set_resume_continuation_tool("agent_resume")
-            try:
-                return await handle.invoke({"text": "hi"})
-            finally:
-                reset_resume_continuation_tool(token)
-
-    result = asyncio.run(run())
-    assert isinstance(result, SuspendedInteraction)
-    assert result.resume_owner is None
 
 
 def _with_interactions_store(run: Any) -> Any:

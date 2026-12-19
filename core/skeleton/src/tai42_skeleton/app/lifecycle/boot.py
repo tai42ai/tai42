@@ -80,7 +80,6 @@ class BootMixin(LifecycleState):
         # during boot/reload; the registry's duplicate guard would otherwise crash on
         # the re-registration. During an epoch build this clears the fresh STAGED
         # generation (the live catalog stays untouched); at boot the committed map.
-        # Mirrors the _agents reset.
         reset_registry()
 
         # Clear the connect-ask steps' write-target generation: each module that registers a step
@@ -177,13 +176,9 @@ class BootMixin(LifecycleState):
 
     def _reset_declaration_registries(self) -> None:
         """Empty every registry the manifest's modules fill on import, before they are re-imported."""
-        # Reset so a dropped agent doesn't linger across update()/reload —
-        # importer.py re-fires the @tai42_app.agents.agent decorator each start().
-        self._agent_binding.reset()
-
         # Reset so a dropped webhook verifier doesn't linger across update()/reload
         # — the manifest's verifier modules re-run their register() call each
-        # start(). Mirrors the agent reset above.
+        # start().
         self._webhook_verifier_registry.reset()
 
         # Reset so a dropped channel doesn't linger across update()/reload — the

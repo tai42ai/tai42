@@ -16,8 +16,6 @@ target's bind gate out from under it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from fastmcp.tools.tool_transform import TransformedTool
 from tai42_contract.conversations import (
     ConversationRoute,
@@ -32,9 +30,6 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.presets.baked import baked_closest_to_base
-
-if TYPE_CHECKING:
-    from tai42_contract.agent import Agent
 
 
 class TargetBindValidatorRegistry:
@@ -93,18 +88,15 @@ def caller_ask_landing_for_route(route: ConversationRoute) -> CallerAskLanding:
     )
 
 
-async def caller_ask_landing_for_tool_route(route: ConversationRoute, *, model_call: bool) -> CallerAskLanding | None:
+def caller_ask_landing_for_tool_route(route: ConversationRoute, *, model_call: bool) -> CallerAskLanding | None:
     """The caller-ask landing a ``target_kind=tool`` route declares around its run, or ``None``.
 
-    A run whose caller-ask the route's reply/resume landing governs — an agent's (its run tool, or a preset over it)
-    and a model call's (``model_call``, the turn's answer to :func:`runs_model_call`) — gets the route's landing, the
-    same rule the bind check (:func:`_platform_target_lines`) applies at the route's write. Any other tool binds its
-    own resume continuation and delivers the answer through the door's park-completion binding, so the door makes no
-    claim (``None``) and a missing ``resume_expr`` does not refuse its park.
+    A model call's caller-ask (``model_call``, the turn's answer to :func:`runs_model_call`) is governed by the route's
+    reply/resume landing, the same rule the bind check (:func:`_platform_target_lines`) applies at the route's write.
+    Any other tool binds its own resume continuation and delivers the answer through the door's park-completion
+    binding, so the door makes no claim (``None``) and a missing ``resume_expr`` does not refuse its park.
     """
-    from tai42_skeleton.app import instance
-
-    if model_call or await _resolve_base_tool_name(route.target_name) in instance.app.agents.all_agents():
+    if model_call:
         return caller_ask_landing_for_route(route)
     return None
 
@@ -115,15 +107,6 @@ async def runs_model_call(target_name: str) -> bool:
     from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 
     return await instance.app.tools.run_kind(target_name) == MODEL_CALL_RUN_KIND
-
-
-def _agent_declared_tool_names(agent: Agent) -> object:
-    """An agent's statically-declared ``tool_names`` — the fixed tool set it always binds.
-
-    Read from the contract's :attr:`~tai42_contract.agent.Agent.tool_names` declaration; an agent
-    that resolves its tools at run time declares ``None``.
-    """
-    return agent.tool_names
 
 
 async def _resolve_base_tool_name(target_name: str) -> str:
@@ -149,86 +132,47 @@ async def _resolve_target_owner(create: ConversationRouteCreate) -> tuple[str, s
     """The ``(kind, name)`` a route's target RESOLVES to.
 
     An ``agent`` template or a ``session`` target is its own name. A ``tool`` target walks its
-    ``parent_tool`` chain to its base tool; when that base is a registered agent's run tool the target
-    resolves to that agent (every agent is also a tool, and a preset can sit over an agent base),
-    otherwise to the base tool itself. This is the owner the registered validator — and the platform's
-    asking-run rule — key on, so a second name for the same thing cannot bind around a check.
+    ``parent_tool`` chain to its base tool. This is the owner the registered validator — and the
+    platform's asking-model-call rule — key on, so a second name for the same thing cannot bind around
+    a check.
     """
-    from tai42_skeleton.app import instance
-
     if create.target_kind != "tool":
         return (create.target_kind, create.target_name)
-    base = await _resolve_base_tool_name(create.target_name)
-    if base in instance.app.agents.all_agents():
-        return ("agent", base)
-    return ("tool", base)
-
-
-async def _effective_tool_names(candidate_body: PresetBody | None, agent_name: str) -> object:
-    """The ``tool_names`` the target would run the agent with: the preset chain's bake, else the agent's own."""
-    from tai42_skeleton.app import instance
-
-    baked = await baked_closest_to_base(candidate_body, "tool_names", agent_name)
-    if baked is not None:
-        return baked
-    return _agent_declared_tool_names(instance.app.agents.all_agents()[agent_name])
-
-
-def _asker_line(asker: str, argument: str, missing: list[str]) -> str:
-    return (
-        f"{asker} (its {argument} include {CALLER_ASK_TOOL!r}) "
-        f"but the route declares no {' and no '.join(missing)}: a caller-ask has no reply/resume path"
-    )
+    return ("tool", await _resolve_base_tool_name(create.target_name))
 
 
 async def _platform_target_lines(
     create: ConversationRouteCreate, candidate_body: PresetBody | None, owner: tuple[str, str]
 ) -> list[str]:
-    """The platform's own bind rules for a route — the asking run's reply/resume rule, by resolution.
+    """The platform's own bind rules for a route — the asking model call's reply/resume rule, by resolution.
 
-    A ``tool`` target that resolves to a registered agent whose effective ``tool_names`` include ``ask``, or to a
-    model call whose ``tools``, as the target bakes them, name ``ask``, must carry both ``reply_expr`` (to map the
-    run's question back to a reply) and ``resume_expr`` (to resume the paused run), or a caller-ask on the turn has
-    no path back. Any other target carries no platform bind rule here. The refusal line names the agent or the model
-    call; when the target is a preset over it, the preset too.
+    A ``tool`` target that resolves to a model call whose ``tools``, as the target bakes them, name ``ask`` must carry
+    both ``reply_expr`` (to map the run's question back to a reply) and ``resume_expr`` (to resume the paused run), or
+    a caller-ask on the turn has no path back. Any other target carries no platform bind rule here. The refusal line
+    names the preset and the model call it runs.
     """
-    from tai42_skeleton.app import instance
-
-    if create.target_kind != "tool":
-        return []
     kind, name = owner
-    if kind == "agent" and name in instance.app.agents.all_agents():
-        missing = _ask_reply_resume_gaps(
-            await _effective_tool_names(candidate_body, name),
-            reply_expr=create.reply_expr,
-            resume_expr=create.resume_expr,
-        )
-        if not missing:
-            return []
-        if create.target_name == name:
-            return [_asker_line(f"agent {name!r} can ask its caller", "tool_names", missing)]
-        return [
-            _asker_line(
-                f"preset {create.target_name!r} runs agent {name!r}, which can ask its caller", "tool_names", missing
-            )
-        ]
-    if kind == "tool" and create.target_name != name and await runs_model_call(name):
-        missing = _ask_reply_resume_gaps(
-            await baked_closest_to_base(candidate_body, "tools", name),
-            reply_expr=create.reply_expr,
-            resume_expr=create.resume_expr,
-        )
-        if missing:
-            asker = f"preset {create.target_name!r} runs model call {name!r}, which can ask its caller"
-            return [_asker_line(asker, "tools", missing)]
-    return []
+    if kind != "tool" or create.target_name == name or not await runs_model_call(name):
+        return []
+    missing = _ask_reply_resume_gaps(
+        await baked_closest_to_base(candidate_body, "tools", name),
+        reply_expr=create.reply_expr,
+        resume_expr=create.resume_expr,
+    )
+    if not missing:
+        return []
+    return [
+        f"preset {create.target_name!r} runs model call {name!r}, which can ask its caller "
+        f"(its tools include {CALLER_ASK_TOOL!r}) "
+        f"but the route declares no {' and no '.join(missing)}: a caller-ask has no reply/resume path"
+    ]
 
 
 async def target_bind_refusal_lines(create: ConversationRouteCreate, candidate_body: PresetBody | None) -> list[str]:
     """The blocking refusal lines forbidding a route to bind its target — platform rules plus the owner's.
 
     Resolves the route's target to its registered owner, runs the platform's own rules (the
-    asking run's reply/resume rule, by resolution) plus the one validator registered for that owner,
+    asking model call's reply/resume rule, by resolution) plus the one validator registered for that owner,
     and returns the joined refusal lines (empty = allow). ``candidate_body`` is the target's stored
     body (a preset's body, or ``None`` when the target is not a preset); it lets the owner — and the
     platform rule — judge a not-yet-active version of the target. The target's existence is asserted before
@@ -249,7 +193,7 @@ async def active_target_candidate_body(target_kind: str, target_name: str) -> Pr
 
     The candidate body the bind check judges on the create/import path (where the target's active
     version IS the candidate). A ``tool`` target that is a preset yields its active body; an agent
-    target, a base tool, or a store-less deployment yields ``None``.
+    template, a base tool, or a store-less deployment yields ``None``.
     """
     from tai42_skeleton.app import instance
 

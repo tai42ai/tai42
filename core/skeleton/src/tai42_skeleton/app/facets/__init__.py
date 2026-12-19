@@ -1,7 +1,7 @@
 """Facet adapters mapping the concrete app across the facade's ``tai42_contract.app`` sub-protocols.
 
 Each facet is a thin view bound to the owning :class:`~tai42_skeleton.app.server.TaiMCP`;
-it forwards to the feature's impl collaborator (``ToolBinding``, ``AgentBinding``,
+it forwards to the feature's impl collaborator (``ToolBinding``,
 ``BackendHolder``, the extension/monitoring registries, ``HttpSurface``, ...) so
 the concrete app satisfies ``tai42_contract.app.TaiApp`` (every member partitioned
 onto exactly one namespace). The facets are the app's SOLE feature/contract
@@ -20,7 +20,6 @@ from .presets import BackupFacet, PresetsFacet, ToolMetaFacet, VersioningFacet
 from .registries import (
     AccountsFacet,
     AgentKindsFacet,
-    AgentsFacet,
     BackendsFacet,
     ConnectorsFacet,
     ExtensionsFacet,
@@ -36,7 +35,6 @@ __all__ = [
     "AccountsFacet",
     "AdminFacet",
     "AgentKindsFacet",
-    "AgentsFacet",
     "BackendsFacet",
     "BackupFacet",
     "ComputeFacet",

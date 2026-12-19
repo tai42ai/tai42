@@ -14,7 +14,6 @@ from tai42_contract.app.facets.authoring import AppPresets, AppToolMeta, AppVers
 from tai42_contract.app.facets.compute import AppCompute
 from tai42_contract.app.facets.execution import (
     AppAgentKinds,
-    AppAgents,
     AppBackends,
     AppExtensions,
     AppSandboxes,
@@ -52,7 +51,6 @@ __all__ = [
     "AppAccounts",
     "AppAdmin",
     "AppAgentKinds",
-    "AppAgents",
     "AppBackends",
     "AppBackup",
     "AppChannels",

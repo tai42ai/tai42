@@ -40,12 +40,7 @@ them (:func:`merge_fixed`).
 A preset's OUTPUT STAGE is its ``output_map`` (a jq program over the base's result) then
 its ``output_schema`` (an object JSON Schema the stage's result must match), applied by
 :func:`~tai42_skeleton.presets.output_stage.apply_output_stage_live` to every result that
-is neither a park nor an error. An agent run base with an ``output_schema`` and no
-``output_map`` runs no stage: the schema is baked into the run tool's ``response_format``
-(a hidden, fixed constant; the contract's ``response_format`` rule requires a top-level
-``title``, and the preset name — held to the preset-name law — is injected when absent) so
-the agent FORCES a structured output, and the preset advertises the authored (title-free)
-schema. The preset advertises the authored ``output_schema`` when one is set, nothing when an
+is neither a park nor an error. The preset advertises the authored ``output_schema`` when one is set, nothing when an
 ``output_map`` reshapes the result without one, and the base's own schema otherwise.
 """
 
@@ -140,12 +135,8 @@ async def preset_bind(
     accepting = secret_accepting_keys(base.fn, fixed_kwargs) if isinstance(base, FunctionTool) else frozenset()
     fixed_kwargs = reveal_for_validation(fixed_kwargs, base.parameters, accepting=accepting)
 
-    is_agent = base_tool in app.agents.all_agents()
-    # An agent base with a schema and no map forces the schema through ``response_format``
-    # instead of running a stage.
-    forced_schema = output_schema if is_agent and output_map_text is None else None
     stage: PresetOutputStage | None = None
-    if output_map_text is not None or (output_schema is not None and forced_schema is None):
+    if output_map_text is not None or output_schema is not None:
         stage = PresetOutputStage(preset=name, output_map=output_map_text, output_schema=output_schema)
     if output_schema is not None:
         advertised_output_schema = output_schema
@@ -164,7 +155,6 @@ async def preset_bind(
             description=description,
             input_schema=input_schema,
             input_map=input_map_text,
-            forced_schema=forced_schema,
             stage=stage,
             advertised_output_schema=advertised_output_schema,
         )
@@ -177,7 +167,6 @@ async def preset_bind(
             name=name,
             description=description,
             input_schema=input_schema,
-            forced_schema=forced_schema,
             stage=stage,
             advertised_output_schema=advertised_output_schema,
         )
@@ -185,8 +174,6 @@ async def preset_bind(
     transform_args = {key: ArgTransform(hide=True, default=value) for key, value in fixed_kwargs.items()}
     if stage is not None:
         return _bind_validated(base, name, description, transform_args, stage, advertised_output_schema)
-    if forced_schema is not None:
-        return _bind_agent_forced(base, name, description, transform_args, forced_schema)
     return _bind_plain(base, name, description, transform_args)
 
 
@@ -198,13 +185,6 @@ def _hints_of(base: Tool) -> ToolAnnotations | None:
     if base.annotations is None:
         return None
     return base.annotations.model_copy(update={"title": None})
-
-
-def _forced_response_format(schema: dict[str, Any], name: str) -> dict[str, Any]:
-    """The ``response_format`` an agent base is forced with: ``schema`` with the preset name as its default title."""
-    response_format = dict(schema)
-    response_format.setdefault("title", name)
-    return response_format
 
 
 def _bind_plain(base: Tool, name: str, description: str, transform_args: dict[str, ArgTransform]) -> Tool:
@@ -219,30 +199,6 @@ def _bind_plain(base: Tool, name: str, description: str, transform_args: dict[st
         title=None,
         annotations=_hints_of(base),
         transform_args=transform_args,
-    )
-
-
-def _bind_agent_forced(
-    base: Tool,
-    name: str,
-    description: str,
-    transform_args: dict[str, ArgTransform],
-    output_schema: dict[str, Any],
-) -> Tool:
-    """Force structured output by baking ``response_format`` from the authored schema.
-
-    The advertised output schema stays the authored (title-free) value; the agent's own drain
-    validates the forced result, so the build has no transform and no output stage.
-    """
-    transform_args["response_format"] = ArgTransform(hide=True, default=_forced_response_format(output_schema, name))
-    return Tool.from_tool(
-        base,
-        name=name,
-        description=description,
-        title=None,
-        annotations=_hints_of(base),
-        transform_args=transform_args,
-        output_schema=output_schema,
     )
 
 
@@ -324,7 +280,6 @@ def _bind_mapped_input(
     description: str,
     input_schema: dict[str, Any],
     input_map: str,
-    forced_schema: dict[str, Any] | None,
     stage: PresetOutputStage | None,
     advertised_output_schema: dict[str, Any] | None,
 ) -> Tool:
@@ -334,10 +289,8 @@ def _bind_mapped_input(
     against it, runs the map with ``$fixed`` bound to the stored fixed kwargs, merges the fixed
     kwargs over the mapped arguments (:func:`merge_fixed`) and forwards them under the base's own
     argument names; the base validates them. The map decides where the caller's data goes, so the
-    base needs no ``PresetInputSchemaSupport``. A ``forced_schema`` (an agent base with a schema
-    and no output map) is added as ``response_format``; a ``stage`` runs over the result.
+    base needs no ``PresetInputSchemaSupport``. A ``stage`` runs over the result.
     """
-    forced_response_format = _forced_response_format(forced_schema, name) if forced_schema is not None else None
 
     async def _route(**kwargs: Any) -> Any:
         caller_object = dict(kwargs)
@@ -353,10 +306,7 @@ def _bind_mapped_input(
                 f"preset {name!r} input map must produce an object of the base tool's arguments, "
                 f"got {type(mapped).__name__}"
             )
-        fixed = fixed_kwargs
-        if forced_response_format is not None:
-            fixed = {**fixed_kwargs, "response_format": forced_response_format}
-        arguments = merge_fixed(mapped, fixed, preset=name)
+        arguments = merge_fixed(mapped, fixed_kwargs, preset=name)
         if stage is None:
             return await forward_raw(**arguments)
         with stage_frame(stage) as frame:
@@ -442,7 +392,6 @@ def _bind_with_input_schema(
     name: str,
     description: str,
     input_schema: dict[str, Any],
-    forced_schema: dict[str, Any] | None,
     stage: PresetOutputStage | None,
     advertised_output_schema: dict[str, Any] | None,
 ) -> Tool:
@@ -462,8 +411,7 @@ def _bind_with_input_schema(
     field is rejected LOUDLY as a caller (client) error, never routed raw into the base tool.
     The validated object is forwarded to the base under ``payload_arg`` alongside the baked
     ``fixed_kwargs`` (``forward_raw`` — the base's own arg names, bypassing the identity
-    transform). A ``forced_schema`` (an agent base with a schema and no output map) is added
-    as ``response_format``; a ``stage`` runs over the result.
+    transform). A ``stage`` runs over the result.
 
     ONE ``fixed_kwargs`` key is special: the ``payload_arg`` itself. Baking it lets the
     author supply partial DEFAULTS for the payload rather than an absolute constant that
@@ -482,8 +430,6 @@ def _bind_with_input_schema(
             "(no PresetInputSchemaSupport is registered for it)"
         )
     payload_arg = support.payload_arg
-    if forced_schema is not None:
-        fixed_kwargs = {**fixed_kwargs, "response_format": _forced_response_format(forced_schema, name)}
 
     # When the preset bakes the PAYLOAD ARG itself, the baked value is a set of partial
     # DEFAULTS the caller deep-merges over — so it MUST be a JSON object. Reject a non-dict

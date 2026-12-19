@@ -22,7 +22,6 @@ class PluginItemKind(StrEnum):
     """
 
     TOOL = "tool"
-    AGENT = "agent"
     AGENT_KIND = "agent-kind"
     EXTENSION = "extension"
     CHANNEL = "channel"
@@ -97,7 +96,6 @@ class ManifestBinding(BaseModel):
 KIND_MANIFEST_BINDINGS: Mapping[PluginItemKind, ManifestBinding] = MappingProxyType(
     {
         PluginItemKind.TOOL: ManifestBinding(field="tools", mode="config_row", payload="module"),
-        PluginItemKind.AGENT: ManifestBinding(field="agents", mode="config_row", payload="module"),
         PluginItemKind.AGENT_KIND: ManifestBinding(field="agents", mode="config_row", payload="module"),
         PluginItemKind.EXTENSION: ManifestBinding(field="extensions_modules", mode="module_list", payload="module"),
         PluginItemKind.CHANNEL: ManifestBinding(field="channel_modules", mode="module_list", payload="module"),
@@ -141,7 +139,6 @@ def mark_table(marks: Mapping[PluginItemKind, KindMark]) -> Mapping[PluginItemKi
 KIND_MARKS: Mapping[PluginItemKind, KindMark] = mark_table(
     {
         PluginItemKind.TOOL: KindMark.CAPABILITY,
-        PluginItemKind.AGENT: KindMark.CAPABILITY,
         PluginItemKind.AGENT_KIND: KindMark.CAPABILITY,
         PluginItemKind.EXTENSION: KindMark.INFRASTRUCTURE,
         PluginItemKind.CHANNEL: KindMark.CAPABILITY,

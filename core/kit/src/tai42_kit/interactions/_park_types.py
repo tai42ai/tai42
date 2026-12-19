@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal, cast, get_args
 
 from pydantic import BaseModel
-from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
 from tai42_contract.interactions import ChainedResume, ResumeBuffered, RunFailed, SuspendedInteraction
 
 # What a resolved step's record says it resolved as: ``terminal`` (the run ended), ``suspended`` (the run parked again),
@@ -86,8 +85,6 @@ _CONTRACT_TYPES: Final[dict[str, type[BaseModel]]] = {
     "suspended_interaction": SuspendedInteraction,
     "resume_buffered": ResumeBuffered,
     "run_failed": RunFailed,
-    "recursion_limit_final": RecursionLimitFinal,
-    "structured_output_unresolved_final": StructuredOutputUnresolvedFinal,
 }
 _PLAIN_TAG: Final[str] = "value"
 _TAG_KEY: Final[str] = "__contract__"

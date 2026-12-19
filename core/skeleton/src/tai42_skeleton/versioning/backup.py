@@ -3,7 +3,7 @@
 Postgres is the durable source of truth, so these helpers operate at the SQL layer
 directly — NOT through any typed view. The store is body-opaque and
 ``kind``-discriminated, so ONE section covers EVERY kind at once (presets, AC
-policies, authored agents, any future kind).
+policies, any future kind).
 
 The export is a faithful row copy of BOTH ``versioned_documents`` (soft-deleted
 ghosts included, so history survives) and ``versioned_document_versions``. Each

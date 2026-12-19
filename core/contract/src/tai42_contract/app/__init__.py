@@ -2,7 +2,7 @@
 
 One ``Protocol`` per feature (see :mod:`tai42_contract.app.facets`), composed into
 a single ``TaiApp`` protocol that exposes them as namespaces (``app.tools``,
-``app.agents``, ...). The app members are partitioned across the
+``app.agent_kinds``, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
 ``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
 (``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds``) and ``get``
@@ -21,7 +21,6 @@ from .facets import (
     AppAccounts,
     AppAdmin,
     AppAgentKinds,
-    AppAgents,
     AppBackends,
     AppBackup,
     AppChannels,
@@ -65,11 +64,6 @@ class TaiApp(Protocol):
     @property
     def tools(self) -> AppTools:
         """Tool and toolkit registration and lookup."""
-        ...
-
-    @property
-    def agents(self) -> AppAgents:
-        """Agent registration and access."""
         ...
 
     @property
@@ -224,7 +218,6 @@ __all__ = [
     "AppAccounts",
     "AppAdmin",
     "AppAgentKinds",
-    "AppAgents",
     "AppBackends",
     "AppBackup",
     "AppChannels",

@@ -32,7 +32,6 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.time_testing import poll_until
-from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import continuation as continuation_module
@@ -48,12 +47,11 @@ from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.keys import subject_keys_of
 
-from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
+from .._fakes.mcp_surface import clean_server
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 
 _MOD = "tests.app._fixtures.resume_tool"
-_AGENT_MOD = "tests.fixtures.extras_agent"
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
@@ -118,21 +116,6 @@ async def _app_under_no_context():
     """Serve the resume tool fixture outside any state context."""
     async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
         yield
-
-
-@asynccontextmanager
-async def _agent_app():
-    """A tool app that ALSO registers the ``extras_agent`` agent, for the agent-target extras check."""
-    await remove_every_surface_tool()
-    manifest = Manifest.model_validate(
-        {
-            "tools": [{"title": "resume", "module": _MOD}],
-            "agents": [{"title": "agents", "module": _AGENT_MOD, "include": ["extras_agent"]}],
-        }
-    )
-    async with instance.app.app_context(manifest):
-        with state_context(visit_state_context()):
-            yield
 
 
 async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
@@ -933,32 +916,6 @@ async def test_declared_extras_key_is_accepted(store):
     async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="extras_target", cancel=[], resume=[], start=_start, extras={"declared": 5}
-        )
-    assert outcome.kind == "result"
-    assert outcome.result == {"declared": 5}
-
-
-async def test_agent_target_undeclared_extras_key_raises_before_start(store):
-    # An AGENT target declares its keys through its ``extras_keys`` class attribute; an undeclared
-    # key is refused by the same pre-check, before the start runs.
-    async def _start(extras):
-        raise AssertionError("start must not run when an agent extras key is undeclared")
-
-    async with _agent_app():
-        with pytest.raises(UndeclaredExtrasKeyError):
-            await visit_module.visit(
-                target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"undeclared": 1}
-            )
-
-
-async def test_agent_target_declared_extras_key_is_accepted(store):
-    # The key the agent declares through ``extras_keys`` passes the pre-check and the start runs.
-    async def _start(extras):
-        return dict(extras)
-
-    async with _agent_app():
-        outcome = await visit_module.visit(
-            target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"declared": 5}
         )
     assert outcome.kind == "result"
     assert outcome.result == {"declared": 5}

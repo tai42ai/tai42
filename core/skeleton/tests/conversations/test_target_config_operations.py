@@ -21,14 +21,6 @@ from .._fakes.session_target_owner import sessions_owned_by
 from .fake_config_redis import FakeConfigRedis
 
 
-class _FakeAgents:
-    def __init__(self, names: set[str]) -> None:
-        self._names = names
-
-    def all_agents(self) -> dict[str, object]:
-        return {name: object() for name in self._names}
-
-
 class _FakeTools:
     def __init__(self, names: set[str]) -> None:
         self._names = names
@@ -48,8 +40,7 @@ class _FakeTools:
 
 
 class _FakeApp:
-    def __init__(self, agents: set[str], tools: set[str]) -> None:
-        self.agents = _FakeAgents(agents)
+    def __init__(self, tools: set[str]) -> None:
         self.tools = _FakeTools(tools)
         self.storage = SimpleNamespace(provider=None)
 
@@ -63,7 +54,7 @@ def wired(monkeypatch) -> FakeConfigRedis:
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "_app", _FakeApp({"assistant"}, {"lookup"}))
+    monkeypatch.setattr(instance, "_app", _FakeApp({"lookup"}))
     return fake
 
 
@@ -213,7 +204,7 @@ async def test_set_gated_off_is_501(gated_off, monkeypatch):
     # The model validates fine; the 501 is the backend gate, raised before the store.
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "_app", _FakeApp({"assistant"}, set()))
+    monkeypatch.setattr(instance, "_app", _FakeApp(set()))
     with pytest.raises(NotSupportedError):
         await ops.set_conversation_config("agent", "assistant")
 

@@ -4,10 +4,8 @@ Drives the presets route handlers directly (the router-test pattern) inside a li
 ``app.app_context`` with the true ``PostgresVersionedStore`` + ``PresetStoreView``
 over the stateful fake Postgres and the real ``PresetManager``. The manifest
 registers the toolbox ``output_schema`` extension (so the field-vs-extension
-conflict guard is reachable), a plain-tool base (``weather``, dict-returning), and
-two fake agents
-— ``structured_agent`` (advertises ``response_format``) and ``plain_agent`` (does
-not) — so both dispatch paths and the authoring guards are exercised end-to-end.
+conflict guard is reachable) and a plain-tool base (``weather``, dict-returning), so
+the dispatch path and the authoring guards are exercised end-to-end.
 """
 
 from __future__ import annotations
@@ -36,13 +34,6 @@ pytestmark = [
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures", "tai42_toolbox.extensions.output_schema"],
     "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}],
-    "agents": [
-        {
-            "title": "ag",
-            "module": "tests.routers._structured_fixtures",
-            "include": ["structured_agent", "plain_agent"],
-        }
-    ],
 }
 
 _OBJ_SCHEMA: dict[str, Any] = {
@@ -116,52 +107,7 @@ def test_plain_tool_preset_validate_raises_on_constraint_violation(versioning_pg
     asyncio.run(run())
 
 
-# -- agent-base FORCE (bake response_format) ---------------------------------
-
-
-def test_agent_preset_bakes_response_format_and_injects_preset_name_as_title(versioning_pg):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            resp = await _create("sp_auto", "structured_agent", output_schema=_OBJ_SCHEMA)
-            assert resp.status_code == 200, response_error(resp)
-            # Advertised output schema stays the authored (title-free) value.
-            got = response_data(await router.get_preset(json_request("GET", "/api/presets/sp_auto", name="sp_auto")))
-            assert got["output_schema"] == _OBJ_SCHEMA
-            assert "title" not in got["output_schema"]
-            # A real run returns the structured result; the baked response_format
-            # carried the preset name injected as its title (no double-validation —
-            # the agent's drain is the only validator, so the structured result flows
-            # through the preset layer unchecked).
-            result = await instance.app.tools.run_tool("sp_auto", {"user_message": "hi"})
-            assert result == {"echoed_title": "sp_auto", "answer": "hi"}
-
-    asyncio.run(run())
-
-
-def test_agent_preset_preserves_an_authored_title(versioning_pg):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            schema = {**_OBJ_SCHEMA, "title": "Custom"}
-            resp = await _create("sp_titled", "structured_agent", output_schema=schema)
-            assert resp.status_code == 200, response_error(resp)
-            result = await instance.app.tools.run_tool("sp_titled", {"user_message": "hi"})
-            # The authored title is preserved, never overwritten by the preset name.
-            assert result["echoed_title"] == "Custom"
-
-    asyncio.run(run())
-
-
 # -- authoring guards (all loud 400s) ----------------------------------------
-
-
-def test_agent_without_response_format_rejects_output_schema(versioning_pg):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            resp = await _create("vp", "plain_agent", output_schema=_OBJ_SCHEMA)
-            assert resp.status_code == 400
-            assert "does not support forced structured output" in response_error(resp)
-
-    asyncio.run(run())
 
 
 def test_output_schema_field_and_extension_entry_conflict_rejected(versioning_pg):

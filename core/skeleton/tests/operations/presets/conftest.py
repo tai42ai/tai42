@@ -29,13 +29,6 @@ _MANIFEST = {
             "include": ["weather", "echo", "plan_tool", "boom_tool", "secret_sink"],
         }
     ],
-    "agents": [
-        {
-            "title": "ag",
-            "module": "tests.routers._authoring_fixtures",
-            "include": ["authorable_agent", "locked_agent"],
-        }
-    ],
 }
 
 

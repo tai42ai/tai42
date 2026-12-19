@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 198 (sub-protocol, member) pairs over 191
+# The frozen facade surface: the 195 (sub-protocol, member) pairs over 188
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
@@ -68,10 +68,6 @@ EXPECTED_FACADE = {
     "declared_extras",
     "pauses",
     "run_kind",
-    # agents (3)
-    "agent",
-    "get_agent",
-    "all_agents",
     # backends (2)
     "register_backend",
     "backend",
@@ -337,7 +333,6 @@ def test_facade_partition_against_frozen_surface():
         AppAccounts,
         AppAdmin,
         AppAgentKinds,
-        AppAgents,
         AppBackends,
         AppBackup,
         AppChannels,
@@ -366,7 +361,6 @@ def test_facade_partition_against_frozen_surface():
 
     subs = [
         AppTools,
-        AppAgents,
         AppAgentKinds,
         AppBackends,
         AppSandboxes,
@@ -403,20 +397,19 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 198 (sub-protocol, member) pairs over 191 distinct names — ``store`` is exposed
+    # 195 (sub-protocol, member) pairs over 188 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 191, f"union={len(union)}"
-    assert total == 198 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 188, f"union={len(union)}"
+    assert total == 195 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
-def test_taiapp_exposes_twenty_eight_namespaces():
+def test_taiapp_exposes_twenty_seven_namespaces():
     from tai42_contract.app import TaiApp
 
     assert protocol_members(TaiApp) == {
         "tools",
-        "agents",
         "agent_kinds",
         "backends",
         "sandboxes",

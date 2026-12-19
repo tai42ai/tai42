@@ -37,36 +37,6 @@ def test_validate_create_base_is_preset_verdict(versioning_pg) -> None:
     asyncio.run(run())
 
 
-def test_validate_create_authoring_error_verdict(versioning_pg) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            # An agent base baking a field the agent does not honor — the create-mode
-            # authoring gate returns an invalid verdict.
-            data = await preset_ops.validate_preset(
-                name="newauth", base_tool="locked_agent", fixed_kwargs={"unhonored": 1}
-            )
-            assert data["valid"] is False
-            assert data["error"]
-
-    asyncio.run(run())
-
-
-# -- validate: version-mode authoring error ----------------------------------
-
-
-def test_validate_version_authoring_error(versioning_pg) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            # An authored agent whose new ``fixed_kwargs`` bakes a field the agent does
-            # not honor: the version-mode validate runs the full authoring gate.
-            await _create("va", base_tool="locked_agent", fixed_kwargs={"secret_config": {"a": 1}})
-            data = await preset_ops.validate_preset(name="va", fixed_kwargs={"unhonored": 1})
-            assert data["valid"] is False
-            assert data["error"]
-
-    asyncio.run(run())
-
-
 # -- validate: write-validator verdict ---------------------------------------
 
 

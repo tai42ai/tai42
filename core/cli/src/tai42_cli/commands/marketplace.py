@@ -71,7 +71,7 @@ def _split_ref(ref: str) -> tuple[str, str]:
 def search(
     ctx: typer.Context,
     query: Annotated[str | None, typer.Argument(help="Free-text search query; omit to browse all.")] = None,
-    kind: Annotated[str | None, typer.Option("--kind", help="Filter by provides kind (tool, agent, ...).")] = None,
+    kind: Annotated[str | None, typer.Option("--kind", help="Filter by provides kind (tool, agent-kind, ...).")] = None,
     category: Annotated[str | None, typer.Option("--category", help="Filter by category.")] = None,
     tag: Annotated[list[str] | None, typer.Option("--tag", help="Filter by tag (repeatable).")] = None,
     namespace: Annotated[str | None, typer.Option("--namespace", help="Filter by publisher namespace.")] = None,

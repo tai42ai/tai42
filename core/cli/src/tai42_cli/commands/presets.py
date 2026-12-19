@@ -1,7 +1,6 @@
 """``tai presets`` — manage preset tools and their versions.
 
-Thin wrappers over the ``/api/presets*`` routes. A preset whose ``base_tool`` is a
-spec-runnable agent's run tool is an authored agent; ``create`` writes both.
+Thin wrappers over the ``/api/presets*`` routes.
 """
 
 from __future__ import annotations
@@ -216,7 +215,7 @@ def create_preset(
     output_map_file: _OutputMapFile = None,
     output_map_template: _OutputMapTemplate = None,
 ) -> None:
-    """Create a versioned preset (or an authored agent, when the base tool is an agent).
+    """Create a versioned preset.
 
     Example: ``tai presets create greet --base-tool echo --description 'Greet a user' --kwargs '{"prefix":"hi"}'``
 

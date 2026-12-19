@@ -21,8 +21,6 @@ from typing import Any, ClassVar
 
 import pytest
 from fakeredis import aioredis
-from pydantic import BaseModel
-from tai42_contract.agent import Agent
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
@@ -46,7 +44,6 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound,
 from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -330,30 +327,6 @@ def durable_manager(**stores: object) -> RedisConversationsManager:
     return manager
 
 
-class _EchoInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class _AskingAgent(MemorylessTestAgent):
-    """An agent whose declared ``tool_names`` include ``ask``, so it can ask its caller mid-run
-    and the platform bind validator requires the route's reply/resume path."""
-
-    tool_name = "asker"
-    tool_names: ClassVar[list[str]] = ["ask"]
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-
-class _FakeAgents:
-    def __init__(self, agents: dict[str, Agent]) -> None:
-        self._agents = agents
-
-    def all_agents(self) -> dict[str, Agent]:
-        return dict(self._agents)
-
-
 def _plain_tool(name: str) -> Any:
     """A FunctionTool named ``name`` — a base (non-preset) tool for the fake registry."""
     from fastmcp.tools import Tool
@@ -375,7 +348,7 @@ def _preset_tool(base: Any, name: str) -> Any:
     """A TransformedTool named ``name`` over ``base`` — a preset for the fake registry.
 
     Walks ``parent_tool`` back to ``base`` exactly as a live preset does, so the bind check's
-    owner resolution reaches the base tool (or agent run tool) a preset is built on.
+    owner resolution reaches the base tool a preset is built on.
     """
     from fastmcp.tools import Tool
 
@@ -457,11 +430,10 @@ class _OpsFakePresetManager:
 
 
 class _OpsFakeApp:
-    def __init__(self, agents: dict[str, Agent], tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
+    def __init__(self, tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
         from tai42_skeleton.app.facets import StatesFacet
         from tai42_skeleton.states.service import StatesService
 
-        self.agents = _FakeAgents(agents)
         self.tools = _OpsFakeTools(tools)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
@@ -576,9 +548,8 @@ def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def wired(monkeypatch, record_redis):
-    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint, an agent
-    registry holding the asking agent ``asker`` and a tool registry holding ``echo-tool`` — the
-    standard happy-path environment."""
+    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint and a tool
+    registry holding ``echo-tool`` — the standard happy-path environment."""
     manager = _DictManager(record_redis)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
@@ -597,23 +568,19 @@ def wired(monkeypatch, record_redis):
 
     from tai42_skeleton.app import instance
 
-    # A tool registry of base tools, the per-agent run tools (so a ``tool``-kind route can target an
-    # agent, which every agent also is), and presets over both a plain tool and the asking agent (so
-    # the bind check's owner resolution walks the ``parent_tool`` chain to the base).
+    # A tool registry of base tools and a preset over a plain tool (so the bind check's owner
+    # resolution walks the ``parent_tool`` chain to the base).
     echo_tool = _plain_tool("echo-tool")
     model_call_tool = _model_call_face_tool()
-    agent_run_tools = {name: _plain_tool(name) for name in ("relay", "mute", "asker")}
     tools = {
         "echo-tool": echo_tool,
         "other-tool": _plain_tool("other-tool"),
         "echo-preset": _preset_tool(echo_tool, "echo-preset"),
-        "asker-preset": _preset_tool(agent_run_tools["asker"], "asker-preset"),
         MODEL_CALL_BASE: model_call_tool,
         "call-preset": _preset_tool(model_call_tool, "call-preset"),
-        **agent_run_tools,
+        **{name: _plain_tool(name) for name in ("relay", "mute")},
     }
     app = _OpsFakeApp(
-        {"asker": _AskingAgent()},
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
     )

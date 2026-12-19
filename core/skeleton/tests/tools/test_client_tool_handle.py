@@ -87,7 +87,6 @@ def _manifest(*, overlong: bool = False) -> Manifest:
                 },
                 {"title": "presets", "module": "tests.presets._fixtures", "include": ["weather"]},
             ],
-            "agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["echo_fields"]}],
         }
     )
 
@@ -102,17 +101,17 @@ async def _engine(*names: str) -> _Engine:
 def test_every_handle_is_a_client_tool_with_the_full_registered_name():
     async def run() -> None:
         async with app.app_context(_manifest()):
-            handles = await app.tools.get_client_tools(["five_fields", "echo_fields"])
-            assert [handle.name for handle in handles] == ["five_fields", "echo_fields"]
+            handles = await app.tools.get_client_tools(["five_fields", "with_context"])
+            assert [handle.name for handle in handles] == ["five_fields", "with_context"]
             assert all(isinstance(handle, ClientTool) for handle in handles)
             assert handles[0].description == "Echo five typed fields."
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("name", ["five_fields", "with_context", "with_dependency", "paris", "echo_fields"])
+@pytest.mark.parametrize("name", ["five_fields", "with_context", "with_dependency", "paris"])
 def test_the_schema_is_the_tools_advertised_parameters(name, preset_manager_restored):
-    # A plain tool, a ctx tool, a Depends tool, a preset and an agent run tool all advertise
+    # A plain tool, a ctx tool, a Depends tool and a preset all advertise
     # exactly what the MCP edge advertises — injected parameters stripped, baked keys hidden.
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -211,16 +210,6 @@ def test_a_preset_serves_its_baked_constant_and_refuses_a_baked_key(preset_manag
                 ClientToolError, match=r"^Error calling tool 'paris': invalid arguments: unknown field units$"
             ):
                 await engine.call("paris", {"city": "paris", "units": "metric"})
-
-    asyncio.run(run())
-
-
-def test_an_agent_run_tool_forwards_only_the_supplied_keys():
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            engine = await _engine("echo_fields")
-            # ``echo_fields`` echoes the run kwargs it received: the omitted optionals never arrive.
-            assert await engine.call("echo_fields", {"text": "hi"}) == "text"
 
     asyncio.run(run())
 

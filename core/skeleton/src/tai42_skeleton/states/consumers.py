@@ -1,9 +1,9 @@
-"""The platform's own four state-consumer listers — hooks, schedules, agents and presets.
+"""The platform's own three state-consumer listers — hooks, schedules and presets.
 
 A state's Consumers view is the union of every registered consumer lister
 (:meth:`~tai42_skeleton.states.service.StatesService.consumers`). A plugin registers
-its own (a plugin registers the kinds it binds with); the platform registers the four below for the
-features it OWNS, so a state referenced only by a hook, a schedule, an agent or a preset is
+its own (a plugin registers the kinds it binds with); the platform registers the three below for the
+features it OWNS, so a state referenced only by a hook, a schedule or a preset is
 both shown as bound and refused deletion by the ``DeclarationInUseError`` guard.
 
 Each lister takes a state NAME and returns its :class:`~tai42_contract.states.ConsumerRow`
@@ -18,13 +18,9 @@ rows:
   carry no fired-tool arguments, so the subject a schedule targets is
   legible ONLY on the export surface. With no scheduling backend installed the lister
   emits ONE muted ``unavailable`` row — surfaced, never swallowed.
-* **agents** — every registered agent whose statically-declared tool set names a
-  ``state_*`` builtin. The state builtins address any state by argument, so such an agent
-  is a potential writer of every declared state.
-* **presets** — every agent-run-tool preset whose baked ``fixed_kwargs.tool_names`` name a
-  ``state_*`` builtin. The preset bakes those tools onto its agent base, so the authored
-  agent tool is a potential writer of every declared state — the same reach an agent that
-  declares the builtin directly has, through a distinct bound tool.
+* **presets** — every preset whose baked ``fixed_kwargs.tool_names`` name a ``state_*``
+  builtin. The state builtins address any state by argument, so the preset is a potential
+  writer of every declared state.
 
 Registered each epoch beside the states wiring (``app/instance.py``): the consumer-lister
 registry is reset on every ``start()``/reload so plugin re-imports re-register cleanly,
@@ -36,7 +32,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 
-from tai42_contract.agent import Agent
 from tai42_contract.backend import ScheduleRecord
 from tai42_contract.hooks import HookParams
 from tai42_contract.presets import PresetBody
@@ -47,17 +42,15 @@ from tai42_skeleton.app import instance
 #: Consumer ``kind`` labels the Consumers view badges by.
 _HOOK_KIND = "hook"
 _SCHEDULE_KIND = "schedule"
-_AGENT_KIND = "agent"
 _PRESET_KIND = "preset"
 
 #: The Studio route tokens each family's ``Open`` link points at (the shell resolves the
-#: token to a path; all four feature pages take no search parameters).
+#: token to a path; all three feature pages take no search parameters).
 _HOOKS_TOKEN = "hooks"  # noqa: S105 constant identifier, not a secret value
 _SCHEDULING_TOKEN = "scheduling"  # noqa: S105 constant identifier, not a secret value
-_AGENTS_TOKEN = "agents"  # noqa: S105 constant identifier, not a secret value
 _PRESETS_TOKEN = "presets"  # noqa: S105 constant identifier, not a secret value
 
-#: The builtin state tools share this name prefix; an agent that binds one consumes state.
+#: The builtin state tools share this name prefix; a preset that bakes one consumes state.
 _STATE_TOOL_PREFIX = "state_"
 
 #: The muted line shown when scheduling is not deployed.
@@ -117,45 +110,11 @@ def schedule_consumer_rows(records: Iterable[ScheduleRecord], subject_kinds: set
     return rows
 
 
-def _agent_state_tools(agent: Agent) -> list[str]:
-    """The ``state_*`` builtins in an agent's statically-declared tool set, sorted.
-
-    Read from the contract's declared ``tool_names`` (the fixed tool set an agent binds).
-    An agent that resolves its tools at run time declares ``None``, so it names no state
-    tool here — the truthful answer, never a guess.
-    """
-    declared = agent.tool_names
-    if not isinstance(declared, Iterable) or isinstance(declared, str | bytes):
-        return []
-    return sorted({name for name in declared if isinstance(name, str) and name.startswith(_STATE_TOOL_PREFIX)})
-
-
-def agent_consumer_rows(agents: Mapping[str, Agent]) -> list[ConsumerRow]:
-    """The agent rows: one per registered agent whose tool set names a ``state_*`` builtin.
-
-    The state builtins address any state, so such an agent consumes them all.
-    """
-    rows: list[ConsumerRow] = []
-    for name, agent in agents.items():
-        tools = _agent_state_tools(agent)
-        if tools:
-            rows.append(
-                ConsumerRow(
-                    kind=_AGENT_KIND,
-                    name=name,
-                    detail=f"uses {', '.join(tools)}",
-                    link=ConsumerLink(token=_AGENTS_TOKEN),
-                )
-            )
-    return rows
-
-
 def _preset_state_tools(body: PresetBody) -> list[str]:
     """The ``state_*`` builtins in a preset's baked ``fixed_kwargs.tool_names``, sorted.
 
-    An agent-run-tool preset bakes its agent base's ``tool_names`` under
-    ``fixed_kwargs``; a preset that bakes none (or a non-agent base whose kwargs carry no
-    ``tool_names`` list) names no state tool here — the truthful answer, never a guess.
+    A preset that bakes no ``tool_names`` list under ``fixed_kwargs`` names no state tool
+    here — the truthful answer, never a guess.
     """
     baked = body.fixed_kwargs.get("tool_names")
     if not isinstance(baked, list):
@@ -166,8 +125,7 @@ def _preset_state_tools(body: PresetBody) -> list[str]:
 def preset_consumer_rows(bodies: Mapping[str, PresetBody]) -> list[ConsumerRow]:
     """The preset rows: one per preset whose baked ``tool_names`` name a ``state_*`` builtin.
 
-    The preset bakes those tools onto its agent base, so the authored agent tool consumes every declared state —
-    the same reach as :func:`agent_consumer_rows`.
+    The state builtins address any state, so such a preset consumes every declared state.
     """
     rows: list[ConsumerRow] = []
     for name, body in sorted(bodies.items()):
@@ -215,13 +173,6 @@ async def schedules_lister(state: str) -> Sequence[ConsumerRow]:
     return schedule_consumer_rows(records, kinds)
 
 
-async def agents_lister(state: str) -> Sequence[ConsumerRow]:
-    """The agent consumer rows for ``state``, or empty when it is undeclared."""
-    if await _declared_subject_kinds(state) is None:
-        return []
-    return agent_consumer_rows(instance.app.agents.all_agents())
-
-
 async def presets_lister(state: str) -> Sequence[ConsumerRow]:
     """The preset consumer rows for ``state``, or empty when it is undeclared or no preset is stored."""
     if await _declared_subject_kinds(state) is None:
@@ -230,7 +181,7 @@ async def presets_lister(state: str) -> Sequence[ConsumerRow]:
 
 
 def register_platform_consumer_listers() -> None:
-    """Register the platform's own four consumer listers on the live states facet.
+    """Register the platform's own three consumer listers on the live states facet.
 
     Called each ``start()``/reload (the consumer-lister registry is reset each epoch), so
     the platform families re-arm alongside the plugin re-registrations — the
@@ -239,5 +190,4 @@ def register_platform_consumer_listers() -> None:
     states = instance.app.states
     states.register_consumer_lister(_HOOK_KIND, hooks_lister)
     states.register_consumer_lister(_SCHEDULE_KIND, schedules_lister)
-    states.register_consumer_lister(_AGENT_KIND, agents_lister)
     states.register_consumer_lister(_PRESET_KIND, presets_lister)

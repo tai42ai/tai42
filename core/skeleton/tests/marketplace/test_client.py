@@ -119,9 +119,9 @@ async def test_categories_missing_wrapper_is_a_response_error(wire) -> None:
 
 
 async def test_kinds_unwraps_the_inner_wrapper(wire) -> None:
-    fake = wire(lambda m, u, p, j: _ok({"kinds": ["tool", "agent"]}))
+    fake = wire(lambda m, u, p, j: _ok({"kinds": ["tool", "agent-kind"]}))
     kinds = await RegistryClient(_BASE).kinds()
-    assert kinds == ["tool", "agent"]
+    assert kinds == ["tool", "agent-kind"]
     assert fake.calls[0]["url"].endswith("/api/v1/kinds")
 
 

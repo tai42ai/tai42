@@ -52,11 +52,6 @@ class _FakePresets:
         return dict(self._bodies)
 
 
-class _FakeAgents:
-    def all_agents(self) -> dict[str, Any]:
-        return {}
-
-
 class _FakePresetManager:
     def is_registered(self, name: str) -> bool:
         # No preset is a live tool here: every body settles on its own base.
@@ -89,7 +84,6 @@ class _FakeManager:
 class _FakeApp:
     def __init__(self, bodies: dict[str, PresetBody], tools: dict[str, Tool]) -> None:
         self.presets = _FakePresets(bodies)
-        self.agents = _FakeAgents()
         self.preset_manager = _FakePresetManager()
         self.tools = _FakeTools(tools)
         self._target_validator_registry = TargetBindValidatorRegistry()

@@ -20,10 +20,9 @@ route adapter wraps them in ``{"data": ...}`` at the HTTP edge.
 
 The ``@operation`` doors, request models, body readers and the private helpers external
 modules and tests reach for are re-exported here, so ``tai42_skeleton.operations.presets``
-stays the one public path. ``_agent_tool_names``, ``_agent_authoring_error`` and
-``advisory_name_lock`` are bound as package attributes and read through this package object
-at call time by the door submodules, so a test's ``monkeypatch.setattr`` on either the
-package alias holds across the split (and a hot reload).
+stays the one public path. ``advisory_name_lock`` and ``resolve_caller`` are bound as package
+attributes and read through this package object at call time by the door submodules, so a
+test's ``monkeypatch.setattr`` on the package alias holds across the split (and a hot reload).
 """
 
 from __future__ import annotations
@@ -34,9 +33,6 @@ from tai42_skeleton.operations import ConflictError as ConflictError
 from tai42_skeleton.operations import NotFoundError as NotFoundError
 from tai42_skeleton.operations import NotSupportedError as NotSupportedError
 from tai42_skeleton.operations._authority import resolve_caller as resolve_caller
-from tai42_skeleton.operations.presets.authoring import (
-    _agent_authoring_error as _agent_authoring_error,
-)
 from tai42_skeleton.operations.presets.authoring import (
     _enforce_registration_tier as _enforce_registration_tier,
 )
@@ -77,7 +73,6 @@ from tai42_skeleton.operations.presets.versions import save_version as save_vers
 from tai42_skeleton.operations.presets.versions import set_preset_version_tags as set_preset_version_tags
 from tai42_skeleton.operations.presets.views import _create_response as _create_response
 from tai42_skeleton.operations.presets.views import _save_version_response as _save_version_response
-from tai42_skeleton.operations.reference_graph import _agent_tool_names as _agent_tool_names
 
 __all__ = [
     "BadRequestError",

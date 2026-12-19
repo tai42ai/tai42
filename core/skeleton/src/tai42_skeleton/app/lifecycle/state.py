@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
     from tai42_contract.config.manager import ConfigManager
 
-    from tai42_skeleton.agent.binding import AgentBinding
     from tai42_skeleton.app.bus.ops import CarryRoll
     from tai42_skeleton.app.clients import ClientsFacet
     from tai42_skeleton.app.http import HttpSurface
@@ -351,7 +350,6 @@ class LifecycleState(ABC):
     _fast_mcp: "FastMCP"
     _session_registry: "SessionRegistry"
     _tool_binding: "ToolBinding"
-    _agent_binding: "AgentBinding"
     _backend_holder: "BackendHolder"
     _sandbox_holder: "SandboxHolder"
     _http_surface: "HttpSurface"

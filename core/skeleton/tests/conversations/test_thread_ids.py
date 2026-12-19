@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record, person_routes
 from tai42_skeleton.conversations.thread_ids import (
@@ -73,18 +70,6 @@ def test_parse_round_trips_the_builders() -> None:
 )
 def test_person_id_of(thread_id: str, person: str | None) -> None:
     assert person_id_of(thread_id) == person
-
-
-@pytest.mark.parametrize(
-    "first",
-    ["tai42_skeleton.agent.binding", "tai42_skeleton.conversations"],
-)
-def test_the_grammar_imports_without_a_cycle_in_either_order(first: str) -> None:
-    second = (
-        "tai42_skeleton.conversations" if first == "tai42_skeleton.agent.binding" else "tai42_skeleton.agent.binding"
-    )
-    code = f"import {first}; import {second}; import tai42_skeleton.conversations.thread_ids"
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True, timeout=WAIT_TIMEOUT_S)
 
 
 def _person(*address_routes: list[str]) -> SimpleNamespace:
