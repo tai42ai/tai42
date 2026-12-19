@@ -108,12 +108,12 @@ class _World:
         monkeypatch.setattr(instance.app, "_bus", self.bus)
         world = self
 
-        async def list_active_bodies(_facet: Any) -> dict[str, PresetBody]:
+        async def list_active_bodies() -> dict[str, PresetBody]:
             return dict(world.bodies)
 
         records: dict[str, Mapping[str, FixtureRecord]] = {"schedules": self.schedules}
         if stored_bodies:
-            monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", list_active_bodies)
+            monkeypatch.setattr(instance.app.presets, "list_active_bodies", list_active_bodies)
             records["presets"] = _SharedPresets(self)
         registered_records(monkeypatch, records)
         monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: world.service()))
@@ -477,14 +477,10 @@ async def test_a_write_that_drops_the_extension_entry_of_the_tool_it_unpicks_is_
 
 
 @pytest.fixture
-def setting_world(marker_world: _World, monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
+def setting_world(marker_world: _World, serve_tools: Callable[..., None]) -> Iterator[_World]:
     """The marker world with no preset, the handler setting registered and both of ``acme``'s tools served."""
-
-    async def has_tool(_self: Any, name: str) -> bool:
-        return name in {"acme_send", "acme_read"}
-
     marker_world.bodies = {}
-    monkeypatch.setattr(type(instance.app.tools), "has_tool", has_tool)
+    serve_tools("acme_send", "acme_read")
     with prompted_settings_registered():
         yield marker_world
 
@@ -793,18 +789,18 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
     world.bodies = {"notify": _body("acme_send"), "n2": _body("echo"), "n3": _body("echo")}
     reads: list[None] = []
     walks: list[str] = []
-    list_active_bodies = type(instance.app.presets).list_active_bodies
+    list_active_bodies = instance.app.presets.list_active_bodies
     preset_references = reference_graph._preset_references
 
-    async def counted_read(facet: Any) -> dict[str, PresetBody]:
+    async def counted_read() -> dict[str, PresetBody]:
         reads.append(None)
-        return await list_active_bodies(facet)
+        return await list_active_bodies()
 
     async def counted_walk(name: str, body: PresetBody) -> set[str]:
         walks.append(name)
         return await preset_references(name, body)
 
-    monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", counted_read)
+    monkeypatch.setattr(instance.app.presets, "list_active_bodies", counted_read)
     monkeypatch.setattr(reference_graph, "_preset_references", counted_walk)
     before = Manifest.model_validate({"mcp": [_entry()]})
     after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
