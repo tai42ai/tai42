@@ -33,6 +33,7 @@ from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 
+from .._boot_read_bus import bus_built_as_the_boot_read
 from .._env_gated_tiers import require_real_pg
 from .._fakes.access_control_gate import set_execution_gate
 
@@ -81,8 +82,9 @@ async def run_token() -> AsyncIterator[str]:
     token = uuid.uuid4().hex[:12]
     await _wipe(token)
     # The section's import writes through the ``tai42_app.states`` facet doors, so a real
-    # app must be bound for the duration of the exercise.
-    with tai42_app.bound(instance.build_app()):
+    # app must be bound for the duration of the exercise, holding the bus its writes lock on.
+    app = instance.build_app()
+    with tai42_app.bound(app), bus_built_as_the_boot_read(app):
         yield token
     await _wipe(token)
 

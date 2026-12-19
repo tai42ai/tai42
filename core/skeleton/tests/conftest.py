@@ -91,7 +91,6 @@ import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance as app_instance
-from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
@@ -108,6 +107,7 @@ from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
+from ._boot_read_bus import bus_built_as_the_boot_read
 from ._env_gated_tiers import real_pg_given
 from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
@@ -655,15 +655,9 @@ def _bus_built_as_the_boot_read_does(monkeypatch: pytest.MonkeyPatch) -> None:
 
     @asynccontextmanager
     async def app_context(self: Any, manifest: Any) -> AsyncIterator[Any]:
-        built = self._bus is None
-        if built:
-            self._bus = self._build_bus(WorkerKind.serve)
-        try:
+        with bus_built_as_the_boot_read(self):
             async with real(self, manifest) as entered:
                 yield entered
-        finally:
-            if built:
-                self._bus = None
 
     monkeypatch.setattr(LifespanMixin, "app_context", app_context)
 
