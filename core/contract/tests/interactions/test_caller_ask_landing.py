@@ -103,12 +103,14 @@ def test_the_no_landing_signal_rebuilds_from_its_label_through_a_copy(
     rebuild: Callable[[CallerAskNoLanding], CallerAskNoLanding],
 ):
     signal = CallerAskNoLanding("chat")
+    signal.add_note("raised at the door")
     rebuilt = rebuild(signal)
     assert type(rebuilt) is CallerAskNoLanding
     assert rebuilt.label == "chat"
     assert str(rebuilt) == str(signal)
     assert rebuilt.outcome == signal.outcome
     assert rebuilt.reply is None
+    assert rebuilt.__notes__ == ["raised at the door"]
 
 
 def test_the_no_landing_signal_restores_from_its_label():

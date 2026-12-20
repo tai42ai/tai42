@@ -20,7 +20,7 @@ row of the member table in `.github/workflows/ci.yml` names (its tests import
 them), then run its checks:
 
 ```bash
-uv sync --locked --package tai42-<name> --extra dev <the row's other --extra flags>
+uv sync --locked --package tai42-<name> <the row's --extra flags, if it has any>
 uv run --package tai42-<name> ruff check .
 uv run --package tai42-<name> ruff format --check .
 uv run --package tai42-<name> pyright
