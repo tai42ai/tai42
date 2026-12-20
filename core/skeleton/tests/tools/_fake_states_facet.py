@@ -39,6 +39,7 @@ from tai42_kit.states.template_jq import select_template_jq
 from tai42_skeleton.states.service.subjects import _SubjectMixin
 
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_set_unit import FakeSetUnit
 from .._fakes.template_renderer import FakeTemplateRenderer
 
 DECL = StateDeclaration(
@@ -155,16 +156,17 @@ class FakeStates(_SubjectMixin):
     async def write_set_recorded(self, set_key: str) -> bool:
         return set_key in self._recorded_sets
 
+    def open_unit(self) -> AbstractAsyncContextManager[FakeSetUnit]:
+        return FakeSetUnit.opened(self._recorded_sets, self.enqueue_batch)
+
     async def enqueue_batch(
-        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = (), set_key: str | None = None
+        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
     ) -> UnitCommitResult:
         # Stand in for the pending save: record the batch, then dispatch each item (STABLY sorted by
         # ``(state, subject)``) to ``apply`` / ``apply_template_jq``, returning results in input
         # order — so the per-call assertions and the batch-shape assertions both hold.
         if on_outcome:
             raise NotImplementedError("this facet holds nothing for a reply")
-        if set_key is not None:
-            self._recorded_sets.add(set_key)
         self.enqueue_batch_calls.append(list(writes))
         order = sorted(
             range(len(writes)),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 import pytest
@@ -13,6 +14,8 @@ from tai42_contract.states import (
     TemplateJqResult,
     UnitCommitResult,
 )
+
+from .states_set_unit import FakeSetUnit
 
 
 class RecordingStatesFacet:
@@ -39,6 +42,7 @@ class RecordingStatesFacet:
         monkeypatch.setattr(facet, "apply", self.apply)
         monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
         monkeypatch.setattr(facet, "write_set_recorded", self.write_set_recorded)
+        monkeypatch.setattr(facet, "open_unit", self.open_unit)
 
     def context(self):
         return None
@@ -65,13 +69,14 @@ class RecordingStatesFacet:
     async def write_set_recorded(self, set_key: str) -> bool:
         return set_key in self._recorded_sets
 
-    async def enqueue_batch(self, writes, *, on_outcome=(), set_key: str | None = None) -> UnitCommitResult:
+    def open_unit(self) -> AbstractAsyncContextManager[FakeSetUnit]:
+        return FakeSetUnit.opened(self._recorded_sets, self.enqueue_batch)
+
+    async def enqueue_batch(self, writes, *, on_outcome=()) -> UnitCommitResult:
         # The ONE seam the door enqueues its write set through — dispatch each item to
         # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
         if on_outcome:
             raise NotImplementedError("this facet holds nothing for a reply")
-        if set_key is not None:
-            self._recorded_sets.add(set_key)
         results: list[ApplyResult] = []
         for item in writes:
             if item.ops is not None:

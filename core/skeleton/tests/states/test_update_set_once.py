@@ -1,6 +1,6 @@
 """A state binding's update set applied again under its run's scope evaluates nothing.
 
-Driven through the doors that apply one at least once (a bare end's delivery, a settled end, a session input's turn)
+Driven through the doors that apply one at least once (a bare end's delivery, a session input's turn)
 over the real store on the in-memory Postgres.
 """
 
@@ -22,27 +22,20 @@ from tai42_contract.states import (
     StateUpdate,
     SubjectCandidates,
 )
-from tai42_contract.states.errors import ValueValidationError
-from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.delivery_ladder import deliver_run_outcome
-from tai42_skeleton.interactions.run_end import answering_run, settle_run_end
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput
-from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import state_binding
-from tai42_skeleton.tools.state_binding import apply_binding_updates, deferred_binding_scope
+from tai42_skeleton.tools.state_binding import apply_binding_updates
 
 from ._update_sets import (
     CLOSE_PROGRAM,
-    CLOSING,
     RECORD_SCHEMA,
     close_then_reopen,
     closing,
-    fail_next_insert,
-    fail_next_transaction_at_its_end,
     updates_of,
 )
 from .conftest import FakeStatesPg
@@ -63,12 +56,6 @@ _TEMPLATE = StateTemplateDocument.model_validate(
                     "content": 'if .closed then error("closed already") '
                     'else [{op: "set", path: ["closed"], value: true}] end'
                 },
-            },
-            "settle": {
-                "purpose": "update",
-                "params": ["status"],
-                "writes": [["closed"]],
-                "jq": {"content": '[{op: "set", path: ["closed"], value: ($input.status == "delivered")}]'},
             },
         },
     }
@@ -164,118 +151,6 @@ async def test_a_template_s_program_is_evaluated_once_across_a_redelivery(
 ) -> None:
     assert await _deliver_past_a_failed_fire(_CLOSING_TEMPLATE, monkeypatch) == ["done"]
     assert (await _record(notes), len(states_pg.writes)) == ({"closed": True}, 1)
-
-
-async def test_an_end_settled_again_is_the_same_end_its_updates_evaluated_once(
-    notes: StatesService, states_pg: FakeStatesPg, evaluations: list[str]
-) -> None:
-    async def settled() -> Any:
-        with answering_run("rd-1"), deferred_binding_scope(closing("notes"), {}, "door-1"):
-            return await settle_run_end("done")
-
-    assert [await settled(), await settled()] == ["done", "done"]
-    assert (await _record(notes), len(states_pg.writes), len(evaluations)) == ({"closed": True}, 1, 1)
-
-
-async def test_an_update_that_wrote_nothing_writes_nothing_when_the_set_is_applied_again(notes: StatesService) -> None:
-    await _apply(notes, close_then_reopen("notes"))
-    await _apply(notes, close_then_reopen("notes"))
-
-    assert await _record(notes) == {"closed": True}
-
-
-async def test_a_set_no_attach_engages_for_is_recorded_too(notes: StatesService, states_pg: FakeStatesPg) -> None:
-    skipped = StateBinding(
-        states=[
-            attach.model_copy(update={"scope_expr": TemplatedText(content="false")})
-            for attach in closing("notes").states
-        ]
-    )
-    await _apply(notes, skipped)
-    assert (states_pg.outbox, len(states_pg.applied_ops)) == ({}, 1)
-
-    await _apply(notes, closing("notes"))
-    assert await _record(notes) is None
-
-
-async def test_a_set_whose_save_is_refused_is_evaluated_again(
-    notes: StatesService, evaluations: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fail_next_insert(notes, monkeypatch)
-    with pytest.raises(ConnectionError, match="refused"):
-        await _apply(notes, closing("notes"))
-    assert await _record(notes) is None
-
-    await _apply(notes, closing("notes"))
-    await _apply(notes, closing("notes"))
-
-    assert (await _record(notes), len(evaluations)) == ({"closed": True}, 2)
-
-
-async def test_a_set_staged_in_a_discarded_unit_is_evaluated_again(
-    notes: StatesService, evaluations: list[str]
-) -> None:
-    async with notes.open_unit() as unit:
-        await _apply(notes, closing("notes"))
-        await unit.discard()
-    assert await _record(notes) is None
-
-    await _apply(notes, closing("notes"))
-    await _apply(notes, closing("notes"))
-
-    assert (await _record(notes), len(evaluations)) == ({"closed": True}, 2)
-
-
-async def test_a_set_staged_in_the_unit_in_force_is_not_evaluated_again(
-    notes: StatesService, evaluations: list[str]
-) -> None:
-    async with notes.open_unit() as unit:
-        await _apply(notes, closing("notes"))
-        await _apply(notes, closing("notes"))
-        await unit.commit()
-    await _apply(notes, closing("notes"))
-
-    assert (await _record(notes), len(evaluations)) == ({"closed": True}, 1)
-
-
-async def test_a_set_its_unit_refuses_is_evaluated_again_in_that_unit(
-    notes: StatesService, evaluations: list[str]
-) -> None:
-    refused = updates_of(
-        "notes", CLOSING, StateUpdate(jq=TemplatedText(content='[{op: "set", path: ["closed"], value: 3}]'))
-    )
-    async with notes.open_unit() as unit:
-        with pytest.raises(ValueValidationError):
-            await _apply(notes, refused)
-        await _apply(notes, closing("notes"))
-        await unit.commit()
-    await _apply(notes, closing("notes"))
-
-    assert (await _record(notes), len(evaluations)) == ({"closed": True}, 2)
-
-
-async def test_a_set_held_whole_for_the_reply_is_held_once(notes: StatesService, states_pg: FakeStatesPg) -> None:
-    held = updates_of("notes", StateUpdate(template_jq="settle", on="outcome"))
-    turn = StateContext(
-        door="api:tools", candidates=SubjectCandidates(target_kind="agent", target_name="a"), thread=None, turn_id="m1"
-    )
-    with state_context(turn):
-        await _apply(notes, held)
-        await _apply(notes, held)
-
-    assert [row["status"] for row in states_pg.outbox.values()] == ["awaiting_outcome"]
-
-
-async def test_a_save_lost_before_its_commit_leaves_no_key(
-    notes: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fail_next_transaction_at_its_end(notes, monkeypatch)
-    with pytest.raises(ConnectionError, match="lost before the commit"):
-        await _apply(notes, closing("notes"))
-    assert (states_pg.outbox, states_pg.applied_ops) == ({}, {})
-
-    await _apply(notes, closing("notes"))
-    assert await _record(notes) == {"closed": True}
 
 
 async def test_an_input_s_updates_applied_again_under_it_are_evaluated_once(

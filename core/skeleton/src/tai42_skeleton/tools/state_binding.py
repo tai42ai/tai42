@@ -16,6 +16,7 @@ binding's save validation and the attach of its templates live in
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -41,6 +42,8 @@ from tai42_skeleton.states.service.unit import current_state_unit
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -270,24 +273,17 @@ async def _attach_update_writes(
     arguments: dict[str, Any],
     output: Any,
     door_id: str,
-    *,
-    idempotency_scope: str | None,
-    base_index: int,
 ) -> list[tuple[StateBatchWrite, bool]]:
     """Build one engaged attach's ``updates`` into its write set over the tool ``output``.
 
     Each write is paired with whether its update applies on the reply's outcome. The subject's record
-    is read ONCE and every custom update authors ``$record`` against that one snapshot. A deferred
-    apply (``idempotency_scope`` set) keys each author-op-id-less write on ``<scope>:<index>`` — its
-    position in the whole binding's write set — so of two evaluations made at one moment, before
-    either is committed, one lands. A repeat after a commit evaluates nothing and never gets here.
+    is read ONCE and every custom update authors ``$record`` against that one snapshot. A write
+    carries an ``op_id`` only where its update's author gives one.
     """
     writes: list[tuple[StateBatchWrite, bool]] = []
     record_data: dict[str, Any] | None = None
     for update in attach.updates:
         op_id = await _resolve_op_id(app, attach.state, update.op_id, arguments, output)
-        if op_id is None and idempotency_scope is not None:
-            op_id = f"tai42:park-binding:{idempotency_scope}:{base_index + len(writes)}"
         if update.template_jq is not None:
             if update.adapter is not None:
                 adapter = await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter)
@@ -353,11 +349,12 @@ async def apply_binding_updates(
     CUSTOM update writes as the door's own writer (``door_id`` = the dispatched definition).
     An attach whose ``scope_expr`` predicate is ``false`` is skipped.
 
-    While a states unit of work is bound to the caller's scope the write set STAGES into it rather
-    than landing in the store — so these binding writes read back within the scope and roll back
-    with a discard, exactly as the facet's own read seam serves a bound unit; with no unit open the
-    set is staged into a fresh unit and committed as one pending save, applied after the caller
-    returns, before any later reader of its subjects reads.
+    The LIVE apply (``idempotency_scope`` is ``None``) is a part of its caller's work. While a states
+    unit of work is bound to the caller's scope the write set STAGES into it rather than landing in
+    the store — so these binding writes read back within the scope and roll back with a discard,
+    exactly as the facet's own read seam serves a bound unit; with no unit open the set is staged
+    into a fresh unit and committed as one pending save, applied after the caller returns, before any
+    later reader of its subjects reads.
 
     An update with ``on: "outcome"`` is held by the unit for the conversation turn's reply
     (``on_outcome`` of :meth:`~tai42_contract.states.StateUnit.stage`) instead of staged: it applies
@@ -366,37 +363,57 @@ async def apply_binding_updates(
     loudly.
 
     ``idempotency_scope`` makes a DEFERRED apply (a parked run's updates applied at its real
-    terminal) land exactly once under at-least-once delivery: the whole set, one that wrote nothing
-    included, is recorded under one key of its scope in the transaction that writes it, and a repeat
-    of a set so recorded, or staged in the unit in force, evaluates nothing. A set that was not
-    written is evaluated again. The live apply passes ``None`` (one dispatch, one apply) and records
-    no set.
+    terminal) land exactly once under at-least-once delivery. The run's end stands whatever becomes of
+    the caller's work, so the set is always a save of its own, never staged into a unit the caller has
+    open, and reads the committed record. The set has one key under its scope, recorded by the
+    transaction that writes it: of several deliveries the one whose key lands writes the whole set, and
+    the others write nothing, also where their evaluation fails over the record the set has changed. A
+    repeat of a written set evaluates nothing; a set that was not written is evaluated again.
     """
-    set_key = None if idempotency_scope is None else f"tai42:park-binding-set:{idempotency_scope}"
-    if set_key is not None and await app.states.write_set_recorded(set_key):
-        return
-    items: list[tuple[StateBatchWrite, bool]] = []
-    for attach in binding.states:
-        if not await _scope_engaged(app, attach, arguments):
-            continue
-        subject = await _resolve_subject(app, attach, arguments)
-        items.extend(
-            await _attach_update_writes(
-                app,
-                attach,
-                subject,
-                arguments,
-                output,
-                door_id,
-                idempotency_scope=idempotency_scope,
-                base_index=len(items),
-            )
+    if idempotency_scope is not None:
+        await _apply_set_once(
+            app, binding, arguments, output, door_id, set_key=f"tai42:park-binding-set:{idempotency_scope}"
         )
-    on_result = [write for write, held in items if not held]
-    on_outcome = [write for write, held in items if held]
+        return
+    attaches = [attach for attach in binding.states if await _scope_engaged(app, attach, arguments)]
+    on_result, on_outcome = await _evaluate_updates(app, attaches, arguments, output, door_id)
     unit = current_state_unit()
-    if unit is not None:
-        if items or set_key is not None:
-            await unit.stage(on_result, on_outcome=on_outcome, set_key=set_key)
-    else:
-        await app.states.enqueue_batch(on_result, on_outcome=on_outcome, set_key=set_key)
+    if unit is None:
+        await app.states.enqueue_batch(on_result, on_outcome=on_outcome)
+    elif on_result or on_outcome:
+        await unit.stage(on_result, on_outcome=on_outcome)
+
+
+async def _evaluate_updates(
+    app: TaiMCP, attaches: list[StateAttach], arguments: dict[str, Any], output: Any, door_id: str
+) -> tuple[list[StateBatchWrite], list[StateBatchWrite]]:
+    """The writes of every attach's ``updates``: those on the result, and those held for the reply's outcome."""
+    writes: list[tuple[StateBatchWrite, bool]] = []
+    for attach in attaches:
+        subject = await _resolve_subject(app, attach, arguments)
+        writes.extend(await _attach_update_writes(app, attach, subject, arguments, output, door_id))
+    return [write for write, held in writes if not held], [write for write, held in writes if held]
+
+
+async def _apply_set_once(
+    app: TaiMCP, binding: StateBinding, arguments: dict[str, Any], output: Any, door_id: str, *, set_key: str
+) -> None:
+    """Write ``binding``'s update set as a save of its own under ``set_key``, unless a delivery has written it.
+
+    The unit is opened around the evaluation, so ``$record`` is the committed record and nothing a caller's unit has
+    staged. A set with no update to make asks the store nothing.
+    """
+    attaches = [attach for attach in binding.states if attach.updates and await _scope_engaged(app, attach, arguments)]
+    if not attaches or await app.states.write_set_recorded(set_key):
+        return
+    try:
+        async with app.states.open_unit() as unit:
+            on_result, on_outcome = await _evaluate_updates(app, attaches, arguments, output, door_id)
+            await unit.stage(on_result, on_outcome=on_outcome)
+            await unit.commit(set_key=set_key)
+    except Exception as exc:
+        # A recorded key means the whole set is durable: another delivery wrote it meanwhile, and what failed here was
+        # computed over the record that delivery changed.
+        if not await app.states.write_set_recorded(set_key):
+            raise
+        logger.info("state binding: update set %s is already written; this evaluation failed: %s", set_key, exc)
