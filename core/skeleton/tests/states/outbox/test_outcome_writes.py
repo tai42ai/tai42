@@ -1,6 +1,6 @@
 """What a conversation turn holds for its reply's outcome, on a real database.
 
-Held at stage (checked, keyed), written as one ``awaiting_outcome`` pending save in the turn's save
+Held at stage (checked), written as one ``awaiting_outcome`` pending save in the turn's save
 transaction, ordered in each record key's FIFO, released with the reply's first announced status and
 applied with it, finished unmade, moved to the resumer's turn parked, and listed and discarded at
 the operator door while it awaits the outcome. Calls held the same way run with the status.
@@ -97,10 +97,7 @@ async def test_a_held_set_is_one_awaiting_row_after_the_save_and_keyed_on_the_tu
     assert subject_key_of(marks.subject()) in subject_keys
     assert targets == sorted(set(targets))
     assert run_id == "run-1"
-    op_ids = [item["write"]["op_id"] for item in records]
-    assert op_ids[0].startswith(f"{turn}:outcome:")
-    assert [op_id.rsplit(":", 1)[1] for op_id in op_ids] == ["0", "1"]
-    assert op_ids[0].rsplit(":", 1)[0] == op_ids[1].rsplit(":", 1)[0]
+    assert [item["write"]["op_id"] for item in records] == [None, None]
     assert all(item["completed_origin"]["turn_id"] == turn for item in records)
     # Nothing of the held write is applied before the outcome.
     assert await _stored(marks) == []
@@ -404,14 +401,17 @@ async def test_a_released_calls_only_rows_age_counts_from_its_release(
     assert await _calls_age(marks) < 60
 
 
-async def test_a_turn_holding_the_same_writes_twice_applies_them_once(marks: OutboxBed) -> None:
+@pytest.mark.parametrize(("op_id", "applied"), [(None, 2), ("mine", 1)])
+async def test_a_write_two_units_of_a_turn_hold_is_applied_once_per_unit_unless_its_author_keys_it(
+    marks: OutboxBed, op_id: str | None, applied: int
+) -> None:
     turn = new_turn()
-    # A re-driven turn holds the same writes again under the same turn.
-    await hold_on_outcome(marks, turn, mark_write(marks))
-    await hold_on_outcome(marks, turn, mark_write(marks))
+    write = mark_write(marks).model_copy(update={"op_id": None if op_id is None else f"{op_id}-{turn}"})
+    await hold_on_outcome(marks, turn, write)
+    await hold_on_outcome(marks, turn, write)
     await outcome_mod.release_outcome_writes(turn, "delivered")
     assert await _rows(turn) == []
-    assert await _note(marks) == {"m": {"note": "asked:delivered", "n": 1}}
+    assert await _note(marks) == {"m": {"note": "asked:delivered", "n": applied}}
 
 
 async def test_a_younger_save_waits_behind_the_awaiting_row_and_applies_after_its_release(marks: OutboxBed) -> None:

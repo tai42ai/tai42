@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
+from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.state_binding import apply_binding_updates
@@ -142,7 +144,7 @@ async def scope(request: pytest.FixtureRequest) -> AsyncIterator[str]:
         await execute("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%{scope}%",))
 
 
-async def _apply(store: _Store, binding: StateBinding, scope: str, end: str = "done") -> None:
+async def _apply(store: _Store, binding: StateBinding, scope: str | None, end: str = "done") -> None:
     await apply_binding_updates(binding_app(store.svc), binding, {}, end, "door-1", idempotency_scope=scope)
 
 
@@ -289,6 +291,25 @@ async def test_a_set_held_for_the_reply_is_held_once(store: _Store, scope: str) 
         await _apply(store, updates_of(store.state, _HELD), scope)
 
     assert (await store.statuses(), len(await store.keys(scope))) == (["awaiting_outcome"], 1)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("in_a_unit", [False, True], ids=["no unit", "in a unit"])
+@pytest.mark.parametrize("live", [False, True], ids=["another run's set", "the turn's live binding"])
+async def test_the_same_update_held_by_a_run_s_set_and_by_another_apply_of_the_turn_lands_for_each(
+    on_postgres: _Store, scope: str, live: bool, in_a_unit: bool
+) -> None:
+    store, turn, binding = on_postgres, new_turn(), updates_of(on_postgres.state, _HELD)
+    with on_turn(turn):
+        async with store.svc.open_unit() if in_a_unit else nullcontext() as unit:
+            await _apply(store, binding, scope)
+            await _apply(store, binding, None if live else f"{scope}-other")
+            if unit is not None:
+                await unit.commit()
+
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+
+    assert await store.record() == {"m": {"note": "asked:delivered", "n": 2}}
 
 
 async def test_a_delivery_whose_key_is_taken_holds_nothing_for_the_reply(

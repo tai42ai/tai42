@@ -59,8 +59,8 @@ class StateUnit(Protocol):
         delivery status there when it applies the write. Each is validated as a projected write is
         — state, subject, program, ``op_id``, origin, and the program's declared params with the
         outcome key counted as present — but not projected: its input is complete only at the
-        outcome. A held write with no ``op_id`` is given one derived from the turn and the write, so
-        applying it again is a no-op. ``commit`` writes the held writes in the same store
+        outcome. A held write with an ``op_id`` lands once however often it is held; one without is
+        applied each time it is held. ``commit`` writes the held writes in the same store
         transaction as the pending save; ``discard`` drops them with the staging.
 
         Any error raises loudly and leaves nothing of the set staged or held: a validation,

@@ -6,16 +6,13 @@ whose input the reply's first announced delivery status completes, under
 incomplete input allows — the state, the subject, the program and its declared params with the
 outcome key counted as present — and is never projected; it is applied as written once the status
 is set. A held call is captured with the caller's identity, state context, run attribution and
-trace, as a deferred call is. A write without an ``op_id`` is keyed on the turn and the write
-itself, so a re-driven turn that holds the same writes again applies them once. A turn that parks
-settles them on the record that carries its reply; while it is parked they hold nothing up, and a
-read of their subject sees the record without them.
+trace, as a deferred call is. A held write carries an ``op_id`` only where its author gives one.
+A turn that parks settles them on the record that carries its reply; while it is parked they hold
+nothing up, and a read of their subject sees the record without them.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -54,17 +51,6 @@ class HeldOutcomeSet:
     writes: list[OutboxItem] = field(default_factory=list[OutboxItem])
     calls: list[OutboxCall] = field(default_factory=list[OutboxCall])
     subject_keys: set[str] = field(default_factory=set[str])
-
-
-def _write_digest(write: StateBatchWrite) -> str:
-    """A digest of what the write does: its state, subject, program and input."""
-    body = {
-        "state": write.state,
-        "subject": write.subject.model_dump(mode="json"),
-        "template_jq": write.template_jq,
-        "input": write.input,
-    }
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
 
 
 def _turn_context(what: str) -> tuple[StateContext, str]:
@@ -124,10 +110,8 @@ class OutcomeHold:
     async def hold(self, writes: list[StateBatchWrite], apply_context: ApplyContextOf) -> None:
         """Validate ``writes`` and hold them for the turn's reply outcome; all or nothing."""
         ctx, turn_id = _turn_context("write")
-        stamped: list[StateBatchWrite] = []
         for write in writes:
             await self._check(write, apply_context)
-            stamped.append(write if write.op_id is not None else self._keyed(turn_id, write, stamped))
         items = [
             OutboxItem(
                 kind="batch",
@@ -135,7 +119,7 @@ class OutcomeHold:
                 completed_origin=self._service._complete_origin(write.origin),
                 batch=self._holds,
             )
-            for write in stamped
+            for write in writes
         ]
         self._holds += 1
         held = self._set_for(ctx, turn_id)
@@ -151,13 +135,6 @@ class OutcomeHold:
             )
         payload = await deferred_call_kind("tool").capture(tool, arguments)
         self._set_for(ctx, turn_id).calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
-
-    def _keyed(self, turn_id: str, write: StateBatchWrite, pending: list[StateBatchWrite]) -> StateBatchWrite:
-        """``write`` keyed ``<turn>:outcome:<digest>:<n>``; ``n`` counts the same write held before it in the unit."""
-        prefix = f"{turn_id}:outcome:{_write_digest(write)}:"
-        held = [item.write for s in self._sets.values() for item in s.writes if item.write is not None] + pending
-        occurrence = sum(1 for w in held if w.op_id is not None and w.op_id.startswith(prefix))
-        return write.model_copy(update={"op_id": f"{prefix}{occurrence}"})
 
     async def _check(self, write: StateBatchWrite, apply_context: ApplyContextOf) -> None:
         """Refuse a write the outcome cannot complete; check its state, subject and program."""
