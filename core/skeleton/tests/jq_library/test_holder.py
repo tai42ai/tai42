@@ -12,9 +12,6 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.template import TemplatedText, TemplateEviction
 from tai42_kit.compute import compute_pool
 from tai42_kit.settings import reset_all_settings

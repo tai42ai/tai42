@@ -8,9 +8,6 @@ import time
 from collections.abc import Iterable, Iterator
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.errors import ErrorKind, error_kind
 
 from tai42_kit.settings import reset_all_settings

@@ -10,9 +10,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.app import tai42_app
 from tai42_kit.backup.payload import BackupPayloadVersionError
 from tai42_kit.utils.data.jq_errors import JqLibraryError

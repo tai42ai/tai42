@@ -3,18 +3,17 @@
 Each provider's chat model and embedding model is built through the kit against a local stub of its
 HTTP API, invoked once, and the request the stub received is read: a setting the provider sends shows in the request
 body, a connection setting shows on the request (the credential header) or on the client, and a
-setting the provider can carry neither way is refused at build. Each provider's package is an
-optional extra; its cases skip visibly without it.
+setting the provider can carry neither way is refused at build.
 """
 
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
-import httpx
 import pytest
 
-from tai42_kit.llm import embedding, models
+from tai42_kit.llm import classifier, embedding, models
 
-from ._provider_stub import PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
+from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
 
 pytestmark = VENDOR_IMPORT_WARNINGS
 
@@ -49,6 +48,7 @@ _EXPECTED: dict[str, dict[str, Any]] = {
         "frobnicate": _REFUSED,
         "max_output_tokens": _REFUSED,
         "instructions": _REFUSED,
+        "openai_proxy": _REFUSED,
     },
     "mistral": {
         "temperature": ("temperature",),
@@ -124,6 +124,7 @@ _VALUES: dict[str, Any] = {
     "max_concurrent_requests": 1,
     "instructions": "be brief",
     "speed": "fast",
+    "openai_proxy": "http://127.0.0.1:1",
 }
 
 # What a sent value looks like where the provider encodes it differently.
@@ -166,7 +167,7 @@ def test_a_setting_reaches_the_request_or_is_refused_at_build(stub: ProviderStub
 def test_the_connection_settings_reach_the_request(stub: ProviderStub, provider: str) -> None:
     build_against(provider, stub).invoke("hello")
     assert len(stub.requests) == 1
-    header = PROVIDERS[provider][2]
+    header = PROVIDERS[provider][1]
     if header is not None:
         assert stub.requests[0].headers[header[0]] == header[1]
 
@@ -197,19 +198,53 @@ def test_a_declared_setting_given_in_model_kwargs_is_sent(stub: ProviderStub, pr
     assert stub.requests[0].body["temperature"] == 0.3
 
 
-# The chat model moves a declared field given inside ``model_kwargs`` into that field and warns.
-@pytest.mark.filterwarnings("ignore:Parameters {'http_async_client'} should be specified explicitly:UserWarning")
-@pytest.mark.parametrize("model", ["openai", "xai", "embedding"])
-def test_a_declared_client_field_given_in_model_kwargs_is_refused_naming_it(stub: ProviderStub, model: str) -> None:
-    given: dict[str, Any] = {"model_kwargs": {"http_async_client": httpx.AsyncClient()}}
+# kind -> (its build table, its build, the kwargs that point a provider's model of that kind at the stub)
+_BUILDS: dict[str, tuple[Mapping[str, Any], Callable[..., Any], Callable[[str, ProviderStub], dict[str, Any]]]] = {
+    "chat": (models._CHAT_BUILDS, models._build_llm, lambda provider, stub: PROVIDERS[provider][0](stub.url)),
+    "embedding": (
+        embedding._EMBEDDING_BUILDS,
+        embedding._build_embedding,
+        lambda provider, stub: EMBEDDING_PROVIDERS[provider][0](stub.url),
+    ),
+    "classifier": (
+        classifier._CLASSIFIER_BUILDS,
+        classifier._build_classifier,
+        lambda _provider, stub: {"base_url": stub.url, "api_key": "k"},
+    ),
+}
 
-    def build() -> Any:
-        if model == "embedding":
-            return _build_embedding("openai", stub, **given)
-        return build_against(model, stub, **given)
 
-    with pytest.raises(ValueError, match=r"^(openai|xai): 'http_async_client' cannot reach the provider"):
-        build()
+def _connection_cases() -> list[Any]:
+    return [
+        pytest.param(kind, provider, id=f"{kind}-{provider}")
+        for kind, (table, _, _) in _BUILDS.items()
+        for provider in table
+    ]
+
+
+@pytest.mark.parametrize(("kind", "provider"), _connection_cases())
+def test_a_connection_setting_given_in_model_kwargs_is_refused_naming_it(
+    stub: ProviderStub, kind: str, provider: str
+) -> None:
+    table, build, target = _BUILDS[kind]
+    connection = table[provider].connection()
+
+    def outcome(name: str) -> str:
+        try:
+            build(provider, model="m", **target(provider, stub), model_kwargs={name: stub.url})
+        except ValueError as refused:
+            return str(refused)
+        return "built"
+
+    names = sorted(connection.channel | connection.key)
+    assert names
+    assert {name: outcome(name) for name in names} == {
+        name: (
+            f"{provider}: model_kwargs[{name!r}] cannot be given inside model_kwargs: "
+            "a connection setting is given under its own name"
+        )
+        for name in names
+    }
     assert stub.requests == []
 
 
@@ -232,25 +267,6 @@ def test_the_timeout_is_applied_by_the_client(stub: ProviderStub, provider: str)
 
 
 # -- embedding builders ------------------------------------------------------------------------------
-
-# provider -> (its package, the kwargs that point it at the stub, the credential header the stub sees)
-_EMBEDDING_PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
-    "openai": (
-        "langchain_openai",
-        lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
-        ("authorization", "Bearer k"),
-    ),
-    "mistral": (
-        "langchain_mistralai",
-        lambda url: {"base_url": f"{url}/v1/", "api_key": "k"},
-        ("authorization", "Bearer k"),
-    ),
-    "google": ("langchain_google_genai", lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
-    "ollama": ("langchain_ollama", lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
-    # A local sentence-transformers model: no HTTP client, so every connection setting but the hub token
-    # (``api_key``, see the dedicated test) is refused.
-    "huggingface": ("langchain_huggingface", lambda url: {}, None),
-}
 
 # The request header a setting shows as.
 _HEADER = object()
@@ -325,8 +341,7 @@ _EMBEDDING_SENT_AS: dict[tuple[str, str], Any] = {("openai", "model_kwargs"): "u
 
 
 def _build_embedding(provider: str, stub: ProviderStub, **settings: Any) -> Any:
-    package, target, _ = _EMBEDDING_PROVIDERS[provider]
-    pytest.importorskip(package)
+    target, _ = EMBEDDING_PROVIDERS[provider]
     return embedding._build_embedding(provider, model="m", **{**target(stub.url), **settings})
 
 
@@ -368,11 +383,11 @@ def test_an_embedding_setting_reaches_the_request_or_is_refused_at_build(
     assert sent == _EMBEDDING_SENT_AS.get((provider, setting), value)
 
 
-@pytest.mark.parametrize("provider", [name for name, spec in _EMBEDDING_PROVIDERS.items() if spec[2] is not None])
+@pytest.mark.parametrize("provider", [name for name, spec in EMBEDDING_PROVIDERS.items() if spec[1] is not None])
 def test_the_embedding_connection_settings_reach_the_request(stub: ProviderStub, provider: str) -> None:
     _build_embedding(provider, stub).embed_query("hello")
     assert len(stub.requests) == 1
-    header = _EMBEDDING_PROVIDERS[provider][2]
+    header = EMBEDDING_PROVIDERS[provider][1]
     assert header is not None
     assert stub.requests[0].headers[header[0]] == header[1]
 
@@ -412,7 +427,6 @@ class _RecordingSentenceTransformer:
 
 
 def _install_sentence_transformers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    pytest.importorskip("langchain_huggingface")
     import sys
     import types
 

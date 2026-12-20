@@ -24,6 +24,7 @@ except ImportError as exc:
     ) from exc
 
 from tai42_contract.app import tai42_app
+from tai42_kit.llm.call_settings import settings_for_call
 from tai42_kit.llm.settings import classifier_settings, llm_provider_settings
 
 
@@ -50,7 +51,8 @@ async def classify(
     legitimate multi-model routing options, but they are caller-supplied on an
     LLM-fillable tool: expose ``classify`` only to trusted callers, since a
     caller can redirect classification requests to an arbitrary endpoint through
-    them.
+    them. A call that sets its own address, proxy or HTTP client sends its own
+    ``api_key``, or none; the deployment's key never goes to it.
 
     Args:
         state: The JSON-compatible state to judge.
@@ -69,7 +71,7 @@ async def classify(
     classifier_provider = classifier_provider or llm_provider_settings().classifier
     classifier = await get_classifier_async(
         classifier_provider,
-        **classifier_settings().with_fallbacks(classifier_kwargs or {}),
+        **settings_for_call(classifier_provider, classifier_settings(), classifier_kwargs or {}),
     )
     request = ClassifyRequest(state=state, questions=questions)
     return await classifier.ainvoke(request)

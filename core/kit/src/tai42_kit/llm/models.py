@@ -17,6 +17,7 @@ that first call with ``TypeError``, before any request is sent.
 
 import asyncio
 import copy
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -25,7 +26,16 @@ from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
-from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
+from tai42_kit.llm._carry import (
+    carried,
+    client_option_taken,
+    declared_names,
+    parameters,
+    refuse,
+    refuse_twice,
+    set_client_option,
+)
+from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
@@ -94,51 +104,104 @@ def _chat_model_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[
 
 
 def _build_llm(provider: str, **kwargs) -> BaseChatModel:
-    match provider:
-        case "anthropic":
-            from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
+    return chat_build(provider).build(provider, kwargs)
 
-            return _chat_model_class("anthropic", ChatAnthropic)(
-                **carried("anthropic", kwargs, ChatAnthropic, _anthropic_call_parameters)
-            )
 
-        case "mistral":
-            from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
+def chat_build(provider: str) -> ProviderBuild[BaseChatModel]:
+    """How ``provider``'s chat model is built; an unknown provider raises ``ValueError``."""
+    return provider_build(_CHAT_BUILDS, provider, "chat model")
 
-            # The chat model declares ``max_concurrent_requests`` but never reads it.
-            return _chat_model_class("mistral", ChatMistralAI)(
-                **carried("mistral", kwargs, ChatMistralAI, None, unsent=frozenset({"max_concurrent_requests"}))
-            )
 
-        case "openai":
-            from langchain_openai import ChatOpenAI
+def _anthropic_class() -> type[Any]:
+    from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
 
-            # The chat model streams no usage figures under a base URL unless asked to.
-            kwargs = {"stream_usage": True, **kwargs}
-            return _chat_model_class("openai", ChatOpenAI)(
-                **carried("openai", kwargs, ChatOpenAI, _openai_call_parameters)
-            )
+    return ChatAnthropic
 
-        case "google":
-            from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
 
-            # The chat model declares ``model_kwargs`` but never sends it.
-            return _chat_model_class("google", ChatGoogleGenerativeAI)(
-                **carried("google", kwargs, ChatGoogleGenerativeAI, frozenset(), unsent=frozenset({"model_kwargs"}))
-            )
+def _build_anthropic_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    return _chat_model_class("anthropic", cls)(**carried("anthropic", kwargs, cls, _anthropic_call_parameters))
 
-        case "xai":
-            from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
 
-            return _chat_model_class("xai", ChatXAI)(**carried("xai", kwargs, ChatXAI, _openai_call_parameters))
+def _mistral_class() -> type[Any]:
+    from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
 
-        case "ollama":
-            return _build_ollama_chat(**kwargs)
+    return ChatMistralAI
 
-        case "huggingface":
-            return _build_huggingface_chat(**kwargs)
 
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+def _build_mistral_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    # The chat model declares ``max_concurrent_requests`` but never reads it.
+    return _chat_model_class("mistral", cls)(
+        **carried("mistral", kwargs, cls, None, unsent=frozenset({"max_concurrent_requests"}))
+    )
+
+
+def _openai_class() -> type[Any]:
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI
+
+
+def _build_openai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    # The chat model streams no usage figures under a base URL unless asked to.
+    kwargs = {"stream_usage": True, **kwargs}
+    return _chat_model_class("openai", cls)(**carried("openai", kwargs, cls, _openai_call_parameters))
+
+
+def _google_class() -> type[Any]:
+    from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
+
+    return ChatGoogleGenerativeAI
+
+
+def _build_google_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    # The chat model declares ``model_kwargs`` but never sends it.
+    return _chat_model_class("google", cls)(
+        **carried("google", kwargs, cls, frozenset(), unsent=frozenset({"model_kwargs"}))
+    )
+
+
+def google_connection(cls: type[Any]) -> Connection:
+    """The connection of Google's chat or embedding class ``cls``: its address and its HTTP client's options.
+
+    A call on its own channel in Vertex mode is refused: the library hands a Vertex client no key of the call.
+    """
+    return Connection(declared(cls, "base_url", "client_args"), declared(cls, "api_key"), check=_refuse_vertex_mode)
+
+
+def _refuse_vertex_mode(given: Mapping[str, Any]) -> None:
+    from langchain_google_genai._common import _will_use_vertexai  # pyright: ignore[reportMissingImports]
+
+    if _will_use_vertexai(dict(given)):
+        raise ValueError(
+            "google: a call on its own channel cannot run in Vertex mode (`vertexai`, `project`, `credentials`, "
+            "or the host's `GOOGLE_GENAI_USE_VERTEXAI`): the library hands a Vertex client no key of the call "
+            "and sends the host's credentials"
+        )
+
+
+def _xai_class() -> type[Any]:
+    from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
+
+    return ChatXAI
+
+
+def _build_xai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    # ``openai_proxy`` is inherited from the OpenAI chat model; xAI's client build never reads it.
+    return _chat_model_class("xai", cls)(
+        **carried("xai", kwargs, cls, _openai_call_parameters, unsent=frozenset({"openai_proxy"}))
+    )
+
+
+def _ollama_class() -> type[Any]:
+    from langchain_ollama import ChatOllama  # pyright: ignore[reportMissingImports]
+
+    return ChatOllama
+
+
+def _huggingface_class() -> type[Any]:
+    from langchain_huggingface import ChatHuggingFace  # pyright: ignore[reportMissingImports]
+
+    return ChatHuggingFace
 
 
 def _probe(model_cls: type[BaseModel], built: dict[str, Any], forwarded: dict[str, Any]) -> Any:
@@ -198,7 +261,7 @@ def _renamed(provider: str, kwargs: dict[str, Any], names: dict[str, str]) -> di
 _OLLAMA_NAMES = {"max_tokens": "num_predict", "reasoning_effort": "reasoning"}
 
 
-def _build_ollama_chat(**kwargs: Any) -> BaseChatModel:
+def _build_ollama_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
     """A ``ChatOllama`` built from flat settings.
 
     ``max_tokens`` is sent as ``num_predict`` and ``reasoning_effort`` as its reasoning level
@@ -206,26 +269,37 @@ def _build_ollama_chat(**kwargs: Any) -> BaseChatModel:
     header) configure its HTTP client through ``client_kwargs``. ``ChatOllama`` forwards no
     constructor name outside its declared fields, so every other name must be one of them.
     """
-    from langchain_ollama import ChatOllama  # pyright: ignore[reportMissingImports]
-
     renamed = _renamed("ollama", kwargs, _OLLAMA_NAMES)
     _ollama_client_options("ollama", renamed)
-    return _chat_model_class("ollama", ChatOllama)(**carried("ollama", renamed, ChatOllama, frozenset()))
+    return _chat_model_class("ollama", cls)(**carried("ollama", renamed, cls, frozenset()))
 
 
 # The containers whose entries reach Ollama's HTTP clients: shared, then per client.
 _OLLAMA_CLIENT_OVERRIDES = ("sync_client_kwargs", "async_client_kwargs")
 
 
+def ollama_connection(cls: type[Any]) -> Connection:
+    """The connection of Ollama's chat or embedding class ``cls``.
+
+    Its address and the containers of its HTTP clients' options are its channel. It declares no key: the build
+    takes the flat ``api_key``, or a key in another form (:func:`ollama_key_elsewhere`).
+    """
+    return Connection(
+        declared(cls, "base_url", "client_kwargs", *_OLLAMA_CLIENT_OVERRIDES),
+        frozenset({"api_key"}),
+        ollama_key_elsewhere,
+    )
+
+
 def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
     """Move ``timeout`` and ``api_key`` into Ollama's ``client_kwargs`` (its HTTP clients' options).
 
-    ``api_key`` becomes a bearer ``authorization`` header. The same option set another way — in
-    ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs`` (header names
-    compared without letter case), or credentials in the ``base_url`` (with or without a scheme), which
-    Ollama's chat and embedding models turn into an ``Authorization`` header with the library's own
-    ``parse_url_with_auth`` — is refused as given twice, so the sync and the async client never send
-    different values.
+    ``api_key`` becomes a bearer ``authorization`` header; credentials in the ``base_url`` (with or
+    without a scheme) become the ``Authorization`` header the library's own ``parse_url_with_auth`` gives
+    them, set here too so that a per-client override holding its own headers keeps them. The same option
+    set another way — in ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs``
+    (header names compared without letter case), or as both an ``api_key`` and address credentials — is
+    refused as given twice, so the sync and the async client never send different values.
     """
     if "timeout" in kwargs:
         set_client_option(
@@ -236,22 +310,47 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
             flat="timeout",
             also=_OLLAMA_CLIENT_OVERRIDES,
         )
+    address_key = _ollama_address_authorization(kwargs)
     if "api_key" in kwargs:
-        from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
-
-        _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
-        if url_auth:
+        if address_key is not None:
             refuse_twice(provider, "api_key", "base_url")
-        bearer = f"Bearer {kwargs.pop('api_key')}"
-        set_client_option(
-            provider,
-            kwargs,
-            ("client_kwargs", "headers", "authorization"),
-            bearer,
-            flat="api_key",
-            header=True,
-            also=_OLLAMA_CLIENT_OVERRIDES,
-        )
+        key, flat = f"Bearer {kwargs.pop('api_key')}", "api_key"
+    elif address_key is not None:
+        key, flat = address_key, "base_url"
+    else:
+        return
+    set_client_option(
+        provider,
+        kwargs,
+        ("client_kwargs", "headers", "authorization"),
+        key,
+        flat=flat,
+        header=True,
+        also=_OLLAMA_CLIENT_OVERRIDES,
+    )
+
+
+def _ollama_address_authorization(kwargs: Mapping[str, Any]) -> str | None:
+    """The ``Authorization`` value of the credentials in Ollama's ``base_url``, or ``None`` where it has none.
+
+    The address is read with the library's own ``parse_url_with_auth``.
+    """
+    from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
+
+    _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
+    return url_auth["Authorization"] if url_auth else None
+
+
+def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
+    """Whether ``kwargs`` give Ollama's HTTP clients a key other than ``api_key``.
+
+    Credentials in the ``base_url`` and an ``authorization`` header in its client options are each a key
+    the build refuses an ``api_key`` beside.
+    """
+    header = client_option_taken(
+        kwargs, ("client_kwargs", "headers", "authorization"), header=True, also=_OLLAMA_CLIENT_OVERRIDES
+    )
+    return header is not None or _ollama_address_authorization(kwargs) is not None
 
 
 # What ``ChatHuggingFace`` fills itself in each chat-completion call.
@@ -263,6 +362,7 @@ _HUGGINGFACE_CHAT_FIELDS = frozenset({"streaming", "stream_usage"})
 
 
 def _build_huggingface_chat(
+    cls: type[Any],
     *,
     model: str,
     base_url: str | None = None,
@@ -285,7 +385,7 @@ def _build_huggingface_chat(
     length defaults are not sent: only configured settings are.
     """
     from huggingface_hub import InferenceClient  # pyright: ignore[reportMissingImports]
-    from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint  # pyright: ignore[reportMissingImports]
+    from langchain_huggingface import HuggingFaceEndpoint  # pyright: ignore[reportMissingImports]
 
     request = parameters(InferenceClient.chat_completion) - _HUGGINGFACE_MANAGED
     chat_fields = declared_names(BaseChatModel) | _HUGGINGFACE_CHAT_FIELDS
@@ -301,11 +401,48 @@ def _build_huggingface_chat(
     if timeout is not None:
         endpoint_kwargs["timeout"] = timeout
     endpoint = HuggingFaceEndpoint(**endpoint_kwargs, temperature=None, top_p=None, typical_p=None)
-    chat = _chat_model_class("huggingface", ChatHuggingFace)(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
+    chat = _chat_model_class("huggingface", cls)(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
     # The chat model copies the endpoint's length default (``max_new_tokens``) when it has none of
     # its own; only a configured ``max_tokens`` is sent.
     chat.max_tokens = max_tokens
     return chat
+
+
+def openai_connection(cls: type[Any]) -> Connection:
+    """The connection of OpenAI's chat or embedding class ``cls``: its address, its proxy and its HTTP clients."""
+    return Connection(
+        declared(cls, "base_url", "openai_proxy", "http_client", "http_async_client"), declared(cls, "api_key")
+    )
+
+
+# The flat settings Hugging Face's chat build takes its address and its key under.
+_HUGGINGFACE_CONNECTION = Connection(frozenset({"base_url"}), frozenset({"api_key"}))
+
+_CHAT_BUILDS: dict[str, ProviderBuild[BaseChatModel]] = {
+    "anthropic": ProviderBuild(
+        _anthropic_class,
+        lambda cls: Connection(declared(cls, "base_url", "anthropic_proxy"), declared(cls, "api_key")),
+        _build_anthropic_chat,
+    ),
+    "mistral": ProviderBuild(
+        _mistral_class,
+        lambda cls: Connection(declared(cls, "base_url", "client", "async_client"), declared(cls, "api_key")),
+        _build_mistral_chat,
+    ),
+    "openai": ProviderBuild(_openai_class, openai_connection, _build_openai_chat),
+    "google": ProviderBuild(_google_class, google_connection, _build_google_chat),
+    "xai": ProviderBuild(
+        _xai_class,
+        lambda cls: Connection(declared(cls, "base_url", "http_client", "http_async_client"), declared(cls, "api_key")),
+        _build_xai_chat,
+    ),
+    "ollama": ProviderBuild(_ollama_class, ollama_connection, _build_ollama_chat),
+    "huggingface": ProviderBuild(
+        _huggingface_class,
+        lambda _cls: _HUGGINGFACE_CONNECTION,
+        lambda cls, kwargs: _build_huggingface_chat(cls, **kwargs),
+    ),
+}
 
 
 def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:
@@ -330,7 +467,7 @@ def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:
 def supports_native_structured_output(provider: str) -> bool:
     """Whether the kit can bind ``provider``'s native structured-output grammar.
 
-    The ``match`` mirrors :func:`_build_llm`'s so a provider name never leaves this
+    The ``match`` names every provider :func:`_build_llm` builds, so a provider name never leaves this
     module and an unknown provider is refused loudly. ``anthropic`` binds through its
     ``output_config``; ``openai``/``xai`` take the OpenAI-shaped ``response_format`` kwarg
     (consumed by ``langchain-openai`` and its ``ChatXAI`` subclass); ``google`` takes its
@@ -356,8 +493,8 @@ def shape_native_schema(provider: str, schema: dict[str, Any]) -> dict[str, Any]
     adaptations (:func:`~tai42_kit.utils.data.json_schema_util.adapt_native_schema`): a
     nullable/multi ``"type"`` array becomes an ``anyOf`` of single-type members, a
     single-type type-less ``enum``/``const`` gets its type, and a mixed type-less ``enum``
-    is left bare (reported non-representable, never inflated). The ``match`` mirrors
-    :func:`_build_llm`'s so a provider name never leaves this module. A provider with no
+    is left bare (reported non-representable, never inflated). The ``match`` names
+    every provider :func:`_build_llm` builds, so a provider name never leaves this module. A provider with no
     native binding (and an unknown one) raises loudly — the caller gates on
     :func:`supports_native_structured_output` first.
     """
@@ -378,7 +515,7 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     provider receives); ``name`` is the structured-output name. ``anthropic`` binds the
     schema directly and verbatim through its ``output_config``; ``openai``/``xai`` take the
     OpenAI-shaped ``response_format`` with the named ``json_schema``; ``google`` takes its own
-    ``response_json_schema``. The ``match`` mirrors :func:`_build_llm`'s. A provider with no
+    ``response_json_schema``. The ``match`` names every provider :func:`_build_llm` builds. A provider with no
     native binding (and an unknown one) raises loudly — the caller gates on
     :func:`supports_native_structured_output` first, so reaching a non-native provider here is
     a bug, never a silent no-op bind.
@@ -446,7 +583,7 @@ def native_representability_reason_for_provider(provider: str, schema: dict[str,
     (:func:`_anthropic_representability_reason`), since its binder carries the authored schema
     verbatim; ``openai``/``xai``/``google`` are judged by the generic native-grammar check
     (:func:`~tai42_kit.utils.data.json_schema_util.native_representability_reason`) over the
-    shaped schema. The ``match`` mirrors :func:`_build_llm`'s so a provider name never leaves
+    shaped schema. The ``match`` names every provider :func:`_build_llm` builds, so a provider name never leaves
     this module. A provider with no native binding (and an unknown one) raises loudly — the
     caller gates on :func:`supports_native_structured_output` first.
     """
@@ -467,7 +604,7 @@ def requires_leading_user_turn(provider: str) -> bool:
     before sending, so a hosted provider's answer is its server's: each hosted entry is whether
     that server refuses a bare assistant-first call. ``ollama`` and ``huggingface`` serve
     the model's own chat template, which decides per model, so they answer ``True``. The
-    ``match`` mirrors :func:`_build_llm`'s and an unknown provider is refused loudly.
+    ``match`` names every provider :func:`_build_llm` builds, and an unknown provider is refused loudly.
     """
     match provider:
         case "anthropic":
@@ -484,7 +621,7 @@ def cache_mark_key(provider: str) -> str | None:
 
     ``anthropic`` hoists a block's ``cache_control``; ``openai`` takes a block's
     ``prompt_cache_breakpoint``. Every other provider takes no per-block mark. The ``match``
-    mirrors :func:`_build_llm`'s and an unknown provider is refused loudly.
+    names every provider :func:`_build_llm` builds, and an unknown provider is refused loudly.
     """
     match provider:
         case "anthropic":
@@ -502,7 +639,7 @@ def system_prompt_cache_mark(provider: str) -> dict[str, Any] | None:
     A provider that takes an explicit system-prompt cache breakpoint returns the
     ``system_content_kwargs`` that carry it (the block :func:`build_system_message` merges onto
     the system message); a provider that caches its prefixes with no mark, or does not cache,
-    returns ``None``. The ``match`` mirrors :func:`_build_llm`'s so a provider name never leaves
+    returns ``None``. The ``match`` names every provider :func:`_build_llm` builds, so a provider name never leaves
     this module and an unknown provider is refused loudly rather than silently un-marked.
     """
     match provider:

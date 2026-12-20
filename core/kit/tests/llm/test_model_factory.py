@@ -75,6 +75,17 @@ def _install_fake_backend(monkeypatch, module_name: str, class_name: str):
         reasoning: str | None = None
         client_kwargs: dict | None = None
         model_kwargs: dict | None = None
+        # The connection fields of the providers this class stands in for, read by a build given ``model_kwargs``.
+        base_url: str | None = None
+        api_key: str | None = None
+        anthropic_proxy: str | None = None
+        client: Any = None
+        async_client: Any = None
+        client_args: dict | None = None
+        http_client: Any = None
+        http_async_client: Any = None
+        sync_client_kwargs: dict | None = None
+        async_client_kwargs: dict | None = None
 
         def __init__(self, **kwargs):
             captured.update(kwargs)

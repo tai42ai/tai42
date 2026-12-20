@@ -16,6 +16,7 @@ from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, cu
 from tai42_contract.presets import PresetSpec
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.llm.call_settings import settings_for_call
 from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError, checkpoint_provider
 from tai42_kit.llm.models import get_llm_async
 from tai42_kit.llm.platform_tools import check_unique_tool_names
@@ -85,7 +86,9 @@ class PreparedCall:
 
 async def build_loop_parts(fields: LoopFields) -> LoopParts:
     """The model, the tools and the rail of ``fields``; two names the loop would bind as one raise."""
-    llm = await get_llm_async(fields.llm_provider, **llm_settings().with_fallbacks(fields.llm_kwargs))
+    llm = await get_llm_async(
+        fields.llm_provider, **settings_for_call(fields.llm_provider, llm_settings(), fields.llm_kwargs)
+    )
     tools = await model_tools(fields.tools, fields.presets)
     rail = (
         structured_output_rail(llm, fields.llm_provider, fields.response_format)
