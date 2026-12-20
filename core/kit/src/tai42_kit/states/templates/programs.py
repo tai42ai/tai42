@@ -23,15 +23,15 @@ from tai42_kit.utils.data.jq_util import compile_check
 
 # The named jq variables a declarations ``check`` may reference: ``$parameters`` — the
 # attachment's effective parameters (defaults overlaid by supplied values), bound at the
-# attach seam that evaluates the check. The one list of these names: an author's check
-# compiles at upload with it and the evaluator binds its values to it.
+# attach seam that evaluates the check. An author's check compiles at upload with these
+# names, so every evaluator binds the same set.
 DECLARATIONS_CHECK_VARIABLES: tuple[str, ...] = ("parameters",)
 
 # The named jq variables each reconcile program reads beside its ``.``, per program. ``.``
 # holds the one thing the program maps (``orphans``/``close`` the record subtree,
 # ``resolutions`` the new declarations); everything else the reconciler supplies is a named
-# variable. The one list of these names: a program compiles at upload with its label's
-# names and the reconcile evaluator binds its values to them, in this order.
+# variable. A program compiles at upload with its label's names, so the reconcile evaluator
+# binds the same set for each label.
 RECONCILE_JQ_VARIABLES: dict[str, tuple[str, ...]] = {
     "orphans": ("previous", "new"),
     "close": ("id", "resolution"),
