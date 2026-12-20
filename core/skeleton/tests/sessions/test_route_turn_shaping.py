@@ -1,9 +1,9 @@
 """An input turn's shaping by the route that delivered it: the media its input adds, admitted as a step's.
 
-A media the route's turn built into the input that the written input did not carry is admitted where a record holds it,
-and claimed by nothing; the pending upload of the principal the turn acts as — its identity's, else the session's
-owner — is refused as a pending upload no record holds, and any other id as the input act refuses it. A start
-program that builds no input marks the shaping so, and the input is dropped with no turn.
+A media the route's turn built into the input that the written input did not carry is admitted where the platform
+holds it, and claimed by nothing; the pending upload of the principal the turn acts as — its identity's, else the
+session's owner — is refused as a pending upload no record holds, and any other id as the input act refuses it. A
+start program that builds no input marks the shaping so, and the input is dropped with no turn.
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ from tai42_skeleton.sessions.actor.route_turns import shape_turn_input
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.inputs import InputRecord
 from tai42_skeleton.sessions.route_turn import RouteTurnOpening
+
+from ..conversations.fetched_media import stored_ask_image
 
 
 class _AddingRoute:
@@ -115,6 +117,23 @@ def _row() -> InputRecord:
         reply_to={"route": "line", "address": "alice", "message_id": "m-1", "inbound_kind": "message"},
         turn=None,
     )
+
+
+@pytest.mark.parametrize("reads_images", [True, False], ids=["a kind reading images", "a kind reading none"])
+async def test_an_ask_s_stored_image_that_the_input_adds_is_admitted_where_the_kind_reads_images(
+    monkeypatch: pytest.MonkeyPatch, media: _Media, fake_redis, fake_client_ctx, reads_images: bool
+) -> None:
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+    monkeypatch.setattr(route_turn, "_hooks", _AddingRoute([stored]))
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: reads_images)
+
+    shaping = await shape_turn_input(_held(), _row(), _ALICE)
+
+    if reads_images:
+        assert (shaping.failure, shaping.input.attachments) == (None, [stored])
+    else:
+        assert str(shaping.failure) == "kind scripted accepts no images"
+    assert media.changed == []
 
 
 async def test_a_media_a_record_holds_that_the_input_adds_is_admitted_and_claimed_by_nothing(

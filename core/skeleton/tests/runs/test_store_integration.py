@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from psycopg import DataError
 from psycopg.errors import CheckViolation, UniqueViolation
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
@@ -31,9 +32,12 @@ from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
+from tai42_skeleton.runs.nested_calls import recorded_result
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._env_gated_tiers import require_real_pg
+from .._refused_characters import refused_characters
 
 pytestmark = pytest.mark.integration
 
@@ -334,9 +338,9 @@ async def _transaction() -> AsyncIterator[Any]:
 
 
 async def _appended(s: PostgresRunIndexStore, run_id: str, entry: dict[str, Any]) -> None:
-    """Append ``entry`` to run ``run_id``'s ``calls`` in a transaction of its own."""
+    """Append the one ``entry`` to run ``run_id``'s ``calls`` in a transaction of its own."""
     async with _transaction() as conn:
-        await s.append_call_in(conn, run_id, entry)
+        await s.append_calls_in(conn, run_id, [entry])
 
 
 async def _usage_added(s: PostgresRunIndexStore, run_id: str, usage: TokenUsage) -> None:
@@ -359,6 +363,61 @@ async def test_a_call_entry_is_appended_before_and_after_the_terminal_write(
     assert row.calls == [{"call_id": "c-1", "ok": True}, {"call_id": "c-2", "ok": False}]
     with pytest.raises(LookupError, match=f"^run {token}-unknown is not in the runs index$"):
         await _appended(s, f"{token}-unknown", {"call_id": "c-3"})
+
+
+async def test_the_terminal_write_sets_the_calls_and_keeps_those_appended_where_it_carries_none(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    written, appended = [{"call_id": None, "ok": True}], {"call_id": "c-1", "ok": True}
+    for run in (f"{token}-written", f"{token}-appended"):
+        await _start(s, token, run)
+    await s.update_outcome(f"{token}-written", "success", _iso(1), calls=written)
+    await _appended(s, f"{token}-appended", appended)
+    await s.update_outcome(f"{token}-appended", "success", _iso(1))
+    rows = {row.run_id: row.calls for row in await _rows(s, RunIndexFilter(preset=token))}
+    assert rows == {f"{token}-written": written, f"{token}-appended": [appended]}
+
+
+async def test_the_terminal_write_sets_the_error_s_text(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    await _start(s, token, f"{token}-failed")
+    await _start(s, token, f"{token}-fine")
+    await s.update_outcome(f"{token}-failed", "error", _iso(1), error="it broke")
+    await s.update_outcome(f"{token}-fine", "success", _iso(1))
+    rows = {row.run_id: row.error for row in await _rows(s, RunIndexFilter(preset=token))}
+    assert rows == {f"{token}-failed": "it broke", f"{token}-fine": None}
+
+
+@refused_characters
+async def test_an_error_text_the_column_refuses_is_held_with_those_characters_replaced(
+    store: tuple[PostgresRunIndexStore, str], text: str, held: str
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    with pytest.raises((DataError, UnicodeEncodeError)):
+        await s.update_outcome(run, "error", _iso(1), error=text)
+    await s.update_outcome(run, "error", _iso(1), error=error_text(ValueError(text)))
+    row = await s.get(run)
+    assert row is not None
+    assert (row.outcome, row.error) == ("error", held)
+
+
+@pytest.mark.parametrize("payload", ["cut\x00off", "lone \ud83d", float("nan")])
+async def test_a_call_whose_result_the_column_refuses_leaves_the_row_s_terminal_written(
+    store: tuple[PostgresRunIndexStore, str], payload: Any
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    with pytest.raises(DataError):
+        await s.update_outcome(run, "success", _iso(1), calls=[{"ok": True, "result": payload}])
+    recorded = recorded_result("echo", payload, lambda result: result)
+    await s.update_outcome(run, "success", _iso(1), calls=[recorded])
+    row = await s.get(run)
+    assert row is not None
+    assert (row.outcome, row.calls) == ("success", [{"ok": True}])
 
 
 async def test_a_usage_is_added_to_the_figures_before_and_after_the_terminal_write(

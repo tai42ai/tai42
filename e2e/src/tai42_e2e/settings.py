@@ -253,8 +253,7 @@ REAL_SERVICES: dict[str, RealService] = {
         required_env=("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"),
         inbound=True,
     ),
-    # The Anthropic key serves the ``claude_code`` legs that call Anthropic and the
-    # ``langchain_deep_agent`` ones.
+    # The Anthropic key serves the ``claude_code`` legs that call Anthropic.
     "claude_agent": RealService(required_env=("ANTHROPIC_API_KEY",), inbound=False),
     # The gateway key serves the ``claude_code`` leg that reaches its model through a gateway;
     # it toggles independently of ``claude_agent``.
@@ -304,8 +303,8 @@ class HarnessSettings(BaseSettings):
 
     # The module-capable Redis (RediSearch + RedisJSON) the langgraph redis
     # checkpoint/store provider requires (the plain shared ``redis_url`` lacks the
-    # modules). Unset by default: the agents-redis checkpoint suite skips with a compose
-    # hint when absent. Each stack that needs it is pinned to its own logical DB here.
+    # modules); ``None`` when not configured. Each stack that needs it is pinned to its
+    # own logical DB here.
     checkpoint_redis_url: str | None = None
 
     # The shared Postgres admin connection. The harness connects here to create

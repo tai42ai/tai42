@@ -241,9 +241,9 @@ async def test_categories_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch
 
 
 async def test_kinds_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch) -> None:
-    _use_registry(monkeypatch, _FakeRegistry(kinds=["tool", "agent"]))
+    _use_registry(monkeypatch, _FakeRegistry(kinds=["tool", "agent-kind"]))
     resp = await router.marketplace_kinds(_get())
-    assert response_json(resp) == {"data": ["tool", "agent"]}
+    assert response_json(resp) == {"data": ["tool", "agent-kind"]}
 
 
 # -- installed ---------------------------------------------------------------

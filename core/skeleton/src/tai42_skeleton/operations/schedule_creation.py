@@ -16,6 +16,7 @@ from tai42_skeleton.operations._authority import assert_runs_as_bindable
 from tai42_skeleton.operations.reference_check import RegistryReference, reference_refusal
 from tai42_skeleton.ownership import creating_owner
 from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,9 @@ def derived_schedule_name(target_name: str, members: dict[str, Any], cadence: Sc
 async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
     """Run ``coro_factory`` (the recurring schedule submit or the run-once fire), mapping its failures.
 
-    The unknown target vanishing between lookup and dispatch is a 400; a typed operation error is the
-    inner tool's own answer and propagates; any other raise is a wrapped creation failure.
+    The unknown target vanishing between lookup and dispatch is a 400, and so are arguments the target
+    refuses before it runs; a typed operation error is the inner tool's own answer and propagates; any
+    other raise is a wrapped creation failure.
     """
     try:
         return await coro_factory()
@@ -52,6 +54,8 @@ async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[
     except OperationError:
         raise
     except Exception as exc:
+        if isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == dispatch_name:
+            raise BadRequestError(str(exc)) from exc
         logger.exception("create-schedule %r raised during execution", dispatch_name)
         raise OperationFailedError(f"schedule creation failed ({type(exc).__name__})") from exc
 

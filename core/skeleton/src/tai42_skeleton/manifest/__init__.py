@@ -202,7 +202,7 @@ class Manifest(ManifestContract):
         return self._should_include(name, module, "module_tools", is_title_key=False)
 
     def should_include_agent(self, name: str, module: str) -> bool:
-        """Whether agent ``name`` from ``module`` passes the manifest's include/exclude filter."""
+        """Whether agent kind ``name`` from ``module`` passes the manifest's include/exclude filter."""
         return self._should_include(name, module, "module_agents", is_title_key=False)
 
     def should_include_mcp_tool(self, name: str, title: str) -> bool:

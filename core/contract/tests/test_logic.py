@@ -1,6 +1,6 @@
 """Non-validator real-logic tests — the concrete behavior the contract carries
-beyond field/model validation: the ``Agent`` terminal-rule drain + default
-stream, the ``ConnectionRecord`` serialization helper, the
+beyond field/model validation: the preset-name law, the ``ConnectionRecord``
+serialization helper, the
 ``TaiMCPConfig`` transport properties, the storage-root guard, and the
 behavioral error/enum members.
 
@@ -10,35 +10,16 @@ contract scaffolding, not logic, and are intentionally not exercised.
 
 from __future__ import annotations
 
-import asyncio
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 import pydantic
 import pytest
 
-from tai42_contract.agent.base import (
-    AddressedMemory,
-    Agent,
-    AgentInterruptedError,
-    AgentTerminals,
-)
-from tai42_contract.agent.events import (
-    InterruptFinal,
-    MessageFinal,
-    ReasoningStep,
-    RecursionLimitFinal,
-    StreamEvent,
-    StructuredFinal,
-    StructuredOutputUnresolvedFinal,
-    SuspendedFinal,
-)
 from tai42_contract.connectors.models import ConnectionRecord, ConnectorRef
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.extensions.kinds import ExtensionFactory
-from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.manifest import Manifest, MCPConfig, TaiMCPConfig
 from tai42_contract.presets import PRESET_NAME_PATTERN, PresetSpec
 from tai42_contract.storage import assert_not_root
@@ -47,78 +28,18 @@ from tai42_contract.tools import TOOL_NAME_MAX_LEN
 UUID = "12345678-1234-1234-1234-123456789abc"
 
 
-# === agent/base.py ==========================================================
-
-
-class _DummyAgent(Agent):
-    """Minimal concrete Agent: ``run`` returns whatever it is told to, so the
-    default ``astream`` / inherited ``_drain`` can be exercised directly."""
-
-    tool_name = "dummy"
-    ToolInput = PresetSpec
-
-    def __init__(self, return_value: Any = "ran") -> None:
-        self._return_value = return_value
-
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        return AddressedMemory()
-
-    async def run(self, **kwargs: Any) -> Any:
-        return self._return_value
-
-
-async def _agen(events: Sequence[StreamEvent]) -> AsyncIterator[StreamEvent]:
-    for event in events:
-        yield event
-
-
-# -- AgentInterruptedError.__init__ -----------------------------------------------
-
-
-def test_agent_interrupted_carries_interrupts_and_ids():
-    interrupts = [InterruptFinal(interrupt_id="a"), InterruptFinal(interrupt_id="b")]
-    exc = AgentInterruptedError(interrupts)
-    assert exc.interrupts == interrupts
-    assert "a, b" in str(exc)
-
-
-def test_agent_interrupted_empty_ids_says_unknown():
-    exc = AgentInterruptedError([])
-    assert exc.interrupts == []
-    assert "unknown" in str(exc)
-
-
-# -- Agent.from_tool_input (set-fields-only mapping) -------------------------
-
-
-def test_from_tool_input_maps_only_set_fields():
-    validated = PresetSpec(name="x", base_tool="example_tool")
-    out = Agent.from_tool_input(validated)
-    # description / fixed_kwargs were left at their defaults -> not in fields_set.
-    assert out == {"name": "x", "base_tool": "example_tool"}
-
-
-def test_from_tool_input_keeps_nested_models_as_instances():
-    class _Composite(pydantic.BaseModel):
-        name: str
-        presets: list[PresetSpec] = []
-        description: str = ""
-
-    preset = PresetSpec(name="p", base_tool="example_tool")
-    out = Agent.from_tool_input(_Composite(name="agent", presets=[preset]))
-    assert set(out) == {"name", "presets"}
-    assert out["presets"] == [preset]
-    assert isinstance(out["presets"][0], PresetSpec)
-
-
-# -- the preset-name law and the tool-name bound -------------------------------
+# === presets — the preset-name law and the tool-name bound ================
 
 
 @pytest.mark.parametrize("name", ["a/b", "", "a b", "x" * (TOOL_NAME_MAX_LEN + 1)])
 def test_preset_spec_refuses_a_name_outside_the_preset_name_law(name: str):
     with pytest.raises(pydantic.ValidationError, match="name"):
         PresetSpec(name=name, base_tool="example_tool")
+
+
+def test_preset_spec_refuses_an_unknown_key():
+    with pytest.raises(pydantic.ValidationError, match="Extra inputs are not permitted"):
+        PresetSpec.model_validate({"name": "p", "base_tool": "example_tool", "fixed_kwarg": {"to": "me"}})
 
 
 def test_preset_spec_accepts_a_name_at_the_tool_name_bound():
@@ -128,273 +49,6 @@ def test_preset_spec_accepts_a_name_at_the_tool_name_bound():
 def test_the_preset_name_pattern_bound_is_the_tool_name_bound():
     assert TOOL_NAME_MAX_LEN == 64
     assert PRESET_NAME_PATTERN.endswith(f"{{1,{TOOL_NAME_MAX_LEN}}}$")
-
-
-# -- AddressedMemory / parks -----------------------------------------------------
-
-
-def test_addressed_memory_defaults_to_no_memory():
-    memory = AddressedMemory()
-    assert memory.keys == frozenset()
-    assert memory.thread_ids == frozenset()
-    assert memory.checkpoint_ids == frozenset()
-    with pytest.raises(pydantic.ValidationError):
-        memory.keys = frozenset({"x"})  # type: ignore[misc]
-
-
-def test_parks_defaults_false_on_base_agent():
-    assert Agent.parks is False
-
-
-def test_an_agent_without_addressed_memory_cannot_be_instantiated():
-    class _NoMemoryAnswer(Agent):
-        tool_name = "no_memory_answer"
-        ToolInput = PresetSpec
-
-        async def run(self, **kwargs: Any) -> Any:
-            return ""
-
-    with pytest.raises(TypeError, match="addressed_memory"):
-        _NoMemoryAnswer()  # type: ignore[abstract]
-
-
-# -- spec_runnable capability marker (ClassVar, not an instance field) --------
-
-
-def test_spec_runnable_defaults_false_on_base_agent():
-    # A code role-agent is NOT authorable unless it opts in.
-    assert Agent.spec_runnable is False
-
-
-def test_spec_runnable_subclass_can_declare_true():
-    class _Authorable(_DummyAgent):
-        spec_runnable = True
-
-    assert _Authorable.spec_runnable is True
-    # The base default is untouched by the subclass override.
-    assert Agent.spec_runnable is False
-
-
-def test_spec_runnable_is_a_classvar_not_an_instance_field():
-    # It is a class attribute (readable off the class, no instance needed) and
-    # never leaks onto instance state.
-    assert "spec_runnable" in Agent.__annotations__
-    agent = _DummyAgent()
-    assert agent.spec_runnable is False
-    assert "spec_runnable" not in vars(agent)
-
-
-# -- preset_bakeable_fields declaration (ClassVar, not an instance field) -----
-
-
-def test_preset_bakeable_fields_defaults_empty_on_base_agent():
-    # Nothing is preset-bakeable on a non-spec_runnable agent unless it opts in.
-    assert Agent.preset_bakeable_fields == frozenset()
-
-
-def test_preset_bakeable_fields_subclass_can_declare_non_empty():
-    class _Locked(_DummyAgent):
-        preset_bakeable_fields = frozenset({"base_tool", "fixed_kwargs"})
-
-    assert _Locked.preset_bakeable_fields == frozenset({"base_tool", "fixed_kwargs"})
-    # The base default is untouched by the subclass override.
-    assert Agent.preset_bakeable_fields == frozenset()
-
-
-def test_preset_bakeable_fields_is_a_classvar_not_an_instance_field():
-    # It is a class attribute (readable off the class, no instance needed) and
-    # never leaks onto instance state.
-    assert "preset_bakeable_fields" in Agent.__annotations__
-    agent = _DummyAgent()
-    assert agent.preset_bakeable_fields == frozenset()
-    assert "preset_bakeable_fields" not in vars(agent)
-
-
-# -- default astream (one type-correct terminal) -----------------------------
-
-
-def _astream_events(agent: Agent) -> list[StreamEvent]:
-    async def collect() -> list[StreamEvent]:
-        return [event async for event in agent.astream(user_message="hi")]
-
-    return asyncio.run(collect())
-
-
-def test_default_astream_emits_structured_terminal_for_non_str():
-    agent = _DummyAgent(return_value={"k": "v"})
-    events = _astream_events(agent)
-    assert len(events) == 1
-    assert isinstance(events[0], StructuredFinal)
-    assert events[0].data == {"k": "v"}
-    assert events[0].final is True
-
-
-def test_default_astream_emits_message_terminal_for_str():
-    # A plain-text answer is a MessageFinal, not a misclassified StructuredFinal.
-    agent = _DummyAgent(return_value="plain text")
-    events = _astream_events(agent)
-    assert len(events) == 1
-    assert isinstance(events[0], MessageFinal)
-    assert events[0].text == "plain text"
-    assert events[0].final is True
-
-
-# -- _drain — every terminal-rule branch -------------------------------------
-
-
-def test_drain_returns_structured_data():
-    agent = _DummyAgent()
-    result = asyncio.run(agent._drain(_agen([StructuredFinal(data={"out": 1})])))  # pyright: ignore[reportPrivateUsage]
-    assert result == {"out": 1}
-
-
-def test_drain_falls_back_to_message_text():
-    agent = _DummyAgent()
-    result = asyncio.run(agent._drain(_agen([MessageFinal(text="hello")])))  # pyright: ignore[reportPrivateUsage]
-    assert result == "hello"
-
-
-def test_drain_structured_wins_over_message():
-    agent = _DummyAgent()
-    events = [MessageFinal(text="hello"), StructuredFinal(data="structured")]
-    assert asyncio.run(agent._drain(_agen(events))) == "structured"  # pyright: ignore[reportPrivateUsage]
-
-
-def test_drain_no_terminal_returns_empty_string():
-    agent = _DummyAgent()
-    # A non-terminal event only -> no structured/message terminal seen.
-    result = asyncio.run(agent._drain(_agen([ReasoningStep(text="thinking")])))  # pyright: ignore[reportPrivateUsage]
-    assert result == ""
-
-
-def test_drain_interrupt_raises_agent_interrupted():
-    agent = _DummyAgent()
-    events = [InterruptFinal(interrupt_id="x"), StructuredFinal(data="ignored")]
-    with pytest.raises(AgentInterruptedError) as info:
-        asyncio.run(agent._drain(_agen(events)))  # pyright: ignore[reportPrivateUsage]
-    assert [i.interrupt_id for i in info.value.interrupts] == ["x"]
-
-
-def test_drain_response_format_unmet_raises_loud():
-    agent = _DummyAgent()
-    with pytest.raises(RuntimeError, match=r"produced no\s+structured output"):
-        asyncio.run(agent._drain(_agen([MessageFinal(text="text only")]), response_format=dict))  # pyright: ignore[reportPrivateUsage]
-
-
-def test_drain_response_format_met_returns_structured():
-    agent = _DummyAgent()
-    result = asyncio.run(agent._drain(_agen([StructuredFinal(data={"ok": True})]), response_format=dict))  # pyright: ignore[reportPrivateUsage]
-    assert result == {"ok": True}
-
-
-def test_drain_returns_structured_output_unresolved_outcome():
-    # A capped structured-output loop is a typed, non-fatal outcome: _drain returns it as itself,
-    # never raising, even though a response_format was requested and no StructuredFinal was seen.
-    agent = _DummyAgent()
-    outcome = StructuredOutputUnresolvedFinal(schema_name="Answer", attempts=4, error="bad")
-    result = asyncio.run(agent._drain(_agen([outcome]), response_format=dict))  # pyright: ignore[reportPrivateUsage]
-    assert result is outcome
-
-
-def test_drain_returns_recursion_limit_outcome():
-    agent = _DummyAgent()
-    outcome = RecursionLimitFinal(limit=50)
-    result = asyncio.run(agent._drain(_agen([outcome])))  # pyright: ignore[reportPrivateUsage]
-    assert result is outcome
-
-
-def test_drain_suspended_returns_typed_sentinel_without_raising():
-    # A park is a clean, non-error outcome: _drain returns a SuspendedInteraction typed value
-    # (recognised by TYPE, never a status-keyed dict) and NEVER raises AgentInterruptedError.
-    agent = _DummyAgent()
-    events = [
-        SuspendedFinal(
-            interaction_ids=["i1", "i2"],
-            caller_interaction_ids=["i2"],
-            thread_id="t",
-            expiry_at="2030-01-01T00:00:00+00:00",
-        )
-    ]
-    result = asyncio.run(agent._drain(_agen(events)))  # pyright: ignore[reportPrivateUsage]
-    assert isinstance(result, SuspendedInteraction)
-    assert result.interaction_id == "i1"
-    assert result.interaction_ids == ["i1", "i2"]
-    assert result.caller_interaction_ids == ["i2"]
-    assert result.expiry_at == datetime(2030, 1, 1, tzinfo=UTC)
-    # It carries no resume owner: a caller may not adopt a park the run owns and resumes itself.
-    assert result.resume_owner is None
-
-
-# -- AgentTerminals — the terminal rule over a whole stream -------------------
-
-
-def _terminals(events: Sequence[StreamEvent]) -> AgentTerminals:
-    terminals = AgentTerminals()
-    for event in events:
-        terminals.collect(event)
-    return terminals
-
-
-def test_terminals_collect_says_which_events_are_terminal():
-    terminals = AgentTerminals()
-    assert terminals.collect(ReasoningStep(text="thinking")) is False
-    assert terminals.collect(MessageFinal(text="done")) is True
-
-
-def test_terminals_answer_with_the_structured_final_a_message_final_precedes():
-    structured = StructuredFinal(data={"x": 1})
-    assert _terminals([MessageFinal(text="the text"), structured]).answer() is structured
-
-
-def test_terminals_answer_with_a_park_a_preamble_precedes():
-    park = SuspendedFinal(interaction_ids=["i1"], thread_id="t", expiry_at="2030-01-01T00:00:00+00:00")
-    assert _terminals([MessageFinal(text="one moment"), park]).answer() is park
-
-
-def test_terminals_answer_with_a_park_over_an_interrupt():
-    park = SuspendedFinal(interaction_ids=["i1"], thread_id="t", expiry_at="2030-01-01T00:00:00+00:00")
-    interrupt = InterruptFinal(interrupt_id="x", payload={"question": "q"})
-    assert _terminals([interrupt, park]).answer() is park
-
-
-def test_terminals_answer_with_a_typed_outcome_before_the_response_format_refusal():
-    outcome = RecursionLimitFinal(limit=5)
-    assert _terminals([MessageFinal(text="partial"), outcome]).answer(response_format=dict) is outcome
-
-
-def test_terminals_answer_none_for_a_run_with_no_terminal():
-    terminals = _terminals([ReasoningStep(text="thinking")])
-    assert terminals.answer() is None
-    assert terminals.value() == ""
-
-
-def test_suspended_final_converts_to_the_typed_sentinel():
-    final = SuspendedFinal(
-        interaction_ids=["i1", "i2"],
-        caller_interaction_ids=["i2"],
-        thread_id="t",
-        expiry_at="2030-01-01T00:00:00+00:00",
-    )
-    sentinel = final.to_suspended_interaction()
-    assert sentinel == SuspendedInteraction(
-        interaction_id="i1",
-        interaction_ids=["i1", "i2"],
-        caller_interaction_ids=["i2"],
-        expiry_at=datetime(2030, 1, 1, tzinfo=UTC),
-    )
-    assert sentinel.resume_owner is None
-    # No deadline on the park: none on the sentinel.
-    assert SuspendedFinal(interaction_ids=["i1"], thread_id="t").to_suspended_interaction().expiry_at is None
-
-
-def test_drain_suspended_takes_precedence_over_interrupt():
-    # If both a park and a HITL interrupt are drained, the park wins as a clean outcome
-    # (they never coexist in one pause, but the park-before-raise order is explicit).
-    agent = _DummyAgent()
-    events = [InterruptFinal(interrupt_id="x"), SuspendedFinal(interaction_ids=["i1"], thread_id="t")]
-    result = asyncio.run(agent._drain(_agen(events)))  # pyright: ignore[reportPrivateUsage]
-    assert isinstance(result, SuspendedInteraction)
-    assert result.interaction_id == "i1"
 
 
 # === connectors/models.py — ConnectionRecord helpers ========================

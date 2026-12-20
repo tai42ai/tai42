@@ -18,25 +18,36 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import (
+    AnswerPart,
     ChannelConversationRoute,
     OverlapPolicy,
     current_conversation_turn,
     current_hand_over_receipt,
 )
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.presets import PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
+from tai42_skeleton.conversations import target_validators
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
+from tai42_skeleton.conversations.turn.operator_send import operator_send
+from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.model_call import thread_store
+from tai42_skeleton.operations.model_call.content import refuse_unseen_line
+from tai42_skeleton.operations.model_call.input import UnseenLine
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL, stored_thread_name
+from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.tools import door_run as door_run_module
 
 from .conftest import (
@@ -52,6 +63,7 @@ from .conftest import (
     record_is,
     serve_tool,
 )
+from .thread_records import THREAD_BASE_EPOCH, client_record, seed
 
 _OUR = "+15550001111"
 _ADDR = "+15550002222"
@@ -122,6 +134,12 @@ class _ModelCall(DeclaresNoRunKind):
         return await step()
 
 
+class _MediaChannel(FakeChannel):
+    """A channel that sends files."""
+
+    supports_media_notifications = True
+
+
 def _route(*, start_expr: str | None = None, overlap: OverlapPolicy | None = None) -> ChannelConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
@@ -184,6 +202,58 @@ async def test_with_no_start_program_the_model_call_takes_the_default_input_and_
     assert record.answer == "answered"
 
 
+@pytest.mark.parametrize("baked", [None, "kept"], ids=["the deployment's store", "a baked store"])
+async def test_the_thread_s_memory_is_recorded_on_the_store_its_turn_runs_on_before_the_dispatch(
+    conversations_env, monkeypatch, baked
+):
+    conversations_env.seed_route("model-line")
+    at_dispatch: list[list[tuple[str, str]]] = []
+
+    async def _reads_the_record() -> str:
+        at_dispatch.append(await _store().thread_memories(_THREAD))
+        return await _answers()
+
+    async def _body(_store: PresetStoreView, name: str) -> PresetBody:
+        return PresetBody(base_tool=MODEL_CALL_TOOL, description="d", fixed_kwargs={"checkpoint_provider": baked})
+
+    if baked is not None:
+        monkeypatch.setattr(target_validators, "component_store_configured", lambda _component: True)
+        monkeypatch.setattr(PresetStoreView, "get_active_body", _body)
+    _serve(monkeypatch, _ModelCall(_reads_the_record, _reads_the_record))
+
+    await _turn("hi", "P1")
+    await _turn("again", "P2")
+
+    provider = baked or thread_store.llm_provider_settings().checkpoint
+    recorded = [(provider, stored_thread_name(route_turn_principal(_route()), _THREAD))]
+    assert at_dispatch == [recorded, recorded]
+
+
+async def test_a_turn_whose_memory_cannot_be_recorded_fails_before_its_dispatch_and_owes_its_lines(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools)
+    add = ConversationRecordStore.add_thread_memory
+
+    async def _unreachable(*_args: Any) -> None:
+        raise ConnectionError("the conversations store is unreachable")
+
+    monkeypatch.setattr(ConversationRecordStore, "add_thread_memory", _unreachable)
+    failed = await _turn("first", "P1")
+    assert tools.calls == []
+    assert failed.answer_status == "error"
+    assert failed.error == "turn error: the conversations store is unreachable"
+    assert failed.target_action == "none"
+    assert failed.memory_appended is None
+
+    monkeypatch.setattr(ConversationRecordStore, "add_thread_memory", add)
+    await _turn("second", "P2")
+
+    assert _lines(tools.calls[0]) == [("user", "first"), ("assistant", failed.answer)]
+
+
 async def test_the_lines_are_stamped_before_the_dispatch_and_stand_where_the_call_marked_its_receipt(
     conversations_env, monkeypatch
 ):
@@ -222,7 +292,97 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_the_model_call
             await _turn("second", "P2")
 
     assert tools.calls[1]["input"]["unseen"][0] == {"role": "user", "content": "first", "attachments": [_DOC_ID]}
-    assert f"a file of record {first} is no longer held; its line is handed without it" in caplog.text
+    assert f"a file of record {first} is no longer held; it is left out of its line" in caplog.text
+
+
+async def test_an_operator_s_file_sent_in_a_manual_period_reaches_the_next_model_call_with_its_line(
+    conversations_env, monkeypatch
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    route = _route()
+    _wire(monkeypatch, FakeManager(route), _MediaChannel())
+    serve_tool(monkeypatch, tools)
+    modes = ConversationModeStore(ConversationsSettings())
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        await put_media_meta(store, _DOC_ID, pending=False, bound_record_id="m1", expiry_at=time.time() + 1000)
+        await modes.set_mode(_THREAD, "manual")
+        await operator_send(
+            route=route,
+            thread_id=_THREAD,
+            client_address=_ADDR,
+            text="here is the file",
+            operator_principal="operator-1",
+            media=[_DOC],
+        )
+        await _settle()
+        await modes.set_mode(_THREAD, "agent")
+        await _turn("thanks", "P1")
+
+    assert tools.calls[0]["input"]["unseen"] == [
+        {"role": "assistant", "content": "here is the file", "attachments": [_DOC_ID]}
+    ]
+
+
+def _file_alone_by_another_target() -> ConversationRecord:
+    """The message another target answered on the thread with :data:`_PHOTO` and no text."""
+    return client_record(
+        "c1",
+        THREAD_BASE_EPOCH,
+        status="answered",
+        target=("tool", "other"),
+        target_action="started",
+        route_name="model-line",
+        thread_id=_THREAD,
+        answer="",
+        answer_parts=[AnswerPart(media=[_PHOTO])],
+    )
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "gone"])
+async def test_another_target_s_answer_of_a_file_alone_is_a_line_of_the_next_model_call_while_it_is_held(
+    conversations_env, monkeypatch, caplog, held
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall()
+    _serve(monkeypatch, tools)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        if held:
+            store = InboundMediaMetaStore(ConversationsSettings())
+            await put_media_meta(store, _PHOTO_ID, pending=False, bound_record_id="c1", expiry_at=time.time() + 1000)
+        await seed(_file_alone_by_another_target())
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            answered = await _turn("what was it?", "P1")
+            await _turn("and now?", "P2")
+
+    said = {"role": "user", "content": "text c1", "attachments": []}
+    file_line = {"role": "assistant", "content": "", "attachments": [_PHOTO_ID]}
+    assert [call["input"]["unseen"] for call in tools.calls] == [[said, file_line] if held else [said], []]
+    for index, line in enumerate(tools.calls[0]["input"]["unseen"]):
+        refuse_unseen_line(index, UnseenLine.model_validate(line))
+    assert answered.answer == "answered"
+    assert caplog.text.count("the assistant line of record c1 has no text and no file left") == (0 if held else 1)
+
+
+async def test_a_line_left_with_nothing_is_not_met_again_after_a_turn_that_failed_once_handed(
+    conversations_env, monkeypatch, caplog
+):
+    conversations_env.seed_route("model-line")
+    tools = _ModelCall(_marks_then_fails, _answers)
+    _serve(monkeypatch, tools)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        await seed(_file_alone_by_another_target())
+        with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+            await _turn("what was it?", "P1")
+            await _turn("and now?", "P2")
+
+    assert _lines(tools.calls[0]) == [("user", "text c1")]
+    assert ("user", "text c1") not in _lines(tools.calls[1])
+    assert caplog.text.count("the assistant line of record c1 has no text and no file left") == 1
 
 
 @pytest.mark.parametrize("ending", [_fails_before_its_write, _refused_before_its_write], ids=["a failure", "a refusal"])
@@ -365,6 +525,7 @@ async def test_a_target_baking_thread_takes_none_from_the_route_and_the_program_
 
     assert tools.calls == [{"input": {"text": "hi"}, "thread": "mine"}]
     assert tools.owned == [{}]
+    assert await _store().thread_memories(_THREAD) == []
 
 
 async def test_a_target_with_an_input_map_is_handed_what_the_start_program_builds(conversations_env, monkeypatch):
@@ -390,6 +551,7 @@ async def test_a_start_program_building_nothing_dispatches_and_stamps_nothing(co
     assert record.delivery_status is DeliveryStatus.SILENT
     assert record.target_action == "none"
     assert record.memory_appended is None
+    assert await _store().thread_memories(_THREAD) == []
 
 
 @pytest.mark.usefixtures("jq_on_the_loop")

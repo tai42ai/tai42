@@ -5,7 +5,6 @@ Plus the shared save core that validates before it persists.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
@@ -56,12 +55,6 @@ from tai42_skeleton.operations.response_models.presets import (
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.store import stored_preset_body
 
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_authoring_error`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
-
 
 def _effective_version_body(
     active: PresetBody,
@@ -108,13 +101,12 @@ async def _validate_version_body(
     body: PresetBody,
     *,
     input_schema: TemplatedText | dict[str, Any] | CarryForward | None,
-    fixed_kwargs_provided: bool,
 ) -> None:
     """Run the SAME validate-before-commit chain create runs over the effective new body.
 
     A bad edit is a 400 that commits nothing (never a version that can never
     bind, which would brick the preset into delete-only): base and schema-id references →
-    authoring gate (only when ``fixed_kwargs`` was provided) → combo registry →
+    combo registry →
     output schema → the map rules and the extensions presenting the input schema →
     dry-run bake → input-schema support (only when explicitly
     provided; a carried-forward schema was vetted at its own authoring) → write
@@ -122,11 +114,6 @@ async def _validate_version_body(
     included: the write activates the body). Raises the mapped 400.
     """
     await assert_references_resolve(body_head_references(body))
-    # Read the authoring gate through the package object so a monkeypatch bites.
-    if fixed_kwargs_provided:
-        authoring_error = await _pkg._agent_authoring_error(body.base_tool, body.fixed_kwargs)
-        if authoring_error is not None:
-            raise BadRequestError(authoring_error)
     await _assert_body_binds(body, name=name)
     if not isinstance(input_schema, CarryForward):
         input_schema_error = _input_schema_authoring_error(body)
@@ -194,9 +181,7 @@ async def _save_version_core(
         input_map=input_map,
         output_map=output_map,
     )
-    await _validate_version_body(
-        name, new_body, input_schema=input_schema, fixed_kwargs_provided=fixed_kwargs is not None
-    )
+    await _validate_version_body(name, new_body, input_schema=input_schema)
     # Referential integrity: every conversation route bound to this preset, or to a preset composing
     # it, must still bind against the new version — judged before the write, so a save that would
     # strand a route is a 409 that commits nothing.

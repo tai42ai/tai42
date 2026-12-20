@@ -249,7 +249,7 @@ def test_update_manifest_is_tier2_and_off_the_default_surface() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, Any] = {}
 
-        def tool(self, *, force, name, tags, annotations, meta):
+        def tool(self, *, force, name, tags, annotations, meta, tool_refs):
             self.registered[name] = annotations
             return lambda fn: fn
 

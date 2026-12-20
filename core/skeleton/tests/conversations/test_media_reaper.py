@@ -151,7 +151,7 @@ async def test_media_reaper_bound_rescored_survives_pending_horizon(store, lua_r
     await put_media_meta(store, "rescored", pending=True, bound_record_id=None, expiry_at=3000.0)
     code = await store.bind(
         "rescored",
-        message_id="msg-1",
+        record_id="msg-1",
         channel_id="web",
         participant_identity="sess-1",
         now=1500.0,

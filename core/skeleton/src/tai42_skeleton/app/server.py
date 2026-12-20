@@ -24,7 +24,6 @@ from tai42_skeleton.app.facets import (
     AccountsFacet,
     AdminFacet,
     AgentKindsFacet,
-    AgentsFacet,
     BackendsFacet,
     BackupFacet,
     ComputeFacet,
@@ -73,7 +72,14 @@ if TYPE_CHECKING:
     from tai42_contract.channels import SendOutcome
     from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
-    from tai42_contract.interactions.models import IngestedMedia, LocationElement, MediaItem, MediaOrigin, StoredMedia
+    from tai42_contract.interactions.models import (
+        IngestedMedia,
+        LocationElement,
+        MediaItem,
+        MediaOrigin,
+        PrincipalMediaOrigin,
+        StoredMedia,
+    )
     from tai42_contract.presets import PresetStore
     from tai42_contract.tool_meta import ToolMetaStore
 
@@ -88,8 +94,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
     ``http_app`` / ``run`` and friends) that is not part of the facade.
 
     This class is the composition root only: each feature's impl body lives in
-    its feature package (``tools.binding.ToolBinding``, ``agent.binding
-    .AgentBinding``, ``backend.registry.BackendHolder``, the extension/monitoring
+    its feature package (``tools.binding.ToolBinding``,
+    ``backend.registry.BackendHolder``, the extension/monitoring
     registries, ``app.http.HttpSurface``) and each facet forwards straight to its
     collaborator. Callers reach the app's features only through the facets
     (``app.tools.run_tool``, ``app.backends.backend``, ...) or the ``tai42_app``
@@ -123,7 +129,6 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
         # The contract facet namespaces, partitioning the feature surface.
         self._tools_facet = ToolsFacet(self)
-        self._agents_facet = AgentsFacet(self)
         self._agent_kinds_facet = AgentKindsFacet(self)
         self._backends_facet = BackendsFacet(self)
         self._sandboxes_facet = SandboxesFacet(self)
@@ -181,11 +186,6 @@ class TaiMCP(TaiMCPLifecycleMixin):
     def tools(self) -> ToolsFacet:
         """The tool/toolkit registration, lookup, and execution facet (``app.tools``)."""
         return self._tools_facet
-
-    @property
-    def agents(self) -> AgentsFacet:
-        """The agent registration and run-binding facet (``app.agents``)."""
-        return self._agents_facet
 
     @property
     def agent_kinds(self) -> AgentKindsFacet:
@@ -690,7 +690,9 @@ class TaiMCP(TaiMCPLifecycleMixin):
             origin=origin,
         )
 
-    async def _media_bind_media(self, media_id: str, *, origin: "MediaOrigin") -> "IngestedMedia":
+    async def _media_bind_media(
+        self, media_id: str, *, origin: "MediaOrigin | PrincipalMediaOrigin"
+    ) -> "IngestedMedia":
         from tai42_skeleton.interactions.media_ingest import bind_media
 
         return await bind_media(media_id, origin=origin)

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
 from tai42_contract.conversations import InboundMediaKind
-from tai42_contract.interactions.models.media import IngestedMedia, MediaOrigin, StoredMedia
+from tai42_contract.interactions.models.media import IngestedMedia, MediaOrigin, PrincipalMediaOrigin, StoredMedia
 
 
 @runtime_checkable
@@ -49,19 +49,21 @@ class AppMedia(Protocol):
         """
         ...
 
-    async def bind_media(self, media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
-        """Bind a ``media_id`` to the conversation message ``origin.message_id`` names.
+    async def bind_media(self, media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigin) -> IngestedMedia:
+        """Bind a ``media_id`` to the record ``origin`` names.
 
-        Called when a message finally references a ``media_id`` ingested with no ``origin.message_id``
-        (``origin.message_id`` is REQUIRED here). A PENDING item of the caller is promoted to the
-        message's retention horizon; a re-bind to the SAME message is idempotent. An item a record
-        already holds stays that record's, its life the holder's, and the message holds its id.
+        Called when a record finally references a ``media_id`` ingested pending. ``origin`` names the
+        item's owner and the record: a :class:`MediaOrigin` a channel's visitor and its message
+        (``origin.message_id`` is REQUIRED here), a :class:`PrincipalMediaOrigin` the principal that
+        uploaded the item and the record by its id. A PENDING item of that owner is promoted to the
+        record's retention horizon; a re-bind to the SAME record is idempotent. An item another record
+        already holds stays that record's, its life the holder's, and the record named holds its id.
         Raises loudly, never silently:
         :class:`~tai42_contract.interactions.MediaNotFoundError` — one uniform error for an unknown,
-        an expired-pending, or a pending ``media_id`` NOT owned by the caller's
-        ``(origin.channel_id, origin.participant_identity)`` (no ownership oracle — the three cases
-        are indistinguishable to the caller). Returns the bound :class:`IngestedMedia`
-        (``pending == False``).
+        an expired-pending, or a pending ``media_id`` NOT owned by the owner ``origin`` names, whether
+        ``(origin.channel_id, origin.participant_identity)`` or ``origin.principal`` (no ownership
+        oracle — the three cases are indistinguishable to the caller). Returns the bound
+        :class:`IngestedMedia` (``pending == False``).
         """
         ...
 

@@ -24,7 +24,7 @@ from tai42_kit.registry import StagedGeneration
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
-    from tai42_contract.tools import ToolRunKind
+    from tai42_contract.tools import ToolRefsExtractor, ToolRunKind
 
 
 @dataclass
@@ -80,6 +80,13 @@ class OperationMetadata:
     # The run kind a dispatch of the operation's projected tool starts, carried into its ``meta`` as the
     # ``TOOL_META_RUN_KIND`` declaration at projection; ``None``: a ``tool`` run.
     run_kind: ToolRunKind | None = None
+
+    # Whether a dispatch of the operation's projected tool may answer with a park, carried into its ``meta`` as
+    # the ``TOOL_META_PAUSES`` declaration at projection.
+    pauses: bool = False
+
+    # Reads the tool names a kwargs blob of the operation's projected tool composes; ``None``: it composes none.
+    tool_refs: ToolRefsExtractor | None = None
 
     @property
     def face_name(self) -> str:

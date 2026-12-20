@@ -139,7 +139,7 @@ def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
     if provides.monitoring_module:
         manifest["monitoring_module"] = provides.monitoring_module
     if provides.agents:
-        manifest["agents"] = [{"title": name, "module": module, "include": [name]} for name, module in provides.agents]
+        manifest["agents"] = [{"title": module, "module": module} for module in provides.agents]
     return manifest
 
 

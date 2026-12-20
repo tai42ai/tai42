@@ -88,6 +88,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.member_actions",
     "tai42_skeleton.routers.members",
     "tai42_skeleton.routers.metrics",
+    "tai42_skeleton.routers.model_call",
     "tai42_skeleton.routers.notifications",
     "tai42_skeleton.routers.observability",
     "tai42_skeleton.routers.ownership",

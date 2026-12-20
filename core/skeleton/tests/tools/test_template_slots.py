@@ -26,6 +26,7 @@ _MANIFEST = {
             "module": "tests.tools._template_slot_fixtures",
             "include": [
                 "render_items",
+                "render_prompt",
                 "shaped_answer",
                 "opaque_payload",
                 "judge_state",
@@ -39,14 +40,6 @@ _MANIFEST = {
         },
         {"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"], "extensions": {"echo": [["jqpass"]]}},
         {"title": "refs", "module": "tests.presets._ref_fixtures", "include": ["jq_refs_tool"]},
-    ],
-    "agents": [
-        {"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["tools_agent"]},
-        {
-            "title": "call",
-            "module": "tests.tools._tool_call_agent_fixtures",
-            "include": ["call_agent", "call_marked_in_union_agent"],
-        },
     ],
 }
 
@@ -83,22 +76,20 @@ def test_a_self_nesting_spec_is_read_at_every_depth() -> None:
     async def body() -> None:
         kwargs = {
             "system_prompt": {"id": "prompts/a"},
-            "subagents": [
-                {"subagents": [{"system_prompt": {"id": "prompts/c"}}], "system_prompt": {"id": "prompts/b"}}
-            ],
+            "sections": [{"sections": [{"system_prompt": {"id": "prompts/c"}}], "system_prompt": {"id": "prompts/b"}}],
         }
-        assert _ids(await annotated_stored_refs("tools_agent", kwargs)) == [
+        assert _ids(await annotated_stored_refs("render_prompt", kwargs)) == [
             ("system_prompt", "prompts/a"),
-            ("subagents[0].system_prompt", "prompts/b"),
-            ("subagents[0].subagents[0].system_prompt", "prompts/c"),
+            ("sections[0].system_prompt", "prompts/b"),
+            ("sections[0].sections[0].system_prompt", "prompts/c"),
         ]
 
     run_in_app_context(_MANIFEST, body)
 
 
-def test_an_agents_annotations_carry_its_field_constraints() -> None:
+def test_a_tools_annotations_carry_its_field_constraints() -> None:
     async def body() -> None:
-        annotations = await tool_input_annotations("tools_agent")
+        annotations = await tool_input_annotations("render_prompt")
         assert annotations is not None
         adapter: TypeAdapter[Any] = TypeAdapter(annotations["max_steps"])
         assert adapter.validate_python(2) == 2
@@ -125,11 +116,11 @@ def test_a_tool_with_no_python_function_answers_none() -> None:
 def test_a_value_the_annotation_refuses_is_a_value_free_error() -> None:
     async def body() -> None:
         refusal = (
-            "system_prompt is not a valid value for tool 'tools_agent': "
+            "system_prompt is not a valid value for tool 'render_prompt': "
             "Input should be a valid dictionary or instance of TemplatedText"
         )
         with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
-            await annotated_stored_refs("tools_agent", {"system_prompt": 5})
+            await annotated_stored_refs("render_prompt", {"system_prompt": 5})
 
     run_in_app_context(_MANIFEST, body)
 
@@ -146,21 +137,16 @@ def test_kwargs_the_walk_cannot_read_are_a_value_error_naming_the_field() -> Non
     run_in_app_context(_MANIFEST, body)
 
 
-_OWN_PAIR_TOOLS = pytest.mark.parametrize("tool", ["call_with", "call_agent"], ids=["signature", "tool-input"])
-
-
-@_OWN_PAIR_TOOLS
-def test_a_tool_call_declared_on_the_input_s_own_fields_is_read_at_the_input(tool: str) -> None:
+def test_a_tool_call_declared_on_the_input_s_own_fields_is_read_at_the_input() -> None:
     async def body() -> None:
         kwargs = {"tool": "render", "tool_kwargs": {"items": [{"id": "x/private"}]}}
-        assert await annotated_stored_refs(tool, kwargs) == [
+        assert await annotated_stored_refs("call_with", kwargs) == [
             ToolCall(path="", tool="render", kwargs={"items": [{"id": "x/private"}]})
         ]
 
     run_in_app_context(_MANIFEST, body)
 
 
-@_OWN_PAIR_TOOLS
 @pytest.mark.parametrize(
     ("kwargs", "refusal"),
     [
@@ -170,35 +156,32 @@ def test_a_tool_call_declared_on_the_input_s_own_fields_is_read_at_the_input(too
     ids=["kwargs-without-a-tool", "tool-not-a-string"],
 )
 def test_an_input_s_own_tool_call_the_walk_cannot_read_is_a_value_error_naming_it(
-    tool: str, kwargs: dict[str, Any], refusal: str
+    kwargs: dict[str, Any], refusal: str
 ) -> None:
     async def body() -> None:
         with pytest.raises(ValueError, match=r"^tool_kwargs is not a valid value") as caught:
-            await annotated_stored_refs(tool, kwargs)
-        assert str(caught.value) == f"tool_kwargs is not a valid value for tool {tool!r}: {refusal}"
+            await annotated_stored_refs("call_with", kwargs)
+        assert str(caught.value) == f"tool_kwargs is not a valid value for tool 'call_with': {refusal}"
 
     run_in_app_context(_MANIFEST, body)
 
 
-@_OWN_PAIR_TOOLS
-def test_an_input_s_own_tool_given_with_no_kwargs_names_nothing(tool: str) -> None:
+def test_an_input_s_own_tool_given_with_no_kwargs_names_nothing() -> None:
     async def body() -> None:
-        assert await annotated_stored_refs(tool, {"tool": "render"}) == []
+        assert await annotated_stored_refs("call_with", {"tool": "render"}) == []
 
     run_in_app_context(_MANIFEST, body)
 
 
-@pytest.mark.parametrize(
-    "tool", ["call_marked_in_union", "call_marked_in_union_agent"], ids=["signature", "tool-input"]
-)
-def test_an_input_marking_its_kwargs_inside_their_type_is_refused_before_any_value_is_read(tool: str) -> None:
+def test_an_input_marking_its_kwargs_inside_their_type_is_refused_before_any_value_is_read() -> None:
     async def body() -> None:
         kwargs = {"tool": "render", "tool_kwargs": 5}
         with pytest.raises(ValueError, match=r"^tool_kwargs of tool .* cannot be read") as caught:
-            await annotated_stored_refs(tool, kwargs)
+            await annotated_stored_refs("call_marked_in_union", kwargs)
         assert str(caught.value) == (
-            f"tool_kwargs of tool {tool!r} cannot be read: tool_kwargs carries the tool-kwargs mark inside its type "
-            "rather than on the whole field, so the stored files it names cannot be read; mark the whole field's type"
+            "tool_kwargs of tool 'call_marked_in_union' cannot be read: tool_kwargs carries the tool-kwargs mark "
+            "inside its type rather than on the whole field, so the stored files it names cannot be read; "
+            "mark the whole field's type"
         )
 
     run_in_app_context(_MANIFEST, body)

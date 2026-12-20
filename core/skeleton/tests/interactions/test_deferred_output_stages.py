@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.agent.events import RecursionLimitFinal
+from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
@@ -59,6 +59,14 @@ from ._continuation_support import (
     owe_continuation,
     seed_due,
 )
+
+
+class _TypedOutcome(BaseModel):
+    """A typed outcome a give-up handler answers with."""
+
+    kind: str = "typed_outcome"
+    limit: int
+
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
@@ -260,7 +268,7 @@ async def test_a_handlers_typed_outcome_after_an_answer_stage_refusal_reaches_th
     tools = _wire_tools(monkeypatch, {})
 
     async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome(RecursionLimitFinal(limit=25))
+        return ParkGiveUpOutcome(_TypedOutcome(limit=25))
 
     register_park_giveup_handler(_handler)
     await _drive(wired, PresetParkStages(answer=[_failing()], terminal=[_mapping("{v: .limit}", "door")]))

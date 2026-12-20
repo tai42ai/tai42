@@ -290,8 +290,8 @@ async def _bob_shares_q_and_carol_composes_it_privately() -> None:
     await _as("bob", lambda: preset_ops.share_preset("q", ["alice", "carol"]))
     await store_preset_body(
         "carol-secret",
-        "authorable_agent",
-        {"tool_names": ["q"]},
+        "plan_tool",
+        {"plan": {"refs": ["q"]}},
         ownership=PresetOwnership(owner="carol").model_dump(mode="json"),
     )
 
@@ -332,9 +332,9 @@ def test_a_create_s_cross_references_name_only_presets_in_the_creator_s_reach() 
 async def _create_composing(name: str, composed: str) -> dict[str, Any]:
     return await preset_ops.create_preset(
         name=name,
-        base_tool="authorable_agent",
+        base_tool="plan_tool",
         description="d",
-        fixed_kwargs={"tool_names": [composed]},
+        fixed_kwargs={"plan": {"refs": [composed]}},
         extensions=[],
         output_schema=None,
     )
@@ -404,14 +404,14 @@ def test_a_body_the_walk_cannot_read_fails_its_owner_s_list_alone() -> None:
         await _as("alice", lambda: _create("p"))
         await store_preset_body(
             "broken",
-            "authorable_agent",
-            {"tool_names": "x"},
+            "plan_tool",
+            {"plan": "x"},
             ownership=PresetOwnership(owner="carol").model_dump(mode="json"),
         )
 
         assert await _listed("alice") == ["p"]
         with pytest.raises(OperationFailedError) as caught:
             await _as("carol", preset_ops.list_presets)
-        assert caught.value.message == "stored preset 'broken': fixed_kwargs.tool_names must be a list of tool names"
+        assert caught.value.message == "stored preset 'broken': plan must be an object; got str"
 
     run_within(instance.app.app_context(_manifest()), body)

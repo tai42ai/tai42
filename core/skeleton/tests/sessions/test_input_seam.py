@@ -12,6 +12,7 @@ from tai42_skeleton.operations.sessions import input_seam
 from tai42_skeleton.operations.sessions.input_seam import InputDoorNotHeldError, deliver_input
 from tai42_skeleton.states.context import state_context
 
+from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 from .conftest import SESSIONS_DOOR
 
 _ID = "0b9e4c7e-0000-4000-8000-000000000001"
@@ -40,13 +41,14 @@ async def test_an_input_through_a_door_the_registry_does_not_hold_is_refused_in_
     assert str(raised.value) == "input through door api:nowhere, which the registry does not hold"
 
 
-async def test_an_empty_input_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("body", [SessionInput(), SessionInput(text="")], ids=["no text", "an empty text"])
+async def test_an_empty_input_is_refused(monkeypatch: pytest.MonkeyPatch, body: SessionInput) -> None:
     monkeypatch.setattr(input_seam, "lookup_door", lambda name: None)
     with (
         state_context(SESSIONS_DOOR),
         pytest.raises(BadRequestError, match=r"^empty input$"),
     ):
-        await deliver_input(_ID, SessionInput())
+        await deliver_input(_ID, body)
 
 
 @pytest.fixture
@@ -125,3 +127,36 @@ async def test_an_input_whose_write_fails_after_every_claim_drops_every_one_and_
         ("drop", "m1", input_id),
         ("drop", "m3", input_id),
     ]
+
+
+@pytest.mark.parametrize("reads_images", [True, False], ids=["a kind reading images", "a kind reading none"])
+async def test_an_input_naming_an_ask_s_stored_image_is_written_with_it_where_its_kind_reads_images(
+    media_world: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx, reads_images
+) -> None:
+    from tai42_skeleton.interactions import record_media_claims
+    from tai42_skeleton.interactions.media_claims import claim_media
+    from tai42_skeleton.sessions import input_media
+
+    written: list[list[str]] = []
+
+    async def write(session_id: str, input_id: str, body: SessionInput, *args: object, **shaping: object) -> object:
+        written.append(body.attachments)
+        return 1, {}, None
+
+    async def started(*args: object) -> int:
+        return 1
+
+    monkeypatch.setattr(input_seam, "_write_input", write)
+    monkeypatch.setattr(input_seam, "_turn_started_here", started)
+    monkeypatch.setattr(record_media_claims, "claim_media", claim_media)
+    monkeypatch.setattr(input_media, "kind_reads_images", lambda name: reads_images)
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+    async with uploads_of(monkeypatch, media_door(monkeypatch)):
+        with state_context(SESSIONS_DOOR):
+            if reads_images:
+                await deliver_input(_ID, SessionInput(text="hi", attachments=[stored]))
+            else:
+                with pytest.raises(BadRequestError, match=r"^kind scripted accepts no images$"):
+                    await deliver_input(_ID, SessionInput(text="hi", attachments=[stored]))
+    assert written == ([[stored]] if reads_images else [])
+    assert media_world == []

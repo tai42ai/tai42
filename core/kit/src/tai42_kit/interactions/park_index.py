@@ -51,13 +51,16 @@ from tai42_kit.interactions._park_types import (
     ResolutionMissingError,
     ResolutionRecord,
     StepAlreadyResolvedError,
+    decode_chain,
     decode_value,
+    encode_chain,
     encode_value,
     validated_resolution,
 )
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
+    from tai42_contract.interactions import ChainedResume
 
     from tai42_kit.clients.settings import RedisConnectionSettings
 
@@ -352,6 +355,18 @@ class ParkIndex:
                 exists: list[int] = await pipe.execute()
         return {thread_id for (thread_id, _step), found in zip(probes, exists, strict=True) if found}
 
+    async def live_steps(self, thread_id: str) -> list[str]:
+        """The steps of ``thread_id``'s live set whose barrier still stands, sorted."""
+        async with self._client() as client:
+            steps = sorted(await cast("Awaitable[set[str]]", client.smembers(self.live_set_key(thread_id))))
+            if not steps:
+                return []
+            async with client.pipeline(transaction=False) as pipe:
+                for step in steps:
+                    pipe.exists(self.barrier_key(thread_id, step))
+                exists: list[int] = await pipe.execute()
+        return [step for step, found in zip(steps, exists, strict=True) if found]
+
     async def read_entry(self, entry_id: str) -> dict[str, Any] | None:
         """The entry or tombstone stored for ``entry_id``, or ``None`` when there is none."""
         async with self._client() as client:
@@ -478,12 +493,16 @@ class ParkIndex:
         member_ids: Sequence[str],
         resolution: Resolution,
         value: Any,
+        chain: ChainedResume | None = None,
     ) -> None:
         """Resolve a step under ``lease``: tombstone its members, store its record, drop its barrier and lease.
 
         One guarded write: it lands only while ``lease`` still holds the step, and it also
         records the step in its thread's run-resolution index and leaves the thread's live
         set. On success the lease is consumed and its heartbeat stopped.
+
+        ``chain``: the routing the step's end is still to be fired along; a redelivery of the
+        resolved step fires it again.
 
         Raises:
             LeaseLostError: ``lease`` no longer holds the step (or never did).
@@ -498,7 +517,7 @@ class ParkIndex:
         thread_id, step = lease.thread_id, lease.step
         members = list(member_ids)
         tombstone = json.dumps({RESOLVED_FIELD: True, _TOMBSTONE_THREAD_FIELD: thread_id, _TOMBSTONE_STEP_FIELD: step})
-        record = json.dumps({"resolution": resolution, "value": encode_value(value)})
+        record = json.dumps({"resolution": resolution, "value": encode_value(value), "chain": encode_chain(chain)})
         async with self._client() as client:
             landed = await cast(
                 "Awaitable[int]",
@@ -531,10 +550,12 @@ class ParkIndex:
         if raw is None:
             return None
         record = json.loads(raw)
-        if not isinstance(record, dict) or "value" not in record:
+        if not isinstance(record, dict) or not {"value", "chain"} <= record.keys():
             raise ParkIndexCorruptError(f"resolution record {key!r} is malformed")
         return ResolutionRecord(
-            resolution=validated_resolution(record.get("resolution")), value=decode_value(record["value"])
+            resolution=validated_resolution(record.get("resolution")),
+            value=decode_value(record["value"]),
+            chain=decode_chain(record["chain"]),
         )
 
     async def run_resolutions(self, thread_id: str) -> dict[str, list[str]]:
@@ -546,7 +567,11 @@ class ParkIndex:
         return {step: json.loads(members) for step, members in raw.items()}
 
     async def drop_run_resolutions(self, thread_id: str, *, keep: str | None = None) -> None:
-        """Drop every resolved step of a thread but ``keep`` (member tombstones and record), then its index."""
+        """Drop every resolved step of a thread but ``keep`` (member tombstones and record), then its index.
+
+        It reaches the ends of every run of the thread, so a consumer whose threads outlive their runs drops other
+        runs' ends through it.
+        """
         resolved = await self.run_resolutions(thread_id)
         async with self._client() as client, client.pipeline(transaction=True) as pipe:
             for step, members in resolved.items():

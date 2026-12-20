@@ -121,7 +121,7 @@ def test_client_tool_exposes_preset_and_bakes_constant(preset_manager_restored):
             # ...and the baked key can never override it: the preset's transform refuses it,
             # a model-visible refusal.
             with pytest.raises(
-                ClientToolError, match=r"^Error calling tool 'paris': Got unexpected keyword argument\(s\): units"
+                ClientToolError, match=r"^Error calling tool 'paris': invalid arguments: unknown field units$"
             ):
                 await client_tool.invoke({"city": "paris", "units": "metric"})
 
@@ -226,7 +226,7 @@ def test_the_handles_of_an_input_schema_preset_and_its_branch_run_the_preset(pre
             assert await branch.invoke({"where": "xy"}) == "xy:3:t1|a"
             with pytest.raises(
                 ClientToolError,
-                match=r"^Error calling tool 'routed_exta': invalid arguments: (?s:.*)\nwhere\n  Missing required",
+                match=r"^Error calling tool 'routed_exta': invalid arguments: where: Missing required keyword",
             ):
                 await branch.invoke({})
 

@@ -2,9 +2,9 @@
 
 ``SandboxLocalSettings`` reads the ``SANDBOX_LOCAL_`` env group and mixes in
 :class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the lifecycle surface the
-provider dispatches (``reap_interval_seconds`` / ``exec_default_timeout_seconds``,
-read through :meth:`LocalSandbox.dispatch_settings`): the names, defaults and reload
-classes are declared once there, under this group's own prefix. The group claims its
+provider dispatches (``reap_interval_seconds``, read through
+:meth:`LocalSandbox.dispatch_settings`): the names, defaults and reload classes are
+declared once there, under this group's own prefix. The group claims its
 prefix (``env_prefix_owned``): an unknown ``SANDBOX_LOCAL_*`` name is refused at boot.
 
 Two provider-specific fields:

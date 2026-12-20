@@ -493,7 +493,7 @@ class Manifest(BaseModel):
         )
 
     def should_include_agent(self, name: str, module: str) -> bool:
-        """Whether agent ``name`` from ``module`` survives the include/exclude filter."""
+        """Whether agent kind ``name`` from ``module`` survives the include/exclude filter."""
         raise NotImplementedError(
             "Manifest.should_include_agent is contract-only; the impl Manifest subclass supplies the body"
         )

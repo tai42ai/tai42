@@ -59,6 +59,7 @@ from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.tools import DEFAULT_RETRYABLE_KINDS, NEVER_RETRYABLE_KINDS, ToolRetryPolicy
 
 from tai42_skeleton.monitoring.span_metadata import _declared_retry_after, _explicit_retry_verdict, error_span_metadata
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ class _AttemptSpan:
             return
         self._span.update(
             level=MonitoringLevel.ERROR,
-            status_message=str(exc),
+            status_message=error_text(exc),
             metadata=error_span_metadata(exc, retryable=retryable),
         )
 

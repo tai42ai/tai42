@@ -80,6 +80,7 @@ def _row(
     interaction_id: str | None = None,
     resumed_interactions: list[str] | None = None,
     *,
+    error: str | None = None,
     whole: bool = True,
 ) -> ScopedRunRow:
     row = RunRow(
@@ -96,6 +97,7 @@ def _row(
         turn=None,
         interaction_id=interaction_id,
         outcome=outcome,
+        error=error,
         started_at="2026-01-01T12:00:00+00:00",
         ended_at="2026-01-01T12:00:02+00:00",
         cost_usd=0.25,
@@ -159,14 +161,20 @@ async def test_list_returns_the_whole_row_to_its_principal(store, caller):
     assert items[1]["interactionId"] is None
 
 
+async def test_a_failed_run_s_whole_row_carries_its_error_and_any_other_null(store, caller):
+    store.rows = [_row("r1", outcome="error", error="it broke"), _row("r2")]
+    items = response_data(await router.list_runs(http_request("GET", "/api/runs")))["items"]
+    assert [(item["outcome"], item["error"]) for item in items] == [("error", "it broke"), ("success", None)]
+
+
 async def test_a_row_read_through_its_preset_comes_as_its_facts_only(store, caller):
-    store.rows = [_row("r1", whole=False)]
+    store.rows = [_row("r1", outcome="error", error="it broke", whole=False)]
     (item,) = response_data(await router.list_runs(http_request("GET", "/api/runs")))["items"]
     assert item == {
         "kind": "tool",
         "door": "mcp",
         "preset": "wx",
-        "outcome": "success",
+        "outcome": "error",
         "costUsd": 0.25,
         "inputTokens": 10,
         "outputTokens": 3,
@@ -360,7 +368,10 @@ async def test_export_csv_downloads_every_row_and_guards_formula_cells(store, ca
 
 
 async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_facts_only_one(store, caller):
-    store.rows = [_row("r1", resumed_interactions=["i-1"]), _row("r2", whole=False)]
+    store.rows = [
+        _row("r1", "error", resumed_interactions=["i-1"], error="it broke"),
+        _row("r2", "error", error="it broke", whole=False),
+    ]
     json_items = json.loads(
         bytes((await router.export_runs(http_request("GET", "/api/runs", query=_q(format="json")))).body)
     )["items"]
@@ -368,6 +379,7 @@ async def test_export_csv_carries_every_field_of_a_whole_row_and_the_facts_of_a_
     reader = csv.DictReader(io.StringIO(bytes(resp.body).decode()))
     whole, facts = list(reader)
     assert set(reader.fieldnames or ()) == set(json_items[0])
+    assert (whole["error"], json_items[0]["error"]) == ("it broke", "it broke")
     assert json.loads(whole["connections"]) == [{"connection_id": "c-1", "shared": False}]
     assert json.loads(whole["attempts"]) == [{"attempt": 1, "outcome": "success"}]
     assert (json.loads(whole["calls"]), json.loads(whole["resumedInteractions"])) == ([], ["i-1"])

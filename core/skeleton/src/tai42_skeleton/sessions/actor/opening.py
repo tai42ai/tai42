@@ -18,14 +18,16 @@ from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, Acknowledg
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions.session_ask import session_ask_held
+from tai42_skeleton.runs.nested_calls import arguments_digest
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks
-from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, arguments_digest, end_bridge_call, lost_result
+from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call, lost_result
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
 from tai42_skeleton.sessions.actor.engine_gone import write_engine_loss
 from tai42_skeleton.sessions.actor.engine_turns import resume_engine_turn
-from tai42_skeleton.sessions.actor.failure import command_done, fail_session, nothing_more
+from tai42_skeleton.sessions.actor.failure import append_failure, command_done, fail_session, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.route_turns import settle_lost_route_turn, take_back_route_turn
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity
@@ -74,7 +76,7 @@ async def execute_open(holder: Holder, command: Command) -> None:
     try:
         reach = await open_reach(held)
     except IdentityBindError as unbound:
-        await fail_session(held, "open_failed", str(unbound), done)
+        await fail_session(held, "open_failed", error_text(unbound), done)
         return
     if record.keep_running and not await start_engine(held, holder.runtime, done):
         return
@@ -117,9 +119,8 @@ async def _answer_lost_calls(holder: Holder) -> None:
     held = holder.held
     for event in await unanswered_bridge_calls(held.session_id):
         call_id = str(event.data["call_id"])
-        made = BridgeCallMade(
-            call_id=call_id, name=str(event.data["name"]), arguments_digest=arguments_digest(event.data["arguments"])
-        )
+        digest = arguments_digest(event.data["arguments"]) if "arguments" in event.data else None
+        made = BridgeCallMade(call_id=call_id, name=str(event.data["name"]), arguments_digest=digest)
         async with held.fenced() as write:
             await withdraw_call_asks(held, write, event.turn, call_id, "worker lost")
         await end_bridge_call(bridge_end_writer(holder, event.turn, event.work_id), made, lost_result(call_id))
@@ -145,12 +146,8 @@ async def _refuse_lost_engine_turns(holder: Holder, write: SessionWrite) -> None
     for command in await pending_engine_turns(holder.held.session_id):
         if command.taken_at is None:
             frame_id = command.payload.get("frame_id")
-            await write.append(
-                holder.held.session_id,
-                0,
-                "error",
-                {"code": "engine_turn_refused", "message": f"engine turn {frame_id} was lost with its worker"},
-            )
+            message = f"engine turn {frame_id} was lost with its worker"
+            await append_failure(write, holder.held.session_id, 0, "error", "engine_turn_refused", message)
             await write.done(command.id)
 
 
@@ -251,7 +248,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
 
         async def worker_lost(write: SessionWrite) -> None:
             message = f"turn {number} was lost with its worker"
-            await write.append(held.session_id, number, "error", {"code": "worker_lost", "message": message})
+            await append_failure(write, held.session_id, number, "error", "worker_lost", message)
 
         end = TurnEnd(
             number=number,
@@ -259,6 +256,7 @@ async def _finish_open_turn(holder: Holder, engine_state: EngineState, resumed: 
             run_id=turn.run_id,
             ended={"stopped": True, "cause": "worker lost", "duration_ms": 0},
             outcome="aborted",
+            error=None,
             usage=await logged_usage(held.session_id, number),
             connections=None,
             asks_cause="worker lost",

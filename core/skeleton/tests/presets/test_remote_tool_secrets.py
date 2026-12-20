@@ -21,6 +21,7 @@ from tai42_kit.monitoring import encode_payload
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 
 from .._fakes.mcp_surface import clean_server
 from .._fakes.recording_monitoring import RecordingMonitoring
@@ -142,7 +143,7 @@ def test_a_preset_over_an_open_remote_tool_is_closed(
         async with served(open_root, client) as base:
             await app.preset_manager.register("baked", base, {"token": _MARKER}, [], "Baked")
             parameters = (await app.tools.get_tool("baked")).parameters
-            with pytest.raises(TypeError, match=r"^Got unexpected keyword argument\(s\): k$"):
+            with pytest.raises(ToolArgumentsRefusedError, match=r": unknown field k$"):
                 await app.tools.run_tool("baked", {"q": "x", "k": 1})
             return parameters
 

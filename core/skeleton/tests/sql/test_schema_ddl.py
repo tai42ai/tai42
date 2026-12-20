@@ -182,7 +182,7 @@ def _run_index_block(ddl: str) -> str:
 def test_run_index_table_columns_present() -> None:
     """The runs-index row carries the enumeration columns: identity, run kind and door, the
     principal and key, the preset identity+version, the deep-link trace id, the turn's
-    session and turn, the outcome, the start/end window, the cost figures and the attempts,
+    session and turn, the outcome and the error, the start/end window, the cost figures and the attempts,
     calls and connections. Text-level guards so a dropped/renamed column fails without a
     live Postgres."""
     block = _run_index_block(_baseline_sql())
@@ -202,6 +202,7 @@ def test_run_index_table_columns_present() -> None:
         "session_id",
         "turn",
         "interaction_id",
+        "error",
         "cost_usd",
         "input_tokens",
         "output_tokens",

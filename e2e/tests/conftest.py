@@ -34,9 +34,6 @@ from tai42_e2e.manifests import (
     build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
-    build_agent_async_park_stack,
-    build_agent_route_park_stack,
-    build_agents_redis_stack,
     build_agents_stack,
     build_api_router_stack,
     build_async_park_authz_stack,
@@ -54,7 +51,6 @@ from tai42_e2e.manifests import (
     build_connections_stack,
     build_core_stack,
     build_dead_collector_monitoring_stack,
-    build_deep_agent_durable_stack,
     build_default_router_stack,
     build_discovered_connectors_stack,
     build_doors_stack,
@@ -76,6 +72,7 @@ from tai42_e2e.manifests import (
     build_projection_stack,
     build_recycle_stack,
     build_replicas_stack,
+    build_route_park_stack,
     build_runs_scope_stack,
     build_sandbox_local_claude_stack,
     build_sandbox_local_stack,
@@ -793,70 +790,19 @@ def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 
 @pytest.fixture(scope="module")
-def agents_redis_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    """REPLICAS agents stack on the production-default langgraph ``redis``
-    checkpoint/store provider. Gated on the module-capable checkpoint Redis: when
-    ``TAI_E2E_CHECKPOINT_REDIS_URL`` is unset the module skips with the compose
-    hint (``infra.checkpoint_redis`` is None)."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("agents-redis"),
-        build_agents_redis_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
-    )
-
-
-@pytest.fixture(scope="module")
-def agent_async_park_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """REPLICAS agents stack on the redis checkpoint provider plus the durable agent park
-    index — the AGENT async ``ask`` park lifecycle (a ``tools_agent`` run parks on A,
-    resolves on B via an answer or the 1s expiry reaper). Gated on the module-capable
-    checkpoint Redis, like ``agents_redis_stack``."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("agent-async-park"),
-        build_agent_async_park_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
-    )
-
-
-@pytest.fixture(scope="module")
-def agent_route_park_stack(
+def route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile on DURABLE agent state with no model access, yielding ``(stack, root_token)``:
-    its web route doors park caller asks in-process.
+    """The route-park profile (``build_route_park_stack``), yielding ``(stack, root_token)``: its web
+    route doors park caller asks in-process.
 
-    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too), and gated
-    on the module-capable checkpoint Redis like ``agent_async_park_stack``."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
+    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too)."""
     with boot_seeded_stack(
         infra,
-        tmp_path_factory.mktemp("agent-route-park"),
-        build_agent_route_park_stack,
+        tmp_path_factory.mktemp("route-park"),
+        build_route_park_stack,
         functools.partial(seed_bridge_authz, infra),
-        allocate_checkpoint_db=True,
     ) as booted:
         yield booted
 
@@ -959,9 +905,9 @@ def memory_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 
 @pytest.fixture(scope="module")
-def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    # The compose monitoring profile's coordinates.
-    resource_kwargs = compose_monitoring_resources(os.environ)
+def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
+    # The compose monitoring profile's coordinates, and the scripted model a model call asks.
+    resource_kwargs = {**compose_monitoring_resources(os.environ), "llm_base_url": llm_stub.base_url}
     yield from _boot(
         infra, tmp_path_factory.mktemp("monitoring"), build_monitoring_stack, resource_kwargs=resource_kwargs
     )
@@ -1117,38 +1063,4 @@ def claude_docker_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) 
         build_claude_docker_stack,
         resource_kwargs=connector_keys(),
         seed_auth=True,
-    )
-
-
-@pytest.fixture
-def checkpoint_redis_configured(infra: Infra) -> None:
-    """Skip, with the compose hint, a test that boots its own stack on the module-capable checkpoint
-    Redis (``fresh_stack(..., allocate_checkpoint_db=True)``) when that Redis is not configured, the
-    same gate the checkpoint-Redis stack fixtures apply."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-
-
-@pytest.fixture(scope="module")
-def deep_agent_durable_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """REPLICAS + redis checkpoint + fake persistent sandbox — the ``langchain_deep_agent`` durable
-    parity home (workspace-survives-turn, cross-worker resume, the per-workspace lease). Gated on
-    the module-capable checkpoint Redis, like ``agent_async_park_stack``."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("deep-agent-durable"),
-        build_deep_agent_durable_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
     )

@@ -1,5 +1,5 @@
 """Oracles for the preset reference graph — the uses / used_by cross-reference maps over
-an agent's ``tool_names`` and a base tool's declared ``tool_refs`` extractor."""
+a base tool's declared ``tool_refs`` extractor."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def test_uses_used_by_reference_chain(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
             await store_preset_body("lonely", "weather", {"units": "x"})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
@@ -41,7 +41,7 @@ def test_presets_facet_used_by_seam(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             assert await instance.app.presets.used_by("leaf") == ["composer"]
             assert await instance.app.presets.used_by("composer") == []
@@ -77,7 +77,7 @@ def test_uses_excludes_self_and_non_preset_base_tools(versioning_pg) -> None:
             # ``selfref`` names itself and the base tool ``weather`` (a registered
             # non-preset tool). Self is never listed and a non-preset tool is not in
             # the population, so ``uses`` is empty.
-            await store_preset_body("selfref", "authorable_agent", {"tool_names": ["selfref", "weather"]})
+            await store_preset_body("selfref", "plan_tool", {"plan": {"refs": ["selfref", "weather"]}})
 
             rows = {r["name"]: r for r in await preset_ops.list_presets()}
             assert rows["selfref"]["uses"] == []
@@ -90,7 +90,7 @@ def test_get_row_carries_same_references_as_list_row(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             list_row = next(r for r in await preset_ops.list_presets() if r["name"] == "composer")
             get_row = await preset_ops.get_preset(name="composer")
@@ -105,7 +105,7 @@ def test_used_by_matches_referees_op(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await store_preset_body("leaf", "weather", {"units": "v"})
-            await store_preset_body("composer", "authorable_agent", {"tool_names": ["leaf"]})
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": ["leaf"]}})
 
             leaf_row = next(r for r in await preset_ops.list_presets() if r["name"] == "leaf")
             holders = (await preset_ops.preset_referees(name="leaf", action="rename"))["holders"]

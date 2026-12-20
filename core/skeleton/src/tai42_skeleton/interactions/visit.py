@@ -32,6 +32,7 @@ address or subject-tracks it.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -60,6 +61,8 @@ from tai42_contract.interactions import (
     VisitAct,
     VisitOutcome,
     VisitRequestError,
+    current_caller_ask_landing,
+    declare_holder_caller_ask_landing,
 )
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
@@ -391,7 +394,9 @@ async def _resume_one(
     (``resume_lineage``) unconditionally and settles delivery by
     ``receives_outcome``. The resumed run writes under the ``continuation`` door with the PARK's
     captured candidates and actor, never under the resumer's door; with a receiver it runs under the
-    resumer's turn (:func:`_resumer_context`), one without a receiver under the park's own.
+    resumer's turn (:func:`_resumer_context`), one without a receiver under the park's own. A caller
+    ask the resumed run raises is judged, with a receiver, by the declaration the resumer stands
+    under (a holder's, else its door's), and without one by the park's stored door declaration.
     ``answer`` is the EFFECTIVE
     answer ``check_answer`` returned (a FORM's hidden fields dropped) — recorded and delivered, so
     a resumed run receives the same effective answer every other answer door records. ``on_act``
@@ -433,32 +438,36 @@ async def _resume_one(
         if request.continuation_state_context is not None
         else candidates
     )
-    return await drive_and_deliver(
-        store,
-        identity=request.continuation_identity or "",
-        fingerprint=fingerprint,
-        tool=request.continuation_tool or "",
-        interaction_id=item.id,
-        answer=answer,
-        answered_by=response.answered_by,
-        # A caller resume is not a medium message: it quotes nothing and carries no params.
-        reply_to_medium_message_id=None,
-        params=None,
-        park_context=request.continuation_state_context,
-        resumer_context=_resumer_context(request.continuation_state_context) if receives_outcome else None,
-        park_asked_by=request.asked_by,
-        caller_ask_landing=request.caller_ask_landing,
-        chain_keys=request.chain_keys,
-        delivery=request.delivery,
-        run_delivery_id=request.run_delivery_id,
-        candidates=park_candidates,
-        receives_outcome=receives_outcome,
-        deferred_binding=request.deferred_binding,
-        run_input=request.run_input,
-        door_id=request.door_id,
-        output_stages=request.deferred_output_stages,
-        session=request.session,
+    resumer_landing: AbstractContextManager[None] = (
+        declare_holder_caller_ask_landing(current_caller_ask_landing()) if receives_outcome else nullcontext()
     )
+    with resumer_landing:
+        return await drive_and_deliver(
+            store,
+            identity=request.continuation_identity or "",
+            fingerprint=fingerprint,
+            tool=request.continuation_tool or "",
+            interaction_id=item.id,
+            answer=answer,
+            answered_by=response.answered_by,
+            # A caller resume is not a medium message: it quotes nothing and carries no params.
+            reply_to_medium_message_id=None,
+            params=None,
+            park_context=request.continuation_state_context,
+            resumer_context=_resumer_context(request.continuation_state_context) if receives_outcome else None,
+            park_asked_by=request.asked_by,
+            caller_ask_landing=request.caller_ask_landing,
+            chain_keys=request.chain_keys,
+            delivery=request.delivery,
+            run_delivery_id=request.run_delivery_id,
+            candidates=park_candidates,
+            receives_outcome=receives_outcome,
+            deferred_binding=request.deferred_binding,
+            run_input=request.run_input,
+            door_id=request.door_id,
+            output_stages=request.deferred_output_stages,
+            session=request.session,
+        )
 
 
 def _resumer_context(park_context: StateContext | None) -> StateContext | None:

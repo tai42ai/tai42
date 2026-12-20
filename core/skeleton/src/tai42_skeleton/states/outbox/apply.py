@@ -26,6 +26,7 @@ from psycopg.errors import LockNotAvailable
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import TraceContext
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 
@@ -69,10 +70,6 @@ def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[
 def in_flight_tasks() -> set[asyncio.Task[Any]]:
     """The tracked tasks still running."""
     return {task for task in _in_flight if not task.done()}
-
-
-def _error_text(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"
 
 
 # -- the record part --------------------------------------------------------
@@ -210,7 +207,7 @@ async def _attempt_failed(
     outcome = await store.outbox_record_failure(
         row_id,
         phase=phase,
-        error=_error_text(exc),
+        error=named_error_text(exc),
         transient=transient,
         max_attempts=states_settings().outbox_max_attempts,
         retry_base_seconds=states_settings().outbox_retry_base_seconds,
@@ -224,7 +221,7 @@ async def _attempt_failed(
             "states outbox: pending save %s failed in its %s phase and moved on before the failure was recorded: %s",
             row_id,
             phase,
-            _error_text(exc),
+            named_error_text(exc),
             exc_info=exc,
         )
         return RowApply("not_pending", error=exc)
@@ -235,7 +232,7 @@ async def _attempt_failed(
             row_id,
             attempts,
             phase,
-            _error_text(exc),
+            named_error_text(exc),
         )
         return RowApply("retry", error=exc)
     metrics.failed.labels(phase).inc()

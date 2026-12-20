@@ -128,7 +128,7 @@ material. `SANDBOX_DOCKER_NETFILTER_IMAGE` is required too: the image, pinned by
 the one-shot container that programs the engine's packet filter, the engine's own image,
 which carries `iptables` and `ip6tables`. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
 `SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, and the
-shared TTL / reap / exec-timeout knobs round out the group.
+shared reap interval (`SANDBOX_DOCKER_REAP_INTERVAL_SECONDS`) round out the group.
 
 ## Prepared environment
 

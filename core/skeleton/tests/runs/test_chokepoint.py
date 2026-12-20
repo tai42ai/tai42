@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager
+from functools import partial
 from typing import Any
 
 import pytest
@@ -34,13 +35,17 @@ from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.monitoring import RunTraceRoot
 
 import tai42_skeleton.runs.chokepoint as chokepoint
+from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.monitoring import reset_monitoring
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin
+from tai42_skeleton.settings.turn import TurnSettings
+from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
 from .._fakes.recording_monitoring import monitoring_app
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from .._refused_characters import refused_characters
 
 _PARENT = "b" * 16
 
@@ -93,7 +98,7 @@ async def test_success_records_start_and_terminal(wire):
     assert store.starts[0]["preset_version"] == 4
     assert store.starts[0]["trace_id"] == "trace-1"
     assert len(store.terminals) == 1
-    assert store.terminals[0]["outcome"] == "success"
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("success", None)
     assert store.terminals[0]["run_id"] == store.starts[0]["run_id"]
 
 
@@ -140,7 +145,7 @@ async def test_parked_result_records_parked(wire):
     parked = SuspendedInteraction(interaction_id="i1", expiry_at=None)
     async with _record("wx", 1, arguments={}) as run:
         run.observe(parked)
-    assert store.terminals[0]["outcome"] == "parked"
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("parked", None)
 
 
 async def test_resume_buffered_result_records_parked_with_no_interaction_id(wire):
@@ -153,12 +158,26 @@ async def test_resume_buffered_result_records_parked_with_no_interaction_id(wire
     assert store.terminals[0]["interaction_id"] is None
 
 
-async def test_exception_records_error_and_propagates(wire):
+@pytest.mark.parametrize(
+    ("raised", "text"), [(ValueError("boom"), "boom"), (ValueError(), "ValueError")], ids=["text", "no text"]
+)
+async def test_exception_records_error_with_its_text_and_propagates(wire, raised, text):
     store = wire(store=RecordingRunIndexStore())
-    with pytest.raises(ValueError, match="boom"):
+    with pytest.raises(ValueError) as caught:  # noqa: PT011 the raised instance itself is asserted
         async with _record("wx", 1, arguments={}):
-            raise ValueError("boom")
-    assert store.terminals[0]["outcome"] == "error"
+            raise raised
+    assert caught.value is raised
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", text)
+
+
+@refused_characters
+async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_replaced(wire, text, held):
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(ValueError) as caught:  # noqa: PT011 the text itself is asserted
+        async with _record("wx", 1, arguments={}):
+            raise ValueError(text)
+    assert str(caught.value) == text
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", held)
 
 
 async def test_cancellation_records_aborted_and_propagates(wire):
@@ -167,8 +186,8 @@ async def test_cancellation_records_aborted_and_propagates(wire):
     store = wire(store=RecordingRunIndexStore())
     with pytest.raises(asyncio.CancelledError):
         async with _record("wx", 1, arguments={}):
-            raise asyncio.CancelledError()
-    assert store.terminals[0]["outcome"] == "aborted"
+            raise asyncio.CancelledError("the caller left")
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("aborted", None)
 
 
 async def test_real_task_cancellation_records_aborted_then_cancels(wire):
@@ -186,6 +205,58 @@ async def test_real_task_cancellation_records_aborted_then_cancels(wire):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert store.terminals[0]["outcome"] == "aborted"
+
+
+async def _until_cut() -> None:
+    await asyncio.Event().wait()
+
+
+async def _until_cut_over_a_question(sensitive: bool) -> None:
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError as exc:
+        turn_budget_module.mark_parked_question(exc, "i-1", "what is the code?", sensitive)
+        raise
+
+
+async def _until_cut_into_a_timeout() -> None:
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        raise TimeoutError("the wait ended") from None
+
+
+_SPENT = "turn exceeded the 0.01s turn timeout"
+_OVER_A_QUESTION = f"{_SPENT} while waiting on an unanswered question (interaction i-1): "
+
+
+@pytest.mark.parametrize(
+    ("body", "text"),
+    [
+        (_until_cut, _SPENT),
+        (partial(_until_cut_over_a_question, False), f"{_OVER_A_QUESTION}what is the code?"),
+        (partial(_until_cut_over_a_question, True), f"{_OVER_A_QUESTION}[sensitive question]"),
+        (_until_cut_into_a_timeout, _SPENT),
+    ],
+    ids=["plain", "a question", "a sensitive question", "the cut raised as a timeout"],
+)
+async def test_a_run_its_turn_budget_cut_records_the_error_its_caller_gets(wire, monkeypatch, body, text):
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=0.01))
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(TurnTimeoutError) as caught:
+        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+            await body()
+    assert str(caught.value) == text
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", text)
+
+
+async def test_a_run_cancelled_before_its_turn_budget_is_spent_records_aborted(wire, monkeypatch):
+    monkeypatch.setattr(turn_budget_module, "turn_settings", lambda: TurnSettings(timeout_seconds=3600))
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(asyncio.CancelledError):
+        async with turn_budget_module.turn_budget(), _record("wx", 1, arguments={}):
+            raise asyncio.CancelledError()
     assert store.terminals[0]["outcome"] == "aborted"
 
 

@@ -2,9 +2,8 @@
 
 Two complementary walks assert the same rule: every import root reachable from
 ``tai42_agents`` on the server is on the allowlist. The rule (see the README): the shipped
-package imports ``tai42-contract`` + ``tai42-kit`` + the agent runtime (deepagents /
-langgraph / langchain-core / langchain / langchain-anthropic / pydantic) and their
-dependency closure ONLY, plus the Python standard library. Anything else --
+package imports ``tai42-contract`` + ``tai42-kit`` + ``pydantic`` / ``pydantic-settings`` and
+their dependency closure ONLY, plus the Python standard library. Anything else --
 ``tai42-skeleton`` (which sits a layer above and must never be pulled in) or any
 package that is not a declared dependency of the shipped wheel -- is absent from
 the allowlist and fails the test loudly.
@@ -34,6 +33,7 @@ module only where a server module does.
 from __future__ import annotations
 
 import ast
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -44,7 +44,7 @@ import pytest
 PACKAGE = "tai42_agents"
 ALLOWED_FIRST_PARTY = frozenset({PACKAGE, "tai42_contract", "tai42_kit"})
 
-# The agent runtime and its full dependency closure -- every third-party root
+# The declared dependencies' full closure -- every third-party root
 # the shipped ``tai42_agents`` graph pulls in. This mirrors the resolved runtime
 # environment: adding a runtime dependency that brings a new root means adding
 # that root here, but only when it is a genuine dependency of the shipped
@@ -52,72 +52,28 @@ ALLOWED_FIRST_PARTY = frozenset({PACKAGE, "tai42_contract", "tai42_kit"})
 ALLOWED_THIRD_PARTY = frozenset(
     {
         "annotated_types",
-        "anthropic",
         "anyio",
         "attr",
         "attrs",
-        "beartype",
-        "bracex",
         "cachetools",
-        "certifi",
-        "charset_normalizer",
-        "click",
-        "deepagents",
-        "distro",
-        "docstring_parser",
         "dotenv",
-        "exceptiongroup",
-        "filetype",
-        "httpx",
-        "httpx_sse",
         "idna",
-        "jiter",
-        "jsonpatch",
         "jsonpointer",
         "jsonschema",
         "jsonschema_specifications",
-        "key_value",
-        "langchain",
-        "langchain_anthropic",
-        "langchain_core",
-        "langchain_protocol",
-        "langgraph",
-        "langgraph_sdk",
-        "langsmith",
-        "orjson",
-        "ormsgpack",
-        "packaging",
         # tai42_kit's compute pool, which runs the kit's jq evaluation in worker processes.
         "pebble",
-        "platformdirs",
         "pydantic",
         "pydantic_core",
         "pydantic_settings",
-        "pygments",
-        "python_multipart",
         "referencing",
-        "requests",
-        "requests_toolbelt",
         "rfc3339_validator",
-        "rich",
         "rpds",
         "ruamel",
         "six",
-        "sniffio",
-        "sse_starlette",
-        "starlette",
-        "tenacity",
         "typing_extensions",
         "typing_inspection",
-        "urllib3",
-        "uuid_utils",
-        "uvicorn",
-        "watchfiles",
-        "wcmatch",
-        "websockets",
-        "xxhash",
         "yaml",
-        "zstandard",
     }
 )
 
@@ -136,6 +92,10 @@ OUT_OF_PACKAGE = "<out of the package>"
 # cython runtime carries its version, sysconfigdata carries the platform), so
 # they are matched by shape, never by literal.
 _ARTIFACT_ROOTS = frozenset({"__main__", "__mp_main__", "cython_runtime", "_virtualenv"})
+
+# A child that inherits either variable starts coverage measurement at interpreter startup, which
+# would put the measuring tool in the graph the walk observes.
+_MEASUREMENT_VARIABLES = frozenset({"COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG"})
 
 
 def _is_runtime_artifact(root: str) -> bool:
@@ -156,9 +116,9 @@ def _allowed_in_engine(root: str) -> bool:
 
 
 # Program run in the subprocess: install a meta-path finder that simulates the
-# shipped install (below), bind a stub app to the ``tai42_app`` handle (the agent
-# modules register through ``tai42_app.agents.agent(name)`` or ``tai42_app.agent_kinds.register``
-# at import time, so the handle must be bound first, exactly as the host binds it before importing a
+# shipped install (below), bind a stub app to the ``tai42_app`` handle (a kind's
+# module registers through ``tai42_app.agent_kinds.register`` at import time, so the
+# handle must be bound first, exactly as the host binds it before importing a
 # manifest module), import tai42_agents and every submodule, then print each
 # imported root that is NOT on the allowlist.
 #
@@ -219,33 +179,13 @@ sys.meta_path.insert(0, _CleanEnvFinder())
 from tai42_contract.app import tai42_app
 
 
-class _StubAgents:
-    def agent(self, name, tags=None, meta=None):
-        def decorator(agent_cls):
-            return agent_cls
-
-        return decorator
-
-
 class _StubAgentKinds:
     def register(self, kind):
         pass
 
 
-class _StubTools:
-    def tool(self, *args, **kwargs):
-        def decorator(func):
-            return func
-
-        if args and callable(args[0]):
-            return decorator(args[0])
-        return decorator
-
-
 class _StubApp:
-    agents = _StubAgents()
     agent_kinds = _StubAgentKinds()
-    tools = _StubTools()
 
 
 tai42_app.bind(_StubApp())
@@ -310,6 +250,7 @@ def test_shipped_package_imports_only_allowlisted_roots() -> None:
         [sys.executable, "-c", _CHILD_PROGRAM],
         capture_output=True,
         text=True,
+        env={name: value for name, value in os.environ.items() if name not in _MEASUREMENT_VARIABLES},
     )
     assert result.returncode == 0, (
         f"importing the shipped tai42_agents graph failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"

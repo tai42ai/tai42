@@ -133,7 +133,6 @@ identity must never leak through. Every knob below is ordinary env.
 | `SANDBOX_DOCKER_DEFAULT_MEMORY_MB` | unset | Fallback memory cap (MiB) applied only when a session spec leaves `memory_mb` unset. |
 | `SANDBOX_DOCKER_PULL_POLICY` | `missing` | `missing` pulls an image only when absent; `never` refuses to pull (airgapped) and a missing image raises. |
 | `SANDBOX_DOCKER_REAP_INTERVAL_SECONDS` | `300` | Sweep interval of the platform reaper while this provider is bound. |
-| `SANDBOX_DOCKER_EXEC_DEFAULT_TIMEOUT_SECONDS` | `300` | Timeout bounding a consumer's short exec that names none (e.g. the deep agent's file operations). |
 
 A session spec's `cpu` / `memory_mb` always win over the defaults; the provider
 never silently runs uncapped when a cap was requested, and rejects a cap it

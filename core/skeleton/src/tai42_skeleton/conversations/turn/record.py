@@ -32,6 +32,7 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ToolOutcome,
     failure_line,
 )
+from tai42_skeleton.runs.recorded_values import failure_text
 
 
 def _new_record(
@@ -264,6 +265,7 @@ def _outcome_text_fields(
             reply_pending=outcome.reply_pending,
         )
     if isinstance(outcome, _FailedOutcome):
+        error = failure_text(outcome.error)
         line = failure_line(route, outcome, inbound_kind=inbound_kind)
         if line is None:
             if outcome.leading_parts:
@@ -272,10 +274,10 @@ def _outcome_text_fields(
                 door,
                 channel_answer_status="error",
                 api_answer_status="error",
-                detail=outcome.error,
+                detail=error,
                 reply_pending=False,
             )
-        return _line_fields([*outcome.leading_parts, _text_part(line)], outcome.error)
+        return _line_fields([*outcome.leading_parts, _text_part(line)], error)
     return _line_fields(outcome.parts, None)
 
 

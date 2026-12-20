@@ -1,8 +1,8 @@
 """Settings for the Docker sandbox provider (the ``SANDBOX_DOCKER_`` env group).
 
 :class:`DockerSandboxSettings` mixes in
-:class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the reap interval and the
-default per-``exec`` timeout this provider dispatches (read through
+:class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the reap interval this
+provider dispatches (read through
 :meth:`DockerSandbox.dispatch_settings`): those names, defaults and reload classes
 are declared once there, under this group's own prefix. The group claims its prefix
 (``env_prefix_owned``): an unknown ``SANDBOX_DOCKER_*`` name is refused at boot.

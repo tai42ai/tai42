@@ -277,6 +277,14 @@ class TurnEngine:
             if isinstance(frame, EventFrame) and frame.event.name == "error"
         ]
 
+    def turns_failed(self) -> list[tuple[int, str]]:
+        """Each ``error`` event sent that fails its turn, in order, as its turn and its code."""
+        return [
+            (frame.turn, frame.event.data["code"])
+            for frame in self.delivery.sent
+            if isinstance(frame, EventFrame) and frame.event.name == "error" and frame.event.data.get("fails_turn")
+        ]
+
 
 def turn_frame(number: int, text: str | None = "hello", *attachments: Attachment) -> TurnFrame:
     turn_input = TurnInput(text=text, attachments=list(attachments), unseen=[])

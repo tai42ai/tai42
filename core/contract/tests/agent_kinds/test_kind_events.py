@@ -13,9 +13,9 @@ from tai42_contract.agent_kinds import (
     AskWithdrawn,
     EngineToolResult,
     ErrorEvent,
-    FailureText,
     FinalMessage,
     KindEvent,
+    KindFailure,
     MessageFinalEvent,
     MessageText,
     ReasoningDeltaEvent,
@@ -87,7 +87,25 @@ def test_an_event_of_a_frame_without_its_frame_id_is_refused() -> None:
 
 
 def test_an_error_from_no_frame_carries_none() -> None:
-    assert kind_event_refusal("neutral", ErrorEvent(data=FailureText(code="transport", message="gone"))) is None
+    assert kind_event_refusal("neutral", ErrorEvent(data=KindFailure(code="transport", message="gone"))) is None
+
+
+@pytest.mark.parametrize(
+    ("said", "dumped"),
+    [
+        pytest.param({}, {}, id="unsaid"),
+        pytest.param({"fails_turn": False}, {}, id="goes on"),
+        pytest.param({"fails_turn": True}, {"fails_turn": True}, id="fails its turn"),
+    ],
+)
+def test_an_error_names_that_it_fails_its_turn_only_where_it_does(
+    said: dict[str, bool], dumped: dict[str, bool]
+) -> None:
+    failure = {"code": "transport", "message": "gone"}
+    event = _EVENTS.validate_python({"event": "error", "data": {**failure, **said}})
+    assert isinstance(event, ErrorEvent)
+    assert event.data.fails_turn is bool(dumped)
+    assert event.data.model_dump(mode="json") == {**failure, **dumped}
 
 
 def test_a_usage_with_every_figure_null_and_no_frame_is_accepted() -> None:

@@ -11,17 +11,20 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel
-from tai42_contract.channels import Channel, ChannelDelivery
+from tai42_contract.channels import Channel, ChannelAddress, ChannelDelivery
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchPolicy, MediaItem
 from tai42_kit.settings import require
 
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim
 from tai42_skeleton.interactions.ask import delivery, persist, timing
 from tai42_skeleton.interactions.ask import payload as payload_shaping
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
+from tai42_skeleton.interactions.ask.question_media import question_media
 from tai42_skeleton.interactions.ask.validate import AskValidation
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -71,6 +74,7 @@ class PreparedAsk:
     callback: timing.CallbackTicket | None
     store: InteractionStore
     reply_key: str
+    media_claim: SendClaim | None = None
 
     def delivery_frame(self) -> ChannelDelivery:
         """The frame the ask's channel is sent: its rendered question, its callback link and its deadline."""
@@ -108,10 +112,13 @@ class PreparedAsk:
             question=self.question,
             sensitive=self.sensitive,
             session_id=session_id,
+            claim=self.media_claim,
         )
 
     async def leave_undelivered(self) -> None:
         """Report the ask's channel delivery over with nothing sent: an end logged before its persist closed it."""
+        if self.media_claim is not None:
+            await self.media_claim.release()
         if self.channel is None:
             return
         await delivery.report_left_undelivered(self.store, self.interaction_id, self.window)
@@ -140,35 +147,21 @@ class AskDraft:
     session: str | None
 
     async def persist(self) -> PreparedAsk:
-        """Persist the question: from here on it may be read, answered and expired."""
+        """Persist the question: from here on it may be read, answered and expired.
+
+        The media the question names, its form's pictures among them, are taken first, for the record of its channel
+        send: a pending upload of the acting principal is claimed, and refused on a question no such record is written
+        for (one for the inbox or a caller, or on an address with no conversation route).
+        """
         shape = self.shape
-        reply_key = self.store.reply_key(self.interaction_id)
-        stored_media = await persist.persist_question(
-            self.store,
-            self.window,
-            self.callback,
-            self.park_binding,
-            interaction_id=self.interaction_id,
-            group=self.group,
-            question=shape.question,
-            fmt=self.validation.fmt,
-            format_payload=self.format_payload,
-            reaction_tool=shape.reaction_tool,
-            on_mismatch=shape.on_mismatch,
-            reply_to=reply_key,
-            sensitive=shape.sensitive,
-            channel=self.channel,
-            recipient=self.recipient,
-            sender_identity=self.sender_identity,
-            addressee=self.validation.addressee,
-            media=shape.media,
-            mode=self.mode,
-            expiry_at=self.expiry_at,
-            to=self.to,
-            payload=shape.payload,
-            on_expiry=self.on_expiry,
-            session=self.session,
-        )
+        media = None if shape.media is None else [MediaItem.model_validate(item) for item in shape.media]
+        named = question_media(media, self.validation.fmt, self.format_payload)
+        claim = await open_send_claim(named, channel=self.channel, resolve_address=self._address_resolver())
+        try:
+            stored_media = await self._persist_question(media)
+        except BaseException:
+            await claim.release()
+            raise
         return PreparedAsk(
             interaction_id=self.interaction_id,
             group=self.group,
@@ -187,7 +180,43 @@ class AskDraft:
             window=self.window,
             callback=self.callback,
             store=self.store,
-            reply_key=reply_key,
+            reply_key=self.store.reply_key(self.interaction_id),
+            media_claim=claim,
+        )
+
+    def _address_resolver(self) -> Callable[[], ChannelAddress] | None:
+        channel_obj = self.validation.channel_obj
+        if channel_obj is None or self.to == "caller":
+            return None
+        return partial(channel_obj.resolve_address, self.recipient, self.sender_identity)
+
+    async def _persist_question(self, media: list[MediaItem] | None) -> list[MediaItem] | None:
+        shape = self.shape
+        return await persist.persist_question(
+            self.store,
+            self.window,
+            self.callback,
+            self.park_binding,
+            interaction_id=self.interaction_id,
+            group=self.group,
+            question=shape.question,
+            fmt=self.validation.fmt,
+            format_payload=self.format_payload,
+            reaction_tool=shape.reaction_tool,
+            on_mismatch=shape.on_mismatch,
+            reply_to=self.store.reply_key(self.interaction_id),
+            sensitive=shape.sensitive,
+            channel=self.channel,
+            recipient=self.recipient,
+            sender_identity=self.sender_identity,
+            addressee=self.validation.addressee,
+            media=media,
+            mode=self.mode,
+            expiry_at=self.expiry_at,
+            to=self.to,
+            payload=shape.payload,
+            on_expiry=self.on_expiry,
+            session=self.session,
         )
 
 

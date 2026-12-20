@@ -49,6 +49,7 @@ from tai42_skeleton.operations._broadcast import (
     op_start_census,
     validate_fleet_targets,
 )
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.recycle import RecycleReport
@@ -305,7 +306,7 @@ class _BroadcastMixin(_ConfigServiceBase):
                 ReloadConfig(op="reload_config"), None, local, expected_at_start=expected_at_start
             )
         except Exception as broadcast_error:
-            error = _noting_span_release(f"{type(broadcast_error).__name__}: {broadcast_error}", span_release_error)
+            error = _noting_span_release(named_error_text(broadcast_error), span_release_error)
             report = FleetResult(op="reload_config", reachable=False, error=error)
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
@@ -337,7 +338,7 @@ class _BroadcastMixin(_ConfigServiceBase):
             result = await reload_gate.run(self._admin.reload_config, reimports=True)
         except Exception as exc:
             failed = LocalApplyResult(
-                outcome=OpOutcome.failed, payload=discarded_build_statement(exc), error=f"{type(exc).__name__}: {exc}"
+                outcome=OpOutcome.failed, payload=discarded_build_statement(exc), error=named_error_text(exc)
             )
             return failed, None, exc
         return LocalApplyResult(outcome=OpOutcome.applied, payload=result), result, None
@@ -419,9 +420,9 @@ class _BroadcastMixin(_ConfigServiceBase):
             # caller treats the change as landed-but-propagation-failed and restores or
             # converges rather than half-writing. A local reload that ALSO failed is
             # noted in the report error so it is not lost behind the broadcast error.
-            error = f"{type(broadcast_error).__name__}: {broadcast_error}"
+            error = named_error_text(broadcast_error)
             if local_failure is not None:
-                error = f"{error} (local reload also failed: {type(local_failure).__name__}: {local_failure})"
+                error = f"{error} (local reload also failed: {named_error_text(local_failure)})"
             report = FleetResult(op=op_name, reachable=False, error=_noting_span_release(error, span_release_error))
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
@@ -562,7 +563,7 @@ def _noting_roll_failure(report: FleetResult, roll_error: Exception, *, change: 
     named failed.
     """
     failed = report.error
-    cause = f"{type(roll_error).__name__}: {roll_error}"
+    cause = named_error_text(roll_error)
     if isinstance(roll_error, RollHandOffUnknownError):
         state = also_state = "may have been sent to its member, and its answer is not known"
     else:

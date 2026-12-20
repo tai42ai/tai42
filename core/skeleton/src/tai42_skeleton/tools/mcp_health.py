@@ -21,6 +21,8 @@ from typing import Any
 
 from tai42_kit.logging import redact_urls_in_text
 
+from tai42_skeleton.runs.recorded_values import error_text
+
 
 def redact_probe_error(text: str) -> str:
     """Redact URL-embedded credentials in a probe error: each URL's userinfo and query values become ``***``."""
@@ -69,7 +71,7 @@ def record_failure(title: str, exc: BaseException) -> None:
     The stored message never carries URL-embedded credentials — it is a read-tier surface.
     """
     ts = _now_iso()
-    message = redact_probe_error(str(exc))
+    message = redact_probe_error(error_text(exc))
     with _HEALTH_LOCK:
         entry = _HEALTH.setdefault(title, _McpHealth())
         entry.last_error = {"type": type(exc).__name__, "message": message, "at": ts}

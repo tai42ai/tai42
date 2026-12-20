@@ -13,6 +13,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn.message_media import claimed_message_media, named_media_ids, parts_media
 from tai42_skeleton.conversations.turn.record import _answer_fields, _new_record
 
 
@@ -56,6 +57,11 @@ async def operator_send(
     excludes both, header/footer require a choice surface, template standalone) raises before
     any state is
     written.
+
+    A ``media`` or ``header`` naming a media of this platform by its served reference is claimed for the record,
+    settled before the delivery starts, so the channel that fetches it is served it: a pending upload of
+    ``operator_principal`` becomes the record's. An id that is unknown, expired or another's pending upload refuses the
+    send (400) with nothing written or sent. Any other url, and an image an ask stored, is sent as it is.
 
     The send is a transcript write and nothing else: a tool target reads the operator's line at its
     next turn, in that turn's ``turn.unseen``.
@@ -122,6 +128,8 @@ async def operator_send(
             origin="operator",
             operator_send=True,
         )
-        await cache.get_conversations_manager().records.create_record(record, route=route, refresh_mode=True)
+        media_ids = named_media_ids(parts_media(answer_parts))
+        async with claimed_message_media(media_ids, message_id=message_id, principal=operator_principal):
+            await cache.get_conversations_manager().records.create_record(record, route=route, refresh_mode=True)
         spawn_delivery(message_id)
     return message_id

@@ -17,7 +17,7 @@ from tai42_skeleton.operations.registry import OperationMetadata, OperationRegis
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
-    from tai42_contract.tools import ToolRunKind
+    from tai42_contract.tools import ToolRefsExtractor, ToolRunKind
 
 # The attribute the metadata record is stamped onto the decorated function.
 OPERATION_ATTR = "__operation__"
@@ -50,6 +50,8 @@ def operation(
     no_body_reason: str | None = None,
     enveloped: bool = True,
     run_kind: ToolRunKind | None = None,
+    pauses: bool = False,
+    tool_refs: ToolRefsExtractor | None = None,
     registry: OperationRegistry | None = None,
 ) -> Callable[[_AsyncOpT], _AsyncOpT]:
     """Declare a function as an operation and register it.
@@ -95,6 +97,10 @@ def operation(
 
     ``run_kind`` is the run kind a dispatch of the operation's projected tool starts; its tool face
     carries it as its ``TOOL_META_RUN_KIND`` declaration. ``None`` (the default): a ``tool`` run.
+    ``pauses`` declares that the operation's projected tool may answer with a park; its tool face
+    carries it as its ``TOOL_META_PAUSES`` declaration.
+    ``tool_refs`` reads the tool names a kwargs blob of the operation's projected tool composes; its
+    tool face is registered with it as its declared extractor.
     """
     target_registry = registry if registry is not None else operation_registry
 
@@ -119,6 +125,8 @@ def operation(
             no_body_reason=no_body_reason,
             enveloped=enveloped,
             run_kind=run_kind,
+            pauses=pauses,
+            tool_refs=tool_refs,
         )
         target_registry.register(metadata)
         setattr(func, OPERATION_ATTR, metadata)

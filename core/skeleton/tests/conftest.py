@@ -45,7 +45,7 @@ if not os.path.basename(os.environ.get("PROMETHEUS_MULTIPROC_DIR", "")).startswi
     atexit.register(shutil.rmtree, os.environ["PROMETHEUS_MULTIPROC_DIR"], ignore_errors=True)
 
 # The manifest-driven suites name fixture packages by dotted path
-# (``tests.fixtures.dummy_agent``, ``tests.app._fixtures.extended_tools``) that the app's
+# (``tests.presets._fixtures``, ``tests.app._fixtures.extended_tools``) that the app's
 # own importer resolves through ``importlib`` and, on reload, pops from
 # ``sys.modules`` to re-import. Under ``--import-mode=importlib`` pytest never puts
 # the package root on ``sys.path``, so a popped ``tests.*`` module would be
@@ -102,6 +102,7 @@ from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
+from tai42_skeleton.operations.model_call import thread_lease as model_call_thread_lease
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.runs.chokepoint import RunRecord
 from tai42_skeleton.states.context import state_context
@@ -693,6 +694,16 @@ def _template_delete_referees_opened(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _model_call_threads_held_by_the_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold a model call's thread as a deployment of one worker does, whatever an earlier test's boot chose.
+
+    A process chooses it once, at its first boot; a test of the choice, or of the lease in Redis, makes its own.
+    """
+    monkeypatch.setattr(model_call_thread_lease, "_choice", None)
+    model_call_thread_lease.choose_thread_drive_lease(redis_configured=False, workers=1, execution_backend=False)
+
+
+@pytest.fixture(autouse=True)
 def person_limits(monkeypatch: pytest.MonkeyPatch) -> MemoryPersonLimits:
     """Keep the per-person overrides in memory, empty; a test of their Postgres store installs its own."""
     return install_person_limits(monkeypatch, MemoryPersonLimits())
@@ -1101,6 +1112,12 @@ def root_logger_restored():
         root.handlers[:] = handlers
         root.setLevel(level)
         reset_all_settings()
+
+
+@pytest.fixture
+def logs_unreported(caplog: pytest.LogCaptureFixture) -> None:
+    """Nothing is logged while the test runs, so its report carries no log."""
+    caplog.set_level(logging.CRITICAL + 1)
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:

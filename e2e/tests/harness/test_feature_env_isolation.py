@@ -13,8 +13,6 @@ env is namespaced the same way, so two stacks can never share a key or a queue.
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from tai42_e2e import StackResources
@@ -108,14 +106,13 @@ def test_conversations_prefix_is_namespaced_on_every_stack_that_mounts_it() -> N
     keyspace carries the stack namespace on every manifest that wires the
     conversations redis backend — a foreign serve on a shared DB never re-drives
     or confirms this stack's deliveries."""
-    from tai42_e2e.manifests import build_agent_route_park_stack, build_bridge_stack
+    from tai42_e2e.manifests import build_bridge_stack, build_route_park_stack
     from tai42_e2e.variants import BACKENDS, IDENTITIES, STORAGES, Variants
 
     variants = Variants(backend=BACKENDS["arq"], identity=IDENTITIES["fixture"], storage=STORAGES["local"])
     res = _resources(bus_namespace="tai42_e2e_abc123")
     bridge_res = with_unserved_medium_stubs(res)
-    park_res = replace(res, checkpoint_redis_url="redis://127.0.0.1:6379/2")
-    for build, r in ((build_bridge_stack, bridge_res), (build_agent_route_park_stack, park_res)):
+    for build, r in ((build_bridge_stack, bridge_res), (build_route_park_stack, res)):
         env = build(r, variants).env
         assert "CONVERSATIONS_REDIS_URL" in env, f"{build.__name__} wires no conversations backend"
         assert env["CONVERSATIONS_PREFIX"] == "tai42_e2e_abc123:conversations"

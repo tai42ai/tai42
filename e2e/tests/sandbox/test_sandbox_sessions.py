@@ -5,7 +5,7 @@ The probe acquires a session through the ONE acquisition chokepoint
 reap / destroy against the process-based fake provider — the process-through-the-real-SUT
 counterpart to the in-process kit conformance suite, on the single-worker ``sandbox_stack``.
 
-Durability is the property the deep-agent durable suite leans on: a reap puts a ``persistent``
+Durability: a reap puts a ``persistent``
 session to sleep (a later create on the same ``workspace_key`` wakes it over the same bytes),
 while an ``ephemeral`` one dies with its workspace. Backend-invariant,
 so the module is ``backendless``.

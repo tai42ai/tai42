@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_and_store_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -48,7 +48,7 @@ def build_schedule_stack(res: StackResources, variants: Variants) -> StackConfig
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     return StackConfig(
         name="schedule",
         topology=Topology.REPLICAS,

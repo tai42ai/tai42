@@ -17,6 +17,7 @@ from tai42_contract.agent_kinds import WithdrawCause
 from tai42_contract.sessions import SESSION_KIND
 
 from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
+from tai42_skeleton.runs.recorded_values import error_text, failure_text
 from tai42_skeleton.sessions.actor.compute import end_compute, running_handle, sleep_compute
 from tai42_skeleton.sessions.actor.engine import shutdown_engine
 from tai42_skeleton.sessions.actor.failure import (
@@ -51,7 +52,9 @@ def _removal_after(ended_at: datetime) -> datetime:
     return ended_at + timedelta(seconds=sessions_settings().retention_seconds)
 
 
-async def _owner_notified(holder: Holder, end: str, cause: str) -> None:
+async def _owner_notified(holder: Holder, end: str, failure: str) -> None:
+    """Tell the owner the shutdown's ``failure`` at ``end``, then log ``kind.shutdown_failed``; one text in both."""
+    cause = failure_text(failure)
     record = holder.held.record
     if end == "closed":
         text = f"Your session {record.id} ({record.agent}) was closed; its engine's shutdown failed: {cause}."
@@ -141,7 +144,7 @@ async def execute_expire(holder: Holder, command: Command) -> None:
         if await running_handle(held):
             await sleep_compute(held)
     except Exception as exc:
-        await leave_unapplied(held, command, "expire_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "expire_failed", error_text(exc))
         return
     async with held.fenced() as write:
         record = await held.reread(write)
@@ -188,7 +191,7 @@ async def execute_close(holder: Holder, command: Command) -> None:
             await held.kind.remove(held.record)
         await end_compute(held, remove_disks=True)
     except Exception as exc:
-        await write_error(held, 0, "close_failed", str(exc) or type(exc).__name__)
+        await write_error(held, 0, "close_failed", error_text(exc))
         return
     async with held.fenced() as write:
         now = await write.now()
@@ -220,7 +223,7 @@ async def execute_sleep(holder: Holder, command: Command) -> None:
             return
         await sleep_compute(held)
     except Exception as exc:
-        await leave_unapplied(held, command, "sleep_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "sleep_failed", error_text(exc))
         return
     async with held.fenced() as write:
         await write.append(held.session_id, 0, "session.asleep", {})
@@ -269,7 +272,7 @@ async def execute_remove(holder: Holder, command: Command) -> None:
         if record.state == "expired":
             await end_compute(held, remove_disks=True)
     except Exception as exc:
-        await leave_unapplied(held, command, "remove_failed", str(exc) or type(exc).__name__)
+        await leave_unapplied(held, command, "remove_failed", error_text(exc))
         return
     for input_id, media_ids in await inputs_with_attachments(held.session_id):
         await release_input_media(input_id, media_ids)

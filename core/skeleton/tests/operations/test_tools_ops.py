@@ -4,7 +4,8 @@ Covers ``run_tool`` / ``reload_tool`` / ``remove_tool``. ``run_tool`` takes a
 ``tool_name`` argument (the route's request-model shape) and shares the
 ``/api/run-tool`` route's typed error surface — an unknown tool is a
 :class:`NotFoundError` (404), a typed error from the dispatch seam (a
-:class:`PermissionDeniedError` 403) passes through untouched, a projected operation's
+:class:`PermissionDeniedError` 403) passes through untouched, the arguments the tool itself refuses
+are a :class:`BadRequestError` (400), a projected operation's
 ``ToolError`` raised from a typed error answers that typed error (the leaving 503 included),
 and any other raise DURING execution is an :class:`OperationFailedError` (500). ``reload_tool`` / ``remove_tool`` apply
 locally when this worker is a target, then broadcast on the bus; the response is the per-origin
@@ -31,6 +32,7 @@ from tai42_contract.states import StateContext
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -397,6 +399,46 @@ async def test_run_tool_answers_a_tool_error_with_no_typed_cause_as_a_500(
         await tools_ops.run_tool("calc", {})
     assert caught.value.message == "division by zero"
     assert_one_error_logged(caplog, tools_ops.logger.name, "division by zero")
+
+
+def _leaf_manifest() -> Manifest:
+    """A tool that takes a city, and one that calls the tool it is named with no arguments."""
+    module = "tests.presets._run_index_fixtures"
+    return Manifest.model_validate({"tools": [{"title": "fx", "module": module, "include": ["leaf", "redispatch"]}]})
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform", "preset_manager_restored")
+@pytest.mark.parametrize(
+    ("tool", "arguments", "refusals"),
+    [
+        ("leaf", {"city": ["a-given-value"]}, "city: Input should be a valid string"),
+        ("leaf_set", {"city": ["a-given-value"]}, "city: Input should be a valid string"),
+        ("leaf_set", {}, "city: Missing required argument"),
+        ("leaf_schema", {}, "caller input does not match the preset's input_schema"),
+    ],
+    ids=["a tool", "a preset", "a preset's missing argument", "a preset's own input schema"],
+)
+async def test_run_tool_answers_the_arguments_its_tool_refuses_as_a_400(
+    tool: str, arguments: dict[str, Any], refusals: str, caplog
+) -> None:
+    schema = {"type": "object", "properties": {"where": {"type": "string"}}, "required": ["where"]}
+    async with instance.app.app_context(_leaf_manifest()):
+        await instance.app.preset_manager.register("leaf_set", "leaf", {}, [], "A preset")
+        await instance.app.preset_manager.register(
+            "leaf_schema", "leaf", {}, [], "A preset", input_schema=schema, input_map="{city: .where}"
+        )
+        with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(BadRequestError) as caught:
+            await tools_ops.run_tool(tool, arguments)
+    assert caught.value.message.startswith(f"Error calling tool {tool!r}: invalid arguments: {refusals}")
+    assert [record for record in caplog.records if record.name == tools_ops.logger.name] == []
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
+async def test_run_tool_answers_arguments_another_tool_refuses_inside_the_run_as_a_500() -> None:
+    async with instance.app.app_context(_leaf_manifest()):
+        with pytest.raises(OperationFailedError) as caught:
+            await tools_ops.run_tool("redispatch", {"target": "leaf"})
+    assert caught.value.message == "Error calling tool 'leaf': invalid arguments: city: Missing required argument"
 
 
 async def test_run_tool_failed_terminal_delivers_the_outcome_whole_as_data(

@@ -28,6 +28,7 @@ from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .conftest import (
+    DeclaresNoRunKind,
     EchoTool,
     FakeChannel,
     FakeManager,
@@ -67,25 +68,19 @@ class _SignalChannels:
         return self._channel
 
 
-class _NoTools:
+class _NoTools(DeclaresNoRunKind):
     """A tool registry holding no tool: a tool target's name resolves to itself."""
 
     async def get_tool(self, key: str) -> object:
         raise UnknownToolError(key)
 
 
-class _NoAgents:
-    def all_agents(self) -> dict[str, object]:
-        return {}
-
-
 class _SignalApp:
-    """The app a tool turn reaches: the signal channel, no registered tool or agent, off the serving loop."""
+    """The app a tool turn reaches: the signal channel, no registered tool, off the serving loop."""
 
     def __init__(self, channel: _SignalChannel) -> None:
         self.channels = _SignalChannels(channel)
         self.tools = _NoTools()
-        self.agents = _NoAgents()
 
     def on_serving_loop(self) -> bool:
         return False

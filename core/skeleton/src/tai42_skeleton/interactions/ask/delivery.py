@@ -27,11 +27,13 @@ from tai42_contract.interactions import (
 from tai42_skeleton.channels.send_span import send_span
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.models import AskSend
+from tai42_skeleton.conversations.send_media import SendClaim
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult, ttl
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .text_form import ask_text_form
@@ -144,6 +146,12 @@ async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: 
     )
 
 
+def form_pages(fmt: AnswerFormat, format_payload: dict[str, Any] | None) -> list[FormPage] | None:
+    """The stepped pages of a form ask's payload, ``None`` where it carries none or the ask is no form."""
+    pages = (format_payload or {}).get("pages") if fmt is AnswerFormat.FORM else None
+    return None if pages is None else [FormPage.model_validate(page) for page in pages]
+
+
 def build_delivery_frame(
     *,
     interaction_id: str,
@@ -185,11 +193,7 @@ def build_delivery_frame(
         # re-parsed from the payload the request already validated — the channel plugin
         # renders them into its own form surface. None for every other format.
         data=(FormData.model_validate(fields["data"]) if is_form and fields.get("data") is not None else None),
-        pages=(
-            [FormPage.model_validate(page) for page in fields["pages"]]
-            if is_form and fields.get("pages") is not None
-            else None
-        ),
+        pages=form_pages(fmt, format_payload),
         # A reacting form's triggers ride the delivery too, re-parsed from the payload the
         # request already validated, so the channel renders the reactive controls and routes
         # each trigger back through the reaction door. None for a static form / non-form.
@@ -255,6 +259,7 @@ async def deliver_with_retry(
     question: str,
     sensitive: bool,
     session_id: str | None = None,
+    claim: SendClaim | None = None,
 ) -> None:
     """Deliver the question within the ask's budget, retrying typed-retryable failures with exponential backoff.
 
@@ -283,6 +288,9 @@ async def deliver_with_retry(
     afresh, inside the same send record and the same deadline. Any other end of a frame's send,
     and any failure of the fallback, is terminal.
 
+    ``claim`` is the claim the ask's persist opened on the media it names, settled once the send
+    record is written and released where the delivery ends first.
+
     The retry policy is read from the interactions settings at each decision, never kept across
     an await. Every attempt after the delivery's first reads whether the question is still pending
     and sends nothing more where it is not.
@@ -304,9 +312,19 @@ async def deliver_with_retry(
             question=question,
             sensitive=sensitive,
             session_id=session_id,
+            claim=claim,
         )
     finally:
+        if claim is not None:
+            await claim.release()
         await report_delivery_over(store, interaction_id, window)
+
+
+def _sent_part(question: str, frame: ChannelDelivery) -> AnswerPart:
+    """The part an ask's send record carries: its question, and the media and the form ``frame`` sends with it."""
+    if frame.answer_format != AnswerFormat.FORM:
+        return AnswerPart(message=question, media=frame.media)
+    return AnswerPart(message=question, media=frame.media, schema=frame.schema, data=frame.data, pages=frame.pages)
 
 
 async def _deliver(
@@ -322,6 +340,7 @@ async def _deliver(
     question: str,
     sensitive: bool,
     session_id: str | None,
+    claim: SendClaim | None,
 ) -> None:
     """The body of :func:`deliver_with_retry`: the address, the send record and the frames' retry loops."""
     loop = asyncio.get_running_loop()
@@ -344,7 +363,7 @@ async def _deliver(
         return
     attempts = SendAttempts()
     ask = AskSend(interaction_id=interaction_id, answer_format=frames.first.answer_format, sensitive=sensitive)
-    part = AnswerPart(message=question, media=frames.first.media)
+    part = _sent_part(question, frames.first)
 
     async def send_frame(frame: ChannelDelivery) -> SendOutcome | None:
         return await _attempt_loop(
@@ -397,6 +416,7 @@ async def _deliver(
         ask=ask,
         attempts=attempts,
         session_id=session_id,
+        claim=claim,
     )
 
 
@@ -524,7 +544,7 @@ async def _prune_and_report_failure(
                 channel=channel,
                 interaction_id=interaction_id,
                 recipient=recipient,
-                error=str(exc),
+                error=error_text(exc),
             )
         return True
     if result in ("answered", "withdrawn"):

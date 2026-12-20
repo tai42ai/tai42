@@ -25,8 +25,8 @@ from tai42_cli.commands._common import (
     emit_result,
     parse_json_object,
     parse_json_value,
+    parse_json_value_or_file,
     read_json_document,
-    read_text_file,
     seg,
 )
 
@@ -399,10 +399,7 @@ def apply_state_template_jq(
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {}
     if input_ is not None:
-        if input_.startswith("@"):
-            body["input"] = parse_json_value(read_text_file(input_[1:], param_hint="--input"), param_hint=input_)
-        else:
-            body["input"] = parse_json_value(input_, param_hint="--input")
+        body["input"] = parse_json_value_or_file(input_, param_hint="--input")
     if op_id is not None:
         body["op_id"] = op_id
     path = f"{_record_path(name, target_kind, target_name, kind, key)}/template-jq/{seg(program)}"

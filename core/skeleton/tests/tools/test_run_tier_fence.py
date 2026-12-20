@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.app import RouteAction
+from tai42_contract.tools import ClientToolError
 
 import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app import server as server_module
@@ -241,8 +242,9 @@ def test_client_tool_handle_fences_a_fenced_tool_for_non_admin(monkeypatch: pyte
                 return q
 
             [handle] = await process_app.tools.get_client_tools(["fenced_client_probe"])
-            with pytest.raises(ForbiddenError):
+            with pytest.raises(ClientToolError) as caught:
                 await handle.invoke({"q": "x"})
+            assert isinstance(caught.value.__cause__, ForbiddenError)
 
     asyncio.run(run())
 

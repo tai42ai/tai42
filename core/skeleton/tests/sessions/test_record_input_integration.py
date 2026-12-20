@@ -151,7 +151,8 @@ async def test_a_fire_handed_over_again_delivers_the_input_it_delivered(world: S
 _BEACON = SessionOrigin(record=SessionOriginRecord(kind="hook", name="beacon"), key="beacon")
 _PRINCIPAL = DEPLOYMENT_IDENTITY.principal or "deployment"
 _PENDING_UPLOAD = (
-    "is a pending upload no record holds: a start program and a state binding add only a media a record holds"
+    "is a pending upload no record holds: a start program and a state binding add only a media a record holds "
+    "or an image an ask or a notification stored"
 )
 
 

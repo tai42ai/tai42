@@ -28,7 +28,7 @@ import typer
 from tai42_cli.client import ApiClient, ApiError, ConflictError
 from tai42_cli.commands._common import app_context, covers, print_frame, seg
 from tai42_cli.commands._session_cursor import SessionCursor
-from tai42_cli.commands._session_event_lines import SessionEventLines
+from tai42_cli.commands._session_event_lines import SessionEventLines, session_line_start
 from tai42_cli.commands._session_reconnect import (
     DEFAULT_RECONNECT_ATTEMPTS,
     DEFAULT_RECONNECT_INTERVAL_SECONDS,
@@ -140,7 +140,7 @@ class _Attach:
         self._reconnect_attempts = reconnect_attempts
         self._acts: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
         self._frame_taken = threading.Semaphore(0)
-        self._lines = SessionEventLines()
+        self._lines = SessionEventLines(line_start=session_line_start)
         with _cursor_errors(cursor):
             self._last_id = cursor.read()
         self._connected = False

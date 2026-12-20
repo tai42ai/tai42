@@ -394,7 +394,9 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
     cause = excinfo.value.__cause__
     assert isinstance(cause, PartialDirectoryDeleteError)
     assert cause.path == "prompts/archive"
-    assert str(cause) == "directory 'prompts/archive' delete failed after deletion began: disk vanished mid-delete"
+    assert str(cause) == (
+        "directory 'prompts/archive' delete failed after deletion began: OSError: disk vanished mid-delete"
+    )
     assert isinstance(cause.__cause__, OSError)
     assert excinfo.value.report.op == "evict_template"
     assert len(bus.publish_calls) == 1

@@ -46,6 +46,7 @@ from tai42_skeleton.marketplace.skill_files import (
 )
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -421,4 +422,4 @@ class _UpdateFlow(_InstallerBase):
             # The explicit per-ref recovery path: logged with the traceback and
             # reported, so one broken ref never hides the rest of the batch.
             logger.exception("upgrade-all: upgrading %s failed", row.ref)
-            return _upgrade_row(row.ref, "failed", str(exc), joined_span_release_errors(*landed_release_errors))
+            return _upgrade_row(row.ref, "failed", error_text(exc), joined_span_release_errors(*landed_release_errors))

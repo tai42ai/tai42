@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tai42_cli.commands._session_event_lines import SessionEventLines
+from tai42_cli.commands._session_event_lines import SessionEventLines, session_line_start
 
 _AT = "2026-01-02T03:04:05+00:00"
 
@@ -34,13 +34,16 @@ def _ended(*, turn: int = 1) -> dict[str, Any]:
 
 def _printed(*frames: dict[str, Any], columns: int = 80) -> str:
     """Everything the frames print, each line's timestamp left out."""
-    lines = SessionEventLines()
+    lines = SessionEventLines(line_start=session_line_start)
     return "".join(lines.print_of(frame, columns=columns) for frame in frames).replace(f"{_AT} #", "#")
 
 
 def test_a_line_opens_with_the_time_as_sent_the_turn_and_the_event() -> None:
     frame = _frame("error", {"code": "sleep_failed", "message": "no room"}, turn=0)
-    assert SessionEventLines().print_of(frame, columns=80) == f"{_AT} #0 error sleep_failed: no room\n"
+    assert (
+        SessionEventLines(line_start=session_line_start).print_of(frame, columns=80)
+        == f"{_AT} #0 error sleep_failed: no room\n"
+    )
 
 
 _ORIGIN = {"source": "engine", "kind": None}
@@ -85,6 +88,7 @@ _ORIGIN = {"source": "engine", "kind": None}
         ),
         ("tool.call", {"call_id": "c1", "name": "read", "arguments": {"path": "a"}}, 'read {"path": "a"}'),
         ("bridge.call", {"call_id": "c1", "name": "status", "arguments": {}}, "status {}"),
+        ("bridge.call", {"call_id": "c1", "name": "status"}, "status (arguments not stored)"),
         (
             "tool.result",
             {"call_id": "c1", "name": "read", "ok": True, "result": "one\ntwo", "error": None},
@@ -96,6 +100,8 @@ _ORIGIN = {"source": "engine", "kind": None}
             "read error: no such file",
         ),
         ("bridge.result", {"call_id": "c1", "name": "status", "ok": True, "result": [1, 2]}, "status ok\n[1, 2]"),
+        ("bridge.result", {"call_id": "c1", "name": "status", "ok": True, "result": None}, "status ok\nnull"),
+        ("bridge.result", {"call_id": "c1", "name": "status", "ok": True}, "status ok\n(result not stored)"),
         (
             "bridge.result",
             {"call_id": "c1", "name": "status", "ok": False, "error": "stopped"},
@@ -269,7 +275,7 @@ def test_a_turns_end_leaves_its_works_message_open_and_a_works_end_its_turns() -
 
 
 def test_the_open_line_is_ended_once() -> None:
-    lines = SessionEventLines()
+    lines = SessionEventLines(line_start=session_line_start)
     assert lines.end_open_line() == ""
     lines.print_of(_delta("Hel"), columns=80)
     assert lines.end_open_line() == "\n"

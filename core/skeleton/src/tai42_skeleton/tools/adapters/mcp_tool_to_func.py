@@ -9,6 +9,7 @@ from inspect import Parameter, Signature
 from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
+from fastmcp.tools.base import ToolResult
 from makefun import create_function
 from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
@@ -44,6 +45,7 @@ from tai42_skeleton.connectors.token_injection import (
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.adapters.input_root import InputRoot, extra_parameter, input_root
@@ -149,11 +151,15 @@ def _unwrap_result_envelope(output: Any) -> Any:
 
     Applied only when the child advertised the wrap (see
     :func:`_wraps_result_envelope`). A ``{"result": <value>}`` dict yields its
-    inner value; any other shape — an error response (a ``CallToolResult``, not a
-    plain dict) or a value the child did not wrap — passes through untouched.
+    inner value; a ``ToolResult`` whose structured content is that envelope keeps it,
+    marked wrapped as FastMCP marks a wrapped result, so its reader unwraps it; any
+    other shape — an error response (a ``CallToolResult``, not a plain dict) or a
+    value the child did not wrap — passes through untouched.
     """
     if isinstance(output, dict) and set(output) == {"result"}:
         return output["result"]
+    if isinstance(output, ToolResult) and set(output.structured_content or {}) == {"result"}:
+        return output.model_copy(update={"meta": {"fastmcp": {"wrap_result": True}}})
     return output
 
 
@@ -332,17 +338,17 @@ async def mcp_tool_call_wrapper(
         response = await _dispatch_to_result(config, transport, tool_name, arguments, mcp_client, connection)
         # An error response carries no usable output and is handed back unchanged.
         output = extract_tool_output(response)
-        error_text = extract_tool_error(response) if tool_has_error(response) else None
+        reported = extract_tool_error(response) if tool_has_error(response) else None
         if span is not None:
-            if error_text is None:
+            if reported is None:
                 span.update(output=output)
             else:
-                span.update(level=MonitoringLevel.ERROR, status_message=error_text)
+                span.update(level=MonitoringLevel.ERROR, status_message=reported)
 
     # The span enclosing this call is marked too (the extraction util is
     # framework-agnostic and does not touch monitoring).
-    if error_text is not None:
-        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text)
+    if reported is not None:
+        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=reported)
 
     return output
 
@@ -363,7 +369,7 @@ def _remote_call_span(tool_name: str, arguments: dict[str, Any]) -> Iterator[Spa
         try:
             yield span
         except Exception as exc:
-            span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
+            span.update(level=MonitoringLevel.ERROR, status_message=error_text(exc))
             raise
 
 

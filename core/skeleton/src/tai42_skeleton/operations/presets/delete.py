@@ -21,6 +21,7 @@ from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.response_models.presets import PresetDeleteResult
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
                 raise
             except Exception as exc:
                 raise OperationFailedError(
-                    f"preset {name!r} cannot be deleted — a delete cascade failed for {tool_name!r}: {exc}"
+                    f"preset {name!r} cannot be deleted — a delete cascade failed for {tool_name!r}: {error_text(exc)}"
                 ) from exc
 
     if quarantined:

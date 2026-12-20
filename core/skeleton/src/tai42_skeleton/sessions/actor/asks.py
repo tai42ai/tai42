@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
 from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
+from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
     SessionAskPlace,
@@ -43,6 +44,7 @@ from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.address_replies import input_address, origin_address
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, withdraw_failed_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
+from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, turn_bind
 from tai42_skeleton.sessions.actor.turns import turn_run_id
 from tai42_skeleton.sessions.inputs import input_of_turn
@@ -75,7 +77,7 @@ def _refused_by_the_machinery(site: AskSite) -> Iterator[None]:
     """The machinery's refusal of the kind's ask raised as the act's; a bridge call's ask gets the machinery's own."""
     try:
         yield
-    except (ValueError, InteractionLimitError) as refusal:
+    except (ValueError, InteractionLimitError, MediaRefusedError) as refusal:
         if site.call_id is not None:
             raise
         raise ActRefusedError(str(refusal)) from refusal
@@ -188,7 +190,7 @@ async def raise_session_ask(
 
     A bridge call's ask has its waiter registered under its id before the log holds it. The machinery's refusal of the
     kind's ask, at its draft or its persist, is raised as the act's refusal; a bridge call's ask raises the machinery's
-    own.
+    own. An ask the log cannot hold is refused to whoever asked, nothing of it written.
     """
     held = holder.held
     if site.work_id is not None and site.on_expiry == "kill":
@@ -211,12 +213,14 @@ async def raise_session_ask(
         draft = await draft_session_ask(
             place, shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires
         )
+    asked = _ask_event(draft, site, expires)
+    refuse_unrecordable("the ask", [site.frame_id, asked])
     ask_id = draft.interaction_id
     waiter = None if site.call_id is None else new_waiter()
     if waiter is not None:
         held.ask_waiters[ask_id] = waiter
     try:
-        logged = await _log_ask(held, site, _ask_event(draft, site, expires))
+        logged = await _log_ask(held, site, asked)
         try:
             await _persist_and_deliver(draft, site, bind.identity, logged, held.session_id)
         except Exception:

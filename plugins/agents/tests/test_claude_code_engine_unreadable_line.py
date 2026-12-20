@@ -52,6 +52,11 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(WORKSPACE_VARIABLE, str(tmp_path))
 
 
+def turns_failed(holder: Holder) -> list[int]:
+    """The turn of each ``error`` event that fails its turn."""
+    return [frame.turn for frame in sent(holder, EventFrame) if frame.event.data.get("fails_turn")]
+
+
 def codes(holder: Holder) -> list[tuple[int, str]]:
     return [(frame.turn, frame.event.data["code"]) for frame in sent(holder, EventFrame) if frame.event.name == "error"]
 
@@ -97,6 +102,7 @@ async def test_a_line_past_the_buffer_as_a_turn_connects_fails_that_turn(
         holder.send(turn_frame(1))
         await holder.next(TurnDoneFrame)
         assert codes(holder) == [(1, "engine_result_error")]
+        assert turns_failed(holder) == [1]
         holder.send(turn_frame(2))
         await holder.next(TurnDoneFrame, 2)
         assert [line.split()[0] for line in log.read_text().splitlines() if line != "message"] == [
@@ -821,6 +827,7 @@ async def test_a_connect_between_turns_that_meets_it_is_told_on_the_next_turn_wh
         assert codes(holder) == []
         await runs_turn(life, holder, 2)
         assert codes(holder) == [(2, "engine_result_error")]
+        assert turns_failed(holder) == []
         assert len(life.clients) == 3
         assert sent(holder, FailFrame) == []
 

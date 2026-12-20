@@ -38,6 +38,7 @@ from .conftest import (
     echo,
     media_meta_on_fakeredis,
 )
+from .fetched_media import stored_ask_image
 
 _BASE = "https://box.example/tai"
 _PNG = "data:image/png;base64,iVBORw0KGgo="
@@ -152,6 +153,19 @@ async def test_a_later_id_s_refusal_drops_the_earlier_claim_and_the_corrected_me
     message_id = await _send([_served(a), _served(c)])
     for media_id in (a, c):
         assert (await _meta(manager, media_id)).bound_record_id == message_id
+
+
+async def test_an_ask_s_stored_image_is_accepted_claimed_by_nothing(monkeypatch, fake_redis, fake_client_ctx):
+    manager = _wired(monkeypatch, FakeManager(_tool_api_route()))
+    _wire_tool(monkeypatch, echo)
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+
+    message_id = await _send([_served(stored)])
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.inbound_attachments == [_served(stored)]
+    assert await manager.media_meta.get(stored) is None
 
 
 async def test_another_principal_s_upload_refuses_the_write(monkeypatch):

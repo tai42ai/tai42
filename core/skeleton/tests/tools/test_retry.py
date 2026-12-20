@@ -22,6 +22,7 @@ import tai42_skeleton.tools.retry as retry_module
 from tai42_skeleton.tools.retry import ToolRetryRegistry, dispatch_with_retry
 
 from .._fakes.recording_monitoring import RecordingMonitoring
+from .._textless_errors import textless_errors
 from .conftest import retry_policy
 
 
@@ -303,6 +304,21 @@ async def test_attempt_spans_stamp_the_retry_ordinal(sleeps, recording_monitorin
             "retry_after": 2.0,
         }
     assert third == []
+
+
+@textless_errors
+async def test_an_error_that_gives_no_text_reaches_its_caller_past_its_attempt_s_span(
+    sleeps, recording_monitoring, error: Exception
+):
+    recording_monitoring.writer.active_trace_id = "trace-1"
+    attempt, _calls = _failing(1, lambda: error)
+
+    with pytest.raises(type(error)):
+        await dispatch_with_retry("fetch", retry_policy(), attempt)
+
+    [recorded] = recording_monitoring.writer.spans
+    [update] = recorded["span"].updates
+    assert (update["level"], update["status_message"]) == (MonitoringLevel.ERROR, type(error).__name__)
 
 
 async def test_attempt_spans_noop_outside_a_trace(sleeps, recording_monitoring):

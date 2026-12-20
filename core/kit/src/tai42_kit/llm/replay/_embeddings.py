@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from langchain_core.embeddings import Embeddings
 
+from tai42_kit.llm._vendor_class import with_hooks
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay._calls import ReplayCall, ReplayCalls, active_replay
 from tai42_kit.llm.replay._key import embedding_projection
-from tai42_kit.llm.replay._vendor_class import with_replay_hooks
 
 if TYPE_CHECKING:
 
@@ -87,4 +87,4 @@ def replay_embeddings_class[E: Embeddings](vendor: type[E], shaped_by: tuple[Set
     replay = active_replay()
     if replay is None:
         return vendor
-    return with_replay_hooks(vendor, ReplayEmbeddingsMixin, replay, _shaped_by=shaped_by)
+    return with_hooks(vendor, ReplayEmbeddingsMixin, _replay=replay, _shaped_by=shaped_by)

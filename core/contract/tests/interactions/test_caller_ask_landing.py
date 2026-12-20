@@ -1,4 +1,5 @@
-"""The caller-ask landing fact: the ambient declaration, the tool-set predicate, and the FAILED payload.
+"""The caller-ask landing fact: the door's and the holder's declarations, the one read, the tool-set predicate,
+the FAILED payload and the typed refusal signal.
 
 These are the contract-owned, door-agnostic pieces every door and the skeleton's ask park seam read.
 The pieces are proven here on their own, with no door and no engine, so another consumer can rely on
@@ -10,10 +11,14 @@ from __future__ import annotations
 from tai42_contract.interactions import (
     CALLER_ASK_TOOL,
     CallerAskLanding,
+    CallerAskNoLanding,
+    RunTerminalFailed,
     binds_caller_ask,
     caller_ask_no_landing_outcome,
     current_caller_ask_landing,
     declare_caller_ask_landing,
+    declare_holder_caller_ask_landing,
+    door_caller_ask_landing,
 )
 
 
@@ -69,3 +74,51 @@ def test_nested_declarations_restore_the_outer_value():
             assert current_caller_ask_landing() == inner
         assert current_caller_ask_landing() == outer
     assert current_caller_ask_landing() is None
+
+
+def test_the_no_landing_signal_is_a_terminal_failure_carrying_the_outcome_and_its_text():
+    signal = CallerAskNoLanding("chat")
+    assert isinstance(signal, RunTerminalFailed)
+    assert signal.outcome == caller_ask_no_landing_outcome("chat")
+    assert str(signal) == caller_ask_no_landing_outcome("chat")["message"]
+    assert signal.reply is None
+
+
+def test_a_holders_declaration_outranks_the_doors_and_leaves_it_readable():
+    door = CallerAskLanding(can_land=False, label="chat")
+    holder = CallerAskLanding(can_land=True, label="holder")
+    with declare_caller_ask_landing(door):
+        with declare_holder_caller_ask_landing(holder):
+            assert current_caller_ask_landing() == holder
+            assert door_caller_ask_landing() == door
+        assert current_caller_ask_landing() == door
+        assert door_caller_ask_landing() == door
+
+
+def test_a_door_declared_under_a_holder_does_not_displace_the_holder():
+    # A resume re-declares the stored door under the resumer that waits for it: the resumer's stays in force.
+    holder = CallerAskLanding(can_land=True, label="holder")
+    stored = CallerAskLanding(can_land=False, label="chat")
+    with declare_holder_caller_ask_landing(holder), declare_caller_ask_landing(stored):
+        assert current_caller_ask_landing() == holder
+        assert door_caller_ask_landing() == stored
+
+
+def test_a_holder_declaring_none_makes_no_claim_over_the_door():
+    with (
+        declare_caller_ask_landing(CallerAskLanding(can_land=False, label="chat")),
+        declare_holder_caller_ask_landing(None),
+    ):
+        assert current_caller_ask_landing() is None
+
+
+def test_nested_holders_restore_the_outer_holder_then_the_door():
+    door = CallerAskLanding(can_land=False, label="chat")
+    outer = CallerAskLanding(can_land=True, label="outer")
+    inner = CallerAskLanding(can_land=False, label="chat")
+    with declare_caller_ask_landing(door), declare_holder_caller_ask_landing(outer):
+        with declare_holder_caller_ask_landing(inner):
+            assert current_caller_ask_landing() == inner
+        assert current_caller_ask_landing() == outer
+    assert current_caller_ask_landing() is None
+    assert door_caller_ask_landing() is None

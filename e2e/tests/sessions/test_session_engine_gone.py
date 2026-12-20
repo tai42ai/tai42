@@ -467,7 +467,14 @@ async def test_a_usage_with_no_frame_and_a_figure_fails_the_turn_with_its_error(
 
     await event(api, session_id, "turn.ended")
     assert await _errors(api, session_id) == [
-        (1, {"code": "event_refused", "message": f"kind {FAKE_KIND} emitted usage with no frame_id"})
+        (
+            1,
+            {
+                "code": "event_refused",
+                "message": f"kind {FAKE_KIND} emitted usage with no frame_id",
+                "fails_turn": True,
+            },
+        )
     ]
     assert await events_named(api, session_id, "usage") == []
     await close(api, session_id)

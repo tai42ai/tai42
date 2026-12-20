@@ -61,6 +61,7 @@ _COLUMNS = (
     "turn",
     "interaction_id",
     "outcome",
+    "error",
     "started_at",
     "ended_at",
     "cost_usd",
@@ -143,6 +144,7 @@ class _FakeCursor:
                     "turn": turn,
                     "interaction_id": interaction_id,
                     "outcome": "running",
+                    "error": None,
                     "started_at": _dt(started_at),
                     "ended_at": None,
                     "cost_usd": None,
@@ -160,12 +162,14 @@ class _FakeCursor:
         elif norm.startswith("UPDATE run_index SET"):
             (
                 outcome,
+                error,
                 ended_at,
                 trace_id,
                 interaction_id,
                 resumed_interactions,
                 attempts,
                 connections,
+                calls,
                 cost_usd,
                 input_tokens,
                 output_tokens,
@@ -174,6 +178,7 @@ class _FakeCursor:
             for r in pg.rows:
                 if r["run_id"] == run_id:
                     r["outcome"] = outcome
+                    r["error"] = error
                     r["ended_at"] = _dt(ended_at)
                     if trace_id is not None:  # COALESCE(%s, trace_id) — a set param wins, NULL keeps
                         r["trace_id"] = trace_id
@@ -187,6 +192,8 @@ class _FakeCursor:
                         r["attempts"] = attempts.obj
                     if connections is not None:
                         r["connections"] = connections.obj
+                    if calls is not None:
+                        r["calls"] = calls.obj
                     r["cost_usd"] = _added(r["cost_usd"], cost_usd)
                     r["input_tokens"] = _added(r["input_tokens"], input_tokens)
                     r["output_tokens"] = _added(r["output_tokens"], output_tokens)

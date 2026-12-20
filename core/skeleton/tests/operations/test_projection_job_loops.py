@@ -52,7 +52,7 @@ class _Tools:
     def __init__(self) -> None:
         self.registered: dict[str, Callable[..., Any]] = {}
 
-    def tool(self, *, force, name, tags, annotations, meta):  # type: ignore[no-untyped-def]
+    def tool(self, *, force, name, tags, annotations, meta, tool_refs):  # type: ignore[no-untyped-def]
         def decorator(func):  # type: ignore[no-untyped-def]
             self.registered[name] = func
             return func

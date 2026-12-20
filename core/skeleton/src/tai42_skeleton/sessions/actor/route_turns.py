@@ -6,10 +6,10 @@ and is handed that input under that binding.
 An input turn that answers to a route's message has the route's turn opened on its input before its ``turn.started``
 write, under the identity the turn runs under: the thread's lines the session has not seen are read, then the route's
 start program builds the whole input, then the route's binding runs over it, the input each leaves admitted as the
-input act admits one, claiming no media: a media either adds is one a record holds, and stays that record's. A start
-program that builds no input drops the input with no turn. A shaping that fails is the turn's: its ``turn.started`` is
-written and the turn ends failed before the kind runs. The route hands the turn the message and the lines as the last
-act before the kind runs. At the turn's end the input's binding applies its updates over the
+input act admits one, claiming no media: a media either adds is one the platform holds already, a record's staying
+that record's. A start program that builds no input drops the input with no turn. A shaping that fails is the turn's:
+its ``turn.started`` is written and the turn ends failed before the kind runs. The route hands the turn the message
+and the lines as the last act before the kind runs. At the turn's end the input's binding applies its updates over the
 turn's value where it ended clean, whichever holder ends it, and what they held for the reply's outcome is settled on
 the turn's replies. A turn whose kind is not known to have run on the input — a lost holder's turn ended ``worker
 lost``, one stopped before its kind ran, or one whose handing failed — has its handing taken back: the message and the

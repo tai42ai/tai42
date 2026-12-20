@@ -3,7 +3,8 @@
 The kill reads the index to revoke every park of the run; the mark is what refuses a new park and a
 resume of a dead run. The park's add writes the index; a prune, or the clear of what the machinery
 owes the park (its continuation-due or kill-due record), leaves it; its TTL outlives every record of
-the parks it indexes, and the mark's outlives every kill of the run still owed.
+the parks it indexes, and the mark's outlives every kill of the run still owed. A park of the run is
+open while its question is pending or its resume, its give-up or its kill is owed.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pytest
 from fakeredis import aioredis
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
+from tai42_skeleton.interactions import parked_runs
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, KillDue
 from tai42_skeleton.interactions.store.records import CONTINUATION_DUE_TTL_HORIZONS, KILL_DUE_TTL_HORIZONS
 from tai42_skeleton.interactions.store.writes_kills import KILL_ACT_ON_ANY
@@ -324,6 +326,32 @@ async def test_the_open_members_of_a_run_are_those_the_machinery_still_holds(fak
     assert await store.run_members(fake_redis, _RID) == ["killed", "lapsed", "pending", "resuming"]
     assert await store.open_run_members(fake_redis, _RID) == ["killed", "pending", "resuming"]
     assert await store.open_run_members(fake_redis, "rd-none") == []
+
+
+async def test_a_park_is_open_while_its_question_its_resume_its_giveup_or_its_kill_is_owed_and_closed_at_each_close(
+    fake_redis,
+):
+    store = InteractionStore("t:")
+    for iid in ("asked", "answered", "killed"):
+        await _add(fake_redis, store, iid)
+    await _answer(fake_redis, store, "answered")
+    await _claim_continuation(fake_redis, store, "answered")
+    assert await store.open_continuation_giveup(fake_redis, "answered", int(datetime.now(UTC).timestamp() * 1000))
+    assert await _enqueue_kill(fake_redis, store, "killed") == "pruned"
+    assert await store.open_run_members(fake_redis, _RID) == ["answered", "asked", "killed"]
+
+    assert await store.prune_pending(fake_redis, "asked", "gr", reason="cancelled") == "pruned"
+    assert await store.open_run_members(fake_redis, _RID) == ["answered", "killed"]
+    await store.clear_continuation_due(fake_redis, "answered")
+    assert await store.open_run_members(fake_redis, _RID) == ["killed"]
+    await store.clear_kill_due(fake_redis, "killed")
+    assert await store.open_run_members(fake_redis, _RID) == []
+
+
+async def test_an_unconfigured_interactions_store_holds_no_open_park_of_a_run(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(parked_runs, "interactions_store_configured", lambda: False)
+
+    assert await parked_runs.open_run_parks(_RID) == []
 
 
 async def test_a_park_of_a_dead_run_is_refused_and_nothing_is_written(fake_redis):

@@ -73,9 +73,7 @@ class AppPresets(Protocol):
         ``input_map`` (jq, which needs the ``input_schema``) maps the caller's object
         to the base tool's arguments, merged with ``fixed_kwargs``. An ``output_map``
         (jq) maps the base tool's result, and an ``output_schema`` (an object JSON
-        Schema) validates what the caller receives; on an agent base with no output
-        map the ``output_schema`` is baked into the agent's ``response_format``
-        instead (forcing structured output). ``bind`` is async because it must
+        Schema) validates what the caller receives. ``bind`` is async because it must
         resolve the base ``Tool`` object (via ``app.tools.get_tool(base_tool)``) to
         feed the transform.
         """

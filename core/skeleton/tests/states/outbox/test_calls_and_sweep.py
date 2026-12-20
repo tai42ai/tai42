@@ -18,6 +18,7 @@ from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls
 from tai42_skeleton.states.outbox.drain import current_applying_save
 
+from ..._refused_characters import refused_characters
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
 from .conftest import OutboxBed, execute, set_states_env
 
@@ -88,6 +89,24 @@ async def test_a_failing_call_backs_off_then_fails_the_row_in_its_calls_phase(
     )[0]
     assert (status, phase, done) == ("failed", "calls", 0)
     assert error == "DeferredCallRefusedError: refused"
+
+
+@refused_characters
+async def test_a_call_whose_error_text_the_column_refuses_backs_off_and_runs_no_more_than_its_attempts(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, text: str, held: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    probe.raises = TimeoutError(text)
+    row = await _calls_row(bed, ("echo", {}))
+    for attempts, status in ((1, "calls"), (2, "failed")):
+        await run_calls(bed.svc, row)
+        # Before its backoff ends the call is not due and nothing runs.
+        await run_calls(bed.svc, row)
+        assert len(probe.applied) == attempts
+        assert await execute("SELECT attempts, status, last_error FROM state_outbox WHERE id = %s", (row,)) == [
+            (attempts, status, f"TimeoutError: {held}")
+        ]
+        await execute("UPDATE state_outbox SET next_attempt_at = now() WHERE id = %s AND status = 'calls'", (row,))
 
 
 @pytest.mark.parametrize("resumable", [True, False])

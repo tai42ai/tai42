@@ -31,7 +31,7 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, in_virtual_time, poll_until
 
-from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask
+from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
@@ -1071,7 +1071,7 @@ async def test_async_park_callback_door_answerable_through_the_retention_horizon
         return SuspendedInteraction(interaction_id=interaction_id)
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _stub)
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
 
     expiry = datetime.now(UTC) + timedelta(seconds=200)
     result = await ask("Approve?", channel="fake", mode="async", expiry_at=expiry)

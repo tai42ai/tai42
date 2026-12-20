@@ -39,6 +39,7 @@ from tai42_skeleton.app.readiness_sentinel import write_ready_sentinel
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, writer_exit_scope
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +329,7 @@ class BusSubscriptionMixin(LifecycleState):
                 "census shows once it is ready",
                 exc_info=True,
             )
-            return FleetResult(op="deployment_keys_changed", reachable=False, error=f"{type(exc).__name__}: {exc}")
+            return FleetResult(op="deployment_keys_changed", reachable=False, error=named_error_text(exc))
 
     async def _recycle_after_join(
         self,

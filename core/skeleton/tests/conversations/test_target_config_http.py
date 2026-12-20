@@ -19,11 +19,6 @@ from .conftest import conversations_router
 from .fake_config_redis import FakeConfigRedis
 
 
-class _FakeAgents:
-    def all_agents(self) -> dict[str, object]:
-        return {"assistant": object()}
-
-
 class _FakeTools:
     async def get_tool(self, key: str) -> object:
         from tai42_skeleton.tools.binding import UnknownToolError
@@ -38,7 +33,6 @@ class _FakeTools:
 
 
 class _FakeApp:
-    agents = _FakeAgents()
     tools = _FakeTools()
     storage = SimpleNamespace(provider=None)
 

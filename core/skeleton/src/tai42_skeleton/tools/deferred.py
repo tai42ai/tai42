@@ -21,7 +21,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RES
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
-from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR, continuation_state
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, continuation_state
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution

@@ -39,6 +39,7 @@ from tai42_skeleton.conversations.turn.model_call import (
     model_call_hand_over,
     model_call_start,
     owned_arguments,
+    record_turn_memory,
 )
 from tai42_skeleton.conversations.turn.outcome import (
     _SilentOutcome,
@@ -53,6 +54,7 @@ from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.interactions.parked_runs import list_parked
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.door_run import door_arguments
 
 if TYPE_CHECKING:
@@ -77,6 +79,7 @@ async def _drive_visit(
     contract: DoorContractOutcome,
     kwargs: dict[str, object],
     start_requested: bool,
+    model_call: bool,
     route_state_binding: StateBinding | None,
     owned: Mapping[str, object],
     on_act: Callable[[VisitAct], Awaitable[None]],
@@ -88,8 +91,9 @@ async def _drive_visit(
     tool-route completion, under which the outermost minting call frame reads that completion as this
     run's out-of-band delivery address. ``visit`` deposits the route's ``state_binding`` around
     ``start`` alone — never around a resume/take/cancel continuation; ``owned``, the arguments the route
-    owns on the start, are written over its input after that binding's injections. ``on_act`` hears the
-    visit's acts. The caller owns the denied/failed dispatch guards.
+    owns on the start, are written over its input after that binding's injections. ``model_call`` is the
+    turn's one answer to whether the target runs a model call. ``on_act`` hears the visit's acts. The
+    caller owns the denied/failed dispatch guards.
     """
     # ``completion_delivery`` imports this module, so the constant is read lazily to keep
     # the door↔turn package free of an import cycle.
@@ -125,14 +129,12 @@ async def _drive_visit(
         # The outermost minting call frame in its DOOR form (name=None): it mints the run's
         # delivery id and reads the bound completion as its out-of-band address (so a park
         # captures the route's real address, never None) and pushes no chain entry, for a start
-        # AND a resume turn alike. The declared caller-ask landing wraps the dispatch so a caller
-        # ask an AGENT the run resolves (a direct agent run tool, or one beneath a preset) is
-        # judged by THIS route's reply/resume fact — the run-tool face's fail-fast reads the same
-        # fact. A plain or composed tool target makes NO claim (``None``): it binds its own resume
-        # continuation and delivers back through the park-completion binding, so a missing
-        # ``resume_expr`` must not refuse its legitimate caller-ask park — matching the create-time
-        # bind check, which governs only an agent target.
-        with tool_call_frame(), declare_caller_ask_landing(await caller_ask_landing_for_tool_route(route)):
+        # AND a resume turn alike. The declared caller-ask landing wraps the dispatch so a model
+        # call's caller ask is judged by THIS route's reply/resume fact, as the bind check judges it.
+        # Any other tool target makes NO claim (``None``): it binds its own resume continuation and
+        # delivers back through the park-completion binding.
+        landing = caller_ask_landing_for_tool_route(route, model_call=model_call)
+        with tool_call_frame(), declare_caller_ask_landing(landing):
             return await hand_over(
                 ToolHandOver(
                     target_name=route.target_name,
@@ -285,7 +287,7 @@ async def _run_tool_turn(
                     face, contract.start, payload, text=text, attachments=attachments, unseen=unseen
                 )
         except ModelCallInputError as exc:
-            return _tool_error(str(exc)), acts.action
+            return _tool_error(error_text(exc)), acts.action
         owned = owned_arguments(face, thread_id) if face is not None else {}
         # The route's optional door binding, read from the target config; handed to ``visit``, which
         # deposits it around ``start`` alone. A route with no binding deposits nothing.
@@ -296,6 +298,8 @@ async def _run_tool_turn(
         )
         receipt: HandOverReceipt | None = None
         try:
+            if face is not None and face.thread and start_requested:
+                await record_turn_memory(route, thread_id)
             async with hand_over as receipt:
                 outcome = await _drive_visit(
                     route,
@@ -305,6 +309,7 @@ async def _run_tool_turn(
                     contract=contract,
                     kwargs=kwargs,
                     start_requested=start_requested,
+                    model_call=face is not None,
                     route_state_binding=route_state_binding,
                     owned=owned,
                     on_act=acts.notice,
@@ -320,15 +325,15 @@ async def _run_tool_turn(
             # the turn's failure detail — no key is read out of it — and carry the target's reply when
             # the failure has one; the line the participant reads is resolved at the record seam
             # (``failure_line``). Caught BEFORE the generic arm so the payload is preserved as the detail
-            # rather than collapsed to ``str(exc)``.
+            # rather than collapsed to the exception's text.
             failed = _terminal_failure(exc)
             logger.exception("conversations: tool turn for route %r failed: %s", route.route_name, failed.error)
             return failed, _target_action(acts, receipt)
         except PermissionDeniedError as exc:
-            return _tool_error(f"turn denied: {exc}"), _target_action(acts, receipt)
+            return _tool_error(f"turn denied: {error_text(exc)}"), _target_action(acts, receipt)
         except Exception as exc:
             logger.exception("conversations: tool turn for route %r failed", route.route_name, exc_info=exc)
-            return _tool_error(f"turn error: {exc}"), _target_action(acts, receipt)
+            return _tool_error(f"turn error: {error_text(exc)}"), _target_action(acts, receipt)
         turn = cast("dict[str, object]", payload["turn"])
         return await _outcome_of_visit(route, outcome, turn=turn, parked=parked), _target_action(acts, receipt)
 

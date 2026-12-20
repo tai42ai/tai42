@@ -32,6 +32,7 @@ from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net import GuardedRequestError, UrlGuardError, guarded_request
 
 from tai42_skeleton.connectors.settings import connector_engine_config
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_contract.connectors.models import UpstreamRevokeOutcome
@@ -469,7 +470,7 @@ async def exchange_code(
             descriptor.id,
             exc_info=True,
         )
-        raise CodeExchangeFailedError(f"transport error: {exc}") from exc
+        raise CodeExchangeFailedError(f"transport error: {error_text(exc)}") from exc
 
     if answer.status_code != 200:
         logger.warning(
@@ -540,7 +541,7 @@ async def _send_refresh(
             descriptor.id,
             exc_info=True,
         )
-        raise TokenRefreshFailedError(f"transport error: {exc}", reason="transient") from exc
+        raise TokenRefreshFailedError(f"transport error: {error_text(exc)}", reason="transient") from exc
 
 
 def _refresh_rejection(

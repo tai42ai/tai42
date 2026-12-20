@@ -246,38 +246,6 @@ def test_monitor_passes_the_raw_secret_to_the_writer():
     assert isinstance(span["input"]["kwargs"]["payload"], SecretValue)
 
 
-def test_monitor_records_only_the_caller_supplied_arguments_as_its_span_input(otel_monitoring: OtelSpanCapture):
-    # A branch over a synthesized signature (an agent's run tool) hands the wrapper every
-    # optional parameter the caller left out as the omitted-value marker; the span input holds
-    # only what the caller supplied, so the writer encodes it cleanly.
-    writer, exporter = otel_monitoring
-    manifest = Manifest.model_validate(
-        {
-            "extensions_modules": [_BUILTIN_MODULE],
-            "tools": [
-                {
-                    "title": "fxt",
-                    "module": "tests.app._fixtures.extended_tools",
-                    "include": ["shout"],
-                    "extensions": {"echo_fields": [["monitor"]]},
-                }
-            ],
-            "agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["echo_fields"]}],
-        }
-    )
-
-    async def run() -> str:
-        async with app.app_context(manifest):
-            return await app.tools.run_tool("echo_fields_monitor", {"text": "hi"})
-
-    assert asyncio.run(run()) == "text"
-    writer.flush()
-    (record,) = exporter.get_finished_spans()
-    arguments = orjson.loads(str(dict(record.attributes or {})["gen_ai.tool.call.arguments"]))
-    assert arguments == {"args": [], "kwargs": {"text": "hi"}}
-    assert writer.export_health().records_failed == 0
-
-
 def test_monitor_suppresses_span_when_a_trace_is_active():
     backend = RecordingMonitoring()
     backend.writer.active_trace_id = "trace-1"

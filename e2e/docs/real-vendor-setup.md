@@ -25,8 +25,7 @@ vendor it was never written to reach. The real leg for these runs only where
 default CI run, the Claude Code legs excepted: a step of the default CI run runs
 the tests marked `claude_code_real` (the Claude Code legs of `claude_agent` and of
 `claude_gateway`) wherever the run holds a vendor credential for them, each leg
-whose credential is absent skipping; the deep agent's real leg, also
-`claude_agent`'s, is not among them. The seams that step aside:
+whose credential is absent skipping. The seams that step aside:
 
 - `llm`, `embeddings` — scripted-stub determinism legs.
 - `classifier` — the classify determinism leg against the stub's `/v1/systemone`.
@@ -228,7 +227,7 @@ dashboard registration and no inbound webhook. Set the vars and run.
 |---|---|
 | `llm` | `REAL_E2E_LLM_PROVIDER` (default openai), the selected provider's key (e.g. `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), optional `REAL_E2E_LLM_MODEL` |
 | `embeddings` | `REAL_E2E_EMBEDDING_PROVIDER` (default openai; openai/mistral/google), that provider's key, optional `REAL_E2E_EMBEDDING_MODEL` (toggles independently of `llm`) |
-| `claude_agent` | `ANTHROPIC_API_KEY` — the Claude Code legs that call Anthropic, and the deep agent's real leg. The leg on the docker provider also needs `TAI_E2E_SANDBOX_DOCKER=1`, the compose file's `sandbox` engine up (`scripts/compose-up.sh sandbox sandbox-engine`) and `TAI_E2E_CLAUDE_BASE_IMAGE`, the engine image as `<name>@sha256:<digest>` |
+| `claude_agent` | `ANTHROPIC_API_KEY` — the Claude Code legs that call Anthropic. The leg on the docker provider also needs `TAI_E2E_SANDBOX_DOCKER=1`, the compose file's `sandbox` engine up (`scripts/compose-up.sh sandbox sandbox-engine`) and `TAI_E2E_CLAUDE_BASE_IMAGE`, the engine image as `<name>@sha256:<digest>` |
 | `claude_gateway` | `OPENROUTER_API_KEY` — the Claude Code leg that reaches its model through the gateway (toggles independently of `claude_agent`) |
 | `langfuse` | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` |
 | `storage-s3` | `STORAGE_S3_BUCKET`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_ENDPOINT`, `_ADDRESSING_STYLE`, `_REQUEST_CHECKSUM_CALCULATION` — **also set `TAI_E2E_STORAGE=s3-real`** |

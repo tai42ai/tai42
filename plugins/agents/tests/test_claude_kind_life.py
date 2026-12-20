@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, RuntimeRefused
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxExecTimeoutError
-from tai42_kit.llm.settings import model_replay_settings
+from tai42_kit.model_replay_settings import model_replay_settings
 
 from tai42_agents.claude_code.composition import compose_options
 from tai42_agents.claude_code.engine.commands import WORKSPACE_VARIABLE

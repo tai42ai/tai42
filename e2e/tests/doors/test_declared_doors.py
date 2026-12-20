@@ -3,7 +3,7 @@
 Over ``doors_stack`` (the default router set, the stub channel registered, access control off):
 
 - the served names are exactly the core's doors plus one ``channel:<name>`` door per registered
-  channel, the same on both replicas, and no door whose operation the platform does not serve;
+  channel, the same on both replicas;
 - every row is a whole declaration;
 - the system door is the platform's own: identity ``platform``, a one-shot run of its own that
   starts a tool run, no Studio page, owned by the app lifecycle;
@@ -23,7 +23,6 @@ from ._doors_support import (
     CORE_DOORS,
     CORE_TOOL_DOORS,
     MANAGEMENT_DOORS,
-    UNSERVED_DOORS,
     channel_door,
     registered_channels,
     served_doors,
@@ -53,7 +52,6 @@ async def test_every_door_the_stack_registers_is_served(doors_stack: TaiStack) -
     assert "stub" in channels, channels
 
     assert set(served) == CORE_DOORS | {channel_door(name) for name in channels}
-    assert not UNSERVED_DOORS & served.keys(), sorted(UNSERVED_DOORS & served.keys())
     assert all(set(row) == _DECLARATION_FIELDS for row in served.values()), served
 
     sibling = await served_doors(doors_stack.api(port=doors_stack.port_b))

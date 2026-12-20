@@ -1,7 +1,7 @@
 """An input's attachments: claimed for the input around its write, an image refused before any claim for a kind
 reading none.
 
-A media a step of an input's shaping adds is admitted only where a record holds it, with no claim; one the input's
+A media a step of an input's shaping adds is admitted only where the platform holds it, with no claim; one the input's
 own attachments name is not admitted again.
 """
 
@@ -104,7 +104,7 @@ async def test_a_media_a_record_holds_is_admitted_to_a_shaped_input_with_no_clai
     world: dict[str, Any], meta: InboundMediaMeta
 ) -> None:
     world["metas"]["m1"] = meta
-    assert await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice") == [meta]
+    assert await input_media.admit_step_media(ShapedInput(attachments=["m1"]), principal="alice") == [meta.kind]
     assert world["calls"] == []
 
 

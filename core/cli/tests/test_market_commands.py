@@ -94,7 +94,7 @@ def test_categories_issues_the_get(monkeypatch) -> None:
 
 def test_kinds_issues_the_get(monkeypatch) -> None:
     handler, captured = _capture()
-    captured["_payload"] = ["tool", "agent"]
+    captured["_payload"] = ["tool", "agent-kind"]
     result = run_cli(monkeypatch, handler, ["marketplace", "kinds"])
     assert result.exit_code == 0, result.output
     assert captured["path"] == "/api/marketplace/kinds"

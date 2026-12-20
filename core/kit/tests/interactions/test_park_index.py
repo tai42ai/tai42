@@ -15,9 +15,8 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.agent import RecursionLimitFinal, StructuredOutputUnresolvedFinal
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_contract.interactions import ChainedResume, ResumeBuffered, RunFailed, SuspendedInteraction
 
 from tai42_kit.interactions import park_index
 from tai42_kit.interactions.park_index import (
@@ -252,6 +251,32 @@ async def test_finalize_tombstones_records_and_clears_under_the_lease(make_index
     assert await index.threads_with_live_barriers([THREAD]) == set()
 
 
+async def test_finalize_records_the_chain_the_end_is_still_to_be_fired_along(make_index: Any) -> None:
+    index = make_index("probe:park")
+    chain = ChainedResume(delivery_tool="holder_deliver", chain_key="chain-1", asked_by=("outer", "holder"))
+    step = await _park(index, ["a"])
+    async with index.claim(THREAD, step) as lease:
+        await index.finalize(lease, member_ids=["a"], resolution="terminal", value="done", chain=chain)
+
+    record = await index.read_resolution(THREAD, step)
+    assert record == ResolutionRecord("terminal", "done", chain)
+    assert isinstance(record.chain, ChainedResume)
+    entry = await index.read_entry("a")
+    assert entry is not None
+    assert await index.read_tombstone_resolution(entry) == record
+
+
+async def test_finalize_without_a_chain_records_none(make_index: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    async with index.claim(THREAD, step) as lease:
+        await index.finalize(lease, member_ids=["a"], resolution="terminal", value="done")
+
+    record = await index.read_resolution(THREAD, step)
+    assert record is not None
+    assert record.chain is None
+
+
 async def test_a_stale_token_cannot_finalize(make_index: Any, fake_redis: Any) -> None:
     index = make_index("probe:park")
     step = await _park(index, ["a"])
@@ -442,9 +467,14 @@ async def test_extend_horizon_returns_false_for_a_non_dict_entry(make_index: Any
 
 async def test_a_corrupt_record_or_entry_raises(make_index: Any, fake_redis: Any) -> None:
     index = make_index("probe:park")
-    await fake_redis.set(index.resolution_key(THREAD, "s"), json.dumps({"resolution": "won", "value": encode_value(1)}))
-    with pytest.raises(ParkIndexCorruptError):
-        await index.read_resolution(THREAD, "s")
+    for malformed, said in (
+        ({"resolution": "won", "value": encode_value(1), "chain": None}, "unknown park resolution 'won'"),
+        ({"resolution": "terminal", "value": encode_value(1)}, "is malformed"),
+        ({"resolution": "terminal", "value": encode_value(1), "chain": {"chain_key": "k"}}, "malformed chain"),
+    ):
+        await fake_redis.set(index.resolution_key(THREAD, "s"), json.dumps(malformed))
+        with pytest.raises(ParkIndexCorruptError, match=said):
+            await index.read_resolution(THREAD, "s")
     await fake_redis.set(index.resolution_key(THREAD, "s"), json.dumps({"resolution": "terminal"}))
     with pytest.raises(ParkIndexCorruptError):
         await index.read_resolution(THREAD, "s")
@@ -549,8 +579,6 @@ class _Foreign(BaseModel):
         SuspendedInteraction(interaction_id="i-1"),
         ResumeBuffered(remaining_ids=["i-2"]),
         RunFailed(outcome={"status": "error"}),
-        RecursionLimitFinal(limit=8),
-        StructuredOutputUnresolvedFinal(schema_name="Answer", attempts=3, error="missing field"),
         {"plain": [1, "two", None]},
         None,
         "text",
@@ -649,3 +677,17 @@ async def test_the_default_client_is_the_kits_pooled_redis_client(monkeypatch: p
     async with index._client() as client:
         assert client == "pooled-client"
     assert seen == [("RedisClient", "redis://probe")]
+
+
+async def test_live_steps_names_each_step_whose_barrier_stands(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    assert await index.live_steps(THREAD) == []
+    first = await _park(index, ["a"])
+    second = await _park(index, ["b"])
+    assert await index.live_steps(THREAD) == sorted([first, second])
+
+    await fake_redis.delete(index.barrier_key(THREAD, second))
+    assert await index.live_steps(THREAD) == [first]
+    async with index.claim(THREAD, first) as lease:
+        await index.finalize(lease, member_ids=["a"], resolution="terminal", value=1)
+    assert await index.live_steps(THREAD) == []

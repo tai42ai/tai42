@@ -20,6 +20,7 @@ from tai42_contract.states.consumer_seams import (
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import ConsumerRow, StateTemplateDocument
 
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.reconcile_support import _AttachReconcileRecords
 
@@ -96,7 +97,7 @@ class _RegistrationMixin(_StatesServiceBase):
                 raise
             except Exception as exc:
                 raise RuntimeError(
-                    f"attach reconciler for template {template_doc.name!r} on state {state!r} failed: {exc}"
+                    f"attach reconciler for template {template_doc.name!r} on state {state!r} failed: {error_text(exc)}"
                 ) from exc
 
     def register_template_seed(self, doc: StateTemplateDocument) -> None:

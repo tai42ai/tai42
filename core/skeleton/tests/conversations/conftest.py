@@ -21,8 +21,6 @@ from typing import Any, ClassVar
 
 import pytest
 from fakeredis import aioredis
-from pydantic import BaseModel
-from tai42_contract.agent import Agent
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
@@ -46,7 +44,6 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound,
 from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -330,30 +327,6 @@ def durable_manager(**stores: object) -> RedisConversationsManager:
     return manager
 
 
-class _EchoInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class _AskingAgent(MemorylessTestAgent):
-    """An agent whose declared ``tool_names`` include ``ask``, so it can ask its caller mid-run
-    and the platform bind validator requires the route's reply/resume path."""
-
-    tool_name = "asker"
-    tool_names: ClassVar[list[str]] = ["ask"]
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-
-class _FakeAgents:
-    def __init__(self, agents: dict[str, Agent]) -> None:
-        self._agents = agents
-
-    def all_agents(self) -> dict[str, Agent]:
-        return dict(self._agents)
-
-
 def _plain_tool(name: str) -> Any:
     """A FunctionTool named ``name`` — a base (non-preset) tool for the fake registry."""
     from fastmcp.tools import Tool
@@ -361,21 +334,43 @@ def _plain_tool(name: str) -> Any:
     return Tool.from_function(lambda x: x, name=name)
 
 
+def _model_call_face_tool() -> Any:
+    """A base tool shaped as the model call's face: it takes its ``input`` and its ``thread``."""
+    from fastmcp.tools import Tool
+
+    def model_call(input: dict[str, Any] | None = None, thread: str | None = None) -> str:  # noqa: A002
+        return ""
+
+    return Tool.from_function(model_call, name=MODEL_CALL_BASE)
+
+
 def _preset_tool(base: Any, name: str) -> Any:
     """A TransformedTool named ``name`` over ``base`` — a preset for the fake registry.
 
     Walks ``parent_tool`` back to ``base`` exactly as a live preset does, so the bind check's
-    owner resolution reaches the base tool (or agent run tool) a preset is built on.
+    owner resolution reaches the base tool a preset is built on.
     """
     from fastmcp.tools import Tool
 
     return Tool.from_tool(base, name=name)
 
 
+#: The base tool of the fake registry that declares the ``model-call`` run kind, as the model call's face does.
+MODEL_CALL_BASE = "model_call"
+
+
 class _OpsFakeTools:
     def __init__(self, tools: dict[str, Any]) -> None:
         self._tools = tools
         self._delete_referees: list[Any] = []
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        from fastmcp.tools.tool_transform import TransformedTool
+
+        tool = self._tools.get(key)
+        while isinstance(tool, TransformedTool):
+            tool = tool.parent_tool
+        return "model-call" if tool is not None and tool.name == MODEL_CALL_BASE else "tool"
 
     async def get_tool(self, key: str) -> object:
         from tai42_skeleton.tools.binding import UnknownToolError
@@ -435,11 +430,10 @@ class _OpsFakePresetManager:
 
 
 class _OpsFakeApp:
-    def __init__(self, agents: dict[str, Agent], tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
+    def __init__(self, tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
         from tai42_skeleton.app.facets import StatesFacet
         from tai42_skeleton.states.service import StatesService
 
-        self.agents = _FakeAgents(agents)
         self.tools = _OpsFakeTools(tools)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
@@ -554,9 +548,8 @@ def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def wired(monkeypatch, record_redis):
-    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint, an agent
-    registry holding the asking agent ``asker`` and a tool registry holding ``echo-tool`` — the
-    standard happy-path environment."""
+    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint and a tool
+    registry holding ``echo-tool`` — the standard happy-path environment."""
     manager = _DictManager(record_redis)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
@@ -575,20 +568,19 @@ def wired(monkeypatch, record_redis):
 
     from tai42_skeleton.app import instance
 
-    # A tool registry of base tools, the per-agent run tools (so a ``tool``-kind route can target an
-    # agent, which every agent also is), and presets over both a plain tool and the asking agent (so
-    # the bind check's owner resolution walks the ``parent_tool`` chain to the base).
+    # A tool registry of base tools and a preset over a plain tool (so the bind check's owner
+    # resolution walks the ``parent_tool`` chain to the base).
     echo_tool = _plain_tool("echo-tool")
-    agent_run_tools = {name: _plain_tool(name) for name in ("relay", "mute", "asker")}
+    model_call_tool = _model_call_face_tool()
     tools = {
         "echo-tool": echo_tool,
         "other-tool": _plain_tool("other-tool"),
         "echo-preset": _preset_tool(echo_tool, "echo-preset"),
-        "asker-preset": _preset_tool(agent_run_tools["asker"], "asker-preset"),
-        **agent_run_tools,
+        MODEL_CALL_BASE: model_call_tool,
+        "call-preset": _preset_tool(model_call_tool, "call-preset"),
+        **{name: _plain_tool(name) for name in ("relay", "mute")},
     }
     app = _OpsFakeApp(
-        {"asker": _AskingAgent()},
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
     )
@@ -716,9 +708,16 @@ class EchoTool(DeclaresNoRunKind):
         return await self.answer(arguments["message"])
 
 
-def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: object) -> None:
-    """Have every tool turn dispatch through ``tools``."""
+def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind) -> None:
+    """Have every tool turn dispatch through ``tools``, the app's registry answering its run kinds.
+
+    The turn also reads the target's run kind from the app's own registry, which answers on a thread: a wait the
+    virtual clock cannot fast-forward.
+    """
+    from tai42_skeleton.app import instance
+
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    monkeypatch.setattr(instance.app.tools, "run_kind", tools.run_kind)
 
 
 class FakeManager(BaseConversationsManager):
@@ -861,12 +860,13 @@ def deployment_api_route(name: str = "chat", **over: Any) -> ConversationRoute:
 
 
 def conversations_router():
-    """The conversations router module, imported with the process app bound."""
+    """The conversations router module; where no test on the worker left it loaded, its import registers its routes
+    on the offline spec harness, whatever app the test serves as the process app."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import app as skeleton_app
+    from tai42_skeleton.app.route_registry import _SpecApp
 
-    with tai42_app.bound(skeleton_app):
+    with tai42_app.bound(_SpecApp()):
         from tai42_skeleton.routers import conversations as router
 
     return router
@@ -1094,7 +1094,7 @@ def echo(kwargs: dict) -> str:
 
 def _wire_tool(monkeypatch, fn) -> _FakeTools:
     tools = _FakeTools(fn)
-    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    serve_tool(monkeypatch, tools)
     return tools
 
 
@@ -1250,9 +1250,11 @@ class RecordingSaver:
 
 
 def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> None:
-    """Answer the checkpoint provider with ``saver``."""
+    """Answer the checkpoint provider with ``saver``, the model call's threads' store among its readers."""
     import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
     import tai42_kit.llm.settings as settings_mod
+
+    from tai42_skeleton.operations.model_call import thread_store as model_call_thread_store
 
     class _Registry:
         async def get_checkpointer(self, provider: str, conn_string: str | None) -> object:
@@ -1262,8 +1264,30 @@ def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> N
         checkpoint = "memory"
         checkpoint_conn_string = None
 
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _Registry())
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _ProviderSettings())
+    for module in (registry_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "checkpoint_registry", lambda: _Registry())
+    for module in (settings_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "llm_provider_settings", lambda: _ProviderSettings())
+
+
+@pytest.fixture
+def model_call_savers(monkeypatch: pytest.MonkeyPatch) -> dict[str, RecordingSaver]:
+    """The model call's threads' stores, each provider answered by its own :class:`RecordingSaver`; ``gone`` is
+    registered by no one."""
+    from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError
+
+    from tai42_skeleton.operations.model_call import thread_store
+
+    savers: dict[str, RecordingSaver] = {}
+
+    class _Registry:
+        async def get_checkpointer(self, *, provider: str, conn_string: str | None = None) -> RecordingSaver:
+            if provider == "gone":
+                raise UnknownCheckpointProviderError("Unsupported checkpoint provider: 'gone'; known: kept, memory")
+            return savers.setdefault(provider, RecordingSaver())
+
+    monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
+    return savers
 
 
 @pytest.fixture

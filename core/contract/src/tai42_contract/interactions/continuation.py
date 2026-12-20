@@ -30,6 +30,9 @@ route/consumer/thread meaning here) and MUST be JSON-serializable, since a durab
 round-trips it. A resume name of ``None`` (the default) means no resuming
 driver is bound, and an async ask raised there fails loudly.
 
+The platform also declares to the driver it resumes whether it redelivers that drive
+(:func:`drive_is_redelivered`).
+
 The rest is shared vocabulary: the chain routing a platform seam binds around a nested dispatch
 and the keys its fires carry, the completion statuses, and the signals and errors that cross the
 delivery seam (the park markers' vocabulary is :mod:`tai42_contract.interactions.park_markers`).
@@ -63,14 +66,17 @@ __all__ = [
     "RunTerminalFailed",
     "chained_lineage",
     "current_run_face",
+    "drive_is_redelivered",
     "get_chained_resume",
     "get_park_completion",
     "get_resume_continuation_tool",
     "open_nested_run_face",
     "reset_chained_resume",
+    "reset_drive_redelivery",
     "reset_park_completion",
     "reset_resume_continuation_tool",
     "set_chained_resume",
+    "set_drive_redelivery",
     "set_park_completion",
     "set_resume_continuation_tool",
 ]
@@ -180,6 +186,40 @@ def set_chained_resume(routing: ChainedResume | None) -> Token[_ResumeFrame]:
 def reset_chained_resume(token: Token[_ResumeFrame]) -> None:
     """Restore the chain routing and its lineage to the values captured in ``token``."""
     _resume_frame.reset(token)
+
+
+_drive_redelivery: ContextVar[bool] = ContextVar("tai42_drive_redelivery")
+
+
+def drive_is_redelivered() -> bool:
+    """Whether the platform drives the current resume again where the drive ends in a plain raise.
+
+    ``False`` where a resumer waits for the resume's outcome: the raise goes to that resumer and the resume is over,
+    so a driver whose run must not be left standing ends it. ``True`` where the platform delivers the outcome itself.
+
+    Raises:
+        RuntimeError: Nothing declared it around the resume.
+    """
+    try:
+        return _drive_redelivery.get()
+    except LookupError:
+        raise RuntimeError(
+            "nothing declared whether the platform redelivers the resume it drives: a resume runs inside the "
+            "platform's declaration"
+        ) from None
+
+
+def set_drive_redelivery(redelivered: bool) -> Token[bool]:
+    """Declare whether the platform redelivers the resume it drives now; return the reset token.
+
+    The platform calls this around a resume, and resets it with :func:`reset_drive_redelivery`.
+    """
+    return _drive_redelivery.set(redelivered)
+
+
+def reset_drive_redelivery(token: Token[bool]) -> None:
+    """Restore the declaration to the value captured in ``token``."""
+    _drive_redelivery.reset(token)
 
 
 # --- the platform delivery signals ------------------------------------------------------

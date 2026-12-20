@@ -393,7 +393,8 @@ class FakeWorkRuntime(_FakeAsker):
 class FakeTurnRuntime(_FakeAsker):
     """The runtime bound to a turn the engine opened, its events kept in ``events``.
 
-    ``ended`` is the origin kind its ``end`` was given, in a list: empty until it ended.
+    ``ended`` is the origin kind its ``end`` was given, in a list: empty until it ended. An ``end`` that names an
+    origin kind raises ``end_refusal`` where that is set, and ends nothing.
     """
 
     def __init__(self, turn: int, origin: EngineOrigin, frame_id: str) -> None:
@@ -403,6 +404,7 @@ class FakeTurnRuntime(_FakeAsker):
         self.frame_id = frame_id
         self.events: list[KindEvent] = []
         self.ended: list[str | None] = []
+        self.end_refusal: RuntimeRefused | None = None
 
     @property
     def turn(self) -> int:
@@ -412,6 +414,8 @@ class FakeTurnRuntime(_FakeAsker):
         self.events.append(event)
 
     async def end(self, origin_kind: str | None = None) -> None:
+        if origin_kind is not None and self.end_refusal is not None:
+            raise self.end_refusal
         self.ended.append(origin_kind)
 
 

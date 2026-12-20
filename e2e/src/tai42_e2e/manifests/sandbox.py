@@ -11,14 +11,11 @@ from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.connectors import plugin_installed_connector
 from tai42_e2e.manifests.feature_env import (
     _base_env,
-    _llm_env,
-    _redis_agent_state_env,
     _switch,
 )
 from tai42_e2e.manifests.sessions import build_sessions_stack
 from tai42_e2e.manifests.tool_entries import _CORE_ROUTERS, _PROJECTED_API_TOOLS, _builtin_entries, _probe_tools_entry
 from tai42_e2e.sandbox_engine import engine_provider_env, sandbox_profile
-from tai42_e2e.settings import LLM_PROVIDERS, real_llm_model
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.topology import StackConfig, StackResources, Topology
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
@@ -47,15 +44,6 @@ _SANDBOX_EXEC_ENTRY = {"title": "builtin-sandbox-exec", "module": "tai42_skeleto
 # A digest-pinned stub image reference: inert under the fake/local providers (the host is the
 # execution environment), but the agent items reject a bare tag, so a digest is required.
 _STUB_SESSION_IMAGE = "img@sha256:" + "0" * 64
-
-
-# The deep agent's entry (its vendor name rides ONLY the agent id): a package whose import
-# registers the agent's run tool under its id.
-_DEEP_AGENT_ENTRY = {
-    "title": "tai-agents-deep",
-    "module": "tai42_agents.langchain_deep_agent",
-    "include": ["langchain_deep_agent"],
-}
 
 
 #: The ``claude_code`` kind's name, and its sign-in connector's id.
@@ -275,64 +263,3 @@ def build_claude_docker_stack(res: StackResources, variants: Variants) -> StackC
         "TAI_AGENTS_CLAUDE_BASE_IMAGE": image,
     }
     return replace(base, name="claude-docker", manifest=manifest, env=env)
-
-
-def build_deep_agent_durable_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """REPLICAS + redis checkpoint + fake persistent sandbox — the ``langchain_deep_agent`` durable
-    parity home.
-
-    The ``build_agent_async_park_stack`` shape (two deterministically-addressable workers + the
-    module-capable checkpoint Redis + the ``TAI_AGENTS_REDIS_*`` park store) PLUS the fake
-    ``sandbox_module`` and the ``langchain_deep_agent`` entry. REPLICAS + persistent workspace is
-    what lets the durable-parity suite prove a workspace survives across turns AND a cross-worker
-    resume re-attaches the SAME volume, with the per-workspace Redis lease serializing two workers.
-    REAL leg: the deep agent's one model turn reaches Anthropic server-side through ``get_llm_async``
-    keyed off the single ``.env`` ``ANTHROPIC_API_KEY`` (the embeddings group stays on the stub)."""
-    if res.checkpoint_redis_url is None:
-        raise RuntimeError(
-            "build_deep_agent_durable_stack requires resources.checkpoint_redis_url; allocate_resources must run "
-            "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
-        )
-    manifest = {
-        "default_routers": "none",
-        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.agents"],
-        "extensions_modules": ["tai42_toolbox.extensions.prometheus", "tai42_toolbox.extensions.proxy"],
-        "sandbox_module": _SANDBOX_FAKE_MODULE,
-        "tools": [
-            _probe_tools_entry(with_backend_branches=False),
-            _SANDBOX_EXEC_ENTRY,
-            *_builtin_entries(),
-        ],
-        "agents": [_DEEP_AGENT_ENTRY],
-        "api_tools": _PROJECTED_API_TOOLS,
-        "user_tools": ["ask", "reload_config"],
-    }
-    env = _base_env(res, variants)
-    env.update(_redis_agent_state_env(res))
-    env["TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE"] = _STUB_SESSION_IMAGE
-    # The agents plugin's durable park index rides the plain feature Redis; the async ask refuses
-    # loudly without it, and the per-workspace lease serializes the two replicas over it.
-    env["TAI_AGENTS_REDIS_URL"] = res.redis_url
-    # An async ask park has no blocking waiter, so its expiry leg only resumes when the reaper
-    # trips; pin its cadence low so it resumes in seconds rather than on the 30s default.
-    env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"
-    # The scripted-stub model wiring (both groups on the stub) is the default; the REAL leg below
-    # repoints ONLY the LLM group at anthropic and leaves the embeddings group on the stub.
-    env.update(_llm_env(res))
-    # REAL leg: the deep agent's one model turn reaches Anthropic server-side via get_llm_async
-    # keyed off the single .env ANTHROPIC_API_KEY (the model cred never enters the session).
-    if _switch().is_real("claude_agent"):
-        provider = LLM_PROVIDERS["anthropic"]
-        env.pop("LLM_BASE_URL", None)
-        env["LLM_PROVIDER_LLM"] = provider.provider
-        env["LLM_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
-        env["LLM_MODEL"] = real_llm_model(os.environ, provider)
-    return StackConfig(
-        name="deep-agent-durable",
-        topology=Topology.REPLICAS,
-        manifest=manifest,
-        env=env,
-        run_backend=False,
-        run_metrics=True,
-        auth=False,
-    )

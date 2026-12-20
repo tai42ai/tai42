@@ -19,6 +19,7 @@ import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
+from tai42_contract.tools import ClientToolError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.versioning as versioning_module
@@ -70,8 +71,10 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(
         {
             "api_tools": {"enabled": True},
-            "tools": [{"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]}],
-            "agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["nested_tools"]}],
+            "tools": [
+                {"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]},
+                {"title": "nested", "module": "tests.authz._mid_call_dispatch_tools", "include": ["nested_tools"]},
+            ],
             # Probe router only: it carries both action-classes the matrix needs.
             "routers_modules": [_PROBE_ROUTER],
             "default_routers": "none",
@@ -393,8 +396,9 @@ def test_the_client_tool_seam_applies_the_same_decision(ac) -> None:
     # A tool handed to an agent runs through its client-tool handle, not ``run_tool``.
     async def run() -> None:
         async with app.app_context(_manifest()):
-            with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
+            with pytest.raises(ClientToolError, match=f"POST {_FENCED_PATH} is not permitted") as caught:
                 await _invoke_client_tool_as("k-scoped", _FENCED_OP, _FENCED_ARGS)
+            assert isinstance(caught.value.__cause__, PermissionDeniedError)
 
             assert await _invoke_client_tool_as("k-admin", _FENCED_OP, _FENCED_ARGS) == "fenced:deploy:m"
 
@@ -421,8 +425,9 @@ def test_the_client_tool_seam_authorizes_an_extension_branch_by_its_full_name(ac
             ):
                 [client_tool] = await app.tools.get_client_tools([branch_name])
                 assert client_tool.name == branch_name
-                with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
+                with pytest.raises(ClientToolError, match=f"POST {_FENCED_PATH} is not permitted") as caught:
                     await client_tool.invoke(_FENCED_ARGS)
+                assert isinstance(caught.value.__cause__, PermissionDeniedError)
 
             # Non-vacuous: the deny above is the LEVEL pass, not a broken registration.
             assert await _invoke_client_tool_as("k-admin", branch_name, _FENCED_ARGS) == "branch:deploy:m"
@@ -430,14 +435,16 @@ def test_the_client_tool_seam_authorizes_an_extension_branch_by_its_full_name(ac
     asyncio.run(run())
 
 
-def test_a_tool_an_agent_resolves_mid_turn_is_governed_by_the_seam(ac) -> None:
-    # An agent resolves its own tools by name mid-turn, which no wrapping at the agent's call
-    # site can reach — the seam is the only place that dispatch can be governed.
+def test_a_tool_resolved_mid_call_is_governed_by_the_seam(ac) -> None:
+    # A tool resolves another tool by name during its own call, which no wrapping at the outer
+    # call site can reach — the seam is the only place that dispatch can be governed.
     async def run() -> None:
         async with app.app_context(_manifest()):
             nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
-            with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
+            # The tool's handle answers the seam's refusal as the model-visible error of its words.
+            with pytest.raises(ClientToolError, match=f"POST {_FENCED_PATH} is not permitted") as caught:
                 await _run_as("k-scoped", "nested_tools", nested)
+            assert isinstance(caught.value.__cause__, PermissionDeniedError)
 
             # Non-vacuous: the deny above is the decision, not a broken fixture.
             assert await _run_as("k-admin", "nested_tools", nested) == "fenced:deploy:m"
@@ -539,8 +546,9 @@ def test_with_no_caller_logged_in_a_caller_door_is_refused_every_dispatch(ac) ->
                 await app.tools.run_tool(_FENCED_OP, _FENCED_ARGS)
 
             [client_tool] = await app.tools.get_client_tools([_FENCED_OP])
-            with pytest.raises(PermissionDeniedError, match="no caller identity"):
+            with pytest.raises(ClientToolError, match="no caller identity") as caught:
                 await client_tool.invoke(_FENCED_ARGS)
+            assert isinstance(caught.value.__cause__, PermissionDeniedError)
 
     asyncio.run(run())
 

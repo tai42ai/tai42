@@ -15,10 +15,14 @@ class RunView(BaseModel):
     Every reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost
     figures and the times. Its principal reads it whole; ``tool`` (the tool a dispatch's run
     dispatched, ``null`` on a turn row) and the other fields only a whole read carries are absent
-    from a facts-only row. ``traceId`` deep-links the observability trace (``null`` when the
-    run opened none); ``interactionId`` joins a parked run with its resume row; ``endedAt`` is
-    ``null`` while the run is still running; ``resumedInteractions`` is the parked ids this run
-    resumed or took across its span.
+    from a facts-only row. ``error`` is the failure's text on a run whose ``outcome`` is ``error``
+    (``null`` on every other), each character the index cannot hold replaced by U+FFFD. ``traceId``
+    deep-links the observability trace (``null`` when the run opened none); ``interactionId`` joins a parked
+    run with its resume row; ``endedAt`` is ``null`` while the run is still running; ``calls`` is
+    one entry per nested call the run made, flat at every depth, in the order they ended,
+    ``call_id`` the engine's own id of the call (``null`` where no engine made it): an entry's cost
+    holds the cost of the calls inside it, so the entries' costs are never summed;
+    ``resumedInteractions`` is the parked ids this run resumed or took across its span.
     """
 
     runId: str | None = None
@@ -30,6 +34,7 @@ class RunView(BaseModel):
     preset: str | None = None
     version: int | None = None
     outcome: RunOutcome
+    error: str | None = None
     startedAt: str
     endedAt: str | None = None
     costUsd: float | None = None

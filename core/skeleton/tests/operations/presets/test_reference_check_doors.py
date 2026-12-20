@@ -1,9 +1,9 @@
 """Oracles for the write doors' reference check over a stored kwargs blob.
 
 Each write door hands the names it stores — its own head reference and every name the
-blob composes through an agent's spec, a base's ``tool_refs`` extractor, or an inline
-preset — to the one check; a miss is a 400 naming each unresolved reference, an
-extractor fault a 500, and a refused write stores nothing.
+blob composes through a base's ``tool_refs`` extractor — to the one check; a miss is a 400
+naming each unresolved reference, an extractor fault a 500, and a refused write stores
+nothing.
 """
 
 from __future__ import annotations
@@ -47,8 +47,6 @@ from .conftest import _create, preset_stored
 
 pytestmark = pytest.mark.usefixtures("door_context", "access_control_off")
 
-_AGENT = "authorable_agent"
-
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
     "tools": [
@@ -79,7 +77,6 @@ _MANIFEST = {
             ],
         },
     ],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": [_AGENT]}],
 }
 
 
@@ -108,10 +105,10 @@ async def _save(name: str, fixed_kwargs: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _nested_subagents(levels: int) -> dict[str, Any]:
-    node: dict[str, Any] = {"tool_names": []}
+def _nested_plan(levels: int) -> dict[str, Any]:
+    node: dict[str, Any] = {"plan": {"refs": []}}
     for _ in range(levels):
-        node = {"subagents": [node]}
+        node = {"plan": {"steps": [{"id": "a", "tool": "plan_tool", "tool_kwargs": node}]}}
     return node
 
 
@@ -255,18 +252,7 @@ def test_the_write_validator_answers_before_the_extractor_is_called(versioning_p
     asyncio.run(run())
 
 
-# -- an agent's spec ---------------------------------------------------------------------
-
-
-def test_an_agent_preset_refuses_an_unregistered_subagent_tool(versioning_pg) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            with pytest.raises(BadRequestError) as caught:
-                await _create("p", base_tool=_AGENT, fixed_kwargs={"subagents": [{"tool_names": ["ghost"]}]})
-            assert caught.value.message == "fixed_kwargs.subagents[0].tool_names entry 'ghost' is not a registered tool"
-            assert not await preset_stored("p")
-
-    asyncio.run(run())
+# -- a plain tool's kwargs --------------------------------------------------------------
 
 
 def test_a_plain_tool_preset_carrying_tool_names_is_not_walked(versioning_pg) -> None:
@@ -279,47 +265,7 @@ def test_a_plain_tool_preset_carrying_tool_names_is_not_walked(versioning_pg) ->
     asyncio.run(run())
 
 
-def test_a_malformed_agent_spec_is_a_400(versioning_pg) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            # The agent-authoring check reads a typed field before the reference walk does.
-            with pytest.raises(BadRequestError) as caught:
-                await _create("p", base_tool=_AGENT, fixed_kwargs={"tool_names": "secret-value"})
-            assert caught.value.message == (
-                f"fixed_kwargs field 'tool_names' is invalid for agent {_AGENT!r}: Input should be a valid list"
-            )
-            verdict = await preset_ops.validate_preset(
-                name="p", base_tool=_AGENT, description="d", fixed_kwargs={"presets": [{"name": "x"}]}
-            )
-            assert verdict["valid"] is False
-            assert verdict["error"] == "fixed_kwargs.presets[0] is not a valid preset spec: base_tool: Field required"
-            verdict = await preset_ops.validate_preset(
-                name="p", base_tool=_AGENT, description="d", fixed_kwargs={"presets": [{"name": 5, "base_tool": "t"}]}
-            )
-            assert verdict["error"] == (
-                "fixed_kwargs.presets[0] is not a valid preset spec: name: Input should be a valid string"
-            )
-            with pytest.raises(
-                BadRequestError, match=r"^at step 'a': tool_kwargs\.subagents must be a list of sub-agent specs$"
-            ):
-                await _create(
-                    "p",
-                    base_tool="plan_tool",
-                    fixed_kwargs={"plan": {"steps": [{"id": "a", "tool": _AGENT, "tool_kwargs": {"subagents": "x"}}]}},
-                )
-            assert not await preset_stored("p")
-
-    asyncio.run(run())
-
-
-# -- inline presets and chained sites ----------------------------------------------------
-
-_INLINE_GHOST = {
-    "name": "x",
-    "description": "d",
-    "base_tool": "plan_tool",
-    "fixed_kwargs": {"plan": {"steps": [{"id": "fetch", "tool": "ghost"}]}},
-}
+# -- chained sites -----------------------------------------------------------------------
 
 
 def _three_deep(tool: str) -> dict[str, Any]:
@@ -328,14 +274,9 @@ def _three_deep(tool: str) -> dict[str, Any]:
     return {"plan": {"steps": [{"id": "outer", "tool": "plan_tool", "tool_kwargs": mid}]}}
 
 
-def test_sites_chain_through_inline_presets_and_nested_steps(versioning_pg) -> None:
+def test_sites_chain_through_nested_steps(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(BadRequestError) as caught:
-                await _create("p", base_tool=_AGENT, fixed_kwargs={"presets": [_INLINE_GHOST]})
-            assert caught.value.message == (
-                "composed tool 'ghost' at fixed_kwargs.presets[0].fixed_kwargs > step 'fetch' is not a registered tool"
-            )
             with pytest.raises(BadRequestError) as caught:
                 await _create("p", base_tool="plan_tool", fixed_kwargs=_three_deep("ghost"))
             assert caught.value.message == (
@@ -353,15 +294,14 @@ def test_a_stored_preset_named_deep_inside_a_body_is_held(versioning_pg) -> None
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
             await _create("leaf")
-            inline = {**_INLINE_GHOST, "fixed_kwargs": {"plan": {"steps": [{"id": "fetch", "tool": "leaf"}]}}}
-            await _create("holder_inline", base_tool=_AGENT, fixed_kwargs={"presets": [inline]})
+            await _create("holder_refs", base_tool="plan_tool", fixed_kwargs={"plan": {"refs": ["leaf"]}})
             await _create("holder_deep", base_tool="plan_tool", fixed_kwargs=_three_deep("leaf"))
             rows = {row["name"]: row for row in await preset_ops.list_presets()}
-            assert rows["leaf"]["used_by"] == ["holder_deep", "holder_inline"]
+            assert rows["leaf"]["used_by"] == ["holder_deep", "holder_refs"]
             with pytest.raises(ConflictError) as caught:
                 await preset_ops.rename_preset(name="leaf", new_name="leaf2")
             holders = cast("list[dict[str, Any]]", caught.value.extra["holders"])
-            assert [holder["name"] for holder in holders] == ["holder_deep", "holder_inline"]
+            assert [holder["name"] for holder in holders] == ["holder_deep", "holder_refs"]
 
     asyncio.run(run())
 
@@ -370,7 +310,7 @@ def test_a_walk_deeper_than_the_limit_is_a_400(versioning_pg, hooks_manager) -> 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(BadRequestError) as caught:
-                await _register_hook(_AGENT, _nested_subagents(33))
+                await _register_hook("plan_tool", _nested_plan(33))
             assert caught.value.message.endswith("nests more than 32 levels deep")
             assert await _hook_names(hooks_manager) == []
 
@@ -380,80 +320,24 @@ def test_a_walk_deeper_than_the_limit_is_a_400(versioning_pg, hooks_manager) -> 
 def test_a_self_holding_blob_is_refused_and_returns(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            blob: dict[str, Any] = {"subagents": []}
-            blob["subagents"].append(blob)
+            steps: list[dict[str, Any]] = []
+            blob: dict[str, Any] = {"plan": {"steps": steps}}
+            steps.append({"id": "a", "tool": "plan_tool", "tool_kwargs": blob})
             with pytest.raises(ReferenceShapeError, match=r"nests more than 32 levels deep$"):
-                await kwargs_references(_AGENT, blob, "fixed_kwargs")
+                await kwargs_references("plan_tool", blob, "fixed_kwargs")
 
     asyncio.run(run())
 
 
 # -- the hook and schedule doors over every target kind ----------------------------------
 
-_AGENT_CASES = [
-    ({"tool_names": ["ghost"]}, "tool_kwargs.tool_names entry 'ghost' is not a registered tool"),
-    (
-        {"subagents": [{"tool_names": ["ghost"]}]},
-        "tool_kwargs.subagents[0].tool_names entry 'ghost' is not a registered tool",
-    ),
-    (
-        {"presets": [{"name": "x", "description": "d", "base_tool": "ghost"}]},
-        "tool_kwargs.presets[0] base_tool 'ghost' is not a registered tool",
-    ),
-    (
-        {"presets": [_INLINE_GHOST]},
-        "composed tool 'ghost' at tool_kwargs.presets[0].fixed_kwargs > step 'fetch' is not a registered tool",
-    ),
-    ({"tool_names": "x"}, "tool_kwargs.tool_names must be a list of tool names"),
-]
-
 _EXTRACTOR_CASES = [
     (
         {"plan": {"steps": [{"id": "fetch", "tool": "ghost"}]}},
         "composed tool 'ghost' at tool_kwargs > step 'fetch' is not a registered tool",
     ),
-    (
-        {"plan": {"steps": [{"id": "think", "tool": _AGENT, "tool_kwargs": {"tool_names": ["nope"]}}]}},
-        "tool_kwargs.tool_names entry 'nope' at tool_kwargs > step 'think' is not a registered tool",
-    ),
     ({"plan": "x"}, "at tool_kwargs: plan must be an object; got str"),
 ]
-
-
-async def _agent_preset() -> None:
-    await _create("agent_p", base_tool=_AGENT)
-
-
-@pytest.mark.parametrize("target", [_AGENT, "agent_p"])
-@pytest.mark.parametrize(("tool_kwargs", "error"), _AGENT_CASES)
-def test_a_hook_on_an_agent_target_refuses_an_unresolved_name(
-    versioning_pg, hooks_manager, target, tool_kwargs, error
-) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await _agent_preset()
-            with pytest.raises(BadRequestError) as caught:
-                await _register_hook(target, tool_kwargs)
-            assert caught.value.message == error
-            assert await _hook_names(hooks_manager) == []
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("target", [_AGENT, "agent_p"])
-@pytest.mark.parametrize(("tool_kwargs", "error"), _AGENT_CASES)
-def test_a_schedule_on_an_agent_target_refuses_an_unresolved_name(
-    versioning_pg, scheduled, target, tool_kwargs, error
-) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await _agent_preset()
-            with pytest.raises(BadRequestError) as caught:
-                await schedules_ops.create_schedule("tool", target, tool_kwargs)
-            assert caught.value.message == error
-            assert scheduled == []
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize(("tool_kwargs", "error"), _EXTRACTOR_CASES)
@@ -481,9 +365,6 @@ def test_the_hook_and_schedule_doors_refuse_an_unknown_tool(versioning_pg, hooks
                 await _register_hook("ghost", {})
             with pytest.raises(BadRequestError, match=r"^scheduled tool 'ghost' is not a registered tool$"):
                 await schedules_ops.create_schedule("tool", "ghost", {})
-            with pytest.raises(BadRequestError) as caught:
-                await schedules_ops.create_schedule("tool", _AGENT, {"presets": [{"name": "x"}]})
-            assert caught.value.message.startswith("tool_kwargs.presets[0] is not a valid preset spec:")
             assert await _hook_names(hooks_manager) == []
             assert scheduled == []
 
@@ -525,7 +406,7 @@ def test_a_hook_naming_a_stored_preset_inside_its_kwargs_is_no_rename_holder(ver
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
             await _create("leaf")
-            await _register_hook(_AGENT, {"tool_names": ["leaf"]})
+            await _register_hook("plan_tool", {"plan": {"refs": ["leaf"]}})
             assert await _hook_names(hooks_manager) == ["h"]
             renamed = await preset_ops.rename_preset(name="leaf", new_name="leaf2")
             assert renamed["name"] == "leaf2"
@@ -565,7 +446,7 @@ def test_a_seed_composing_an_unserved_tool_is_refused(versioning_pg, serve_tools
 
 # -- a stored body the walk cannot read --------------------------------------------------
 
-_BAD_TEXT = "stored preset 'bad': fixed_kwargs.tool_names must be a list of tool names"
+_BAD_TEXT = "stored preset 'bad': plan must be an object; got str"
 _BAD_EXTRA = {"code": STORED_PRESET_UNREADABLE, "preset": "bad"}
 
 
@@ -573,7 +454,7 @@ def test_a_malformed_stored_body_fails_every_read_that_walks_it(versioning_pg) -
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ok")
-            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", "plan_tool", {"plan": "x"})
             for read in (
                 preset_ops.list_presets(),
                 preset_ops.get_preset(name="bad"),
@@ -593,7 +474,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(vers
         def __init__(self) -> None:
             self.funcs: dict[str, Any] = {}
 
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any) -> Any:
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any, tool_refs: Any) -> Any:
             def decorator(func: Any) -> Any:
                 self.funcs[name] = func
                 return func
@@ -607,7 +488,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(vers
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", "plan_tool", {"plan": "x"})
             async with reload_gate.driving():
                 with pytest.raises(ToolError, match=f"^{_BAD_TEXT}$"):
                     await projected.tools.funcs["list_presets"]()
@@ -633,7 +514,7 @@ def test_a_stored_body_whose_extractor_raises_fails_the_listing(versioning_pg) -
 def test_a_create_beside_a_malformed_stored_body_stores_nothing(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            await store_preset_body("bad", _AGENT, {"tool_names": "x"})
+            await store_preset_body("bad", "plan_tool", {"plan": "x"})
             for _ in range(2):
                 with pytest.raises(OperationFailedError) as caught:
                     await _create("q")

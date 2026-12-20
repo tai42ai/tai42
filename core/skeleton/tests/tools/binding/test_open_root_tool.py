@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _derive_output_schema
 
 from ..._fakes.mcp_surface import clean_server
@@ -38,9 +39,11 @@ def test_an_open_root_tool_advertises_and_keeps_its_undeclared_keys() -> None:
 
             parameters = (await app.tools.get_tool("collect")).parameters
             result = await app.tools.run_tool("collect", {"a": "x", "k": 1})
-            with pytest.raises(ValidationError) as excinfo:
+            with pytest.raises(ToolArgumentsRefusedError) as excinfo:
                 await app.tools.run_tool("collect", {"a": "x", "k": "s"})
-            assert excinfo.value.errors()[0]["loc"][-1] == "k"
+            refused = excinfo.value.__cause__
+            assert isinstance(refused, ValidationError)
+            assert refused.errors()[0]["loc"][-1] == "k"
             return parameters, result
 
     parameters, result = asyncio.run(run())

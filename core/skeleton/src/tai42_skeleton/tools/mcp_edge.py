@@ -13,10 +13,9 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import Middleware
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_SCHEMA,
@@ -25,6 +24,9 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
 
+from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
+from tai42_skeleton.tools.binding.transformed_run import refuse_unpresented_arguments
+from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import (
     UnencodableLeafError,
     _jsonable_or_keep_walkable,
@@ -33,13 +35,12 @@ from tai42_skeleton.tools.run_value import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from fastmcp.server.middleware import MiddlewareContext
     from fastmcp.tools import Tool
     from tai42_contract.states import StateSubject
 
     from tai42_skeleton.app.server import TaiMCP
+    from tai42_skeleton.tools.binding import ToolBinding
     from tai42_skeleton.tools.dispatch_scope import DispatchScope
 
 
@@ -121,26 +122,6 @@ def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
     return composed
 
 
-# Armed for the span of an in-process tool listing (``ToolBinding.get_tools``). The listing runs
-# the server's whole middleware chain, so every in-process reader sees each tool's schema shaped
-# as the server shapes it for any client (``$ref`` inlined); the park markers are added to a
-# pausing tool's output schema only on a listing that is NOT armed — an MCP ``tools/list``.
-_declared_schema_listing: ContextVar[bool] = ContextVar("tai42_declared_schema_listing", default=False)
-
-
-@contextmanager
-def declared_schema_listing() -> Iterator[None]:
-    """Arm, for its span, a tool listing that keeps every pausing tool's declared output schema.
-
-    :class:`McpToolEdgeMiddleware` adds no park markers to a listing made inside this span.
-    """
-    token = _declared_schema_listing.set(True)
-    try:
-        yield
-    finally:
-        _declared_schema_listing.reset(token)
-
-
 def _park_markers(result: Any) -> tuple[Any, Any]:
     """The suspended-interaction marker and, where there is none, the resume-buffered marker ``result`` carries."""
     structured = getattr(result, "structured_content", None)
@@ -153,10 +134,12 @@ class _McpToolCall:
 
     def __init__(
         self,
+        binding: ToolBinding,
         context: MiddlewareContext[Any],
         call_next: Callable[[MiddlewareContext[Any]], Awaitable[Any]],
     ) -> None:
-        """Bind the call's middleware context and the rest of fastmcp's chain, which runs the tool."""
+        """Bind the binding the call goes through, its middleware context and fastmcp's chain, which runs the tool."""
+        self._binding = binding
         self._context = context
         self._call_next = call_next
         self._name: str = context.message.name
@@ -164,7 +147,13 @@ class _McpToolCall:
     async def invoke(self, arguments: dict[str, Any]) -> Any:
         """Run the tool through fastmcp's own call on the dispatched ``arguments``; one attempt."""
         self._context.message.arguments = arguments
-        return await self._call_next(self._context)
+        try:
+            return await self._call_next(self._context)
+        except (ValidationError, ToolError):
+            tool = await self._binding.resolve_door_target(self._name)
+            with wording_refused_arguments(self._name, tool, arguments):
+                refuse_unpresented_arguments(tool, arguments)
+                raise
 
     def parked(self, result: Any) -> bool:
         """Whether ``result`` carries a park marker in its structured content."""
@@ -233,7 +222,7 @@ class McpToolEdgeMiddleware(Middleware):
         """
         from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
-        if _declared_schema_listing.get():
+        if in_declared_schema_listing():
             return await call_next(context)
         listed = await call_next(context)
         reached = await tools_in_reach(self._app, [tool.name for tool in listed])
@@ -270,9 +259,8 @@ class McpToolEdgeMiddleware(Middleware):
         subject = _mcp_call_subject(context)
         with live_door_scope(self._door, subject, attribute=True):
             try:
-                return await self._app._tool_binding.run_tool(
-                    name, arguments, door_call=_McpToolCall(context, call_next)
-                )
+                binding = self._app._tool_binding
+                return await binding.run_tool(name, arguments, door_call=_McpToolCall(binding, context, call_next))
             except (OperationError, DoorError, UndeclaredPauseError) as exc:
                 # A refusal of the seam — the gate, the door admission, the bound identity's
                 # authorization before the tool ran, an undeclared park after — answers the edge's

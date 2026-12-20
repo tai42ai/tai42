@@ -20,7 +20,7 @@ from tai42_e2e.manifests import (
     _PROJECTED_API_TOOLS,
     _base_env,
     _builtin_entries,
-    _memory_agent_state_env,
+    _memory_checkpoint_and_store_env,
     _probe_tools_entry,
     _toolbox_tools_entry,
 )
@@ -68,7 +68,7 @@ def build_cli_stack(res: StackResources, variants: Variants) -> StackConfig:
     # No agent runs here, but pin the checkpoint/store provider to the in-process
     # ``memory`` one so a settings reload never tries to build a RediSearch index on
     # the plain shared Redis.
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     return StackConfig(
         name="cli",
         topology=Topology.REPLICAS,

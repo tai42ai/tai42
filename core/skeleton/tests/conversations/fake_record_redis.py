@@ -417,6 +417,11 @@ class FakeRecordRedis:
         return self._drop(key)
 
     # -- set commands (the config name index) -------------------------------
+    async def sadd(self, key: str, member: str) -> int:
+        added = member not in self._sets.get(key, set())
+        self._sadd(key, member)
+        return int(added)
+
     async def smembers(self, key: str) -> set[str]:
         return set(self._sets.get(key, set()))
 

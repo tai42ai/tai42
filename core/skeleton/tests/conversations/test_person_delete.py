@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 import pytest
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from tai42_contract.conversations import Person, PersonAddress
+from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
@@ -27,6 +27,7 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
+from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .conftest import answer_checkpoints_with, create_record
@@ -229,6 +230,53 @@ async def test_delete_person_is_idempotent(fake, checkpoint_saver):
     assert checkpoint_saver.deleted == [_PERSON_THREAD, _PERSON_THREAD]
 
 
+def _route(**over: str) -> ChannelConversationRoute:
+    """``chat-a``, its target the model call, as ``svc`` owns it."""
+    fields = {
+        "owner": "svc",
+        "route_name": "chat-a",
+        "door": "channel:twilio",
+        "target_kind": "tool",
+        "target_name": "model_call",
+        "runs_as": "svc",
+        "our_identity": "+1",
+        "runs_as_fingerprint": "fp",
+    }
+    return ChannelConversationRoute.model_validate(fields | over)
+
+
+@pytest.mark.parametrize(
+    "routes",
+    [
+        pytest.param((_route(),), id="the route as it was"),
+        pytest.param((), id="the route gone"),
+        pytest.param((_route(target_kind="agent", target_name="helper"),), id="the route re-pointed at an agent"),
+        pytest.param((_route(owner="other", runs_as="other"),), id="the route recreated under another owner"),
+    ],
+)
+async def test_an_erase_forgets_the_persons_model_call_thread_once_and_its_retry_finds_none_left(
+    fake, checkpoint_saver, monkeypatch, routes
+):
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager(*routes))
+    _seed_person(fake, _person())
+    fake.seed_route("chat-a")
+    await _seed_record("chat-a", "pa")
+    model_call_thread = stored_thread_name("svc", _PERSON_THREAD)
+    store = ConversationRecordStore(ConversationsSettings())
+    await store.add_thread_memory(_PERSON_THREAD, "memory", model_call_thread)
+
+    first = await ops.delete_conversation_person(_PERSON_ID)
+    assert first["erased"] is True
+    assert checkpoint_saver.deleted == [_PERSON_THREAD, model_call_thread]
+    assert await store.thread_memories(_PERSON_THREAD) == []
+
+    # The row is gone with the thread's record of its memories: no write can name the person again, so the retry
+    # forgets the aggregated checkpoint alone.
+    second = await ops.delete_conversation_person(_PERSON_ID)
+    assert second["erased"] is False
+    assert checkpoint_saver.deleted == [_PERSON_THREAD, model_call_thread, _PERSON_THREAD]
+
+
 async def test_delete_unknown_person_forgets_the_checkpoint_with_erased_false(fake, checkpoint_saver):
     result = await ops.delete_conversation_person("never-seen")
 
@@ -240,6 +288,16 @@ async def test_delete_unknown_person_forgets_the_checkpoint_with_erased_false(fa
         "absorbed_person_ids": [],
     }
     assert checkpoint_saver.deleted == ["bridge:@person:never-seen"]
+
+
+async def test_an_erase_of_a_person_whose_row_is_gone_forgets_the_memories_still_recorded(fake, checkpoint_saver):
+    store = ConversationRecordStore(ConversationsSettings())
+    await store.add_thread_memory(_PERSON_THREAD, "memory", stored_thread_name("svc", _PERSON_THREAD))
+
+    result = await ops.delete_conversation_person(_PERSON_ID)
+
+    assert result["erased"] is False
+    assert checkpoint_saver.deleted == [_PERSON_THREAD, stored_thread_name("svc", _PERSON_THREAD)]
 
 
 async def test_delete_person_with_a_turn_in_flight_is_a_409(fake, checkpoint_saver):

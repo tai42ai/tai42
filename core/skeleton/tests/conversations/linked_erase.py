@@ -45,6 +45,7 @@ from tai42_skeleton.states.service import StatesService
 from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 from ..states.fake_service_store import _FakeStorage
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     LuaEnv,
     RecordingSaver,
@@ -442,7 +443,7 @@ def states_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesPg]:
         return None
 
     monkeypatch.setattr(enqueue_module, "dispatch_pending_save", _no_dispatch)
-    app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage())
+    app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage(), tools=DeclaresNoRunKind())
     app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
     monkeypatch.setattr(instance, "_app", app)
     fake.seed_declaration(STATE, subject_kinds=["thread", "person"])

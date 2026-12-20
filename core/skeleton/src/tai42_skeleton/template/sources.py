@@ -12,16 +12,22 @@ from urllib.parse import urlsplit
 
 from tai42_contract.storage import Storage
 from tai42_contract.template import ImageReference
+from tai42_kit.data_uri import data_uri, data_uri_type, read_data_uri
 from tai42_kit.media import MediaBlock
 from tai42_kit.net import fetch_url
 
-from tai42_skeleton.template.data_uri import assert_image, data_uri, decode_data_uri
 from tai42_skeleton.template.path_guard import safe_template_path
 
 
 def _names_storage_id(source: str) -> bool:
     """Whether ``source`` is a bare storage id: no URL scheme and no embedded ``://``."""
     return urlsplit(source).scheme == "" and "://" not in source
+
+
+def _assert_image(mime: str | None, source: object) -> None:
+    """Guard the image-only media boundary: a resolved ``image/*`` mime is required."""
+    if mime is None or not mime.startswith("image/"):
+        raise ValueError(f"resolve_image requires an image resource; resolved mime {mime!r} for {source!r}")
 
 
 class SourceLoader:
@@ -68,7 +74,8 @@ class SourceLoader:
         if scheme in ("http", "https"):
             return await fetch_url(source)
         if scheme == "data":
-            return decode_data_uri(source)
+            inline = read_data_uri(source)
+            return inline.content(), inline.mime
         raise ValueError(
             f"Cannot resolve source {source!r}: only http(s) URLs, data URIs, and bare "
             "storage ids are supported (a file:/ftp: scheme or an embedded '://' is rejected)."
@@ -130,7 +137,7 @@ class SourceLoader:
             from tai42_skeleton.template.file_loading import detect_mime
 
             mime = detect_mime(source)
-            assert_image(mime, "<bytes>")
+            _assert_image(mime, "<bytes>")
             if mime is None:
                 raise AssertionError
             return ImageReference(url=data_uri(source, mime), mime=mime)
@@ -145,14 +152,13 @@ class SourceLoader:
                 )
             return ImageReference(url=source, mime=mime)
         if scheme == "data":
-            mediatype = source[len("data:") :].partition(",")[0]
-            mime = mediatype.split(";", 1)[0] or None
-            assert_image(mime, source)
+            mime = data_uri_type(source)
+            _assert_image(mime, source)
             return ImageReference(url=source, mime=mime)
 
         # Storage id (empty scheme) or a bad scheme -> load() validates and raises.
         data, mime = await self.load(source)
-        assert_image(mime, source)
+        _assert_image(mime, source)
         if mime is None:
             raise AssertionError
         return ImageReference(url=data_uri(data, mime), mime=mime)

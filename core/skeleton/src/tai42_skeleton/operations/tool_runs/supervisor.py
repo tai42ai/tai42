@@ -42,6 +42,7 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.run_admission import detached_submit_run
@@ -339,7 +340,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     try:
         fields["outcome"] = finite_json(outcome, f"the outcome of tool {tool_name!r}")
     except ValueError as exc:
-        fields["error"] = str(exc)
+        fields["error"] = error_text(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE
     return fields
@@ -493,7 +494,7 @@ async def _supervise(
                         fields = {
                             "status": _FAILED,
                             "finished_at": _pkg._now().isoformat(),
-                            "error": str(exc),
+                            "error": error_text(exc),
                             "resumed_interactions": json.dumps(resumed),
                         }
                     # Gate the terminal write on the record still being ``running`` so it

@@ -21,7 +21,7 @@ from tai42_e2e.manifests.channels import (
 from tai42_e2e.manifests.feature_env import (
     STUB_CHANNEL_MODULE,
     _base_env,
-    _memory_agent_state_env,
+    _memory_checkpoint_and_store_env,
     _switch,
 )
 from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
@@ -306,7 +306,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     env.update(_bridge_channel_env(res))
     # Small delivery ceiling + backoff so an undeliverable answer reaches terminal ``failed`` fast.
     env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"
@@ -337,6 +337,60 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
         replica_b_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
         public_base_url_env_keys=bridge_public_keys,
         public_base_url=switch.public_base_url,
+    )
+
+
+def build_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The bridge profile with its web route doors parking caller asks in-process.
+
+    - only the ``web`` channel: its public chat page + SSE stream ARE the medium a route's notice is
+      read back on;
+    - NO backend worker and NO metrics process: the turn engine, the delivery machine and the expiry
+      reaper are plain ``asyncio`` tasks and the probe tools are entered with no backend branches, so
+      the module that drives it is ``backendless``.
+
+    Access control stays ON, as on the bridge profile, so the turn runs AS the route's runs_as key."""
+    manifest = {
+        "default_routers": "none",
+        "lifecycle_modules": [variants.identity.lifecycle_module],
+        "channel_modules": ["tai42_channel_web.register"],
+        "routers_modules": [
+            *_CORE_ROUTERS,
+            "tai42_skeleton.routers.conversations",
+            "tai42_skeleton.routers.api_keys",
+            "tai42_skeleton.routers.agents",
+        ],
+        "extensions_modules": _EXTENSION_MODULES,
+        "tools": [
+            _probe_tools_entry(with_backend_branches=False),
+            *_builtin_entries(),
+        ],
+        "api_tools": _PROJECTED_API_TOOLS,
+        "user_tools": ["ask", "reload_config"],
+    }
+    env = _base_env(res, variants)
+    env["ACCESS_CONTROL_ENABLE"] = "true"
+    env.update(variants.identity.auth_provider_env())
+    env["CONVERSATIONS_REDIS_URL"] = res.redis_url
+    env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
+    env.update(_memory_checkpoint_and_store_env())
+    env.update(_web_channel_env(res))
+    # Pin the expiry reaper cadence low so a park killed on expiry resolves in seconds rather than
+    # on the 30s default; a live park with a far deadline is unaffected.
+    env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"
+    # Small delivery ceiling + backoff so an undeliverable answer reaches terminal fast.
+    env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"
+    env["CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS"] = "1"
+    env["CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS"] = "1"
+    return StackConfig(
+        name="route-park",
+        topology=Topology.REPLICAS,
+        manifest=manifest,
+        env=env,
+        run_backend=False,
+        run_metrics=False,
+        auth=True,
+        replica_b_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
     )
 
 

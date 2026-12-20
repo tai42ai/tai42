@@ -33,6 +33,7 @@ from tai42_skeleton.backup.registry import BackupMode, import_mode, restoring, t
 from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import broadcast, fleet_fanout
 from tai42_skeleton.operations.response_models.backup import BackupImportResult, BackupSectionListing
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +140,9 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
                 # is reported with zero counts plus its message (no cross-record transaction,
                 # so records committed before the raise still stand). Logged too, so a genuine
                 # code bug is visible server-side.
-                logger.warning("backup import of section %r failed: %s", name, exc, exc_info=True)
-                reports[name] = _absent_section_report(str(exc))
+                text = error_text(exc)
+                logger.warning("backup import of section %r failed: %s", name, text, exc_info=True)
+                reports[name] = _absent_section_report(text)
                 continue
             reports[name] = report
         for name, step in take_deferred_imports():
@@ -148,8 +150,9 @@ async def import_backup(document: dict[str, Any], sections: list[str], mode: Bac
                 await step(reports[name])
             except Exception as exc:
                 # The part of the section restored before the deferral stands; the rest fails loudly.
-                logger.warning("backup import of section %r failed at its deferred part: %s", name, exc, exc_info=True)
-                reports[name].errors.append(str(exc))
+                text = error_text(exc)
+                logger.warning("backup import of section %r failed at its deferred part: %s", name, text, exc_info=True)
+                reports[name].errors.append(text)
         storage = reports.get(_STORAGE_SECTION)
         if storage is not None and (storage.created or storage.updated):
             # The storage importer wrote the store on THIS worker with a local-only

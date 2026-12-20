@@ -5,8 +5,8 @@ target and the reserved stamps through the backend's write of such a schedule, a
 then settles its claims; an edit releases the media its previous input held that the new one does not name, and a
 write the backend refuses drops the claims the create made. A run-once create stores nothing: its one fire is handed
 over at once as the caller's act, with no origin, and answers ``{session_id, input_id, turn}``; a step of its shaping
-that adds the caller's pending upload, or an id no record holds, refuses it on that step's member, the upload left as
-it was. Each refusal names its member.
+that adds the caller's pending upload, or an id the platform does not hold, refuses it on that step's member, the
+upload left as it was. Each refusal names its member.
 """
 
 from __future__ import annotations
@@ -32,12 +32,14 @@ from tai42_kit.utils.schedule_subject import (
 
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions import media_claims, record_input
-from tai42_skeleton.interactions.record_media_claims import RecordClaims
+from tai42_skeleton.interactions.record_media_claims import RecordClaims, claim_record_media
 from tai42_skeleton.operations import BadRequestError, record_target, schedule_inputs
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 from tai42_skeleton.sessions.input_shaping import ShapedInput
+
+from ..conversations.fetched_media import media_door, stored_ask_image, uploads_of
 
 pytestmark = pytest.mark.usefixtures("access_control_off")
 
@@ -283,6 +285,27 @@ async def test_a_template_the_owner_may_not_use_is_refused_on_target_name(monkey
     assert refused.value.extra["field"] == "target_name"
 
 
+async def test_a_recurring_schedule_stores_an_ask_s_stored_image_claimed_by_nothing(
+    world, monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx
+) -> None:
+    stored = await stored_ask_image(monkeypatch, fake_redis, fake_client_ctx)
+    monkeypatch.setattr(record_target, "claim_record_media", claim_record_media)
+
+    async with uploads_of(monkeypatch, media_door(monkeypatch)):
+        await schedules_ops.create_schedule(
+            "agent",
+            "helper",
+            {},
+            cadence=_EVERY_MINUTE,
+            schedule_name="morning",
+            input=SessionInput(text="hi", attachments=[stored]),
+        )
+
+    (written,) = world.backend.written
+    assert written["kwargs"][SCHEDULE_INPUT_ARG]["attachments"] == [stored]
+    assert world.settled == [("schedule", "morning", [])]
+
+
 @pytest.fixture
 def shaping(world, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The app's hand-over shaping each fire's input as it does, its injections and its input's write scripted.
@@ -320,7 +343,7 @@ def shaping(world, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 _BINDING = StateBinding(states=[StateAttach(state="status")])
 _PENDING_UPLOAD = (
     r"media up-1 is a pending upload no record holds: a start program and a state binding add only a media a record "
-    r"holds$"
+    r"holds or an image an ask or a notification stored$"
 )
 
 

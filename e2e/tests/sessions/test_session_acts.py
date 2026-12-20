@@ -351,7 +351,11 @@ async def test_a_kind_event_with_no_frame_id_fails_the_turn_with_its_error(
     (refused,) = [frame for frame in logged if frame["event"] == "error"]
     assert (refused["turn"], refused["data"]) == (
         1,
-        {"code": "event_refused", "message": f"kind {FAKE_KIND} emitted message.final with no frame_id"},
+        {
+            "code": "event_refused",
+            "message": f"kind {FAKE_KIND} emitted message.final with no frame_id",
+            "fails_turn": True,
+        },
     )
     assert "message.final" not in [frame["event"] for frame in logged]
     await close(api, session_id)

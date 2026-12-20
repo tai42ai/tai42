@@ -3,7 +3,8 @@
 The write claims each media its record names before the record is written, drops the claims it made where the write
 is refused or fails (a claim its record's earlier written definition left unsettled stands) and settles its record's
 claims once it is written: a pending upload of the caller is then owned by the record, its life the record's, and a
-media a record owns stays that record's, the writing record holding its id.
+media a record owns stays that record's, the writing record holding its id. A media the outbound store holds is owned
+by no record and lives its own life, the writing record holding its id.
 """
 
 from __future__ import annotations
@@ -13,12 +14,15 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+from tai42_skeleton.interactions.held_media import admit_held_media
 from tai42_skeleton.interactions.media_claims import (
     MediaClaimed,
+    MediaRefusedError,
     claim_media,
     drop_media_claim,
     settle_media_claim,
 )
+from tai42_skeleton.interactions.served_media import outbound_media_ids
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +35,20 @@ class RecordClaims:
     settles: tuple[str, ...] = ()
 
 
-async def claim_record_media(kind: str, record_id: str, media_ids: Sequence[str], *, principal: str) -> RecordClaims:
+async def claim_record_media(
+    kind: str, record_id: str, media_ids: Sequence[str], *, principal: str | None
+) -> RecordClaims:
     """Claim each of ``media_ids`` for the record before its write; the claims it made and those it settles.
 
-    A media a record owns is held by its id and claimed by none; a claim the record already holds stands. An id no
-    claim takes refuses the write, the claims made dropped.
+    A media a record owns, or the outbound store holds, is held by its id and claimed by none; a claim the record
+    already holds stands. Any other id no claim takes refuses the write, the claims made dropped. With no
+    ``principal`` the write has no upload of its own and takes a held media only.
     """
     made: list[str] = []
     settles: list[str] = []
     try:
         for media_id in media_ids:
-            claimed = await claim_media(media_id, kind=kind, record_id=record_id, principal=principal)
+            claimed = await _claim_or_hold(media_id, kind=kind, record_id=record_id, principal=principal)
             if claimed is MediaClaimed.MADE:
                 made.append(media_id)
             if claimed is not MediaClaimed.HELD:
@@ -52,10 +59,29 @@ async def claim_record_media(kind: str, record_id: str, media_ids: Sequence[str]
     return RecordClaims(made=tuple(made), settles=tuple(settles))
 
 
+async def _claim_or_hold(media_id: str, *, kind: str, record_id: str, principal: str | None) -> MediaClaimed:
+    if principal is None:
+        await admit_held_media(media_id, principal=None)
+        return MediaClaimed.HELD
+    try:
+        return await claim_media(media_id, kind=kind, record_id=record_id, principal=principal)
+    except MediaRefusedError:
+        if await outbound_media_ids([media_id]):
+            return MediaClaimed.HELD
+        raise
+
+
 async def drop_record_claims(kind: str, record_id: str, claims: RecordClaims) -> None:
-    """Drop each claim the write made: its record was not written."""
+    """Drop each claim the write made, its record not written; a drop that fails is logged and the others are tried."""
     for media_id in claims.made:
-        await drop_media_claim(media_id, kind=kind, record_id=record_id)
+        try:
+            await drop_media_claim(media_id, kind=kind, record_id=record_id)
+        except Exception:
+            # The claim left names a record that does not name the media: no read settles it, it keeps no other record
+            # from claiming the media, and it goes with the media at the horizon the claim set.
+            logger.exception(
+                "media: the %s %s is not written; the drop of its claim on media %s failed", kind, record_id, media_id
+            )
 
 
 async def settle_record_claims(kind: str, record_id: str, claims: RecordClaims) -> None:
@@ -72,7 +98,7 @@ async def settle_record_claims(kind: str, record_id: str, claims: RecordClaims) 
 
 @asynccontextmanager
 async def claimed_record_media(
-    kind: str, record_id: str, media_ids: Sequence[str], *, principal: str
+    kind: str, record_id: str, media_ids: Sequence[str], *, principal: str | None
 ) -> AsyncIterator[None]:
     """Claim each of ``media_ids`` around the record's write: those made dropped where it raises, settled once done."""
     claims = await claim_record_media(kind, record_id, media_ids, principal=principal)

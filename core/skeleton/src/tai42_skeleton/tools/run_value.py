@@ -8,10 +8,13 @@ from contextlib import contextmanager
 from typing import Any
 
 import orjson
+from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Audio, File, Image
+from mcp.types import TextContent
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
+from tai42_kit.media import MediaBlock
 
 # The half-open UTF-16 surrogate range. A Python ``str`` may hold a code point here
 # (e.g. ``"\ud83d"``); ``to_jsonable_python`` passes it through, but the final wire
@@ -133,39 +136,41 @@ def _walk_lone_surrogate(value: Any, path: str) -> str | None:
     return None
 
 
-def _tool_result_value(result: Any) -> Any:
+def tool_result_structured_value(result: ToolResult) -> Any:
+    """The value ``result``'s structured content holds: its ``result`` where FastMCP marked the wrap.
+
+    For a non-object return FastMCP WRAPS the structured content as ``{"result": <value>}`` and
+    flags the wrap on ``_meta.fastmcp.wrap_result``; the value is then the wrapped one. ``None``
+    where ``result`` has no structured content. The value is the ``ToolResult``'s own object, not a
+    copy; ``ToolResult.__init__`` already reduced it with ``to_jsonable_python``, so it is JSON-native.
+    """
+    structured = result.structured_content
+    meta = result.meta or {}
+    if isinstance(structured, dict) and meta.get("fastmcp", {}).get("wrap_result"):
+        return structured["result"]
+    return structured
+
+
+def _tool_result_value(result: ToolResult) -> Any:
     """Reduce a ``ToolResult`` to the same raw, JSON-able value the callable run path returns.
 
-    A ``ToolResult`` is a transformed tool's ``run`` output.
-    ``structured_content`` is the structured form of the tool's return; for a
-    non-object return FastMCP WRAPS it as ``{"result": <value>}`` and flags the
-    wrap on ``_meta.fastmcp.wrap_result`` — unwrap that so a scalar/string preset
-    returns its bare value, exactly as a direct call of the base tool would. With
-    no structured content, fall back to the text blocks; a media return
-    (Image/Audio/File) carries no structured and no text, so serialize its
-    remaining content blocks to their JSON wire dicts — the same media shape the
-    direct-run path preserves. Only a genuinely empty result reduces to ``None``. The returned
-    structured value is the ``ToolResult``'s own object, not a copy. An error result (a mounted
-    connector's failed call keeps ``is_error``) reduces to its whole MCP result envelope, flag
-    included, the value a direct call of that base returns.
+    A ``ToolResult`` is a transformed tool's ``run`` output, or a tool body's own return. Its
+    structured value (:func:`tool_result_structured_value`) where it has structured content, so a
+    scalar/string preset returns its bare value, exactly as a direct call of the base tool would.
+    With no structured content, its content blocks in their order, each text block as its string and
+    every other block as its JSON wire dict: the list of them, or the value itself of a lone block.
+    Only an empty result reduces to ``None``. An error result (a mounted connector's failed call
+    keeps ``is_error``) reduces to its whole MCP result envelope, flag included, the value a direct
+    call of that base returns.
     """
     if result.is_error:
         return serialize_tool_result(result.to_mcp_result())
-    structured = result.structured_content
-    meta = result.meta or {}
-    # ``ToolResult.__init__`` already reduced ``structured_content`` with ``to_jsonable_python``
-    # (a ``SecretValue`` or a surrogate key raises there), so it is JSON-native as it stands.
-    if isinstance(structured, dict) and meta.get("fastmcp", {}).get("wrap_result"):
-        return structured["result"]
-    if structured is not None:
-        return structured
-    texts = [block.text for block in result.content if getattr(block, "type", None) == "text"]
-    if texts:
-        return texts[0] if len(texts) == 1 else texts
-    non_text = [to_jsonable_python(block) for block in result.content if getattr(block, "type", None) != "text"]
-    if not non_text:
+    if result.structured_content is not None:
+        return tool_result_structured_value(result)
+    values = [block.text if isinstance(block, TextContent) else to_jsonable_python(block) for block in result.content]
+    if not values:
         return None
-    return non_text[0] if len(non_text) == 1 else non_text
+    return values[0] if len(values) == 1 else values
 
 
 def _jsonable_keeping_secrets(value: Any, path: str = "$") -> Any:
@@ -192,7 +197,7 @@ def _jsonable_keeping_secrets(value: Any, path: str = "$") -> Any:
         raise UnencodableLeafError(path) from exc
 
 
-def _jsonable_or_keep_walkable(value: Any) -> Any:
+def _jsonable_or_keep_walkable(value: Any, path: str = "$") -> Any:
     """Reduce ``value`` to JSON-native, keeping a walkable structure when the encoder refuses.
 
     ``to_jsonable_python`` raises on a ``SecretValue`` (``PydanticSerializationError``) and on a
@@ -201,15 +206,27 @@ def _jsonable_or_keep_walkable(value: Any) -> Any:
     ``SecretValue`` wrapped and PRESERVES a surrogate key or value rather than dropping or
     escaping it — so the shared detector at the seam names it and each door refuses loudly rather
     than the reduction failing anonymously. A leaf the walk itself cannot render raises
-    :class:`UnencodableLeafError` (carrying its path) for the reduction point to name.
+    :class:`UnencodableLeafError` (carrying its path from ``path``, ``value``'s own place) for the
+    reduction point to name.
     """
     try:
         return to_jsonable_python(value)
     except (PydanticSerializationError, UnicodeEncodeError):
-        return _jsonable_keeping_secrets(value)
+        return _jsonable_keeping_secrets(value, path)
 
 
-def serialize_tool_result(result: Any) -> Any:
+def _media_as_content(value: Any) -> Any:
+    """``value``'s MCP content block where it is a fastmcp media object, else ``value`` itself."""
+    if isinstance(value, Image):
+        return value.to_image_content()
+    if isinstance(value, Audio):
+        return value.to_audio_content()
+    if isinstance(value, File):
+        return value.to_resource_content()
+    return value
+
+
+def serialize_tool_result(result: Any, path: str = "$") -> Any:
     """Reduce a direct tool-run return to a JSON-native value.
 
     A live fastmcp media object (``Image`` / ``Audio`` / ``File``) is NOT
@@ -222,11 +239,14 @@ def serialize_tool_result(result: Any) -> Any:
     so the direct-run UI renders it as JSON rather than as media. Any other
     result serializes directly via ``to_jsonable_python``.
 
+    A returned ``ToolResult`` reduces as a transformed run's does (:func:`_tool_result_value`).
+
     A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying
     one keeps the wrapper through the seam (revealed at the sync door, masked by the
     recorder). A lone surrogate (key or value) is likewise kept walkable rather than
     raising here, so the seam's detector names it; every other unserializable type still
-    raises loudly.
+    raises loudly. ``path`` is ``result``'s place in the whole return, the root of a path the
+    walk names.
     """
     if isinstance(result, (SuspendedInteraction, ResumeBuffered)):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume
@@ -236,13 +256,9 @@ def serialize_tool_result(result: Any) -> Any:
         # still-parked run by TYPE rather than mistaking it for a terminal result. Each edge door
         # that serializes for the wire does so at its own boundary.
         return result
-    if isinstance(result, Image):
-        result = result.to_image_content()
-    elif isinstance(result, Audio):
-        result = result.to_audio_content()
-    elif isinstance(result, File):
-        result = result.to_resource_content()
-    return _jsonable_or_keep_walkable(result)
+    if isinstance(result, ToolResult):
+        return _tool_result_value(result)
+    return _jsonable_or_keep_walkable(_media_as_content(result), path)
 
 
 @contextmanager
@@ -254,27 +270,55 @@ def naming_unencodable_leaf(tool_name: str) -> Iterator[None]:
         raise ToolResultEncodingError(tool_name, exc.path) from exc
 
 
-def refuse_unencodable(tool_name: str, value: Any) -> None:
+def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
     """Refuse a reduced run value no JSON encoder can render: a lone UTF-16 surrogate it kept walkable.
 
-    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path. A park signal is a
-    marker object, never a wire result, and is not checked.
+    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path from ``path``,
+    ``value``'s place in the whole return. A park signal is a marker object, never a wire result,
+    and is not checked.
     """
     if isinstance(value, (SuspendedInteraction, ResumeBuffered)):
         return
-    offending_path = find_lone_surrogate(value)
+    offending_path = find_lone_surrogate(value, path)
     if offending_path is not None:
         raise ToolResultEncodingError(tool_name, offending_path)
 
 
-def tool_run_value(tool_name: str, result: Any) -> Any:
-    """The value a run of ``tool_name`` returns when its callable body returned ``result``.
+def tool_run_value(tool_name: str, result: Any, path: str = "$") -> Any:
+    """The run value of ``result``, what ``tool_name``'s callable body returned or a part of it.
 
     ``result`` reduced by :func:`serialize_tool_result`, refused with the
     :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
     render it: a leaf the reduction cannot render, or a lone surrogate (:func:`refuse_unencodable`).
+    ``path`` is ``result``'s place in the whole return, the root of the path a refusal names.
     """
     with naming_unencodable_leaf(tool_name):
-        value = serialize_tool_result(result)
+        value = serialize_tool_result(result, path)
+    refuse_unencodable(tool_name, value, path)
+    return value
+
+
+def _holds_media_item(result: Any) -> bool:
+    """Whether ``result`` is a list or tuple with a fastmcp media object as an item.
+
+    Each distinct item type is tested once, so a long list of plain items costs one pass in C.
+    """
+    return isinstance(result, (list, tuple)) and any(issubclass(kind, MediaBlock) for kind in set(map(type, result)))
+
+
+def tool_return_value(tool_name: str, result: Any) -> Any:
+    """The value ``run_tool`` returns for ``tool_name`` when its callable body's whole return is ``result``.
+
+    A list or tuple holding a fastmcp media object as an item is the list of its items' values: each
+    media item its MCP content block's JSON, each other item reduced as within the list, its
+    ``SecretValue`` kept wrapped. Any other return is :func:`tool_run_value`'s. A media object nested
+    deeper is refused with the :class:`ToolResultEncodingError` naming its path.
+    """
+    if not _holds_media_item(result):
+        return tool_run_value(tool_name, result)
+    with naming_unencodable_leaf(tool_name):
+        value = [
+            _jsonable_or_keep_walkable(_media_as_content(item), f"$[{index}]") for index, item in enumerate(result)
+        ]
     refuse_unencodable(tool_name, value)
     return value

@@ -23,9 +23,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from tai42_contract.agent_kinds import EngineOrigin, KindEvent, kind_event_refusal
+from tai42_contract.agent_kinds import EngineOrigin, KindEvent
 
 from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state
@@ -41,7 +42,9 @@ from tai42_skeleton.sessions.actor.failure import (
     write_error,
 )
 from tai42_skeleton.sessions.actor.held import RunningTurn, TurnBind, turn_principal
+from tai42_skeleton.sessions.actor.kind_events import event_refusal, refuse_unrecordable
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity, refused_where_unbound, session_identity
+from tai42_skeleton.sessions.actor.turn_end import logged_failure
 from tai42_skeleton.sessions.actor.turns import (
     credentials_for_turn,
     end_turn,
@@ -49,6 +52,7 @@ from tai42_skeleton.sessions.actor.turns import (
     open_turn_row,
     turn_run_id,
     write_kind_event,
+    write_turn_failure,
 )
 from tai42_skeleton.sessions.ended import ended_detail, has_ended
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
@@ -91,10 +95,13 @@ async def _logged_turn(holder: Holder, frame_id: str) -> tuple[int, bool] | None
 async def open_engine_turn(holder: Holder, origin: EngineOrigin, frame_id: str) -> int:
     """Open a turn for the engine's event at ``frame_id``, or take up the one the log holds for it.
 
-    Through a hold that has ended it is refused before anything is read, as the fence refuses.
+    Through a hold that has ended it is refused before anything is read, as the fence refuses; so is an origin kind or
+    a ``frame_id`` the log cannot hold.
     """
     held = holder.held
     held.require_hold()
+    refuse_unrecordable("the turn's origin kind", origin.kind)
+    refuse_unrecordable("the turn's frame_id", frame_id)
     logged = await _logged_turn(holder, frame_id)
     if logged is not None:
         number, ended = logged
@@ -200,7 +207,7 @@ async def _step_to_engine_turn(
         try:
             identity = await bound_session_identity(held.record)
         except IdentityBindError as unbound:
-            refusal = str(unbound)
+            refusal = error_text(unbound)
     if refusal is not None:
         await step.end(held, _refused(holder, command, refusal))
         return None, refusal
@@ -296,21 +303,25 @@ async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None
         started_at=_now(),
         address=origin_address(held.record),
         origin_kind_unnamed=_origin_kind_unnamed(taken[0]),
+        failed_by=await logged_failure(held.session_id, number),
     )
     await resend_resumed_finals(held, turn)
     held.turn = turn
 
 
 async def emit_for_engine_turn(holder: Holder, turn: int, event: KindEvent) -> None:
-    """Write one checked event of the engine turn ``turn``, its ``usage`` the turn's; after its end, ``turn_ended``."""
+    """Write one checked event of the engine turn ``turn``, its ``usage`` the turn's; after its end, ``turn_ended``.
+
+    An event refused fails the turn, which runs on to its kind's end.
+    """
     held = holder.held
     running = held.running_engine_turn(turn)
     if running is None:
         await write_error(holder.held, 0, "turn_ended", f"turn {turn} ended")
         return
-    refusal = kind_event_refusal(held.kind.name, event)
+    refusal = event_refusal(held.kind.name, event)
     if refusal is not None:
-        await write_error(holder.held, turn, "event_refused", refusal)
+        await write_turn_failure(holder, running, "event_refused", refusal)
         return
     usage = await write_kind_event(holder, turn, event, work_id=None)
     if usage is not None:
@@ -321,14 +332,16 @@ async def end_engine_turn(holder: Holder, turn: int, origin_kind: str | None) ->
     """End the engine turn's events: the holder writes its one ``turn.ended``; a turn already ended takes nothing.
 
     ``origin_kind`` is written on the ``turn.ended`` of a turn whose ``turn.started`` named no kind, and read into
-    nothing for one whose open named it.
+    nothing for one whose open named it. One the log cannot hold is refused where it would be written, the turn running
+    on.
     """
     running = holder.held.running_engine_turn(turn)
     if running is None:
         return
     if running.origin_kind_unnamed:
+        refuse_unrecordable("the turn's origin kind", origin_kind)
         running.ended_origin_kind = origin_kind
-    await end_turn(holder, running, usage=running.usage, failed=False)
+    await end_turn(holder, running, usage=running.usage)
 
 
 __all__ = [

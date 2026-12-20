@@ -30,11 +30,11 @@ from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.interactions import authorization
+from tai42_skeleton.interactions import authorization, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
@@ -900,7 +900,7 @@ async def test_a_kill_held_off_by_a_live_drive_keeps_its_run_refused_until_the_d
         return SuspendedInteraction(interaction_id="hd")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _drive_ends)
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     await drive_resumed_run(
         wired, tool="resume_tool", interaction_id="hd", delivery=_ADDRESS, run_delivery_id="rd-hd", ticket=False
     )
@@ -1775,6 +1775,184 @@ def _deliver_statuses(tools: _Tools) -> list[str]:
     return [c["arguments"]["status"] for c in tools.calls if c["key"] == "deliver_tool"]
 
 
+# --- the takedown of a run only while a question of it is pending ------------------------
+
+
+async def _answer(wired, iid: str) -> None:
+    """Record an answer to ``iid``, as the answer door's claim does: its continuation-due record enqueued."""
+    from tai42_contract.interactions import InteractionResponse
+
+    now = datetime.now(UTC)
+    await wired.store.record_answer(
+        wired.fake,
+        InteractionResponse(interaction_id=iid, answer="y", answered_by="op", answered_at=now),
+        "kg",
+        60,
+        continuation_horizon=3600,
+        continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
+    )
+
+
+def _answer_after_the_read(monkeypatch, wired, iid: str) -> None:
+    """Answer ``iid`` between the read of the run's pending parks and the kill's claim of it."""
+    from tai42_skeleton.interactions.store import InteractionStore
+
+    read = InteractionStore.pending_run_members
+
+    async def _read_then_answer(self, r, run_delivery_id: str, *, excluding: str | None = None) -> list[str]:
+        pending = await read(self, r, run_delivery_id, excluding=excluding)
+        await _answer(wired, iid)
+        return pending
+
+    monkeypatch.setattr(InteractionStore, "pending_run_members", _read_then_answer)
+
+
+async def test_kill_run_if_pending_takes_the_whole_run_down(wired, monkeypatch, kill_handlers):
+    from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    record: list[tuple[str, str]] = []
+    _register(_recording_handler(record))
+    await _add_park(wired, iid="q1", delivery=_ADDRESS, run_delivery_id="rd-p")
+    await _add_park(wired, iid="q2", delivery=_ADDRESS, run_delivery_id="rd-p")
+    await _add_park(wired, iid="other", delivery=_ADDRESS, run_delivery_id="rd-other")
+
+    taken = await kill_module.kill_run_if_pending("rd-p", reason="superseded", terminal=PARK_COMPLETION_WITHDRAWN)
+
+    assert taken is True
+    assert sorted(record) == [("q1", "superseded"), ("q2", "superseded")]
+    assert await wired.store.get_state(wired.fake, "q1") is None
+    assert await wired.store.get_state(wired.fake, "q2") is None
+    assert await wired.store.run_killed(wired.fake, "rd-p")
+    # The run's terminal is the door's, every fire keyed by the run's one completion id.
+    assert set(_deliver_statuses(tools)) == {PARK_COMPLETION_WITHDRAWN}
+    assert {c["arguments"]["completion_id"] for c in tools.calls if c["key"] == "deliver_tool"} == {
+        run_completion_id("rd-p")
+    }
+    # Another run is untouched.
+    assert await wired.store.get_state(wired.fake, "other") is not None
+    assert not await wired.store.run_killed(wired.fake, "rd-other")
+
+
+async def test_kill_run_if_pending_marks_every_pending_question_of_the_run_withdrawn(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    for iid in ("q1", "q2", "done"):
+        await _add_park(wired, iid=iid, delivery=_ADDRESS, run_delivery_id="rd-m")
+    await _add_park(wired, iid="other", delivery=_ADDRESS, run_delivery_id="rd-other")
+    await _answer(wired, "done")
+
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+
+    marks = {iid: await wired.store.withdrawn_mark(wired.fake, iid) for iid in ("q1", "q2", "done", "other")}
+    assert marks == {"q1": "superseded", "q2": "superseded", "done": None, "other": None}
+
+
+async def test_a_redelivered_kill_marks_the_questions_its_first_pass_never_reached(wired, monkeypatch, kill_handlers):
+    from tai42_skeleton.interactions.store import InteractionStore
+
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="q1", delivery=_ADDRESS, run_delivery_id="rd-m")
+    await _add_park(wired, iid="q2", delivery=_ADDRESS, run_delivery_id="rd-m")
+    run_members = InteractionStore.run_members
+
+    async def unreachable(self, r, run_delivery_id: str) -> list[str]:
+        raise RuntimeError("the store is unreachable")
+
+    monkeypatch.setattr(InteractionStore, "run_members", unreachable)
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+    monkeypatch.setattr(InteractionStore, "run_members", run_members)
+    [revoked] = [iid for iid in ("q1", "q2") if await wired.store.get_state(wired.fake, iid) is None]
+
+    assert await _redeliver(wired, revoked) == 1
+
+    for iid in ("q1", "q2"):
+        assert await wired.store.get_state(wired.fake, iid) is None
+        assert await wired.store.withdrawn_mark(wired.fake, iid) == "superseded"
+
+
+async def test_a_question_taken_down_past_its_deadline_is_left_unmarked(wired, monkeypatch, kill_handlers):
+    _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    _register(_recording_handler([]))
+    await _add_park(wired, iid="q1", delivery=_ADDRESS, run_delivery_id="rd-m")
+    past = datetime.now(UTC) - timedelta(seconds=1)
+    await wired.fake.hset(wired.store.state_key("q1"), "timeout_at", past.isoformat())
+
+    assert await kill_module.kill_run_if_pending("rd-m", reason="superseded") is True
+
+    assert await wired.store.withdrawn_mark(wired.fake, "q1") is None
+
+
+async def test_kill_run_if_pending_passes_over_a_question_answered_in_the_claim_window(
+    wired, monkeypatch, kill_handlers
+):
+    from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
+
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    record: list[tuple[str, str]] = []
+    _register(_recording_handler(record))
+    await _add_park(wired, iid="a1", delivery=_ADDRESS, run_delivery_id="rd-w")
+    await _add_park(wired, iid="b1", delivery=_ADDRESS, run_delivery_id="rd-w")
+    _answer_after_the_read(monkeypatch, wired, "a1")
+
+    taken = await kill_module.kill_run_if_pending("rd-w", reason="superseded", terminal=PARK_COMPLETION_WITHDRAWN)
+
+    # a1, read first, was answered before its claim and passed over; b1, still pending, took the run down.
+    assert taken is True
+    assert await wired.store.run_killed(wired.fake, "rd-w")
+    assert await wired.store.get_state(wired.fake, "b1") is None
+    assert ("b1", "superseded") in record
+    assert set(_deliver_statuses(tools)) == {PARK_COMPLETION_WITHDRAWN}
+
+
+async def test_kill_run_if_pending_answers_false_when_its_only_question_was_answered_in_the_claim_window(
+    wired, monkeypatch, kill_handlers
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    record: list[tuple[str, str]] = []
+    _register(_recording_handler(record))
+    await _add_park(wired, iid="solo", delivery=_ADDRESS, run_delivery_id="rd-s")
+    _answer_after_the_read(monkeypatch, wired, "solo")
+
+    assert await kill_module.kill_run_if_pending("rd-s", reason="superseded") is False
+
+    # Nothing torn down: the answer's own continuation owns the run.
+    assert record == []
+    assert _deliver_statuses(tools) == []
+    assert await wired.store.continuation_due_present(wired.fake, "solo")
+    assert not await wired.store.run_killed(wired.fake, "rd-s")
+
+
+async def test_kill_run_if_pending_answers_false_when_no_question_of_the_run_is_pending(
+    wired, monkeypatch, kill_handlers
+):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    record: list[tuple[str, str]] = []
+    _register(_recording_handler(record))
+    await _add_park(wired, iid="done", delivery=_ADDRESS, run_delivery_id="rd-a")
+    await _answer(wired, "done")
+
+    assert await kill_module.kill_run_if_pending("rd-a", reason="superseded") is False
+    assert await kill_module.kill_run_if_pending("rd-none", reason="superseded") is False
+
+    assert record == []
+    assert _deliver_statuses(tools) == []
+    assert await wired.store.continuation_due_present(wired.fake, "done")
+    assert not await wired.store.run_killed(wired.fake, "rd-a")
+
+
+async def test_kill_run_if_pending_answers_false_on_an_unconfigured_store(wired, monkeypatch, kill_handlers):
+    tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
+    await _add_park(wired, iid="q", delivery=_ADDRESS, run_delivery_id="rd-u")
+    monkeypatch.setattr(kill_module, "interactions_store_configured", lambda: False)
+
+    assert await kill_module.kill_run_if_pending("rd-u", reason="superseded") is False
+
+    assert _deliver_statuses(tools) == []
+    assert await wired.store.get_state(wired.fake, "q") is not None
+
+
 async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_nothing(
     wired, monkeypatch, kill_handlers
 ):
@@ -1833,7 +2011,7 @@ async def test_every_park_of_the_run_is_revoked_before_any_driver_is_told(wired,
         raise RunTerminalFailed({"status": "aborted", "reason": "cancelled"})
 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None, "resume_tool": _aborted_replay})
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     observed: dict[str, Any] = {}
 
     async def _handler(key: str, reason: str) -> bool:

@@ -1,7 +1,7 @@
 """The session's errors and its failure, each written in the holder's one fenced write, and the kind-call door.
 
-An ``error {code, message}`` stands under one turn, ``0`` the session's own; one ``session.failed``
-marks one failure.
+An ``error {code, message}`` stands under one turn, ``0`` the session's own, and fails that turn where it is marked
+``fails_turn``; one ``session.failed`` marks one failure.
 
 The failure's write ends, beside it, what the failing step served (``ending``): an input's drop, an
 open's command done, a rewind's or an engine turn's command unapplied; and closes the open work as lost.
@@ -26,8 +26,9 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
+from tai42_skeleton.runs.recorded_values import error_text, failure_text
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_work_asks
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.ended import has_ended
@@ -43,6 +44,10 @@ Ending = Callable[[SessionWrite], Awaitable[None]]
 #: How a kind call's raise is read where no failure of the kind's is pending at the call's exit; ``True`` where the
 #: step ends on it.
 RaiseReading = Callable[[Exception], Awaitable[bool]]
+
+
+#: The events whose data is a failure's ``{code, message}``.
+FailureEvent = Literal["error", "session.failed"]
 
 
 @dataclass
@@ -74,11 +79,34 @@ def command_unapplied(command: Command, token: str, code: str, message: str, *, 
 
     async def ending(write: SessionWrite) -> None:
         await write.take(command.id, token)
-        await write.append(command.session_id, 0, "error", {"code": code, "message": message})
+        await append_failure(write, command.session_id, 0, "error", code, message)
         if done:
             await write.done(command.id)
 
     return ending
+
+
+async def append_failure(
+    write: SessionWrite,
+    session_id: str,
+    turn: int,
+    event: FailureEvent,
+    code: str,
+    message: str,
+    *,
+    work_id: str | None = None,
+    fails_turn: bool = False,
+) -> str:
+    """Log a failure's ``event {code, message}`` in ``write``: the one door the platform writes such an event by.
+
+    ``fails_turn`` marks the ``error`` the turn fails by, as a kind marks its own. The text the event holds is returned.
+    """
+    stored = failure_text(message)
+    data: dict[str, Any] = {"code": code, "message": stored}
+    if fails_turn:
+        data["fails_turn"] = True
+    await write.append(session_id, turn, event, data, work_id=work_id)
+    return stored
 
 
 async def leave_unapplied(held: HeldSession, command: Command, code: str, message: str) -> None:
@@ -87,10 +115,13 @@ async def leave_unapplied(held: HeldSession, command: Command, code: str, messag
         await command_unapplied(command, held.token, code, message)(write)
 
 
-async def write_error(held: HeldSession, number: int, code: str, message: str, *, work_id: str | None = None) -> None:
-    """Write one ``error {code, message}`` under turn ``number``, of the open work ``work_id`` where given, fenced."""
+async def write_error(held: HeldSession, number: int, code: str, message: str, *, work_id: str | None = None) -> str:
+    """Write one fenced ``error {code, message}`` under turn ``number``, of the open work ``work_id`` where given.
+
+    The text the event holds is returned.
+    """
     async with held.fenced() as write:
-        await write.append(held.session_id, number, "error", {"code": code, "message": message}, work_id=work_id)
+        return await append_failure(write, held.session_id, number, "error", code, message, work_id=work_id)
 
 
 async def nothing_more(write: SessionWrite) -> None:
@@ -119,10 +150,10 @@ async def _write_failure(held: HeldSession, write: SessionWrite, code: str, mess
     on no compute.
     """
     await close_open_work(held, write, "failed")
-    await write.append(held.session_id, 0, "session.failed", {"code": code, "message": message})
+    await append_failure(write, held.session_id, 0, "session.failed", code, message)
     await write.set(held.session_id, state="failed")
     if held.held_under is not None:
-        await write.append(held.held_under, 0, "error", {"code": code, "message": message})
+        await append_failure(write, held.held_under, 0, "error", code, message)
     await ending(write)
     await held.reread(write)
     held.compute_to_end = True
@@ -169,16 +200,12 @@ async def execute_pending_fail(held: HeldSession, write: SessionWrite, ending: E
     return command is not None and await execute_fail(held, write, command, ending)
 
 
-def _raise_text(exc: Exception) -> str:
-    return str(exc) or type(exc).__name__
-
-
 def fails_under(held: HeldSession, code: str, ending: Ending) -> RaiseReading:
     """A kind call's raise read as the kind's failure under ``code``, with ``ending``; nothing on an ended session."""
 
     async def reading(exc: Exception) -> bool:
         async with held.fenced() as write:
-            return await write_kind_failure(held, write, code, _raise_text(exc), ending)
+            return await write_kind_failure(held, write, code, error_text(exc), ending)
 
     return reading
 
@@ -187,7 +214,7 @@ def refuses_as(held: HeldSession, command: Command, code: str) -> RaiseReading:
     """A kind call's raise read as the kind's refusal: ``command`` left unapplied with its ``error`` under ``code``."""
 
     async def reading(exc: Exception) -> bool:
-        await leave_unapplied(held, command, code, _raise_text(exc))
+        await leave_unapplied(held, command, code, error_text(exc))
         return True
 
     return reading
@@ -286,6 +313,7 @@ __all__ = [
     "Ending",
     "KindCall",
     "RaiseReading",
+    "append_failure",
     "close_open_work",
     "command_done",
     "command_unapplied",

@@ -23,7 +23,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
@@ -650,11 +650,13 @@ async def test_reaper_loop_survives_a_raising_pass(monkeypatch, caplog):
     assert any("expiry reaper pass failed" in r.message for r in caplog.records)
 
 
-async def test_continuation_resume_runs_detached(monkeypatch):
-    # A continuation resume runs OUT OF BAND on a fresh task with no live caller, so its frame
-    # flags it detached — else a set ``TAI_TURN_TIMEOUT_SECONDS`` would arm the turn budget
-    # around the resume and cancel a legitimately long resume mid-flight.
+@pytest.mark.parametrize("receives_outcome", [True, False])
+async def test_a_resumed_driver_is_told_whether_its_drive_is_redelivered(monkeypatch, receives_outcome):
+    # With no resumer waiting the resume runs out of band: the platform redelivers it, and it is
+    # detached, else a set ``TAI_TURN_TIMEOUT_SECONDS`` would cancel a legitimately long resume. A
+    # waiting resumer takes the raise itself and nobody redelivers.
     from tai42_contract.app import tai42_app
+    from tai42_contract.interactions import drive_is_redelivered
     from tai42_kit.utils.detached_util import in_detached_run
 
     seen: dict[str, bool] = {}
@@ -662,16 +664,20 @@ async def test_continuation_resume_runs_detached(monkeypatch):
 
     class _Tools:
         async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
-            seen["detached"] = in_detached_run()
+            seen["detached"], seen["redelivered"] = in_detached_run(), drive_is_redelivered()
             return None
 
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
-    async with continuation_module.continuation_scope("id-1", None, "iid-1", None, None, (), mark_detached=True):
+    async with continuation_frame.continuation_scope(
+        "id-1", None, "iid-1", None, None, (), receives_outcome=receives_outcome
+    ):
         await continuation_module._run_continuation(
             "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None
         )
 
-    assert seen["detached"] is True
-    # The flag is unwound once the resume ends — never leaked past it.
+    assert seen == {"detached": not receives_outcome, "redelivered": not receives_outcome}
+    # Both are unwound once the resume ends — never leaked past it.
     assert in_detached_run() is False
+    with pytest.raises(RuntimeError):
+        drive_is_redelivered()

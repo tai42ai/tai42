@@ -27,9 +27,8 @@ from .._process_app import run_in_app_context
 _MANIFEST = {
     "tools": [
         {"title": "calls", "module": "tests.tools._template_slot_fixtures", "include": ["render_items", "call_with"]},
-        {"title": "fx", "module": "tests.presets._fixtures", "include": ["echo"]},
+        {"title": "fx", "module": "tests.presets._fixtures", "include": ["echo", "plan_tool"]},
     ],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["authorable_agent"]}],
 }
 
 
@@ -83,17 +82,9 @@ def test_the_settings_leg_holds_a_tool_composed_inside_the_setting_s_kwargs_at_t
     }
 
 
-@pytest.mark.parametrize(
-    "tool_kwargs",
-    [
-        {"tool_names": ["echo"], "subagents": [{"name": "s", "tool_names": ["echo"]}]},
-        {"tool_names": ["echo", "echo"]},
-    ],
-    ids=["spec-and-subagent", "repeated-in-one-list"],
-)
-def test_the_settings_leg_answers_one_holder_for_a_tool_named_twice_at_one_site(tool_kwargs: dict[str, Any]) -> None:
-    value = {"tool": "authorable_agent", "tool_kwargs": tool_kwargs}
-    assert _setting_holders(value, frozenset({"echo"})) == {"echo": [_setting_holder("echo", "handler")]}
+def test_the_settings_leg_answers_one_holder_for_a_tool_named_twice_at_one_site() -> None:
+    value = {"tool": "plan_tool", "tool_kwargs": {"text": "t", "plan": {"refs": ["echo", "echo"]}}}
+    assert _setting_holders(value, frozenset({"echo"})) == {"echo": [_setting_holder("echo", "handler > tool_kwargs")]}
 
 
 async def test_a_configuration_over_a_malformed_setting_raises_naming_the_setting() -> None:

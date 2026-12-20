@@ -49,6 +49,7 @@ _FAMILY_DOORS = {
     "member_actions": "api:member-actions",
     "members": "api:members",
     "metrics": "metrics",
+    "model_call": "api:model-call",
     "notifications": "api:notifications",
     "observability": "api:observability",
     "ownership": "api:ownership",
@@ -186,6 +187,18 @@ def test_the_agents_door_continues_no_thread_and_starts_nothing(declared: dict[s
             "may_start": (),
             "studio_page": "agents",
             "owner": "tai42_skeleton.operations.sessions.doors",
+        }
+    )
+
+
+def test_the_model_call_door_starts_a_model_call_alone(declared: dict[str, DoorDeclaration]) -> None:
+    assert declared["api:model-call"] == DoorDeclaration.model_validate(
+        {
+            "name": "api:model-call",
+            "identity": "caller",
+            "thread": "one-shot",
+            "may_start": ("model-call",),
+            "owner": "tai42_skeleton.operations.model_call.operation",
         }
     )
 

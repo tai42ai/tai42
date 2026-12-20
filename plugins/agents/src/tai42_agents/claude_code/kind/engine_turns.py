@@ -11,12 +11,14 @@ from tai42_contract.agent_kinds import (
     EngineOrigin,
     ErrorEvent,
     KindEvent,
+    KindFailure,
     RuntimeRefused,
     SessionRuntime,
     TurnRuntime,
     UsageEvent,
 )
 
+from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import ABSENT, EngineTurnFrame, TurnDoneFrame, TurnOpenedFrame
 from tai42_agents.claude_code.kind.delivery import Delivery
 
@@ -74,12 +76,20 @@ class EngineTurns:
         return True
 
     async def done(self, frame: TurnDoneFrame, usage: UsageEvent) -> bool:
-        """End the engine's turn of ``frame`` after its ``usage``, with the origin kind it names; whether it ran."""
+        """End the engine's turn of ``frame`` after its ``usage``, with the origin kind it names; whether it ran.
+
+        Where the runtime refuses that origin kind, the turn ends with none, the refusal an ``error`` that fails
+        nothing: the engine had ended the turn already.
+        """
         turn = self._running.pop(frame.turn, None)
         if turn is None:
             return False
         await turn.emit(usage)
-        await turn.end(None if frame.origin_kind is ABSENT else frame.origin_kind)
+        try:
+            await turn.end(None if frame.origin_kind is ABSENT else frame.origin_kind)
+        except RuntimeRefused as refused:
+            await turn.emit(ErrorEvent(data=KindFailure(code=ErrorCode.ENGINE_PROTOCOL, message=str(refused))))
+            await turn.end()
         return True
 
     async def end(self, number: int, error: ErrorEvent | None, usage: UsageEvent) -> None:

@@ -9,13 +9,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import ClassVar
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute, channel_door
 from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan
@@ -29,7 +27,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .conftest import RoutingRowsManager, _EchoInput
+from .conftest import RoutingRowsManager
 
 
 class _NoopScan:
@@ -387,41 +385,30 @@ async def test_import_under_overwrite_replaces_route_and_remints_secret(wired):
     assert new_secret != "live-secret"
 
 
-class _AskingAgent(MemorylessTestAgent):
-    """An agent whose declared ``tool_names`` include ``ask`` — the platform bind rule needs a reply/resume path."""
-
-    tool_name = "asker"
-    tool_names: ClassVar[list[str]] = ["ask"]
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message=None, **kwargs):
-        return ""
-
-
 class _BindCheckApp:
-    """A minimal app exposing the agent registry, the tool registry and the validator registry the route bind check
-    reads: ``asker``'s run tool is a base tool of its own."""
-
-    class _Agents:
-        def all_agents(self):
-            return {"asker": _AskingAgent()}
+    """A minimal app exposing the tool registry and the validator registry the route bind check reads,
+    with a validator on the base tool ``gated`` that refuses every route."""
 
     class _Tools:
         async def get_tool(self, key: str) -> object:
             return SimpleNamespace(name=key)
 
     def __init__(self) -> None:
-        self.agents = _BindCheckApp._Agents()
         self.tools = _BindCheckApp._Tools()
         self._target_validator_registry = TargetBindValidatorRegistry()
+
+        async def _refuse(create, candidate_body):
+            return [f"tool {create.target_name!r} refuses this route"]
+
+        self._target_validator_registry.register("tool", "gated", _refuse)
 
     def target_validator(self, target_kind, target_name):
         return self._target_validator_registry.get(target_kind, target_name)
 
 
 async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, monkeypatch):
-    """A restored row whose target cannot bind — an asking agent's run tool bound with no reply/resume path — is a
-    per-row rejection in the report, never written, the SAME bind check the create door runs."""
+    """A restored row whose target cannot bind — its owner's validator refuses it — is a per-row rejection in the
+    report, never written, the SAME bind check the create door runs."""
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance, "_app", _BindCheckApp())
@@ -431,7 +418,7 @@ async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, mon
         route_name="chat",
         door="api:conversations-messages",
         target_kind="tool",
-        target_name="asker",
+        target_name="gated",
         runs_as="svc",
         callback_url="https://example.com/cb",
         runs_as_fingerprint="fp-1",
@@ -441,32 +428,17 @@ async def test_import_rejects_a_row_whose_target_fails_the_bind_check(wired, mon
     report = await backup.import_conversation_routes({"routes": [row]})
     assert report.created == 0
     assert report.skipped == 1
-    assert any("reply_expr" in err for err in report.errors)
+    assert any("tool 'gated' refuses this route" in err for err in report.errors)
     assert "chat" not in wired.rows
 
 
 # -- the route write service on restore: per-row refusals, canonical claims, section failure ----
 
 
-class _PlainRelayAgent(MemorylessTestAgent):
-    """A non-asking agent: the platform's own bind rule makes no claim on it."""
-
-    tool_name = "relay"
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message=None, **kwargs):
-        return ""
-
-
 class _RelayBindApp:
-    """A minimal app whose agent registry holds the non-asking ``relay``, with an empty validator registry."""
-
-    class _Agents:
-        def all_agents(self):
-            return {"relay": _PlainRelayAgent()}
+    """A minimal app with an empty validator registry."""
 
     def __init__(self) -> None:
-        self.agents = _RelayBindApp._Agents()
         self.storage = SimpleNamespace(provider=None)
         self._target_validator_registry = TargetBindValidatorRegistry()
 

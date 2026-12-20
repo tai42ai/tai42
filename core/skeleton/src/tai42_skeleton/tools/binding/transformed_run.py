@@ -5,15 +5,20 @@ from __future__ import annotations
 import inspect
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, cast
 
 from fastmcp import FastMCP
+from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from makefun import create_function
+from tai42_kit.model_refusals import unknown_field_text
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
@@ -27,27 +32,63 @@ class SchemaInputTool(TransformedTool):
     """
 
 
-async def run_transformed_tool(fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]) -> Any:
-    """Run ``tool`` through its own ``run`` in process and return the value an in-process caller receives.
+@dataclass(frozen=True)
+class TransformedRun:
+    """One in-process run of a transformed tool: the ``ToolResult`` it made and the value its caller receives."""
+
+    result: ToolResult
+    value: Any
+
+
+def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]) -> None:
+    """Refuse ``arguments`` a transformed ``tool`` does not present, or that lack one it requires.
+
+    fastmcp refuses both by name before the tool it transforms runs, as a plain ``TypeError``. A
+    :class:`SchemaInputTool` is left to its own transform.
+    """
+    if not isinstance(tool, TransformedTool) or isinstance(tool, SchemaInputTool):
+        return
+    missing = [name for name in tool.parameters.get("required", []) if name not in arguments]
+    unknown = [name for name in arguments if name not in tool.parameters.get("properties", {})]
+    refusals = [f"{name}: Missing required argument" for name in missing]
+    refusals += [unknown_field_text(name) for name in unknown]
+    if refusals:
+        raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
+
+
+async def run_transformed_tool_with_result(
+    fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]
+) -> TransformedRun:
+    """Run ``tool`` through its own ``run`` in process; the ``ToolResult`` it made beside the value a caller receives.
 
     The transform validates the arguments, applies its hidden constants and refuses a caller that
-    passes one. The in-process reveal gate is armed for the run, so a secret-bearing return comes
-    back wrapper-intact and a park comes back as the park object itself; any other result is
-    reduced by :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per
-    call: a failed attempt's gate state never leaks into the next.
+    passes one. The in-process reveal gate is armed for the run, so the value of a secret-bearing
+    return is that return wrapper-intact (the ``ToolResult`` holding it masked) and a park's is the
+    park object itself; any other result's is its reduction by
+    :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per call: a failed
+    attempt's gate state never leaks into the next.
     """
+    refuse_unpresented_arguments(tool, arguments)
     gate = InprocessRevealGate()
     token = inprocess_reveal_gate.set(gate)
     try:
-        with bridge_context(fastmcp):
+        with bridge_context(fastmcp), wording_refused_arguments(tool.name, tool, arguments):
             result = await tool.run(dict(arguments))
     finally:
         inprocess_reveal_gate.reset(token)
     if gate.has_park:
-        return gate.park
+        return TransformedRun(result, gate.park)
     if gate.has_payload:
-        return gate.payload
-    return _tool_result_value(result)
+        return TransformedRun(result, gate.payload)
+    return TransformedRun(result, _tool_result_value(result))
+
+
+async def run_transformed_tool(fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]) -> Any:
+    """Run ``tool`` through its own ``run`` in process and return the value an in-process caller receives.
+
+    The value :func:`run_transformed_tool_with_result` gives.
+    """
+    return (await run_transformed_tool_with_result(fastmcp, tool, arguments)).value
 
 
 def _runner_signature(tool: TransformedTool) -> tuple[inspect.Signature, str | None]:

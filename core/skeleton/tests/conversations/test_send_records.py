@@ -42,6 +42,7 @@ from tai42_skeleton.conversations.record_send import SETTLE_ERROR
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.states.context import state_context
 
+from .._refused_characters import refused_characters
 from .conftest import (
     FakeChannel,
     GatedChannel,
@@ -461,6 +462,40 @@ async def test_a_send_that_raises_is_placed_under_its_pre_send_address(lua_env, 
     assert record.client_address == "@handle"
     assert record.thread_id == route_thread_id("line", "@handle")
     assert "the medium refused the send" in (record.error or "")
+
+
+@refused_characters
+async def test_a_failed_send_ends_failed_with_the_characters_a_store_refuses_replaced_in_its_error(
+    text, held, lua_env, channels
+):
+    class _Refusing(FakeChannel):
+        async def notify(self, notification):
+            raise ChannelDeliveryError(text, retryable=False)
+
+    await _routed(lua_env)
+    channels(_Refusing())
+
+    with pytest.raises(ChannelDeliveryError) as raised:
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    assert str(raised.value) == text
+    [record] = await send_records(lua_env)
+    assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, f"ChannelDeliveryError: {held}")
+
+
+async def test_a_failed_send_whose_error_has_no_text_is_recorded_by_its_type(lua_env, channels):
+    class _Wordless(FakeChannel):
+        async def notify(self, notification):
+            raise TimeoutError
+
+    await _routed(lua_env)
+    channels(_Wordless())
+
+    with pytest.raises(TimeoutError):
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    [record] = await send_records(lua_env)
+    assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, "TimeoutError")
 
 
 async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_index(

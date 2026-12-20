@@ -19,10 +19,9 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
-from tai42_skeleton.interactions import InteractionStore
-from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import reaction as reaction_module
-from tai42_skeleton.interactions.continuation import CONTINUATION_DOOR
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     _declared_slots,
@@ -231,7 +230,7 @@ async def test_handler_runs_as_the_parks_run_under_the_continuation_door(wired, 
         seen.append(current_state_context())
         return {}
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
     monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_read_context)))
 
     await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
@@ -332,7 +331,7 @@ async def test_react_never_touches_the_durable_record(wired, monkeypatch):
 
 
 async def _run_with_tool(monkeypatch, run_tool, *, deadline):
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=run_tool)))
     return await reaction_module._run_reaction(
         reaction_tool="react_tool",

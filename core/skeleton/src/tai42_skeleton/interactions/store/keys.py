@@ -225,9 +225,10 @@ class _StoreKeys:
         return f"{self._p}run-killed:{run_delivery_id}"
 
     def withdrawn_key(self, interaction_id: str) -> str:
-        """The mark a session's withdrawal writes where no state of its ask is held yet, holding the cause.
+        """The mark of an ask withdrawn with no state of it held, holding the cause; it lapses at the ask's expiry.
 
-        While it stands the ask's persist is refused; it lapses at the ask's expiry.
+        A session's withdrawal writes it where its ask is not persisted yet, and while it stands that persist is
+        refused. A kill whose door asks for it writes it as it prunes a pending question.
         """
         return f"{self._p}withdrawn:{interaction_id}"
 

@@ -11,9 +11,9 @@
 #   celery      — opt-in: RabbitMQ for the celery backend leg, which isolates
 #                each stack on its own AMQP vhost (`docker compose --profile
 #                celery up -d`). The arq/rq legs need nothing beyond core.
-#   agents-redis — opt-in: a module-capable Redis (RediSearch + RedisJSON) for
-#                the production-default langgraph redis checkpoint/store agents
-#                leg (`docker compose --profile agents-redis up -d`). The plain
+#   checkpoint-redis — opt-in: a module-capable Redis (RediSearch + RedisJSON) for
+#                the production-default langgraph redis checkpoint/store leg
+#                (`docker compose --profile checkpoint-redis up -d`). The plain
 #                core redis lacks the modules the langgraph-redis saver/store
 #                need, so this is a SEPARATE server on its own port.
 #   storage    — opt-in: a MinIO server for the s3 storage axis
@@ -81,17 +81,16 @@ services:
       timeout: 5s
       retries: 30
 
-  # ---- agents-redis profile: module-capable Redis ----------------------
+  # ---- checkpoint-redis profile: module-capable Redis ------------------
   # The langgraph redis checkpoint/store provider builds RediSearch indexes
   # (FT.CREATE) and RedisJSON documents (JSON.SET) on setup, which the plain
   # module-free `redis:7-alpine` core service rejects. `redis:8` bundles the
   # query (RediSearch), JSON, timeseries, and bloom modules integrated into the
   # server, so it is the module-capable image this leg needs. On its own port so
-  # it never shares the SUT's product/identity state with the core redis (the
-  # RedisJSON-elimination decision for that state stands).
-  redis-agents:
+  # it never shares the SUT's product/identity state with the core redis.
+  redis-checkpoint:
     image: redis:8
-    profiles: ["agents-redis"]
+    profiles: ["checkpoint-redis"]
     ports:
       - "127.0.0.1:${TAI_E2E_CHECKPOINT_REDIS_PORT:-6380}:6379"
     healthcheck:

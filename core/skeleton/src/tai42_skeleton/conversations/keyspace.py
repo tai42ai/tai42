@@ -239,6 +239,16 @@ class ConversationsKeyspace:
         _require_key_segment("thread_id", thread_id)
         return f"{self.prefix}:mode:{thread_id}"
 
+    def thread_memories_key(self, thread_id: str) -> str:
+        """Per-thread SET of the checkpoint threads a thread's turns were kept in (no TTL).
+
+        Each member is the self-delimiting JSON ``[provider, checkpoint_thread_id]``. Written by a turn before its
+        dispatch, deleted with the thread's indexes and left by a route delete: the thread's end reaches a memory
+        through it alone. The ``thread_id`` carries ``:`` of its own and so sits LAST.
+        """
+        _require_key_segment("thread_id", thread_id)
+        return f"{self.prefix}:thread_memories:{thread_id}"
+
     def thread_lease_key(self, thread_id: str) -> str:
         """Per-thread cross-worker turn-lease key → the worker token holding it.
 

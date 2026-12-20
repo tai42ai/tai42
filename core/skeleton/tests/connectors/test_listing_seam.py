@@ -29,6 +29,7 @@ from tai42_skeleton.connectors.runtime.refresh import ConnectorConnectionError, 
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.token_injection import ManagedAuth
 
+from .._textless_errors import textless_errors
 from .conftest import CID, installed, make_oauth_descriptor
 
 URL = "https://acme.test/mcp/mail"
@@ -256,6 +257,16 @@ async def test_a_failed_act_listing_names_the_entry_and_the_connection(monkeypat
     assert str(caught.value).startswith(f"acme_mail: the listing with connection {CID} failed: ")
     assert isinstance(caught.value.__cause__, cause)
     assert kept.writes == []
+
+
+@pytest.mark.usefixtures("acme")
+@textless_errors
+async def test_a_failed_act_listing_whose_failure_gives_no_text_names_its_type(monkeypatch, error):
+    _Kept(monkeypatch)
+    _Resolver(monkeypatch, _resolved("t"))
+    with pytest.raises(listing_mod.ActListingFailedError) as caught:
+        await listing_mod.list_with_connection(_entry(), CID, "alice", _Server({"Bearer t": error}).open, _run)
+    assert str(caught.value) == f"acme_mail: the listing with connection {CID} failed: {type(error).__name__}"
 
 
 # -- the shared server check -----------------------------------------------------------------------

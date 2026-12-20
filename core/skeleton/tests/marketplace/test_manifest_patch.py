@@ -45,13 +45,6 @@ def test_apply_tool_adds_a_config_row_titled_by_module() -> None:
     assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]
 
 
-def test_apply_agent_adds_a_config_row() -> None:
-    spec = make_spec(provides=[_item("agent", "helper", "pkg.agents.helper")])
-    manifest: dict = {}
-    apply_provides(manifest, spec)
-    assert manifest["agents"] == [{"title": "pkg.agents.helper", "module": "pkg.agents.helper"}]
-
-
 def test_apply_agent_kind_adds_a_row_of_the_agents_section_and_its_connector() -> None:
     connector = {
         "id": "kind_signin",

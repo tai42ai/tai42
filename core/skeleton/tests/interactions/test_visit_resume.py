@@ -18,22 +18,26 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
+    CallerAskLanding,
     InteractionRequest,
     ParkRunTakenDownError,
     ResumeItem,
     RunTerminalFailed,
     UndeclaredExtrasKeyError,
     VisitRequestError,
+    current_caller_ask_landing,
+    declare_caller_ask_landing,
+    declare_holder_caller_ask_landing,
+    door_caller_ask_landing,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.time_testing import poll_until
-from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import continuation_frame, park_turn_writes
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
-from tai42_skeleton.interactions import park_turn_writes
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -43,12 +47,11 @@ from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.keys import subject_keys_of
 
-from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
+from .._fakes.mcp_surface import clean_server
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 
 _MOD = "tests.app._fixtures.resume_tool"
-_AGENT_MOD = "tests.fixtures.extras_agent"
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
@@ -63,6 +66,7 @@ def _caller_park(
     format_payload: dict | None = None,
     run_delivery_id: str | None = None,
     expiry_at: datetime | None = None,
+    caller_ask_landing: CallerAskLanding | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     expiry = expiry_at or now + timedelta(minutes=60)
@@ -82,6 +86,7 @@ def _caller_park(
         continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         run_delivery_id=run_delivery_id,
+        caller_ask_landing=caller_ask_landing,
     )
 
 
@@ -97,7 +102,7 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return settings
 
 
@@ -113,24 +118,85 @@ async def _app_under_no_context():
         yield
 
 
-@asynccontextmanager
-async def _agent_app():
-    """A tool app that ALSO registers the ``extras_agent`` agent, for the agent-target extras check."""
-    await remove_every_surface_tool()
-    manifest = Manifest.model_validate(
-        {
-            "tools": [{"title": "resume", "module": _MOD}],
-            "agents": [{"title": "agents", "module": _AGENT_MOD, "include": ["extras_agent"]}],
-        }
-    )
-    async with instance.app.app_context(manifest):
-        with state_context(visit_state_context()):
-            yield
-
-
 async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
     raw = await fake_redis.hgetall(store.continuation_due_key(iid))
     return bool(raw)
+
+
+# --- the caller-ask landing a resumed run is judged under ------------------------------
+
+_STORED_CANNOT_LAND = CallerAskLanding(can_land=False, label="chat")
+_RESUMER_DOOR_LANDS = CallerAskLanding(can_land=True, label="resumer")
+
+
+@pytest.fixture
+def landings_seen(monkeypatch) -> list[tuple[CallerAskLanding | None, CallerAskLanding | None]]:
+    """Each resumed run's caller-ask landings as its continuation runs: ``(in force, the door's)``."""
+    seen: list[tuple[CallerAskLanding | None, CallerAskLanding | None]] = []
+    run = continuation_module._run_continuation
+
+    async def _run(*args, **kwargs):
+        seen.append((current_caller_ask_landing(), door_caller_ask_landing()))
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _run)
+    return seen
+
+
+async def _resume_for_landing(store, fake_redis, *, receives_outcome: bool) -> None:
+    await store.add(
+        fake_redis,
+        _caller_park(store, "i1", run_delivery_id="rid-1", caller_ask_landing=_STORED_CANNOT_LAND),
+        idle_ttl=86400,
+        to="caller",
+    )
+    await visit_module.visit(
+        target_name="t",
+        cancel=[],
+        resume=[ResumeItem(id="i1", payload={"value": 1})],
+        start=None,
+        extras={},
+        receives_outcome=receives_outcome,
+    )
+
+
+async def test_a_resumer_that_waits_judges_the_resumed_run_by_its_doors_declaration(store, fake_redis, landings_seen):
+    async with resume_tool_app():
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    # Judged by the resumer's declaration; the stored door's stays the run's own, for what it parks.
+    assert landings_seen == [(_RESUMER_DOOR_LANDS, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_a_holder_judges_the_resumed_run_by_the_holders(
+    store, fake_redis, landings_seen
+):
+    holder = CallerAskLanding(can_land=True, label="holder")
+    async with resume_tool_app():
+        with (
+            declare_caller_ask_landing(CallerAskLanding(can_land=False, label="resumer")),
+            declare_holder_caller_ask_landing(holder),
+        ):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(holder, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_no_declaration_makes_no_claim_over_the_stored(
+    store, fake_redis, landings_seen
+):
+    async with resume_tool_app():
+        await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(None, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resume_nobody_waits_for_is_judged_by_the_stored_declaration(
+    store, fake_redis, rekeys, unmade, landings_seen
+):
+    no_turn = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
+    async with resume_tool_app(no_turn):
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=False)
+    assert landings_seen == [(_STORED_CANNOT_LAND, _STORED_CANNOT_LAND)]
 
 
 # --- the resume return shapes (receives_outcome=True, a live inline receiver) -----------
@@ -187,7 +253,7 @@ async def test_an_inline_resume_runs_as_the_parks_run_under_the_continuation_doo
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
     resumed = visit_state_context().model_copy(
-        update={"door": continuation_module.CONTINUATION_DOOR.name, "turn_id": "t-2"}
+        update={"door": continuation_frame.CONTINUATION_DOOR.name, "turn_id": "t-2"}
     )
     assert outcome.result["state_context_received"] == resumed.model_dump(mode="json")
 
@@ -585,8 +651,8 @@ async def test_a_hook_resume_drives_under_the_parks_own_context(store, fake_redi
     assert unmade == []
     (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == continuation_module.CONTINUATION_DOOR.name
-    resumed = visit_state_context().model_copy(update={"door": continuation_module.CONTINUATION_DOOR.name})
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
+    resumed = visit_state_context().model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
     assert finished["result"]["repark_context"] == resumed.model_dump(mode="json")
 
 
@@ -654,7 +720,7 @@ async def test_a_live_resume_whose_due_clear_fails_leaves_the_park_turns_writes_
 
     (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == continuation_module.CONTINUATION_DOOR.name
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
     assert rekeys == []
     assert unmade == []
     assert not await _due_present(store, fake_redis, "i1")
@@ -850,32 +916,6 @@ async def test_declared_extras_key_is_accepted(store):
     async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="extras_target", cancel=[], resume=[], start=_start, extras={"declared": 5}
-        )
-    assert outcome.kind == "result"
-    assert outcome.result == {"declared": 5}
-
-
-async def test_agent_target_undeclared_extras_key_raises_before_start(store):
-    # An AGENT target declares its keys through its ``extras_keys`` class attribute; an undeclared
-    # key is refused by the same pre-check, before the start runs.
-    async def _start(extras):
-        raise AssertionError("start must not run when an agent extras key is undeclared")
-
-    async with _agent_app():
-        with pytest.raises(UndeclaredExtrasKeyError):
-            await visit_module.visit(
-                target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"undeclared": 1}
-            )
-
-
-async def test_agent_target_declared_extras_key_is_accepted(store):
-    # The key the agent declares through ``extras_keys`` passes the pre-check and the start runs.
-    async def _start(extras):
-        return dict(extras)
-
-    async with _agent_app():
-        outcome = await visit_module.visit(
-            target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"declared": 5}
         )
     assert outcome.kind == "result"
     assert outcome.result == {"declared": 5}

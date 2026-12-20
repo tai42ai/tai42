@@ -153,10 +153,10 @@ def test_provides_accepts_shared_cross_kind_and_single_member_groups():
             "group": "core",
         },
         {
-            "kind": "agent",
-            "name": "uuid_agent",
-            "module": "tai42_toolbox.agents.uuid_agent",
-            "description": "An agent over the UUID tools.",
+            "kind": "extension",
+            "name": "uuid_format",
+            "module": "tai42_toolbox.extensions.uuid_format",
+            "description": "Format the UUID tools' results.",
             "group": "core",
         },
         {

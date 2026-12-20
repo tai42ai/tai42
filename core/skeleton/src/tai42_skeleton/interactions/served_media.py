@@ -3,15 +3,17 @@
 The inbound blob-backed store (the metadata record on the conversations Redis, then the bytes via
 the storage provider) is consulted first, else the outbound Redis media store. The served-media
 HTTP route and ``app.media.read_media`` both read through :func:`load_served_media`, so the two
-apply the same rules; :func:`held_media_ids` answers which ids the two stores hold. The id is a
-capability secret: the errors this module raises never carry it; the operator's warning log names it.
+apply the same rules; :func:`load_own_pending_upload` reads an upload for the write that binds it.
+:func:`held_media_ids` answers which ids the two stores hold, and :func:`outbound_media_ids` which
+the outbound one does. The id is a capability secret: the errors
+this module raises never carry it; the operator's warning log names it.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from tai42_contract.interactions import (
@@ -25,8 +27,9 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.interactions.media import read_media, stored_media_ids
-from tai42_skeleton.interactions.media_claims import read_settled_media
+from tai42_skeleton.interactions.media_claims import own_pending_upload, read_settled_media
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -75,6 +78,20 @@ async def load_served_media(media_id: str, *, max_bytes: int | None) -> ServedMe
     return await _load_outbound(media_id, max_bytes=max_bytes)
 
 
+async def load_own_pending_upload(media_id: str, *, principal: str | None) -> ServedMediaRecord | None:
+    """``principal``'s own pending upload, its horizon ahead, read for the write about to bind it; else ``None``.
+
+    The served route never answers it. Raises ``MediaNotFoundError`` where its blob is absent and
+    ``MediaStoreUnavailableError`` when no blob provider is registered.
+    """
+    if not get_conversations_manager().durable:
+        return None
+    meta = await read_settled_media(media_id)
+    if meta is None or not await own_pending_upload(meta, principal=principal):
+        return None
+    return await _load_blob(meta)
+
+
 async def held_media_ids(media_ids: Collection[str]) -> frozenset[str]:
     """The ids among ``media_ids`` the platform holds, inbound or outbound, without loading their bytes.
 
@@ -90,12 +107,16 @@ async def held_media_ids(media_ids: Collection[str]) -> frozenset[str]:
     stored = await manager.media_meta.pending_states(candidates) if manager.durable else {}
     inbound = {media_id for media_id, pending in stored.items() if not pending or await _settled(media_id)}
     rest = [media_id for media_id in candidates if media_id not in stored]
-    if not rest or not interactions_store_configured():
-        return frozenset(inbound)
+    return frozenset(inbound) | await outbound_media_ids(rest)
+
+
+async def outbound_media_ids(media_ids: Sequence[str]) -> frozenset[str]:
+    """The ids among ``media_ids`` the outbound store holds, read in one round trip; an unconfigured one holds none."""
+    if not media_ids or not interactions_store_configured():
+        return frozenset()
     settings = interactions_settings()
     async with client_ctx(RedisClient, settings.redis) as r:
-        outbound = await stored_media_ids(InteractionStore(settings.key_prefix), r, rest)
-    return frozenset(inbound) | outbound
+        return await stored_media_ids(InteractionStore(settings.key_prefix), r, media_ids)
 
 
 async def _settled(media_id: str) -> bool:
@@ -117,6 +138,11 @@ async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaR
     if meta.pending:
         raise MediaNotFoundError(_NOT_FOUND)
     _require_within(meta.size, max_bytes)
+    return await _load_blob(meta)
+
+
+async def _load_blob(meta: InboundMediaMeta) -> ServedMediaRecord:
+    media_id = meta.media_id
     from tai42_skeleton.app import instance
 
     provider = instance.app.storage.provider
@@ -129,7 +155,7 @@ async def _load_inbound(media_id: str, *, max_bytes: int | None) -> ServedMediaR
         logger.warning("inbound media %s record present but its blob %r is absent", media_id, meta.storage_path)
         # Not chained: the provider's error names the blob path, which carries the id.
         raise MediaNotFoundError(_NOT_FOUND) from None
-    score = await manager.media_meta.score(media_id)
+    score = await get_conversations_manager().media_meta.score(media_id)
     expires_in = 0 if score is None else max(0, int(score - time.time()))
     return ServedMediaRecord(
         mime=meta.mime, data=payload, kind=meta.kind, filename=meta.filename, expires_in=expires_in

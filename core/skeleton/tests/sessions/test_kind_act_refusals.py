@@ -20,6 +20,7 @@ from tai42_contract.interactions.models.formats import AnswerFormat
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError
 from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import asks, turn_binds, turns
 from tai42_skeleton.sessions.actor import bridge as bridge_module
@@ -197,19 +198,19 @@ def _draft(persist: Any) -> Any:
 _LOGGED: Any = SimpleNamespace()
 
 
-async def test_a_kind_s_ask_refused_at_the_open_asks_cap_is_raised_as_the_act_s_refusal() -> None:
-    text = "ask refused: already at the max_concurrent limit (1000)"
-    at_cap = InteractionLimitError(text)
-
-    async def refused_at_cap() -> Any:
-        raise at_cap
+@pytest.mark.parametrize(
+    "refusal",
+    [InteractionLimitError("ask refused: already at the max_concurrent limit (1000)"), media_refusal("m1")],
+    ids=["the open asks cap", "a media it may not name"],
+)
+async def test_a_kind_s_ask_refused_at_its_persist_is_raised_as_the_act_s_refusal(refusal: Exception) -> None:
+    async def refused() -> Any:
+        raise refusal
 
     with pytest.raises(ActRefusedError) as raised:
-        await asks._persist_and_deliver(
-            _draft(refused_at_cap), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1"
-        )
-    assert str(raised.value) == text
-    assert raised.value.__cause__ is at_cap
+        await asks._persist_and_deliver(_draft(refused), asks.AskSite(turn=1), DEPLOYMENT_IDENTITY, _LOGGED, "s-1")
+    assert str(raised.value) == str(refusal)
+    assert raised.value.__cause__ is refusal
 
 
 async def test_a_persist_of_the_kind_s_ask_the_machinery_refuses_is_raised_as_the_act_s_refusal() -> None:

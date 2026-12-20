@@ -12,12 +12,7 @@ from tai42_e2e.manifests.agent_templates import (
     build_hand_listed_skill_stack,
     with_fake_kinds,
 )
-from tai42_e2e.manifests.agents import (
-    build_agent_async_park_stack,
-    build_agent_route_park_stack,
-    build_agents_redis_stack,
-    build_agents_stack,
-)
+from tai42_e2e.manifests.agents import build_agents_stack
 from tai42_e2e.manifests.auth import (
     _SETUP_TOKEN,
     MCP_DOOR_AUTHORIZATION_SERVER,
@@ -58,6 +53,7 @@ from tai42_e2e.manifests.bridge import (
     build_bridge_stack,
     build_media_bridge_no_store_stack,
     build_media_bridge_stack,
+    build_route_park_stack,
     build_web_media_expiry_stack,
     build_web_media_no_store_stack,
     build_web_media_stack,
@@ -140,7 +136,7 @@ from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
     _base_env,
     _llm_env,
-    _memory_agent_state_env,
+    _memory_checkpoint_and_store_env,
     _redis_feature_env,
 )
 from tai42_e2e.manifests.hook_runs import build_hook_runs_replicas_stack, build_hook_runs_stack
@@ -173,6 +169,13 @@ from tai42_e2e.manifests.marketplace import (
     build_marketplace_supervised_stack,
 )
 from tai42_e2e.manifests.memory import build_memory_stack
+from tai42_e2e.manifests.model_call import (
+    MODEL_CALL_HORIZON_SECONDS,
+    build_model_call_bounds_stack,
+    build_model_call_memory_stack,
+    build_model_call_stack,
+    build_model_call_summary_stack,
+)
 from tai42_e2e.manifests.monitoring import build_dead_collector_monitoring_stack, build_monitoring_stack
 from tai42_e2e.manifests.off import build_off_stack
 from tai42_e2e.manifests.ownership import (
@@ -186,7 +189,6 @@ from tai42_e2e.manifests.ownership import (
 from tai42_e2e.manifests.projection import build_projection_authz_stack, build_projection_stack
 from tai42_e2e.manifests.routers import build_api_router_stack, build_default_router_stack, build_router_merge_stack
 from tai42_e2e.manifests.sandbox import (
-    _DEEP_AGENT_ENTRY,
     _SANDBOX_FAKE_MODULE,
     _STUB_SESSION_IMAGE,
     CLAUDE_CODE,
@@ -194,7 +196,6 @@ from tai42_e2e.manifests.sandbox import (
     build_claude_agent_stack,
     build_claude_docker_stack,
     build_claude_gateway_stack,
-    build_deep_agent_durable_stack,
     build_sandbox_local_claude_stack,
     build_sandbox_local_stack,
     build_sandbox_stack,
@@ -267,6 +268,7 @@ __all__ = [
     "MCP_DOOR_STATIC_TOKEN",
     "MCP_DOOR_USER_ID",
     "MISBEHAVING_MCP_TITLE",
+    "MODEL_CALL_HORIZON_SECONDS",
     "NOAUTH_ALPHA_CONNECTOR",
     "NOAUTH_BETA_CONNECTOR",
     "NOAUTH_MULTI_CONNECTOR",
@@ -310,7 +312,6 @@ __all__ = [
     "WEB_MAX_STREAMS_PER_VISITOR",
     "WIDGETS_CONNECTOR",
     "_CORE_ROUTERS",
-    "_DEEP_AGENT_ENTRY",
     "_EXTENSION_MODULES",
     "_PROJECTED_API_TOOLS",
     "_SANDBOX_FAKE_MODULE",
@@ -320,7 +321,7 @@ __all__ = [
     "_base_env",
     "_builtin_entries",
     "_llm_env",
-    "_memory_agent_state_env",
+    "_memory_checkpoint_and_store_env",
     "_probe_tools_entry",
     "_redis_feature_env",
     "_toolbox_tools_entry",
@@ -328,10 +329,7 @@ __all__ = [
     "build_access_controlled_doors_stack",
     "build_accounts_fresh_stack",
     "build_accounts_stack",
-    "build_agent_async_park_stack",
-    "build_agent_route_park_stack",
     "build_agent_templates_stack",
-    "build_agents_redis_stack",
     "build_agents_stack",
     "build_api_router_stack",
     "build_async_park_authz_stack",
@@ -349,7 +347,6 @@ __all__ = [
     "build_connections_stack",
     "build_core_stack",
     "build_dead_collector_monitoring_stack",
-    "build_deep_agent_durable_stack",
     "build_default_router_stack",
     "build_discovered_connectors_stack",
     "build_doors_stack",
@@ -377,6 +374,10 @@ __all__ = [
     "build_memory_stack",
     "build_minimal_stack",
     "build_misbehaving_mcp_stack",
+    "build_model_call_bounds_stack",
+    "build_model_call_memory_stack",
+    "build_model_call_stack",
+    "build_model_call_summary_stack",
     "build_monitoring_stack",
     "build_off_stack",
     "build_owned_keys_stack",
@@ -393,6 +394,7 @@ __all__ = [
     "build_replicas_mcp_stack",
     "build_replicas_stack",
     "build_resilience_mcp_stack",
+    "build_route_park_stack",
     "build_router_merge_stack",
     "build_runs_scope_stack",
     "build_sandbox_local_claude_stack",

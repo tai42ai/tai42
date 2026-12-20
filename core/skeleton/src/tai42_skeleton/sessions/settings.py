@@ -59,30 +59,14 @@ class SessionsSettings(TaiBaseSettings):
     redis: SessionsRedisSettings = Field(default_factory=SessionsRedisSettings)
 
 
-class ToolSearchSettings(TaiBaseSettings):
-    """The ``TAI_TOOLS_`` bound of a session's tool search."""
-
-    model_config = SettingsConfigDict(env_prefix="TAI_TOOLS_")
-
-    search_max_results: int = Field(default=10, gt=0, description="The entries a tool search answers by default.")
-
-
 @settings_cache
 def sessions_settings() -> SessionsSettings:
     """The cached sessions settings, rebuilt after every settings reset."""
     return SessionsSettings()
 
 
-@settings_cache
-def tool_search_settings() -> ToolSearchSettings:
-    """The cached tool-search settings, rebuilt after every settings reset."""
-    return ToolSearchSettings()
-
-
 __all__ = [
     "SessionsRedisSettings",
     "SessionsSettings",
-    "ToolSearchSettings",
     "sessions_settings",
-    "tool_search_settings",
 ]

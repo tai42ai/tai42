@@ -27,6 +27,7 @@ from tai42_skeleton.conversations.turn.context import (
     _participant_text,
     _record_inbound_fields,
 )
+from tai42_skeleton.conversations.turn.message_media import record_media
 from tai42_skeleton.interactions.served_media import held_media_ids
 from tai42_skeleton.interactions.served_reference import deployment_media_id
 
@@ -134,15 +135,15 @@ class MemoryLine:
         return {"role": self.role, "content": self.content, "attachments": list(self.attachments)}
 
 
-def _line_media(record: ConversationRecord) -> tuple[str, ...]:
-    """The media ids of a participant's message; an attachment the platform does not serve is left out, logged."""
+def _line_media(record: ConversationRecord, role: MemoryRole) -> tuple[str, ...]:
+    """The media ids of the line's message; an attachment the platform does not serve is left out, logged."""
     media_ids: list[str] = []
-    for item in record.inbound_attachments or []:
+    for item in record_media(record, role):
         media_id = deployment_media_id(item.url)
         if media_id is None:
             logger.warning(
-                "conversations: an attachment of record %s is no medium the platform serves; its line is handed "
-                "without it",
+                "conversations: an attachment of record %s is no medium the platform serves; it is left out of "
+                "its line",
                 record.message_id,
             )
             continue
@@ -151,9 +152,20 @@ def _line_media(record: ConversationRecord) -> tuple[str, ...]:
 
 
 async def _held_lines(lines: tuple[MemoryLine, ...]) -> tuple[MemoryLine, ...]:
-    """``lines`` with each file the platform no longer holds left out, logged, the line's text standing."""
+    """``lines`` without each file the platform no longer holds and each line left with no text and no file, logged."""
     held = await held_media_ids({media_id for line in lines for media_id in line.attachments})
-    return tuple(_held_line(line, held) for line in lines)
+    kept: list[MemoryLine] = []
+    for line in lines:
+        held_line = _held_line(line, held)
+        if held_line.content or held_line.attachments:
+            kept.append(held_line)
+        else:
+            logger.warning(
+                "conversations: the %s line of record %s has no text and no file left; it is not handed",
+                line.role,
+                line.record_id,
+            )
+    return tuple(kept)
 
 
 def _held_line(line: MemoryLine, held: frozenset[str]) -> MemoryLine:
@@ -164,7 +176,7 @@ def _held_line(line: MemoryLine, held: frozenset[str]) -> MemoryLine:
     for media_id in line.attachments:
         if media_id not in held:
             logger.warning(
-                "conversations: a file of record %s is no longer held; its line is handed without it", line.record_id
+                "conversations: a file of record %s is no longer held; it is left out of its line", line.record_id
             )
     return replace(line, attachments=kept)
 
@@ -176,9 +188,10 @@ def _projected_lines(
 
     For each record, a ``user`` line for a participant's text or for a structured event as JSON text, whose turn did
     not start or resume ``target`` (a merged or superseded record takes its successor's action and target) and that is
-    not re-read, then an ``assistant`` line for every line the participant read, except a taken finished outcome of
-    ``target``, which is its own output. A failed turn that started or resumed ``target`` contributes its line only:
-    the target received the inbound as its turn's input.
+    not re-read, then an ``assistant`` line for every answer the participant read that holds a text or a file, its
+    content empty where it is files alone, except a taken finished outcome of ``target``, which is its own output. A
+    failed turn that started or resumed ``target`` contributes its line only: the target received the inbound as its
+    turn's input.
     """
     turns = {record.message_id: record for record in records}
     lines: list[MemoryLine] = []
@@ -192,7 +205,8 @@ def _projected_lines(
             lines.append(MemoryLine(record.message_id, "user", said))
         answer = record.caller_view()["answer"]
         produced = own and action == "taken" and record.answer_status == "answered"
-        if isinstance(answer, str) and answer and not produced:
+        read = answer or record_media(record, "assistant")
+        if isinstance(answer, str) and read and not produced:
             lines.append(MemoryLine(record.message_id, "assistant", answer))
     return tuple(lines)
 
@@ -200,10 +214,10 @@ def _projected_lines(
 async def _owed_lines(
     records: list[ConversationRecord], projected: tuple[MemoryLine, ...], handed: frozenset[tuple[str, str]]
 ) -> tuple[MemoryLine, ...]:
-    """The ``projected`` lines not ``handed`` already, a ``user`` line with its message's files the platform holds."""
+    """The ``projected`` lines not ``handed`` already that hold a text or a file, each with its message's held files."""
     by_id = {record.message_id: record for record in records}
     owed = tuple(
-        replace(line, attachments=_line_media(by_id[line.record_id])) if line.role == "user" else line
+        replace(line, attachments=_line_media(by_id[line.record_id], line.role))
         for line in projected
         if (line.record_id, line.role) not in handed
     )
@@ -217,9 +231,9 @@ class ThreadUnseen:
     ``truncated`` is set when the walk ended on its budget. ``lines`` are the lines the read lists, oldest first: the
     thread lines ``target`` neither produced nor received and was not handed already, each with its files, as
     :func:`thread_unseen` reads them once per read. ``projected`` holds, as ``(record_id, role)``, the lines the read
-    lists and those it left out as handed already, oldest first. ``waiting`` holds the ids of the records older than
-    the turn's own that the read left waiting and listed none of, oldest first: each participant message waiting for
-    its own turn and every record that rides with it.
+    lists and those it left out, as handed already or as holding neither a text nor a held file, oldest first.
+    ``waiting`` holds the ids of the records older than the turn's own that the read left waiting and listed none of,
+    oldest first: each participant message waiting for its own turn and every record that rides with it.
     """
 
     records: list[ConversationRecord]

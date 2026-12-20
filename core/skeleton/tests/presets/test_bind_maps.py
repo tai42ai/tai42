@@ -14,6 +14,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
+from fastmcp.utilities.types import Image
 from tai42_contract.app import TaiApp
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.secrets import SecretValue
@@ -27,7 +28,7 @@ from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
 from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
 
-from ._bind_app_fakes import NamedAgents, OneToolTools
+from ._bind_app_fakes import OneToolTools
 
 
 class _FakePresets:
@@ -39,16 +40,13 @@ class _FakePresets:
 
 
 class _FakeApp:
-    def __init__(self, tool: Tool, agent_names: tuple[str, ...], support: dict[str, PresetInputSchemaSupport]) -> None:
+    def __init__(self, tool: Tool, support: dict[str, PresetInputSchemaSupport]) -> None:
         self.tools = OneToolTools(tool)
-        self.agents = NamedAgents(agent_names)
         self.presets = _FakePresets(support)
 
 
-def _app(
-    tool: Tool, agent_names: tuple[str, ...] = (), support: dict[str, PresetInputSchemaSupport] | None = None
-) -> TaiApp:
-    return cast("TaiApp", _FakeApp(tool, agent_names, support or {}))
+def _app(tool: Tool, support: dict[str, PresetInputSchemaSupport] | None = None) -> TaiApp:
+    return cast("TaiApp", _FakeApp(tool, support or {}))
 
 
 def _runner() -> Tool:
@@ -67,20 +65,12 @@ def _report() -> Tool:
     return Tool.from_function(report, name="report")
 
 
-def _agent_base() -> Tool:
-    def agent_run(city: str, response_format: dict[str, Any] | None = None) -> dict:
-        """A stand-in agent run tool that echoes the response_format it was handed."""
-        return {"city": city, "response_format": response_format}
+def _captioned_picture() -> Tool:
+    def picture() -> list:
+        """Return a caption and its picture."""
+        return ["a caption", Image(data=b"image-bytes", format="png")]
 
-    return Tool.from_function(agent_run, name="agent_run")
-
-
-def _payload_agent_base() -> Tool:
-    def agent_run(payload: dict, response_format: dict[str, Any] | None = None) -> dict:
-        """A stand-in agent run tool taking its input under one payload argument."""
-        return {"payload": payload, "response_format": response_format}
-
-    return Tool.from_function(agent_run, name="agent_run")
+    return Tool.from_function(picture, name="picture")
 
 
 def _vault() -> Tool:
@@ -170,6 +160,17 @@ async def test_input_map_validates_the_caller_object_first():
     )
     with pytest.raises(FastMCPValidationError, match="caller input does not match the preset's input_schema"):
         await tool.run({"place": 3})
+
+
+async def test_a_caller_object_s_refusal_names_the_place_and_the_rule_and_not_the_value():
+    tool = await preset_bind(
+        _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
+    )
+    with pytest.raises(FastMCPValidationError) as refused:
+        await tool.run({"place": ["a-value-of-the-caller"]})
+    text = str(refused.value)
+    assert "does not match schema at $.place: breaks the schema's 'type' rule" in text
+    assert "a-value-of-the-caller" not in text
 
 
 async def test_input_map_must_produce_an_object():
@@ -307,6 +308,15 @@ async def test_output_map_scalar_rides_the_wrap_form_on_both_doors():
     assert [block.text for block in edge.content if isinstance(block, mcp.types.TextContent)] == ["20"]
 
 
+async def test_an_output_map_reads_the_text_and_the_image_of_a_result_holding_both():
+    tool = await preset_bind(
+        _app(_captioned_picture()), "picture", {}, name="p", output_map="{caption: .[0], mime: .[1].mimeType}"
+    )
+    expected = {"caption": "a caption", "mime": "image/png"}
+    assert await _in_process(tool, {}) == expected
+    assert (await _mcp_edge(tool, {})).structuredContent == expected
+
+
 async def test_output_schema_judges_the_mapped_value():
     schema = {"type": "object", "properties": {"t": {"type": "integer", "minimum": 100}}, "required": ["t"]}
     tool = await preset_bind(_app(_report()), "report", {}, name="r", output_map="{t: .temp}", output_schema=schema)
@@ -410,53 +420,3 @@ async def test_an_error_result_passes_the_output_stage_untouched():
             "hub-err:upstream down"
         ]
         assert _tool_result_value(result) == serialize_tool_result(result.to_mcp_result())
-
-
-# -- agent bases -----------------------------------------------------------------------------------
-
-
-async def test_agent_base_with_an_input_map_and_an_output_schema_bakes_response_format():
-    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
-    city_schema = {"type": "object", "properties": {"c": {"type": "string"}}, "required": ["c"]}
-    tool = await preset_bind(
-        _app(_agent_base(), ("agent_run",)),
-        "agent_run",
-        {},
-        name="ag",
-        input_schema=city_schema,
-        input_map="{city: .c}",
-        output_schema=schema,
-    )
-    assert tool.output_schema == schema
-    out = await tool.run({"c": "paris"})
-    assert out.structured_content == {"city": "paris", "response_format": {**schema, "title": "ag"}}
-
-
-async def test_agent_base_with_an_output_map_maps_the_answer_and_bakes_no_response_format():
-    tool = await preset_bind(_app(_agent_base(), ("agent_run",)), "agent_run", {}, name="ag", output_map="{m: .}")
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content == {"m": {"city": "paris", "response_format": None}}
-
-
-async def test_agent_base_with_an_output_schema_only_keeps_the_forced_build():
-    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
-    tool = await preset_bind(_app(_agent_base(), ("agent_run",)), "agent_run", {}, name="ag", output_schema=schema)
-    # The forced build has no transform of its own: the agent's drain validates the forced answer.
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content == {"city": "paris", "response_format": {**schema, "title": "ag"}}
-
-
-async def test_agent_base_with_a_supported_input_schema_and_an_output_schema_bakes_response_format():
-    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
-    city_schema = {"type": "object", "properties": {"c": {"type": "string"}}, "required": ["c"]}
-    tool = await preset_bind(
-        _app(_payload_agent_base(), ("agent_run",), {"agent_run": PresetInputSchemaSupport(payload_arg="payload")}),
-        "agent_run",
-        {},
-        name="ag",
-        input_schema=city_schema,
-        output_schema=schema,
-    )
-    assert tool.output_schema == schema
-    out = await tool.run({"c": "paris"})
-    assert out.structured_content == {"payload": {"c": "paris"}, "response_format": {**schema, "title": "ag"}}

@@ -19,7 +19,7 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions import InteractionStore, ask, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import visit as visit_module
@@ -52,7 +52,7 @@ def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return settings
 
 

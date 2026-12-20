@@ -21,6 +21,7 @@ from tai42_contract.sandbox import SandboxPutFileBoundError
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine
@@ -106,7 +107,7 @@ async def _copy_workspace(source: HeldSession, forked: HeldSession) -> None:
             "fork_failed", f"the workspace exceeds TAI_SANDBOX_PUT_FILE_MAX_BYTES ({exc.limit})"
         ) from exc
     except Exception as exc:
-        raise StepFailedError("fork_failed", str(exc) or type(exc).__name__) from exc
+        raise StepFailedError("fork_failed", error_text(exc)) from exc
 
 
 async def _refuse_network(held: HeldSession) -> None:
@@ -114,7 +115,7 @@ async def _refuse_network(held: HeldSession) -> None:
     try:
         limits = await effective_limits(held.record.owner)
     except PersonNotFoundError as exc:
-        raise StepFailedError("fork_refused", str(exc)) from exc
+        raise StepFailedError("fork_refused", error_text(exc)) from exc
     refusal = network_refusal(held.record.agent, held.record.network, limits.values.network_reach)
     if refusal is not None:
         raise StepFailedError("fork_refused", refusal)
@@ -173,7 +174,7 @@ async def _run_fork(source: Holder, forked: Holder, command: Command, turn: int 
     try:
         reach = await open_reach(held)
     except IdentityBindError as unbound:
-        await fail_session(held, "fork_failed", str(unbound), done)
+        await fail_session(held, "fork_failed", error_text(unbound), done)
         return
     if held.record.keep_running and not await start_engine(held, forked.runtime, done):
         return

@@ -166,6 +166,7 @@ async def test_a_kind_event_outside_the_vocabulary_fails_the_turn_with_its_error
         {
             "code": "event_refused",
             "message": f"kind {FAKE_KIND} emitted {UNLISTED_EVENT}, which is not in the vocabulary",
+            "fails_turn": True,
         },
     )
     assert "message.final" not in [frame["event"] for frame in logged]

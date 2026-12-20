@@ -27,8 +27,7 @@ from tai42_kit.llm.models import cache_mark_key, requires_leading_user_turn, sys
 
 _PROVIDERS = ("anthropic", "mistral", "openai", "google", "xai", "ollama", "huggingface")
 
-# The recorded table (hosted entries are confirmed by the real-LLM leg
-# ``e2e/tests/agents/test_leading_user_turn_real_leg.py``).
+# The recorded table (a hosted entry is whether the provider's server refuses a bare assistant-first call).
 _LEADING_USER = {
     "anthropic": False,
     "openai": True,

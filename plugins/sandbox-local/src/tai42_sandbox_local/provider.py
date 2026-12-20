@@ -136,7 +136,7 @@ class LocalSandbox(ManagedSandbox):
         return sandbox_local_settings()
 
     def dispatch_settings(self) -> SandboxLocalSettings:
-        """The ``SANDBOX_LOCAL_`` group: its exec default and reap interval are this provider's."""
+        """The ``SANDBOX_LOCAL_`` group: its reap interval is this provider's."""
         return self._settings()
 
     def _root(self) -> Path:

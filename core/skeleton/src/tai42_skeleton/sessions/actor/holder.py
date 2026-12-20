@@ -37,6 +37,7 @@ from typing import Any
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.sessions.actor import ask_ends, endings, engine_gone, engine_turns, forking, moves, opening, turns
 from tai42_skeleton.sessions.actor.address_replies import finish_answered
 from tai42_skeleton.sessions.actor.asks import AskSite, CallAsker, raise_session_ask
@@ -49,6 +50,7 @@ from tai42_skeleton.sessions.actor.engine import (
 )
 from tai42_skeleton.sessions.actor.failure import execute_fail, nothing_more
 from tai42_skeleton.sessions.actor.held import HeldSession, WorkerStoppedError
+from tai42_skeleton.sessions.actor.kind_events import refuse_unrecordable
 from tai42_skeleton.sessions.actor.runtime import HolderRuntime
 from tai42_skeleton.sessions.actor.started_turns import answer_queued_behind, answer_started
 from tai42_skeleton.sessions.actor.turn_stop import stop_due_at_engine_end, stop_turn_at_engine_end
@@ -519,10 +521,12 @@ class Holder:
     async def fail_from_kind(self, code: str, message: str) -> None:
         """Write the kind's failure outside a turn as a ``fail`` command on the session's queue and wake the drain.
 
-        Refused, raising and writing nothing, as the fence refuses once the hold has ended.
+        Refused, raising and writing nothing, for a ``code`` the queue cannot hold, and as the fence refuses once the
+        hold has ended.
         """
+        refuse_unrecordable("the failure's code", code)
         async with self.held.fenced() as write:
-            await write.write_command(self.held.session_id, "fail", {"code": code, "message": message})
+            await write.write_command(self.held.session_id, "fail", {"code": code, "message": failure_text(message)})
         self.poke()
 
     async def report_engine_gone(self, message: str) -> None:

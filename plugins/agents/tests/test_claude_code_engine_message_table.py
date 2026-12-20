@@ -11,13 +11,14 @@ from claude_agent_sdk import (
     StreamEvent,
     UserMessage,
 )
-from tai42_contract.agent_kinds.events import EngineToolResult, FailureText
+from tai42_contract.agent_kinds.events import EngineToolResult, KindFailure
 
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.message_table import (
     MessageTable,
     Owner,
     error_event,
+    error_failing_its_turn,
     is_echo,
     owner_of,
     result_events,
@@ -148,10 +149,14 @@ async def test_a_failed_tools_error_is_a_text(content: str | list[frames.Frame],
     EngineToolResult.model_validate(data)
 
 
-async def _result_events(frame: frames.Frame, *, is_interrupted: bool = False) -> list[tuple[str, dict[str, Any]]]:
+async def _result_events(
+    frame: frames.Frame, *, is_interrupted: bool = False, ends_turn: bool = True
+) -> list[tuple[str, dict[str, Any]]]:
     message = await _message(frame)
     assert isinstance(message, ResultMessage)
-    events = result_events(message, is_interrupted=is_interrupted, with_log_tail=lambda text: f"{text}\nthe log")
+    events = result_events(
+        message, is_interrupted=is_interrupted, ends_turn=ends_turn, with_log_tail=lambda text: f"{text}\nthe log"
+    )
     return [(event.name, event.data) for event in events]
 
 
@@ -175,7 +180,8 @@ async def test_a_result_that_says_nothing_makes_no_event() -> None:
 @asynchronous
 async def test_a_bound_is_named_by_its_subtype(subtype: str) -> None:
     events = await _result_events(frames.error_result(subtype=subtype, errors=["Reached"]))
-    assert events == [("error", {"code": "turn_bound", "message": f"the turn ended at its bound: {subtype}"})]
+    message = f"the turn ended at its bound: {subtype}"
+    assert events == [("error", {"code": "turn_bound", "message": message, "fails_turn": True})]
 
 
 @pytest.mark.parametrize(
@@ -192,8 +198,9 @@ async def test_a_bound_is_named_by_its_subtype(subtype: str) -> None:
 @asynchronous
 async def test_any_other_error_carries_what_the_engine_said_and_the_log(frame: frames.Frame, message: str) -> None:
     name, data = (await _result_events(frame))[-1]
-    assert (name, data) == ("error", {"code": "engine_result_error", "message": f"{message}\nthe log"})
-    FailureText.model_validate(data)
+    failure = {"code": "engine_result_error", "message": f"{message}\nthe log", "fails_turn": True}
+    assert (name, data) == ("error", failure)
+    KindFailure.model_validate(data)
 
 
 @pytest.mark.parametrize("terminal_reason", ["aborted_streaming", "aborted_tools"])
@@ -209,7 +216,8 @@ async def test_an_aborted_result_of_an_interrupted_turn_makes_no_error(terminal_
 async def test_an_interrupted_turn_that_met_its_bound_is_named_by_it(subtype: str) -> None:
     frame = frames.error_result(subtype=subtype, errors=["Reached"], terminal_reason="aborted_streaming")
     events = await _result_events(frame, is_interrupted=True)
-    assert events == [("error", {"code": "turn_bound", "message": f"the turn ended at its bound: {subtype}"})]
+    message = f"the turn ended at its bound: {subtype}"
+    assert events == [("error", {"code": "turn_bound", "message": message, "fails_turn": True})]
 
 
 @pytest.mark.parametrize("terminal_reason", ["api_error", None])
@@ -217,7 +225,7 @@ async def test_an_interrupted_turn_that_met_its_bound_is_named_by_it(subtype: st
 async def test_an_interrupted_turns_result_that_no_abort_ended_is_an_error(terminal_reason: str | None) -> None:
     frame = frames.error_result(subtype="error_during_execution", errors=["a"], terminal_reason=terminal_reason)
     events = await _result_events(frame, is_interrupted=True)
-    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log"})]
+    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log", "fails_turn": True})]
 
 
 @pytest.mark.parametrize("terminal_reason", ["aborted_streaming", "aborted_tools"])
@@ -225,9 +233,20 @@ async def test_an_interrupted_turns_result_that_no_abort_ended_is_an_error(termi
 async def test_an_aborted_result_of_a_turn_no_interrupt_was_sent_for_is_an_error(terminal_reason: str) -> None:
     frame = frames.error_result(subtype="error_during_execution", errors=["a"], terminal_reason=terminal_reason)
     events = await _result_events(frame)
-    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log"})]
+    assert events == [("error", {"code": "engine_result_error", "message": "a\nthe log", "fails_turn": True})]
 
 
-def test_an_error_event_carries_its_code_and_text() -> None:
-    event = error_event(ErrorCode.TURN_TIMEOUT, "late")
-    assert (event.name, event.data) == ("error", {"code": "turn_timeout", "message": "late"})
+@pytest.mark.parametrize("subtype", ["error_max_turns", "error_during_execution"])
+@asynchronous
+async def test_an_error_result_that_ends_no_turn_fails_none(subtype: str) -> None:
+    ((name, data),) = await _result_events(frames.error_result(subtype=subtype, errors=["a"]), ends_turn=False)
+    assert (name, "fails_turn" in data) == ("error", False)
+
+
+def test_an_error_event_carries_its_code_and_text_and_whether_it_fails_its_turn() -> None:
+    event = error_event(ErrorCode.RESUME_FAILED, "no such conversation")
+    failure = {"code": "resume_failed", "message": "no such conversation"}
+    assert (event.name, event.data) == ("error", failure)
+    failing = error_failing_its_turn(event)
+    assert (failing.name, failing.data) == ("error", {**failure, "fails_turn": True})
+    assert event.data == failure

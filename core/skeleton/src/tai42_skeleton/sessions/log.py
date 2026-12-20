@@ -50,6 +50,12 @@ _NEWEST_SQL: Final = (
     "ORDER BY seq DESC LIMIT 1"
 )
 
+# A turn's own newest ``error`` that fails it: none of its works'.
+_TURN_FAILURE_SQL: Final = (
+    f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'error' "  # noqa: S608
+    "AND turn = %s AND work_id IS NULL AND data -> 'fails_turn' = 'true'::jsonb ORDER BY seq DESC LIMIT 1"
+)
+
 # A turn's own ``message.final`` events, oldest first: none of its works'.
 _TURN_FINALS_SQL: Final = (
     f"SELECT {_COLUMNS} FROM session_events WHERE session_id = %s AND event = 'message.final' "  # noqa: S608
@@ -225,6 +231,11 @@ async def newest_event(
     A turn's own events are those of its number with no ``work_id``.
     """
     return await _first_event(_NEWEST_SQL, (session_id, event, frame_id, frame_id, turn, turn))
+
+
+async def newest_turn_failure(session_id: str, turn: int) -> LoggedEvent | None:
+    """The newest of the turn ``turn``'s own ``error`` events that fails it, or ``None`` where none does."""
+    return await _first_event(_TURN_FAILURE_SQL, (session_id, turn))
 
 
 async def open_turn_started(session_id: str) -> LoggedEvent | None:

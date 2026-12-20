@@ -45,7 +45,10 @@ class BridgeToolDefinition(BridgeTool):
 
 
 class BridgeCallResult(BaseModel):
-    """A bridge call's end, as its ``bridge.result`` records it: the ``result`` where ``ok``, else the ``error``."""
+    """A bridge call's end: the tool's ``result`` where ``ok``, else the ``error``.
+
+    A call answered again from the log whose ``result`` the log could not hold is not ``ok``.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

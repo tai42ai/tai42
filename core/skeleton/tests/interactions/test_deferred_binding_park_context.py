@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.agent.events import RecursionLimitFinal
+from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
@@ -42,7 +42,7 @@ from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
-from tai42_skeleton.interactions import giveup_delivery
+from tai42_skeleton.interactions import continuation_frame, giveup_delivery
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.states.context import current_state_context
 
@@ -64,6 +64,13 @@ _ADDRESS = DeliveryAddress(tool="door_address", context=None)
 _AMBIENT_SUBJECTS = pytest.mark.parametrize(
     "subject_expr", [None, TemplatedText(content='"t1"')], ids=["omitted-subject", "bare-key-subject"]
 )
+
+
+class _TypedOutcome(BaseModel):
+    """A typed outcome a give-up handler answers with."""
+
+    kind: str = "typed_outcome"
+    limit: int
 
 
 class _AmbientStates(FakeStates):
@@ -125,7 +132,7 @@ def _bind_identity(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             reset_execution_identity(token)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
 
 
 def _parked_request(subject_expr: TemplatedText | None) -> InteractionRequest:
@@ -192,7 +199,7 @@ async def test_a_give_up_applies_the_update_under_the_parks_context(wired, tools
 
 async def test_a_give_up_delivers_a_typed_outcome_as_the_json_a_drive_delivers(wired, tools, states) -> None:
     async def _give_up(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
-        return ParkGiveUpOutcome(RecursionLimitFinal(limit=7))
+        return ParkGiveUpOutcome(_TypedOutcome(limit=7))
 
     register_park_giveup_handler(_give_up)
     request = _parked_request(None).model_copy(
@@ -215,7 +222,7 @@ async def test_a_give_up_delivers_a_typed_outcome_as_the_json_a_drive_delivers(w
     assert ops == [{"op": "set", "path": ["last"], "value": 7}]
     (fire,) = [call["arguments"] for call in tools.calls if call["key"] == "door_address"]
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
-    assert fire["result"] == {"type": "recursion_limit_final", "final": True, "limit": 7, "steps": None}
+    assert fire["result"] == {"kind": "typed_outcome", "limit": 7}
 
 
 async def test_a_detached_resume_keeps_the_park_turns_held_writes_where_they_are(wired, monkeypatch, tools, states):

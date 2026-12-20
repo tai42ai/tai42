@@ -14,7 +14,7 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class SandboxDispatchSettings(TaiBaseSettings):
-    """The lifecycle knobs a provider dispatches: the reap sweep interval and the default short-exec timeout.
+    """The lifecycle knob a provider dispatches: the reap sweep interval.
 
     Mixed into a concrete provider group's own env group rather than shared as one
     group, so the NAMES, DEFAULTS and RELOAD CLASSES are declared once while each
@@ -29,12 +29,6 @@ class SandboxDispatchSettings(TaiBaseSettings):
 
     reap_interval_seconds: int = Field(
         default=300, description="Seconds between sweeps that remove sandbox sessions past their idle lifetime."
-    )
-    exec_default_timeout_seconds: int = Field(
-        default=300,
-        description=(
-            "Default longest run, in seconds, of one short command in a sandbox session when the caller sets none."
-        ),
     )
 
 

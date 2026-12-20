@@ -12,7 +12,7 @@ from tai42_e2e.manifests.connectors import (
     MANAGED_SERVER_RELOAD_PROBE_ENV,
     fixture_connector_manifest,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_and_store_env
 from tai42_e2e.manifests.marketplace import stack_plugins_dir
 from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
@@ -157,7 +157,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # (app_origin_env_keys below): the web channel's answer door forwards the widget's answer
     # to that callback URL, so it must resolve back on this single-port stack, not an
     # off-host placeholder.
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     if res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"

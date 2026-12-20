@@ -39,6 +39,7 @@ from tai42_skeleton.operations.sessions.input_seam import input_session
 from tai42_skeleton.operations.sessions.session_acts import stop_input
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.operations.sessions.turn_wait import until_input_ended
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.input_content import InputContentRefusedError
 
 if TYPE_CHECKING:
@@ -116,8 +117,8 @@ async def session_took(record: ConversationRecord) -> SessionTaken | None:
 def _refusal(exc: OperationError | UnservedAttachmentError) -> _FailedOutcome:
     """The failed turn of a refusal: ``rejected_unsupported_type`` for the input's content, else ``unavailable``."""
     if isinstance(exc, (InputContentRefusedError, MediaRefusedError, UnservedAttachmentError)):
-        return _FailedOutcome(error=f"input refused: {exc}", reply=None, owed="rejected_unsupported_type")
-    return _FailedOutcome(error=f"input refused: {exc}", reply=None, owed="unavailable")
+        return _FailedOutcome(error=f"input refused: {error_text(exc)}", reply=None, owed="rejected_unsupported_type")
+    return _FailedOutcome(error=f"input refused: {error_text(exc)}", reply=None, owed="unavailable")
 
 
 def _session_input(text: str, attachments: list[MediaItem] | None) -> SessionInput:
@@ -177,7 +178,7 @@ async def _run_session_turn(
             return await _delivered(route, record, body)
         except Exception as exc:
             logger.exception("conversations: delivering the message of route %r failed", route.route_name)
-            return _FailedOutcome(error=f"turn error: {exc}", reply=None)
+            return _FailedOutcome(error=f"turn error: {error_text(exc)}", reply=None)
 
 
 __all__ = ["SessionTaken", "_run_session_turn", "delivered_input", "session_took", "until_session_turn_ended"]

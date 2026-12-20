@@ -27,6 +27,7 @@ from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
+from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replay_chat_model_class
 from tai42_kit.utils.data.json_schema_util import (
@@ -87,12 +88,17 @@ def _cached_llm(provider: str, kwargs_key: KwargsCacheKey) -> BaseChatModel:
     return _build_llm(provider, **unwrap_secret_kwargs(kwargs_key.kwargs))
 
 
+def _chat_model_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[M]:
+    """The class to build ``vendor`` models from; a recording holds the messages as they were written."""
+    return replay_chat_model_class(image_handing_class(provider, vendor))
+
+
 def _build_llm(provider: str, **kwargs) -> BaseChatModel:
     match provider:
         case "anthropic":
             from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
 
-            return replay_chat_model_class(ChatAnthropic)(
+            return _chat_model_class("anthropic", ChatAnthropic)(
                 **carried("anthropic", kwargs, ChatAnthropic, _anthropic_call_parameters)
             )
 
@@ -100,7 +106,7 @@ def _build_llm(provider: str, **kwargs) -> BaseChatModel:
             from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
 
             # The chat model declares ``max_concurrent_requests`` but never reads it.
-            return replay_chat_model_class(ChatMistralAI)(
+            return _chat_model_class("mistral", ChatMistralAI)(
                 **carried("mistral", kwargs, ChatMistralAI, None, unsent=frozenset({"max_concurrent_requests"}))
             )
 
@@ -109,20 +115,22 @@ def _build_llm(provider: str, **kwargs) -> BaseChatModel:
 
             # The chat model streams no usage figures under a base URL unless asked to.
             kwargs = {"stream_usage": True, **kwargs}
-            return replay_chat_model_class(ChatOpenAI)(**carried("openai", kwargs, ChatOpenAI, _openai_call_parameters))
+            return _chat_model_class("openai", ChatOpenAI)(
+                **carried("openai", kwargs, ChatOpenAI, _openai_call_parameters)
+            )
 
         case "google":
             from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
 
             # The chat model declares ``model_kwargs`` but never sends it.
-            return replay_chat_model_class(ChatGoogleGenerativeAI)(
+            return _chat_model_class("google", ChatGoogleGenerativeAI)(
                 **carried("google", kwargs, ChatGoogleGenerativeAI, frozenset(), unsent=frozenset({"model_kwargs"}))
             )
 
         case "xai":
             from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
 
-            return replay_chat_model_class(ChatXAI)(**carried("xai", kwargs, ChatXAI, _openai_call_parameters))
+            return _chat_model_class("xai", ChatXAI)(**carried("xai", kwargs, ChatXAI, _openai_call_parameters))
 
         case "ollama":
             return _build_ollama_chat(**kwargs)
@@ -202,7 +210,7 @@ def _build_ollama_chat(**kwargs: Any) -> BaseChatModel:
 
     renamed = _renamed("ollama", kwargs, _OLLAMA_NAMES)
     _ollama_client_options("ollama", renamed)
-    return replay_chat_model_class(ChatOllama)(**carried("ollama", renamed, ChatOllama, frozenset()))
+    return _chat_model_class("ollama", ChatOllama)(**carried("ollama", renamed, ChatOllama, frozenset()))
 
 
 # The containers whose entries reach Ollama's HTTP clients: shared, then per client.
@@ -293,7 +301,7 @@ def _build_huggingface_chat(
     if timeout is not None:
         endpoint_kwargs["timeout"] = timeout
     endpoint = HuggingFaceEndpoint(**endpoint_kwargs, temperature=None, top_p=None, typical_p=None)
-    chat = replay_chat_model_class(ChatHuggingFace)(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
+    chat = _chat_model_class("huggingface", ChatHuggingFace)(llm=endpoint, model_kwargs=forwarded, **chat_kwargs)
     # The chat model copies the endpoint's length default (``max_new_tokens``) when it has none of
     # its own; only a configured ``max_tokens`` is sent.
     chat.max_tokens = max_tokens
@@ -456,9 +464,8 @@ def requires_leading_user_turn(provider: str) -> bool:
     """Whether ``provider`` needs an outgoing history whose first non-system message is a user turn.
 
     No installed provider package inserts a user turn or refuses an assistant-first history
-    before sending, so a hosted provider's answer is its server's: each hosted entry is the
-    value the real-LLM leg ``e2e/tests/agents/test_leading_user_turn_real_leg.py`` confirms
-    (a bare assistant-first call accepted or refused). ``ollama`` and ``huggingface`` serve
+    before sending, so a hosted provider's answer is its server's: each hosted entry is whether
+    that server refuses a bare assistant-first call. ``ollama`` and ``huggingface`` serve
     the model's own chat template, which decides per model, so they answer ``True``. The
     ``match`` mirrors :func:`_build_llm`'s and an unknown provider is refused loudly.
     """

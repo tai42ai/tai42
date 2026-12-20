@@ -26,10 +26,6 @@ count is the speed budget. The profiles:
   `schedule_task` probe branch. The scheduling spec's home, held apart from the
   reload-heavy `replicas` profile (see `build_schedule_stack` for why).
 - `agents_stack` — MULTIWORKER(1) + metrics + the in-process `memory` checkpoint/store provider.
-- `agents_redis_stack` — REPLICAS + metrics + the scripted LLM stub, with the langgraph `redis`
-  checkpoint/store provider on the module-capable checkpoint Redis. Two replicas,
-  so "checkpoint via A, resume via B" is real. Skips when
-  `TAI_E2E_CHECKPOINT_REDIS_URL` is unset.
 - `extensions_stack` — MULTIWORKER(1), no backend, loading the cache / chain /
   output_schema / monitor / ask_external tool extensions with the fixture
   monitoring backend. One worker, because the `cache` store is process-local.
@@ -50,9 +46,9 @@ count is the speed budget. The profiles:
   stack is torn down at test end.
 
 Only add a `build_*_stack` in `manifests/` when the feature needs a manifest /
-env shape no profile has — and add it to `_ALL_BUILDERS` in
-`tests/harness/test_stack_lifecycle.py`, which sweeps EVERY profile for the metrics-dir
-rule.
+env shape no profile has — and add it to `_SWEPT_BUILDERS` in
+`tests/harness/test_stack_lifecycle.py`, the profiles swept for the metrics-dir rule
+(one that renders on its shared sentinel).
 
 A profile's env is split as a shipped deployment's is. `StackConfig.env` (and
 `fresh_stack(env_overrides=...)`) is the deployment env: it reaches every process

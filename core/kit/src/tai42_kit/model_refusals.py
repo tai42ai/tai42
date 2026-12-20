@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
+from inspect import Parameter, Signature
 from types import UnionType
 from typing import Annotated, Any, TypeGuard, Union, get_args, get_origin
 
 from pydantic import BaseModel, RootModel, Tag, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import ErrorDetails
+
+from tai42_kit.undeclared_keys import undeclared_key
 
 
 def validation_error_fields(exc: ValidationError) -> list[dict[str, Any]]:
@@ -24,11 +28,40 @@ def validation_error_fields(exc: ValidationError) -> list[dict[str, Any]]:
     return [{"loc": list(error["loc"]), "type": error["type"]} for error in exc.errors(include_url=False)]
 
 
-def refusals_text(annotation: Any, exc: ValidationError) -> str:
+def unknown_field_text(place: str) -> str:
+    """The refusal of a key nothing declares, ``place`` the path to it."""
+    return f"unknown field {place}"
+
+
+@dataclass(frozen=True)
+class Refusals:
+    """What a refused value is refused for: its refusals' text, and whether keys nothing declares are all of them."""
+
+    text: str
+    unknown_fields_alone: bool
+
+
+def read_refusals(annotation: Any, exc: ValidationError, given: Any) -> Refusals:
+    """Each refusal ``exc`` makes of ``given``, as :func:`refusals_text` words them with the refused value."""
+    errors = exc.errors()
+    unknown_keys = [undeclared_key(annotation, given, error) for error in errors]
+    holders = {key.rpartition(".")[0] for key in unknown_keys if key is not None} - {""}
+    refusals: dict[str, None] = {}
+    unknown_fields_alone = True
+    for error, unknown in zip(errors, unknown_keys, strict=True):
+        if unknown is not None:
+            refusals[unknown_field_text(unknown)] = None
+        elif (path := _declared_path(annotation, error["loc"])) not in holders:
+            unknown_fields_alone = False
+            refusals[_refusal(path, error)] = None
+    return Refusals(text="; ".join(refusals), unknown_fields_alone=unknown_fields_alone)
+
+
+def refusals_text(annotation: Any, exc: ValidationError, *, given: Any = None) -> str:
     """Each refusal of ``exc`` as ``<declared field path>: <rule>``, joined by ``"; "``.
 
-    ``annotation`` is the type the refused value was validated as: a model, or any annotation a
-    ``TypeAdapter`` validates.
+    ``annotation`` is the type the refused value was validated as: a model, any annotation a
+    ``TypeAdapter`` validates, or the resolved signature of the function it validated a call of.
 
     The path steps through a list item's index and through the tag of a discriminated union's chosen
     variant, and stops at content the caller chose: a mapping key or a key that names no declared
@@ -36,22 +69,44 @@ def refusals_text(annotation: Any, exc: ValidationError) -> str:
     context. The rule is the error's own text, shown as written: a validator's ``ValueError`` text after
     pydantic's ``Value error, ``, and pydantic's text, which for some types quotes part of the input (a
     UUID's first invalid character).
+
+    With ``given``, the refused value, a key nothing declares is named with its place, as
+    ``unknown field <place>``, a refusal every form of a union makes alike is told once, and a value
+    holding such a key is refused for the key alone, not for the forms it does not have.
     """
-    return "; ".join(_refusal(annotation, error["loc"], _rule_text(error)) for error in exc.errors())
+    if given is None:
+        return "; ".join(_refusal(_declared_path(annotation, error["loc"]), error) for error in exc.errors())
+    return read_refusals(annotation, exc, given).text
 
 
-def _refusal(annotation: Any, loc: tuple[int | str, ...], msg: str) -> str:
-    """``<declared field path>: <rule>``, or the rule alone when the path names no declared field."""
+def _refusal(path: str, error: ErrorDetails) -> str:
+    """``<path>: <rule>``, or the rule alone when the path names no declared field."""
+    return f"{path}: {_rule_text(error)}" if path else _rule_text(error)
+
+
+def _declared_path(annotation: Any, loc: tuple[int | str, ...]) -> str:
+    """The dotted path of ``loc`` through declared fields, empty where it names none."""
     path: list[str] = []
     discriminator: Any = None
     for part in loc:
-        step = _path_step(annotation, discriminator, part)
+        if isinstance(annotation, Signature):
+            step = _parameter_step(annotation, part)
+        else:
+            step = _path_step(annotation, discriminator, part)
         if step is None:
             break
         shown, annotation, discriminator = step
         if shown:
             path.append(str(part))
-    return f"{'.'.join(path)}: {msg}" if path else msg
+    return ".".join(path)
+
+
+def _parameter_step(signature: Signature, part: int | str) -> tuple[bool, Any, Any] | None:
+    """:func:`_path_step` read against ``signature``: the parameter ``part`` names, ``None`` where it names none."""
+    parameter = signature.parameters.get(part) if isinstance(part, str) else None
+    if parameter is None or parameter.kind is Parameter.VAR_KEYWORD:
+        return None
+    return True, parameter.annotation, None
 
 
 def _path_step(annotation: Any, discriminator: Any, part: int | str) -> tuple[bool, Any, Any] | None:
@@ -124,4 +179,4 @@ def _rule_text(error: ErrorDetails) -> str:
     return error["msg"]
 
 
-__all__ = ["refusals_text", "validation_error_fields"]
+__all__ = ["Refusals", "read_refusals", "refusals_text", "unknown_field_text", "validation_error_fields"]

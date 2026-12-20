@@ -164,13 +164,13 @@ def _asks_record(route):
 
 
 async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(conversations_env, monkeypatch):
-    # A non-agent tool (a composed tool) that caller-asks under a tool route
+    # A composed tool that caller-asks under a tool route
     # with NO reply/resume. What the tool turn does with that caller-ask: the
     # ask surfaces as an ``asks`` outcome and, with no ``reply_expr``, is dropped SILENTLY — the
     # question never reaches the user. With no ``resume_expr`` the door has no path to resume the
     # parked run either, and the completion-delivery path carries the run's TERMINAL (which never
     # arrives while the caller-ask is unanswered), not the caller-ask's answer. So the caller-ask
-    # parks NOWHERE — the SAME defect the asking-agent create rule addresses, reached at run time.
+    # parks NOWHERE — the SAME defect the asking-model-call create rule addresses, reached at run time.
     from tai42_contract.interactions import ParkedEntry, VisitOutcome
 
     route = _tool_channel_route()  # no reply_expr, no resume_expr
@@ -463,6 +463,44 @@ async def test_tool_target_wrong_typed_result_is_an_error(conversations_env, mon
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 
+@pytest.mark.parametrize(
+    ("result", "fault"),
+    [
+        (["hello", {"type": "image", "data": "eA==", "mimeType": "image/png"}], "element 1 is not a message part"),
+        (["hello", 7], "element 1 is not a message part"),
+        ([" "], "element 0 is a blank string"),
+        ([], "the list is empty"),
+        ({"unexpected": "dict"}, "it is of type dict, not null, a string or a list of message parts"),
+    ],
+    ids=["an image", "a number", "a blank", "an empty list", "a mapping"],
+)
+async def test_a_result_that_is_no_reply_on_a_route_with_no_reply_expr_says_what_to_set(
+    conversations_env, monkeypatch, result, fault
+):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
+    _wire_tool(monkeypatch, lambda kw: result)
+
+    message_id = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "hi",
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.error == (
+        f"the tool's result is not a reply: {fault}; set a reply_expr on the route that builds the reply"
+    )
+    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+
+
 async def test_tool_target_that_raises_is_an_error(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
@@ -651,6 +689,7 @@ async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
+    assert record.error == "reply_expr error: reply_expr must emit null, a string, or an array of parts, emitted int"
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
 
 

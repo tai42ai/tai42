@@ -1,7 +1,7 @@
 """A turn's files written into its inbox: one file per attachment, whatever names they carry, its lines' among them.
 
 A line's file the platform no longer holds, and a line's image for a kind that reads none, is left out with a log line,
-the line's text standing.
+the line's text standing; a line left with neither is not handed.
 """
 
 from __future__ import annotations
@@ -156,6 +156,28 @@ async def test_a_line_s_image_for_a_kind_that_reads_none_is_left_out_logged_its_
     assert [attachment.kind for attachment in line.attachments] == [MediaKind.DOCUMENT]
     assert list(sandbox.files) == [".inbox/4/m3"]
     assert "media m1 of a thread line is an image the session's kind reads not" in caplog.text
+
+
+@pytest.mark.parametrize(("media_id", "kind"), [("m1", "blind"), ("gone", "sees")], ids=["image not read", "gone"])
+async def test_a_line_with_no_text_left_with_no_file_is_not_handed_logged(
+    caplog: pytest.LogCaptureFixture, media_id: str, kind: str
+) -> None:
+    shaped = ShapedInput(
+        text="look",
+        unseen=[
+            ShapedLine(role="assistant", content="", attachments=[media_id]),
+            ShapedLine(role="assistant", content="", attachments=[media_id, "m3"]),
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING, logger=inbox.__name__):
+        resolved = await inbox.resolve_attachments(_held(_Sandbox(), kind=kind), 4, shaped)
+
+    assert [[attachment.path for attachment in line.attachments] for line in resolved.unseen] == [[".inbox/4/m3"]]
+    not_handed = [r.getMessage() for r in caplog.records if "is not handed" in r.getMessage()]
+    assert not_handed == [
+        "sessions: the assistant line of session s1's turn 4 has no text and no file left; it is not handed"
+    ]
 
 
 async def test_an_input_s_own_file_the_platform_does_not_hold_raises() -> None:

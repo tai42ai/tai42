@@ -566,6 +566,24 @@ async def test_dropping_a_route_reclaims_its_thread_indexes(line_record_store, l
     assert _thread_key("bridge:line:+15550009999") not in line_record_redis._zsets
 
 
+async def test_a_threads_memories_outlive_its_routes_delete_and_go_with_the_thread(
+    line_record_store, line_record_redis
+):
+    await create_record(line_record_store, _record("m1", created_at=time.time()))
+    await line_record_store.add_thread_memory(_THREAD, "redis", "kept:b")
+    await line_record_store.add_thread_memory(_THREAD, "memory", "kept:a")
+    await line_record_store.add_thread_memory(_THREAD, "memory", "kept:a")
+    recorded = [("memory", "kept:a"), ("redis", "kept:b")]
+    assert await line_record_store.thread_memories(_THREAD) == recorded
+
+    await line_record_store.drop_route_threads(_ROUTE)
+    assert await line_record_store.thread_memories(_THREAD) == recorded
+
+    await line_record_store.drop_thread(_ROUTE, _THREAD)
+    assert await line_record_store.thread_memories(_THREAD) == []
+    assert ConversationsSettings().keyspace.thread_memories_key(_THREAD) not in line_record_redis._sets
+
+
 async def test_dropping_a_route_reads_its_thread_index_in_bounded_windows(
     line_record_store, line_record_redis, monkeypatch
 ):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from typing import Any
 
@@ -11,6 +12,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models.model_profile import ModelProfile
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.checkpoint.memory import InMemorySaver
 from mcp.types import ResourceLink, TextContent
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -22,13 +24,16 @@ from tai42_contract.tools import ClientToolError
 from tai42_kit.llm import loop as loop_module
 from tai42_kit.llm.loop import INTERRUPTED_TOOL_RESULT, LoopThread, ModelLoop, build_model_loop
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
+from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError
 from tai42_kit.llm.platform_tools import UncarriedMediaResultError, platform_tool_handle
+from tai42_kit.llm.settings import trimming_middleware_settings
 from tai42_kit.llm.stream_projection import MODEL_NODE, TOOLS_NODE, LoopEvent
 from tai42_kit.llm.structured_rail import structured_output_rail
 from tai42_kit.llm.thread_write import write_thread_messages
 from tai42_kit.llm.tools_on_demand import ToolsOnDemandMiddleware
 from tai42_kit.llm.usage import UsageFiguresMissingError
 from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.time_testing import poll_until
 
 from ._scripted_chat import ScriptedChatModel, StreamingScriptedChatModel, answer
 from .conftest import finished_observations
@@ -95,11 +100,36 @@ async def test_one_run_calls_a_tool_through_the_callers_call_and_ends_on_the_ans
     assert (second[-1].tool_call_id, second[-1].content) == ("c1", "found x")
 
 
-async def test_a_run_needs_a_message() -> None:
+async def test_a_run_with_no_thread_needs_a_message() -> None:
     loop = await _loop(_model())
 
-    with pytest.raises(ValueError, match=r"^a model loop run needs at least one message$"):
+    with pytest.raises(ValueError, match=r"^a model loop run with no thread needs at least one message$"):
         await loop.run([])
+
+
+async def test_a_run_given_no_messages_goes_on_from_the_thread_its_caller_wrote() -> None:
+    saver = InMemorySaver()
+    await (await _loop(_model(answer("hello")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("hi")])
+    model = _model(answer("seen both"))
+    loop = await _loop(model, thread=LoopThread(saver, "t-1"))
+
+    await loop.write([HumanMessage("a missed line"), AIMessage("an answer seen elsewhere"), HumanMessage("now")])
+    await loop.run()
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "hi"),
+        ("AIMessage", "hello"),
+        ("HumanMessage", "a missed line"),
+        ("AIMessage", "an answer seen elsewhere"),
+        ("HumanMessage", "now"),
+    ]
+
+
+async def test_a_write_needs_a_thread() -> None:
+    loop = await _loop(_model())
+
+    with pytest.raises(ValueError, match=r"^a model loop with no thread has nothing to write into$"):
+        await loop.write([HumanMessage("hi")])
 
 
 async def test_the_system_prompt_takes_the_providers_default_mark_and_stays_out_of_the_thread() -> None:
@@ -130,9 +160,39 @@ async def test_a_run_with_no_thread_has_no_saver_and_writes_nothing() -> None:
 
     await loop.run([HumanMessage("hi")])
 
-    assert loop.graph.checkpointer is None
     with pytest.raises(ValueError, match="No checkpointer set"):
         await loop.graph.aget_state({"configurable": {"thread_id": "t-1"}})
+
+
+async def test_a_run_with_no_thread_made_by_a_tool_of_another_run_leaves_nothing_in_that_run_s_thread() -> None:
+    inner = await _loop(_model(answer("inner answer")))
+
+    async def nested(name: str, arguments: dict[str, Any]) -> str:
+        state = await inner.run([HumanMessage("private")])
+        return state["messages"][-1].text
+
+    saver = InMemorySaver()
+    outer = await build_model_loop(
+        _model(answer(tool_calls=[_call("nested", {}, "c1")]), answer("done")),
+        _PROVIDER,
+        tools=[platform_tool_handle("nested", "The nested tool.", nested)],
+        instructions="Be brief.",
+        max_steps=5,
+        thread=LoopThread(saver, "t-1"),
+    )
+
+    await outer.run([HumanMessage("go")])
+
+    stored = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+    assert stored is not None
+    assert _contents(stored.checkpoint["channel_values"]["messages"]) == [
+        ("HumanMessage", "go"),
+        ("AIMessage", ""),
+        ("ToolMessage", "inner answer"),
+        ("AIMessage", "done"),
+    ]
+    assert list(saver.storage) == ["t-1"]
+    assert list(saver.storage["t-1"]) == [""]
 
 
 # --- the stack -----------------------------------------------------------------------------------
@@ -290,12 +350,12 @@ async def test_tools_on_demand_runs_after_the_step_bound_and_before_the_history_
     assert order == ["tools on demand", "history"]
 
 
-async def test_the_context_overflow_counts_the_instructions_and_the_tools_on_demand_block(
+async def test_the_context_overflow_counts_the_instructions_alone_and_the_request_carries_the_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    counted: list[SystemMessage | None] = []
+    counted: list[str | None] = []
 
-    async def overflow(system_prompt: SystemMessage | None = None) -> list[AgentMiddleware]:
+    async def overflow(system_prompt: str | None = None) -> list[AgentMiddleware]:
         counted.append(system_prompt)
         return []
 
@@ -307,11 +367,23 @@ async def test_the_context_overflow_counts_the_instructions_and_the_tools_on_dem
     await loop.run([HumanMessage("hi")])
 
     assert tools_on_demand.prompt_block is not None
-    (system,) = counted
-    assert system is not None
+    assert counted == ["Be brief."]
     text = f"Be brief.\n\n{tools_on_demand.prompt_block}"
-    assert system.content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
-    assert model.sent[0][0].content == system.content
+    assert model.sent[0][0].content == [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+
+
+async def test_instructions_and_a_newest_message_over_the_budget_together_raise() -> None:
+    budget = trimming_middleware_settings().max_tokens
+    instructions, newest = "i " * budget, HumanMessage("m " * budget)
+    for part in (SystemMessage(instructions), newest):
+        assert count_tokens_approximately([part]) < budget
+    model = _model(answer("never sent"))
+    loop = await _loop(model, instructions=instructions)
+
+    with pytest.raises(TrimmingBudgetTooSmallError):
+        await loop.run([newest])
+
+    assert model.sent == []
 
 
 async def test_the_rail_answers_with_the_validated_structured_value() -> None:
@@ -439,6 +511,72 @@ async def test_a_tool_call_left_unanswered_is_answered_as_interrupted_before_the
     )
     assert _contents(sent[1:4]) == [("HumanMessage", "q"), ("AIMessage", ""), ("ToolMessage", "found")]
     assert _contents(sent[5:]) == [("HumanMessage", "and now?")]
+
+
+async def _cut_off_while_a_tool_ran(saver: InMemorySaver) -> str:
+    """Cut off a run on ``t-1`` with one tool of its step finished and one running; the id of the point it stands at."""
+
+    async def call(name: str, _arguments: dict[str, Any]) -> Any:
+        return "found" if name == "lookup" else await asyncio.Event().wait()
+
+    asking = answer(tool_calls=[_call("lookup", {}, "c1"), _call("endless", {}, "c2")])
+    tools = [platform_tool_handle(name, f"The {name} tool.", call) for name in ("lookup", "endless")]
+    loop = await build_model_loop(
+        _model(asking),
+        _PROVIDER,
+        tools=tools,
+        instructions="Be brief.",
+        max_steps=5,
+        thread=LoopThread(saver, "t-1"),
+    )
+    running = asyncio.create_task(loop.run([HumanMessage("q")]))
+
+    async def found() -> bool:
+        latest = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+        return latest is not None and any("found" in str(value) for _, _, value in latest.pending_writes or [])
+
+    await poll_until(found)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    latest = saver.get_tuple({"configurable": {"thread_id": "t-1"}})
+    assert latest is not None
+    return latest.checkpoint["id"]
+
+
+@pytest.mark.parametrize("named", [False, True])
+async def test_a_finished_result_of_a_cut_off_step_stands_beside_the_interrupted_call(named: bool) -> None:
+    saver = InMemorySaver()
+    latest = await _cut_off_while_a_tool_ran(saver)
+    model = _model(answer("sorry, go on"))
+
+    thread = LoopThread(saver, "t-1", latest if named else None)
+    await (await _loop(model, thread=thread)).run([HumanMessage("and now?")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "q"),
+        ("AIMessage", ""),
+        ("ToolMessage", "found"),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("HumanMessage", "and now?"),
+    ]
+
+
+async def test_an_earlier_checkpoint_of_a_cut_off_step_is_read_as_its_record_holds_it() -> None:
+    saver = InMemorySaver()
+    cut_off = await _cut_off_while_a_tool_ran(saver)
+    await (await _loop(_model(answer("went on")), thread=LoopThread(saver, "t-1"))).run([HumanMessage("two")])
+    model = _model(answer("again"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1", cut_off))).run([HumanMessage("three")])
+
+    assert _contents(model.sent[0][1:]) == [
+        ("HumanMessage", "q"),
+        ("AIMessage", ""),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("ToolMessage", INTERRUPTED_TOOL_RESULT),
+        ("HumanMessage", "three"),
+    ]
 
 
 async def test_a_thread_whose_last_answer_called_nothing_is_written_as_it_is() -> None:
@@ -602,3 +740,16 @@ async def test_a_run_records_each_model_request_under_the_lineage_in_grouping_st
     assert len(requests) == 2
     assert all(groups[request.parent_id].name == "model" for request in requests if request.parent_id)
     assert all(o.trace_id == root.trace_id for o in observations)
+
+
+class _RefusingModel(ScriptedChatModel):
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the provider refused")
+
+
+async def test_an_error_a_model_request_raised_is_told_apart_from_any_other() -> None:
+    loop = await _loop(_RefusingModel(script=[], profile=_TOOL_TIER))
+    with pytest.raises(RuntimeError) as raised:
+        await loop.run([HumanMessage("hi")])
+    assert loop.raised_by_model_request(raised.value)
+    assert not loop.raised_by_model_request(RuntimeError("the provider refused"))

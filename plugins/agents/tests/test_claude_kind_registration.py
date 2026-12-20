@@ -31,7 +31,7 @@ from tai42_skeleton.app.facets.registries import AgentKindsFacet
 from tai42_skeleton.app.importer import import_or_reload_package
 from tai42_skeleton.sessions import kind_registry
 
-tai42_app.bind(SimpleNamespace(agent_kinds=AgentKindsFacet(SimpleNamespace())))
+tai42_app.bind(SimpleNamespace(agent_kinds=AgentKindsFacet(SimpleNamespace(_manifest=None))))
 passes = []
 for _ in range(2):
     kind_registry.begin_staging()

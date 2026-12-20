@@ -3,7 +3,8 @@
 Entered by the dispatch scope around the OUTERMOST dispatch of any tool (a nested
 dispatch is part of its outermost run, never its own row). It writes the START row at
 dispatch entry — the run kind, the door, the principal and key the run acts as, the
-preset where the dispatch is one's — and the terminal outcome and attempts at exit.
+preset where the dispatch is one's — and the terminal outcome, a failure's text and the
+attempts at exit.
 
 FAIL-SAFE BY CONSTRUCTION
 -------------------------
@@ -69,8 +70,11 @@ from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.runs.models import RunKind, RunOutcome
+from tai42_skeleton.runs.nested_calls import collecting_nested_calls
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
+from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 logger = logging.getLogger(__name__)
 
@@ -331,17 +335,20 @@ async def record_outermost_run(
     this dispatch is a continuation fire, else NULL), sample the trace id, and INSERT the
     ``running`` START row. On exit: UPDATE the terminal outcome — ``aborted`` if a cancellation
     escaped the block, ``error`` if anything else raised, else the observed outcome (``success`` /
-    ``parked``, a suspended park carrying its interaction id) — with ``ended_at``, a backfilled
-    trace id, the attempts, the interaction ids this run resumed or took and the usage reported
-    through the contract's dispatch-usage seam, summed. The handle carries
+    ``parked``, a suspended park carrying its interaction id) — with the text of the error an
+    ``error`` run's caller gets, ``ended_at``, a backfilled trace id, the attempts, the nested
+    calls, the interaction ids this run resumed or took and the usage reported through the
+    contract's dispatch-usage seam, summed. The handle carries
     the row's id. A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF;
     a failed START write keeps the id and writes nothing terminal.
 
     RESUMED-INTERACTION ROLL-UP — every visit under this run's span, nested dispatches included,
     appends its resumed/taken interaction ids to the ONE collector armed here, because a nested
     dispatch opens no runs-index row of its own; the row records the whole span's list at its
-    terminal write. Usage rolls up the same way: every report under the span, nested dispatches
-    included, lands in the one collector armed here.
+    terminal write. Usage rolls up the same way: every report under the span reaches the one collector
+    armed here as it is made, a nested dispatch's and one of a task that outlives that dispatch among
+    them. So do the nested calls: the entry of each, at every depth, is added to the one list armed here
+    as the call ends, and written once.
     """
     if not component_store_configured(SKELETON_COMPONENT):
         yield RunRecord()
@@ -396,29 +403,35 @@ async def record_outermost_run(
 
         record.recorded = True
         escape_outcome: RunOutcome | None = None
+        failure: BaseException | None = None
         # Arm the resumed-interaction collector for the dispatch span: every visit that
         # resumes or takes a parked entry under this run — nested dispatches
         # included, since they open no row of their own — appends to this list, written at
         # the terminal below. The contextvar token resets when the ``with`` block exits.
-        with collect_resumed_interactions() as resumed, collect_dispatch_usage() as usage:
+        with (
+            collect_resumed_interactions() as resumed,
+            collect_dispatch_usage() as usage,
+            collecting_nested_calls() as calls,
+        ):
             try:
                 yield record
-            except asyncio.CancelledError:
+            except BaseException as exc:
                 # A cancellation (user abort, shutdown drain, epoch retire) is a distinct
                 # terminal ``aborted`` — cancelled is not failed — and MUST propagate
-                # immediately: recorded in the ``finally`` below, never swallowed here.
-                escape_outcome = "aborted"
-                raise
-            except BaseException:
-                # Any other escape (tool failure, SystemExit) is a terminal ``error`` for
-                # this run — recorded before the exception propagates.
-                escape_outcome = "error"
+                # immediately: recorded in the ``finally`` below, never swallowed here. The turn
+                # budget's own cancellation is the run's failure, its caller answered with an error, as
+                # any other escape (tool failure, SystemExit) is. The failure is the one the caller gets.
+                failure = spent_budget_error(exc)
+                if failure is None and not isinstance(exc, asyncio.CancelledError):
+                    failure = exc
+                escape_outcome = "aborted" if failure is None else "error"
                 raise
             else:
                 _record_run_output(root, record)
             finally:
                 outcome: RunOutcome = escape_outcome if escape_outcome is not None else record.outcome
                 ended = datetime.now(UTC)
+                error = None if failure is None else error_text(failure)
                 # Backfill the trace id only when START missed it — a body that opened its trace
                 # after START may make it sampleable now.
                 end_trace_id = None if start_trace_id is not None else _safe_trace_id()
@@ -435,11 +448,13 @@ async def record_outermost_run(
                         run_id,
                         outcome,
                         ended.isoformat(),
+                        error=error,
                         trace_id=end_trace_id,
                         interaction_id=record.interaction_id,
                         resumed_interactions=list(resumed),
                         attempts=list(record.attempts),
                         connections=list(record.connections),
+                        calls=list(calls),
                         usage=summed_usage(usage),
                     )
                 except Exception:

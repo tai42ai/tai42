@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
@@ -28,27 +27,11 @@ from ..access_control.conftest import (
     FakeRedis,
     install_access_control_stores,
 )
-from .conftest import RoutingRowsManager, _EchoInput
-
-
-class _RelayAgent(MemorylessTestAgent):
-    """A plain, non-asking agent — the bind gate reads its ``tool_names`` (none), so it binds freely."""
-
-    tool_name = "relay"
-    ToolInput = _EchoInput
-
-    async def run(self, *, user_message=None, **kwargs):
-        return ""
-
-
-class _FakeAgents:
-    def all_agents(self):
-        return {"relay": _RelayAgent()}
+from .conftest import RoutingRowsManager
 
 
 class _FakeApp:
     def __init__(self) -> None:
-        self.agents = _FakeAgents()
         self.storage = SimpleNamespace(provider=None)
         self._target_validator_registry = TargetBindValidatorRegistry()
         self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
@@ -69,8 +52,8 @@ class _FakeCondApp:
 
 @pytest.fixture
 def env(monkeypatch):
-    """A faked policy store carrying the keys under test, the dict routing manager, and a
-    fake agent registry — the real bind gate reads the store, only the acting caller is
+    """A faked policy store carrying the keys under test and the dict routing manager —
+    the real bind gate reads the store, only the acting caller is
     set per test. Access control is on: the bind gate decides only then."""
     set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()

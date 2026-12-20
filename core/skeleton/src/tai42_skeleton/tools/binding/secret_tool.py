@@ -1,22 +1,37 @@
 """The FastMCP tool subclass that reveals wrapped secrets (and re-emits the suspended-interaction marker)."""
 
 import inspect
+import json
 from collections.abc import Callable
 from typing import Any
 
 import mcp.types
 from fastmcp.decorators import get_fastmcp_meta
-from fastmcp.tools.base import ToolResult
+from fastmcp.tools.base import ToolResult, _convert_to_single_content_block
 from fastmcp.tools.function_tool import FunctionTool
 from makefun import create_function
 from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
 from tai42_contract.secrets import contains_secrets, mask_secrets, unwrap_secrets
 from tai42_kit.interactions.park_marker import resume_buffered_marker, suspended_interaction_marker
+from tai42_kit.media import holds_media_content
 from tai42_kit.utils.data import makefun_func_name
 
 from tai42_skeleton.tools.binding.refusal_tool import _RefusalAsToolErrorTool
 from tai42_skeleton.tools.binding.schema import _parse_tool_function, _refuse_var_positional, _resolved_signature
 from tai42_skeleton.tools.reveal_gate import inprocess_reveal_gate, note_secret_reveal
+from tai42_skeleton.tools.run_value import tool_result_structured_value
+
+
+def _carries_value(block: mcp.types.ContentBlock, value: Any) -> bool:
+    """Whether ``block`` is a text block whose text is ``value`` or parses as JSON to it."""
+    if not isinstance(block, mcp.types.TextContent):
+        return False
+    if block.text == value:
+        return True
+    try:
+        return json.loads(block.text) == value
+    except ValueError:
+        return False
 
 
 class _SecretRevealingTool(_RefusalAsToolErrorTool):
@@ -35,6 +50,10 @@ class _SecretRevealingTool(_RefusalAsToolErrorTool):
       back through the transform carries no leak and cannot crash on serialize.
     * gate armed, no secret — pass the value through unchanged, so a non-secret
       preset keeps the exact ``_tool_result_value`` path with zero drift.
+
+    In every mode a returned ``ToolResult`` that is no error, has structured content and holds a
+    media block is led by a text block of its structured value where no text block carries that
+    value, so the media's reader reads the structured value beside it.
 
     The reveal must land here, before FastMCP's own serialization (which has no
     secret-aware step: ``ToolResult`` would drop a ``SecretValue`` — structured
@@ -86,6 +105,8 @@ class _SecretRevealingTool(_RefusalAsToolErrorTool):
                 structured_content=raw_value.structuredContent,
                 is_error=True,
             )
+        if isinstance(raw_value, ToolResult):
+            return self._led_by_its_structured_value(raw_value)
         gate = inprocess_reveal_gate.get()
         if gate is not None:
             if isinstance(raw_value, (SuspendedInteraction, ResumeBuffered)):
@@ -140,3 +161,16 @@ class _SecretRevealingTool(_RefusalAsToolErrorTool):
             # rather than let the plaintext ride the raised error into fastmcp's logs.
             note_secret_reveal()
         return super().convert_result(unwrap_secrets(raw_value))
+
+    def _led_by_its_structured_value(self, result: ToolResult) -> ToolResult:
+        """``result`` led by a text block of its structured value where it holds a media and no text carries it.
+
+        The text block is written as FastMCP writes a returned value as content, by this tool's serializer.
+        """
+        if result.is_error or result.structured_content is None or not holds_media_content(result.content):
+            return result
+        value = tool_result_structured_value(result)
+        if any(_carries_value(block, value) for block in result.content):
+            return result
+        lead = _convert_to_single_content_block(value, self.serializer)
+        return result.model_copy(update={"content": [lead, *result.content]})

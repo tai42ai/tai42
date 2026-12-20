@@ -18,7 +18,9 @@ class ProjectedToolsRecorder:
     def __init__(self) -> None:
         self.registered: dict[str, dict[str, Any]] = {}
 
-    def tool(self, *, force: bool, name: str, tags: set, annotations: object, meta: Any) -> Callable[[Any], Any]:
+    def tool(
+        self, *, force: bool, name: str, tags: set, annotations: object, meta: Any, tool_refs: Any
+    ) -> Callable[[Any], Any]:
         def decorator(func: Any) -> Any:
             self.registered[name] = {"force": force, "tags": tags, "annotations": annotations, "function": func}
             return func

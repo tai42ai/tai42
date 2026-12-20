@@ -5,7 +5,7 @@ Split between:
   registration decorators, the property accessors, and the "not started" guards
   (constructing one does NOT bind the global ``tai42_app``); and
 * the process ``app`` driven through ``app_context`` with fixture manifests for
-  the tool/extension/agent/toolkit registration paths, ``run_tool``,
+  the tool/extension/toolkit registration paths, ``run_tool``,
   ``get_client_tools``, and the MCP-tool binding.
 
 The app's public surface is the 13 facet namespaces (``app.tools``,
@@ -28,7 +28,6 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.storage import ObjectStat, Storage
 from tests._route_door import TEST_ROUTES_DOOR
-from tests.agent._memoryless import MemorylessTestAgent
 
 from tai42_skeleton.app import error_envelope
 from tai42_skeleton.app import server as server_module
@@ -130,11 +129,6 @@ def test_live_manifest_and_tool_title_require_start():
         a.tools.tool_title(lambda: None)
     with pytest.raises(RuntimeError, match="not started"):
         a._mcp_tools(TaiMCPConfig(title="x", config=MCPConfig(type="http", url="http://x")), [], frozenset())
-
-
-def test_get_agent_missing_raises():
-    with pytest.raises(RuntimeError, match="No such agent"):
-        _fresh().agents.get_agent("nope")
 
 
 # -- FastMCP forwarders -------------------------------------------------------
@@ -762,18 +756,6 @@ def test_tool_decorator_noop_without_manifest():
     assert fn() == 1
 
 
-def test_agent_decorator_noop_without_manifest():
-    a = _fresh()
-
-    @a.agents.agent("x")
-    class _A(MemorylessTestAgent):
-        async def run(self, **kwargs: Any) -> Any:
-            return None
-
-    with pytest.raises(RuntimeError, match="No such agent"):
-        a.agents.get_agent("x")
-
-
 def test_normalized_name_prefixes_and_dedupes():
     assert ToolBinding.normalized_name("srv", "Look-Up") == "srv_look_up"
     # Already-prefixed names are left as-is.
@@ -855,7 +837,7 @@ def test_get_client_tools_non_branchable_tool_raises():
 
 
 @pytest.mark.usefixtures("as_the_platform")
-def test_started_app_tool_extension_agent_and_client_tools():
+def test_started_app_tool_extension_and_client_tools():
     manifest = Manifest.model_validate(
         {
             "extensions_modules": ["tests.app._fixtures.ext_mod"],
@@ -866,9 +848,6 @@ def test_started_app_tool_extension_agent_and_client_tools():
                     "include": ["shout"],
                     "extensions": {"shout": [["loud"]]},
                 },
-            ],
-            "agents": [
-                {"title": "agents", "module": "tests.fixtures.dummy_agent", "include": ["dummy_agent"]},
             ],
         }
     )
@@ -884,10 +863,6 @@ def test_started_app_tool_extension_agent_and_client_tools():
             )
             # extension-branched run
             assert await app.tools.run_tool("shout_loud", {"text": "hi"}) == "HI"
-            # agent + its synthesized run tool, driven to its final value
-            assert "dummy_agent" in tools
-            assert app.agents.get_agent("dummy_agent").tool_name == "dummy_agent"
-            assert await app.tools.run_tool("dummy_agent", {"text": "ab", "times": 2}) == "abab|tags=0|item=NoneType"
             # tool_title resolves from the manifest
             tool = await app.tools.get_tool("shout")
             assert isinstance(tool, FunctionTool)  # callable body lives on FunctionTool
@@ -1003,22 +978,6 @@ def test_extension_returning_same_name_is_rejected():
 
     with pytest.raises(CorePluginBootError, match="same name"):
         asyncio.run(run())
-
-
-def test_agent_not_in_include_is_not_registered():
-    # Two agents share a module; only ``kept_agent`` is included, so the gate's
-    # should_include_agent false branch leaves ``dropped_agent`` unregistered.
-    manifest = Manifest.model_validate(
-        {"agents": [{"title": "agents", "module": "tests.app._fixtures.agents_mod", "include": ["kept_agent"]}]}
-    )
-
-    async def run():
-        async with app.app_context(manifest):
-            assert app.agents.get_agent("kept_agent").tool_name == "kept_agent"
-            with pytest.raises(RuntimeError, match="No such agent"):
-                app.agents.get_agent("dropped_agent")
-
-    asyncio.run(run())
 
 
 def _fake_mcp_tool(name):

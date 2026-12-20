@@ -46,7 +46,6 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding import UnknownToolError
 
@@ -71,8 +70,7 @@ pytestmark = [
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
-    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["authorable_agent"]}],
+    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo", "plan_tool"]}],
 }
 
 
@@ -1562,39 +1560,22 @@ def test_rename_onto_quarantined_new_409(versioning_pg, emit):
     asyncio.run(run())
 
 
-def test_rename_onto_agent_tool_name_400(versioning_pg, emit, monkeypatch):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            await _create_versioned("old", fixed_kwargs={"units": "v"})
-            # An agent's ``tool_name`` may not be a bound tool, so name_conflicts misses
-            # it — the dedicated agent-name-space guard catches it with a 400. The
-            # guard lives on the operation, so the seam is patched there.
-            monkeypatch.setattr(preset_ops, "_agent_tool_names", lambda: {"agentic"})
-            resp = await router.rename_preset(
-                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "agentic"})
-            )
-            assert resp.status_code == 400
-            assert "agent tool name" in response_error(resp)
-
-    asyncio.run(run())
-
-
 @pytest.mark.usefixtures("admin_caller")
 def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("target", base_tool="weather", fixed_kwargs={"units": "v"})
-            # Two presets whose ACTIVE body composes "target" — one via top-level
-            # tool_names, one via a nested subagents spec. Seeded through the GENERIC
+            # Two presets whose ACTIVE body composes "target" — one via the plan's refs,
+            # one via a plan step. Seeded through the GENERIC
             # store (the referee scan reads active bodies, not the live registry);
             # neutral names pin the SORTED, fully-listed referee message.
             direct = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["target"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["target"]}}, extensions=[]
             )
             nested = PresetBody(
-                base_tool="authorable_agent",
+                base_tool="plan_tool",
                 description="d",
-                fixed_kwargs={"subagents": [{"tool_names": ["target"]}]},
+                fixed_kwargs={"plan": {"steps": [{"id": "a", "tool": "target"}]}},
                 extensions=[],
             )
             await instance.app.versioning.store.create(
@@ -2261,7 +2242,7 @@ def test_referees_lists_referencing_presets(versioning_pg, emit):
             # Seeded through the GENERIC store (the referee scan reads active bodies,
             # not the live registry).
             composer = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["leaf"]}}, extensions=[]
             )
             await instance.app.versioning.store.create(
                 "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
@@ -2280,7 +2261,7 @@ def test_referees_lists_presets_composing_a_branch_of_the_preset(versioning_pg, 
             # A rename of ``leaf`` also renames its ``leaf_exta`` branch, so a preset composing
             # that branch as a tool is stranded by the rename exactly like one composing ``leaf``.
             composer = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf_exta"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["leaf_exta"]}}, extensions=[]
             )
             await instance.app.versioning.store.create(
                 "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
@@ -3530,7 +3511,7 @@ def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(ver
 
 
 _UNREADABLE = {
-    "error": "stored preset 'bad': fixed_kwargs.tool_names must be a list of tool names",
+    "error": "stored preset 'bad': plan must be an object; got str",
     "code": "stored-preset-unreadable",
     "preset": "bad",
 }
@@ -3542,9 +3523,7 @@ def test_a_malformed_stored_body_is_a_500_naming_the_row_until_it_is_deleted(ver
             attached: set[tuple[str, str]] = set()
             calls = _patch_fake_states(monkeypatch, existing={"t1"}, attached=attached)
             await _create_versioned("ok")
-            body = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": "x"}, extensions=[]
-            )
+            body = PresetBody(base_tool="plan_tool", description="d", fixed_kwargs={"plan": "x"}, extensions=[])
             await instance.app.versioning.store.create(
                 "preset", "bad", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )

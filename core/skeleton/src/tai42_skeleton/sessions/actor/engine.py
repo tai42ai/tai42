@@ -30,6 +30,7 @@ from tai42_skeleton.connectors.runtime.resolver import (
     signin_refusal,
 )
 from tai42_skeleton.runs.connections_used import connection_used_record
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.actor.failure import (
     Ending,
     fails_under,
@@ -93,7 +94,7 @@ async def resolve_credentials(held: HeldSession, identity: CallerIdentity) -> No
     try:
         await _resolve_into(held, identity)
     except (ConnectionRefusedByResolverError, SigninFallbackRefusedError) as exc:
-        raise CredentialUnresolvedError(str(exc)) from exc
+        raise CredentialUnresolvedError(error_text(exc)) from exc
 
 
 async def _resolve_into(held: HeldSession, identity: CallerIdentity) -> None:
@@ -142,7 +143,7 @@ def _listed_entries(declaration: ConnectionsSetting) -> Sequence[ConnectionEntry
     try:
         return connection_entries_of(declaration, value)
     except ValueError as exc:
-        raise CredentialUnresolvedError(str(exc)) from exc
+        raise CredentialUnresolvedError(error_text(exc)) from exc
 
 
 async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> None:
@@ -155,7 +156,7 @@ async def refresh_credentials(held: HeldSession, runtime: SessionRuntime) -> Non
         await resolve_credentials(held, await bound_session_identity(held.record))
     except (IdentityBindError, CredentialUnresolvedError) as refusal:
         held.credentials_due = None
-        await write_error(held, 0, CREDENTIAL_UNRESOLVED, str(refusal))
+        await write_error(held, 0, CREDENTIAL_UNRESOLVED, error_text(refusal))
         return
     await place_credentials(held, runtime, nothing_more)
 
@@ -176,7 +177,7 @@ async def shutdown_engine(held: HeldSession, runtime: SessionRuntime) -> str | N
             result = await held.kind.shutdown(runtime)
             failure = result.failure
         except Exception as exc:
-            failure = str(exc) or type(exc).__name__
+            failure = error_text(exc)
     held.engine_up = False
     return failure
 

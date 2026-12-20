@@ -1,4 +1,4 @@
-"""The provider/registry facades: ``app.agents``, ``agent_kinds``, ``backends``, ``sandboxes``, ``storage``, peers."""
+"""The provider/registry facades: ``app.agent_kinds``, ``backends``, ``sandboxes``, ``storage``, peers."""
 
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ from .base import _Facet
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from contextlib import AbstractContextManager
-    from typing import Any, TypeVar
+    from typing import Any
 
     from fastmcp.tools.base import Tool
     from starlette.requests import Request
     from tai42_contract.access_control.identity import IdentityProvider
-    from tai42_contract.agent import Agent
     from tai42_contract.agent_kinds import AgentKind
     from tai42_contract.backend import Backend
     from tai42_contract.connectors.connect_ask import ConnectAskStep
@@ -38,33 +37,22 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.template import ResourceManager
 
-    _AgentT = TypeVar("_AgentT", bound=Agent)
-
-
-class AgentsFacet(_Facet):
-    """``app.agents`` — agent registration + lookup (``AppAgents``)."""
-
-    def agent(
-        self, name: str, tags: set[str] | None = None, meta: dict[str, Any] | None = None
-    ) -> Callable[[type[_AgentT]], type[_AgentT]]:
-        """Decorator registering an agent class under ``name`` with optional ``tags``/``meta``."""
-        return self._app._agent_binding.agent(name, tags, meta)
-
-    def get_agent(self, name: str) -> Agent:
-        """The agent registered under ``name``."""
-        return self._app._agent_binding.get_agent(name)
-
-    def all_agents(self) -> dict[str, Agent]:
-        """Every registered agent, keyed by name."""
-        return self._app._agent_binding.all_agents()
-
 
 class AgentKindsFacet(_Facet):
     """``app.agent_kinds`` — agent-kind registration + lookup (``AppAgentKinds``)."""
 
     def register(self, kind: AgentKind) -> None:
-        """Register ``kind`` with the item packaged beside its class; a refused declaration raises."""
-        register_agent_kind(kind, kind_item(kind))
+        """Register ``kind`` with the item packaged beside its class; a refused declaration raises.
+
+        A kind its item's manifest ``agents:`` entry's include/exclude does not admit is not registered.
+        """
+        item = kind_item(kind)
+        if item.module is None:
+            raise AssertionError
+        manifest = self._app._manifest
+        if manifest and not manifest.should_include_agent(kind.name, item.module):
+            return
+        register_agent_kind(kind, item)
 
     def get(self, name: str) -> AgentKind | None:
         """The installed kind ``name``, or ``None``."""

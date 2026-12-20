@@ -97,8 +97,8 @@ tools:
     include: [greet]
 
 # --- Agents -----------------------------------------------------------------
-# Each entry imports `module`; its `@tai42_app.agents.agent` decorator registers
-# the agent and auto-generates its run tool.
+# Each entry imports `module`, which registers its item's agent kind
+# (`tai42_app.agent_kinds.register`).
 agents:
   - title: my_agents
     module: myapp.agents

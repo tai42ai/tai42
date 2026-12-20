@@ -188,6 +188,10 @@ async def send_conversation_thread_message(
     ``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;
     omit them all for a plain text send.
 
+    A ``media`` or ``header`` whose url is a served reference of this deployment names a media of
+    the platform: a pending upload of the caller becomes the sent message's, and an id that is
+    unknown, expired or another's pending upload is a 400 with nothing written or sent.
+
     Allowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a
     present-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread
     delete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 from tai42_contract.extensions import ExtensionKind
-from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.interactions import CallerAskNoLanding, SuspendedInteraction, caller_ask_no_landing_outcome
 from tai42_contract.tools import UndeclaredPauseError
 
 import tai42_toolbox._internal.extensions.batch_executor as batch_executor
@@ -242,6 +242,25 @@ def test_fail_fast_false_re_raises_an_undeclared_park(bind_fake_app, execution_m
     params = [{"n": 1}, {"park": True, "n": 2}, {"n": 3}]
     with pytest.raises(UndeclaredPauseError):
         asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=False))
+
+
+@pytest.mark.parametrize("fail_fast", [False, True])
+@pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
+def test_a_body_whose_caller_ask_cannot_land_ends_the_batch_with_the_signal(bind_fake_app, execution_mode, fail_fast):
+    # A caller ask refused for want of a landing ends the run that asked: never a slot of the result.
+    signal = CallerAskNoLanding("chat")
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        if arguments.get("ask_caller"):
+            raise signal
+        return arguments["n"]
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    params = [{"n": 1}, {"ask_caller": True, "n": 2}, {"n": 3}]
+    with pytest.raises(CallerAskNoLanding) as excinfo:
+        asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=fail_fast))
+    assert excinfo.value is signal
+    assert str(excinfo.value) == caller_ask_no_landing_outcome("chat")["message"]
 
 
 def test_parallel_rejects_non_positive_concurrency(bind_fake_app):

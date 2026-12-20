@@ -9,11 +9,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 
+from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _tool_error, _ToolOutcome
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.ownership import check_act
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -35,6 +38,11 @@ async def route_turn_identity(route: ConversationRoute) -> AsyncIterator[CallerI
         yield identity
 
 
+def route_turn_principal(route: ConversationRoute) -> str:
+    """The principal a turn of ``route`` acts as: the route's owner, who holds its key, or the deployment's own."""
+    return route.owner if access_control_settings().enable else DEPLOYMENT_PRINCIPAL
+
+
 async def bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> CallerIdentity | _ToolOutcome:
     """Enter the route's turn identity on ``stack`` and answer it.
 
@@ -44,7 +52,7 @@ async def bind_route_turn(stack: AsyncExitStack, route: ConversationRoute) -> Ca
     try:
         return await stack.enter_async_context(route_turn_identity(route))
     except (PermissionDeniedError, RecordDisabledError, RecordOutOfReachError) as exc:
-        return _FailedOutcome(error=f"turn denied: {exc}", reply=None, owed="unavailable")
+        return _FailedOutcome(error=f"turn denied: {error_text(exc)}", reply=None, owed="unavailable")
     except Exception as exc:
         logger.exception("conversations: binding the turn of route %r failed", route.route_name, exc_info=exc)
-        return _tool_error(f"turn error: {exc}")
+        return _tool_error(f"turn error: {error_text(exc)}")

@@ -51,6 +51,7 @@ _MANIFEST = {
             "include": ["weather", "echo", "plan_tool"],
             "extensions": {"echo": [["jqpass"]]},
         },
+        {"title": "slots", "module": "tests.tools._template_slot_fixtures", "include": ["render_prompt"]},
         {
             "title": "refs",
             "module": "tests.presets._ref_fixtures",
@@ -67,11 +68,10 @@ _MANIFEST = {
             ],
         },
     ],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["tools_agent"]}],
 }
 
 _SCHEMA_MISS = "stored id 'schemas/missing' at output_schema is not a stored template"
-_PROMPT_MISS = "stored id 'prompts/missing' at system_prompt is not a stored template"
+_PROMPT_MISS = "stored id 'prompts/missing' at instructions is not a stored template"
 _JQ_MISS = "stored id 'jq/missing' at jq_expression is not a stored template"
 
 
@@ -231,29 +231,29 @@ def test_a_broken_template_extractor_is_a_500_storing_nothing(
     run_within(instance.app.app_context(_manifest()), body)
 
 
-# -- an agent's input annotations ------------------------------------------------------------
+# -- a model call's input annotations --------------------------------------------------------
 
 
-def test_an_agent_preset_naming_a_missing_prompt_is_refused(versioning_pg, store) -> None:
+def test_a_saved_model_call_naming_a_missing_prompt_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
-        missing = {"system_prompt": {"id": "prompts/missing"}}
-        assert await _refused(_create("p", base_tool="tools_agent", fixed_kwargs=missing)) == _PROMPT_MISS
+        missing = {"instructions": {"id": "prompts/missing"}}
+        assert await _refused(_create("p", base_tool="model_call", fixed_kwargs=missing)) == _PROMPT_MISS
         assert not await preset_stored("p")
         verdict = await preset_ops.validate_preset(
-            name="p", base_tool="tools_agent", description="d", fixed_kwargs=missing
+            name="p", base_tool="model_call", description="d", fixed_kwargs=missing
         )
         assert verdict == {"valid": False, "error": _PROMPT_MISS}
-        await _create("p", base_tool="tools_agent")
+        await _create("p", base_tool="model_call")
         assert await _refused(_save("p", fixed_kwargs=missing)) == _PROMPT_MISS
         assert await _versions("p") == [1]
 
     run_within(instance.app.app_context(_manifest()), body)
 
 
-def test_an_agent_preset_rollback_to_a_gone_prompt_is_refused(versioning_pg, store) -> None:
+def test_a_saved_model_call_rollback_to_a_gone_prompt_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
         store.stage_stored_file("prompts/missing", b"be brief")
-        await _create("p", base_tool="tools_agent", fixed_kwargs={"system_prompt": {"id": "prompts/missing"}})
+        await _create("p", base_tool="model_call", fixed_kwargs={"instructions": {"id": "prompts/missing"}})
         await _save("p", fixed_kwargs={})
         await store.delete("prompts/missing")
         assert await _refused(preset_ops.rollback_preset(name="p", version=1)) == _PROMPT_MISS
@@ -261,11 +261,11 @@ def test_an_agent_preset_rollback_to_a_gone_prompt_is_refused(versioning_pg, sto
     run_within(instance.app.app_context(_manifest()), body)
 
 
-def test_a_subagent_prompt_is_read_at_its_place(versioning_pg, store) -> None:
+def test_a_nested_prompt_is_read_at_its_place(versioning_pg, store) -> None:
     async def body() -> None:
-        nested = {"subagents": [{"system_prompt": {"id": "prompts/missing"}}]}
-        assert await _refused(_create("p", base_tool="tools_agent", fixed_kwargs=nested)) == (
-            "stored id 'prompts/missing' at subagents[0].system_prompt is not a stored template"
+        nested = {"input": {"text": {"id": "prompts/missing"}}}
+        assert await _refused(_create("p", base_tool="model_call", fixed_kwargs=nested)) == (
+            "stored id 'prompts/missing' at input.text is not a stored template"
         )
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -273,25 +273,25 @@ def test_a_subagent_prompt_is_read_at_its_place(versioning_pg, store) -> None:
 
 def test_a_prompt_stored_only_as_a_locale_variant_is_refused(versioning_pg, store) -> None:
     async def body() -> None:
-        missing = {"system_prompt": {"id": "prompts/missing"}}
+        missing = {"instructions": {"id": "prompts/missing"}}
         store.stage_stored_file("prompts/missing@he", b"shalom")
-        assert await _refused(_create("p", base_tool="tools_agent", fixed_kwargs=missing)) == _PROMPT_MISS
+        assert await _refused(_create("p", base_tool="model_call", fixed_kwargs=missing)) == _PROMPT_MISS
         store.stage_stored_file("prompts/missing", b"hello")
-        await _create("p", base_tool="tools_agent", fixed_kwargs=missing)
-        await _create("q", base_tool="tools_agent", fixed_kwargs={"system_prompt": {"content": "inline"}})
+        await _create("p", base_tool="model_call", fixed_kwargs=missing)
+        await _create("q", base_tool="model_call", fixed_kwargs={"instructions": {"content": "inline"}})
 
     run_within(instance.app.app_context(_manifest()), body)
 
 
-def test_the_hook_and_schedule_doors_read_an_agents_prompt(versioning_pg, store, hooks_manager, scheduled) -> None:
+def test_the_hook_and_schedule_doors_read_a_model_calls_prompt(versioning_pg, store, hooks_manager, scheduled) -> None:
     async def body() -> None:
-        missing = {"system_prompt": {"id": "prompts/missing"}}
+        missing = {"instructions": {"id": "prompts/missing"}}
         hook = hooks_ops.register_hook(
-            name="h", topic="events", target_kind="tool", target_name="tools_agent", runs_as=None, tool_kwargs=missing
+            name="h", topic="events", target_kind="tool", target_name="model_call", runs_as=None, tool_kwargs=missing
         )
-        line = "stored id 'prompts/missing' at tool_kwargs > system_prompt is not a stored template"
+        line = "stored id 'prompts/missing' at tool_kwargs > instructions is not a stored template"
         assert await _refused(hook) == line
-        assert await _refused(schedules_ops.create_schedule("tool", "tools_agent", missing)) == line
+        assert await _refused(schedules_ops.create_schedule("tool", "model_call", missing)) == line
         assert await hooks_manager.list_hooks() == {}
         assert scheduled == []
 
@@ -347,20 +347,20 @@ def test_a_branch_preset_save_version_and_rollback_read_its_own_field(versioning
 # -- the reader a plugin asks ----------------------------------------------------------------
 
 
-def test_the_reader_answers_an_agents_ids_in_walk_order_stored_or_not(versioning_pg, store) -> None:
+def test_the_reader_answers_a_model_calls_ids_in_walk_order_stored_or_not(versioning_pg, store) -> None:
     async def body() -> None:
         tools = instance.app.tools
-        blob = {"system_prompt": {"id": "prompts/a"}, "subagents": [{"system_prompt": {"id": "prompts/b"}}]}
+        blob = {"input": {"text": {"id": "prompts/a"}}, "instructions": {"id": "prompts/b"}}
         expected = [
-            TemplateRef(id="prompts/a", site="system_prompt"),
-            TemplateRef(id="prompts/b", site="subagents[0].system_prompt"),
+            TemplateRef(id="prompts/a", site="input.text"),
+            TemplateRef(id="prompts/b", site="instructions"),
         ]
-        assert await tools.kwargs_template_refs("tools_agent", blob) == expected
+        assert await tools.kwargs_template_refs("model_call", blob) == expected
         store.stage_stored_file("prompts/a", b"a")
-        assert await tools.kwargs_template_refs("tools_agent", blob) == expected
-        assert await tools.kwargs_template_refs("tools_agent", {"system_prompt": {"content": "x"}}) == []
-        assert await tools.kwargs_template_refs("tools_agent", {}) == []
-        await _create("plain", base_tool="tools_agent")
+        assert await tools.kwargs_template_refs("model_call", blob) == expected
+        assert await tools.kwargs_template_refs("model_call", {"instructions": {"content": "x"}}) == []
+        assert await tools.kwargs_template_refs("model_call", {}) == []
+        await _create("plain", base_tool="model_call")
         assert await tools.kwargs_template_refs("plain", blob) == expected
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -382,13 +382,13 @@ def test_the_reader_reads_a_branch_and_a_declared_extractor(versioning_pg, store
 def test_the_reader_chains_an_inline_presets_site_as_the_walk_does(versioning_pg, store, monkeypatch) -> None:
     async def body() -> None:
         inline = {"presets": [{"name": "fetcher", "description": "d", "base_tool": "jq_refs_tool"}]}
-        refs = await instance.app.tools.kwargs_template_refs("tools_agent", inline)
-        assert refs == [TemplateRef(id="jq/missing", site="kwargs.presets[0].fixed_kwargs > item 'fetch' expr")]
-        walked = await kwargs_references("tools_agent", inline, "kwargs", body_root=True)
+        refs = await instance.app.tools.kwargs_template_refs("model_call", inline)
+        assert refs == [TemplateRef(id="jq/missing", site="presets[0] > tool_kwargs > item 'fetch' expr")]
+        walked = await kwargs_references("model_call", inline, "kwargs", body_root=True)
         assert [(ref.name, ref.site) for ref in walked if ref.registry == "template"] == [
             (ref.id, ref.site) for ref in refs
         ]
-        held = await _hook_held(monkeypatch, "tools_agent", inline)
+        held = await _hook_held(monkeypatch, "model_call", inline)
         assert [holder.locator["site"] for holder in held["jq/missing"]] == [ref.site for ref in refs]
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -416,7 +416,7 @@ async def _hook_held(
 
 def test_the_reader_answers_nothing_for_an_unserved_name(versioning_pg, store, monkeypatch) -> None:
     async def body() -> None:
-        blob = {"system_prompt": {"id": "prompts/a"}}
+        blob = {"instructions": {"id": "prompts/a"}}
         assert await instance.app.tools.kwargs_template_refs("ghost", blob) == []
         assert await _hook_held(monkeypatch, "ghost", blob) == {}
 
@@ -427,11 +427,11 @@ def test_the_reader_raises_a_value_free_error_and_extractor_faults(versioning_pg
     async def body() -> None:
         tools = instance.app.tools
         refusal = (
-            "system_prompt is not a valid value for tool 'tools_agent': "
+            "instructions is not a valid value for tool 'model_call': "
             "Input should be a valid dictionary or instance of TemplatedText"
         )
         with pytest.raises(ValueError, match=f"^{re.escape(refusal)}$"):
-            await tools.kwargs_template_refs("tools_agent", {"system_prompt": 5})
+            await tools.kwargs_template_refs("model_call", {"instructions": 5})
         with pytest.raises(
             ExtractorFaultError, match=r"^template_refs extractor of base tool 'jq_keyerror_tool' raised KeyError$"
         ):
@@ -447,8 +447,8 @@ def test_the_reader_raises_a_value_free_error_and_extractor_faults(versioning_pg
 # -- a preset with an authored input: its map is judged at run -------------------------------
 
 
-_AGENT_IN_SCHEMA = {"type": "object", "properties": {"user_message": {"type": "string"}}}
-_AGENT_IN_MAP = "{user_message: {content: .user_message}}"
+_PROMPTED_SCHEMA = {"type": "object", "properties": {"user_message": {"type": "string"}}}
+_PROMPTED_MAP = "{user_message: {content: .user_message}}"
 _PROMPT_SCHEMA = {
     "type": "object",
     "properties": {"user_message": {"type": "string"}, "prompt": {"type": "string"}},
@@ -459,10 +459,10 @@ _RUN_MISS = "references stored id 'prompts/missing', which could not be fetched:
 _CRON = CrontabCadence(minute="0", hour="9")
 
 
-async def _agent_in(input_schema: dict[str, Any], input_map: str, extensions: list[list[ExtensionElement]]) -> None:
+async def _prompted(input_schema: dict[str, Any], input_map: str, extensions: list[list[ExtensionElement]]) -> None:
     await preset_ops.create_preset(
-        name="agent_in",
-        base_tool="tools_agent",
+        name="prompted",
+        base_tool="render_prompt",
         description="d",
         fixed_kwargs={},
         extensions=extensions,
@@ -487,14 +487,14 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 def test_a_preset_with_an_authored_input_has_its_blob_unread(versioning_pg, store, hooks_manager) -> None:
     async def body() -> None:
-        await _agent_in(_AGENT_IN_SCHEMA, _AGENT_IN_MAP, [])
+        await _prompted(_PROMPTED_SCHEMA, _PROMPTED_MAP, [])
         blob = {"user_message": "hi", "tool_names": "a,b"}
         await hooks_ops.register_hook(
-            name="h", topic="events", target_kind="tool", target_name="agent_in", runs_as=None, tool_kwargs=blob
+            name="h", topic="events", target_kind="tool", target_name="prompted", runs_as=None, tool_kwargs=blob
         )
         assert list(await hooks_manager.list_hooks()) == ["h"]
-        assert await schedules_ops.create_schedule("tool", "agent_in", blob) == "system="
-        assert await instance.app.tools.kwargs_template_refs("agent_in", blob) == []
+        assert await schedules_ops.create_schedule("tool", "prompted", blob) == "system="
+        assert await instance.app.tools.kwargs_template_refs("prompted", blob) == []
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -506,16 +506,16 @@ def test_a_template_id_the_map_places_is_judged_at_run(
     hook_runs.use(hooks_manager)
 
     async def body() -> None:
-        await _agent_in(_PROMPT_SCHEMA, _PROMPT_MAP, [["schedule_task"]])
+        await _prompted(_PROMPT_SCHEMA, _PROMPT_MAP, [["schedule_task"]])
         blob = {"user_message": "hi", "prompt": "prompts/missing"}
         await hooks_ops.register_hook(
-            name="h", topic="events", target_kind="tool", target_name="agent_in", runs_as=None, tool_kwargs=blob
+            name="h", topic="events", target_kind="tool", target_name="prompted", runs_as=None, tool_kwargs=blob
         )
-        await schedules_ops.create_schedule("tool", "agent_in", blob, cadence=_CRON, schedule_name="s")
+        await schedules_ops.create_schedule("tool", "prompted", blob, cadence=_CRON, schedule_name="s")
         with caplog.at_level(logging.ERROR):
             [run_id] = (await hooks_manager.on_event("events", {})).run_ids
             await hook_runs.close()
-        runs = [await recorded.ops.get_run(run["run_id"]) for run in await recorded.ops.list_tool_runs("agent_in")]
+        runs = [await recorded.ops.get_run(run["run_id"]) for run in await recorded.ops.list_tool_runs("prompted")]
         assert [(run["status"], run["error"]) for run in runs] == [("failed", _RUN_MISS)]
         [hook_run] = [run for run in (await hooks_manager.list_hook_runs(None, 10, None)).items if run.id == run_id]
         hook_error = f"TemplateNotFoundError: {_RUN_MISS}"
@@ -528,9 +528,9 @@ def test_a_template_id_the_map_places_is_judged_at_run(
         job = _schedule_backend().store["s"]["kwargs"]
         fired = {key: value for key, value in job.items() if key in blob}
         with pytest.raises(TemplateNotFoundError, match=f"^{re.escape(_RUN_MISS)}$"):
-            await instance.app.tools.run_tool("agent_in", fired)
+            await instance.app.tools.run_tool("prompted", fired)
         with pytest.raises(OperationFailedError) as caught:
-            await schedules_ops.create_schedule("tool", "agent_in", blob)
+            await schedules_ops.create_schedule("tool", "prompted", blob)
         assert caught.value.message == "schedule creation failed (TemplateNotFoundError)"
 
     run_within(instance.app.app_context(_manifest()), body)

@@ -369,16 +369,17 @@ def test_read_provides_scalar_slot_names_top_level_package(kind: str, module: st
     assert provides.has_boot_surface() is True
 
 
-def test_read_provides_agent_entries_kept_name_and_module():
+def test_read_provides_agent_kind_entries_kept_once_per_module():
     provides = gate.read_provides(
         {
             "provides": [
-                {"kind": "agent", "name": "tools_agent", "module": "pkg_agents.tools_agent"},
-                {"kind": "agent", "name": "deep_agent", "module": "pkg_agents.deep_agent"},
+                {"kind": "agent-kind", "name": "coder", "module": "pkg_agents.coder"},
+                {"kind": "agent-kind", "name": "coder_lite", "module": "pkg_agents.coder"},
+                {"kind": "agent-kind", "name": "reviewer", "module": "pkg_agents.reviewer"},
             ]
         }
     )
-    assert provides.agents == [("tools_agent", "pkg_agents.tools_agent"), ("deep_agent", "pkg_agents.deep_agent")]
+    assert provides.agents == ["pkg_agents.coder", "pkg_agents.reviewer"]
     assert provides.has_boot_surface() is True
 
 
@@ -412,14 +413,10 @@ def test_build_manifest_mounts_each_scalar_slot(kind: str, module: str, slot: st
     assert manifest[slot] == value
 
 
-def test_build_manifest_mounts_agents_as_one_entry_per_name():
-    provides = gate.read_provides(
-        {"provides": [{"kind": "agent", "name": "tools_agent", "module": "pkg_agents.tools_agent"}]}
-    )
+def test_build_manifest_mounts_agent_kinds_as_one_row_per_module():
+    provides = gate.read_provides({"provides": [{"kind": "agent-kind", "name": "coder", "module": "pkg_agents.coder"}]})
     manifest = gate.build_manifest(provides, _identity())
-    assert manifest["agents"] == [
-        {"title": "tools_agent", "module": "pkg_agents.tools_agent", "include": ["tools_agent"]}
-    ]
+    assert manifest["agents"] == [{"title": "pkg_agents.coder", "module": "pkg_agents.coder"}]
 
 
 def test_build_manifest_omits_scalar_slots_when_none_declared():

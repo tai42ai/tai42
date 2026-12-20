@@ -617,11 +617,6 @@ class _BindTools:
         return self._tool
 
 
-class _BindAgents:
-    def all_agents(self) -> dict:
-        return {}
-
-
 class _BindPresets:
     def __init__(self, support: object) -> None:
         self._support = support
@@ -633,7 +628,6 @@ class _BindPresets:
 class _BindApp:
     def __init__(self, tool: Tool, support: object) -> None:
         self.tools = _BindTools(tool)
-        self.agents = _BindAgents()
         self.presets = _BindPresets(support)
 
 

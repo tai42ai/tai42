@@ -17,8 +17,16 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import Person, PersonAddress
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.conversations import AnswerPart, Person, PersonAddress
+from tai42_contract.interactions import (
+    MEDIA_ROUTE_PREFIX,
+    DisplayBlock,
+    FieldElement,
+    FormPage,
+    LocationElement,
+    MediaItem,
+    MediaKind,
+)
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
@@ -396,6 +404,26 @@ def _lines(unseen: unseen_module.ThreadUnseen) -> list[tuple[str, str, str, tupl
     return [(line.record_id, line.role, line.content, line.attachments) for line in unseen.lines]
 
 
+def _sent(message: str, *media: MediaItem) -> AnswerPart:
+    return AnswerPart(message=message, media=list(media))
+
+
+def _pick_under(header: MediaItem) -> AnswerPart:
+    """A choice whose only media is its ``header``."""
+    return AnswerPart.model_validate(
+        {"message": "pick one", "options": [{"kind": "reply", "id": "a", "text": "A"}], "header": header.model_dump()}
+    )
+
+
+async def _read_for_tool() -> unseen_module.ThreadUnseen:
+    """The read of the same thread for a tool target's turn on :data:`OWN`, the session's read having seeded it."""
+    own = await _store().get_record(OWN)
+    assert own is not None
+    return await unseen_module.read_unseen(
+        "line", THREAD, target=("tool", "echo"), skip=frozenset({OWN}), after=(own.created_at, own.message_id)
+    )
+
+
 Hold = Callable[..., Awaitable[None]]
 
 
@@ -504,7 +532,149 @@ async def test_a_missed_line_s_file_no_longer_held_is_left_out_of_every_target_s
         {"role": "user", "content": "text c1", "attachments": [_DOC_ID]},
     ]
     left_out = [r.getMessage() for r in caplog.records if "is no longer held" in r.getMessage()]
-    assert left_out == ["conversations: a file of record c1 is no longer held; its line is handed without it"] * 2
+    assert left_out == ["conversations: a file of record c1 is no longer held; it is left out of its line"] * 2
+
+
+async def test_a_sent_message_s_files_are_its_assistant_line_s_attachments_on_every_target(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
+    parts = [AnswerPart(message="the report", media=[_DOC]), _pick_under(_PHOTO)]
+    await seed(
+        _operator("op1", THREAD_BASE_EPOCH + 1, answer="the report\n\npick one", answer_parts=parts),
+        send_record("n2", THREAD_BASE_EPOCH + 2).model_copy(
+            update={"answer": "a photo", "answer_parts": [_sent("a photo", _PHOTO)]}
+        ),
+        _client(
+            "c3",
+            THREAD_BASE_EPOCH + 3,
+            status="answered",
+            target=("tool", "other"),
+            answer="done",
+            answer_parts=[_sent("done", _DOC)],
+        ),
+    )
+
+    session = await _read()
+    tool = await _read_for_tool()
+
+    assert _lines(session) == [
+        ("op1", "assistant", "the report\n\npick one", (_DOC_ID, _PHOTO_ID)),
+        ("n2", "assistant", "a photo", (_PHOTO_ID,)),
+        ("c3", "user", "text c3", ()),
+        ("c3", "assistant", "done", (_DOC_ID,)),
+    ]
+    assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_a_sent_form_s_stored_picture_is_among_its_assistant_line_s_attachments(thread, hold, caplog):
+    await hold(_PHOTO_ID)
+    pictures = [DisplayBlock(kind="image", src=src) for src in ("https://cdn.example/p.png", _PHOTO.url)]
+    filled = DisplayBlock(kind="image", slot="preview")
+    form = AnswerPart(
+        message="fill this in",
+        schema={"type": "object", "properties": {"name": {"type": "string"}}},
+        pages=[FormPage(title="Step one", elements=[*pictures, filled, FieldElement(kind="field", name="name")])],
+    )
+    await seed(_operator("op1", THREAD_BASE_EPOCH + 1, answer="fill this in", answer_parts=[form]))
+
+    assert _lines(await _read()) == [("op1", "assistant", "fill this in", (_PHOTO_ID,))]
+    assert "no medium the platform serves" not in caplog.text
+
+
+async def test_a_sent_file_not_served_or_no_longer_held_is_left_out_of_its_line_logged(thread, hold, caplog):
+    await hold(_DOC_ID)
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(
+        _operator(
+            "op1",
+            THREAD_BASE_EPOCH + 1,
+            answer="three files",
+            answer_parts=[_sent("three files", elsewhere, _PHOTO, _DOC)],
+        )
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        assert _lines(await _read()) == [("op1", "assistant", "three files", (_DOC_ID,))]
+
+    assert "an attachment of record op1 is no medium the platform serves" in caplog.text
+    assert "a file of record op1 is no longer held; it is left out of its line" in caplog.text
+
+
+def _other_s_answer(message_id: str, at: float, *parts: AnswerPart) -> ConversationRecord:
+    """Another target's turn answering with ``parts``, none of them holding a text."""
+    return _client(message_id, at, status="answered", target=("tool", "other"), answer="", answer_parts=list(parts))
+
+
+async def test_an_answer_of_files_alone_is_a_line_with_no_text_on_every_target(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, _sent("", _PHOTO), _sent("", _DOC)),
+        send_record("n2", THREAD_BASE_EPOCH + 2).model_copy(update={"answer": "", "answer_parts": [_sent("", _PHOTO)]}),
+    )
+
+    session = await _read()
+    tool = await _read_for_tool()
+
+    assert _lines(session) == [
+        ("c1", "user", "text c1", ()),
+        ("c1", "assistant", "", (_PHOTO_ID, _DOC_ID)),
+        ("n2", "assistant", "", (_PHOTO_ID,)),
+    ]
+    assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_an_answer_of_files_alone_is_no_line_to_the_target_that_gave_it(thread, hold):
+    await hold(_PHOTO_ID)
+    own = _client(OWN, _OWN_AT, target=("tool", "echo"))
+    await seed(
+        _client(
+            "c1",
+            THREAD_BASE_EPOCH + 1,
+            status="answered",
+            target=("tool", "echo"),
+            target_action="taken",
+            answer="",
+            answer_parts=[_sent("", _PHOTO)],
+        ),
+        own,
+    )
+
+    assert [(line["role"], line["content"]) for line in (await _read_for_tool()).lines_block()] == [("user", "text c1")]
+
+
+async def test_a_line_with_no_text_and_no_file_held_is_not_handed_logged_and_stays_projected(thread, hold, caplog):
+    await hold(_DOC_ID)
+    elsewhere = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/photo.jpg")
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, _sent("", _PHOTO)),
+        _other_s_answer("c2", THREAD_BASE_EPOCH + 2, _sent("", elsewhere)),
+        _other_s_answer("c3", THREAD_BASE_EPOCH + 3, _sent("", _PHOTO, _DOC)),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=unseen_module.logger.name):
+        unseen = await _read()
+
+    assert [line for line in _lines(unseen) if line[1] == "assistant"] == [("c3", "assistant", "", (_DOC_ID,))]
+    assert [entry for entry in unseen.projected if entry[1] == "assistant"] == [
+        ("c1", "assistant"),
+        ("c2", "assistant"),
+        ("c3", "assistant"),
+    ]
+    not_handed = [r.getMessage() for r in caplog.records if "is not handed" in r.getMessage()]
+    assert not_handed == [
+        f"conversations: the assistant line of record {message_id} has no text and no file left; it is not handed"
+        for message_id in ("c1", "c2")
+    ]
+
+
+async def test_an_answer_of_a_location_alone_is_no_line(thread):
+    await seed(
+        _other_s_answer("c1", THREAD_BASE_EPOCH + 1, AnswerPart(location=LocationElement(latitude=1.0, longitude=2.0)))
+    )
+
+    unseen = await _read()
+
+    assert _lines(unseen) == [("c1", "user", "text c1", ())]
+    assert unseen.projected == (("c1", "user"),)
 
 
 async def test_a_line_handed_already_has_its_files_neither_asked_after_nor_logged(thread, hold, monkeypatch, caplog):

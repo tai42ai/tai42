@@ -14,7 +14,6 @@ connection behaviour (retry, timeouts) from its own namespace:
 """
 
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, ClassVar, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -22,7 +21,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.clients.settings import PostgresConnectionOptions, RedisConnectionOptions
-from tai42_kit.settings import ReloadClass, TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 
@@ -30,11 +29,12 @@ ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 class TrimmingMiddlewareSettings(TaiBaseSettings):
     """Behavior of the trimming context-overflow strategy.
 
-    ``max_tokens`` bounds the outgoing request. The per-run system prompt is
-    graph configuration (never message state): with ``include_system=True`` its
-    tokens count against ``max_tokens`` — the history is trimmed to the budget
-    minus the prompt — while ``include_system=False`` scopes the budget to the
-    history alone.
+    ``max_tokens`` bounds the history sent to the model. The caller's per-run
+    system prompt is graph configuration (never message state): with
+    ``include_system=True`` its tokens count against ``max_tokens`` — the history
+    is trimmed to the budget minus the prompt — while ``include_system=False``
+    scopes the budget to the history alone. The list of tools on demand and the
+    loaded tool definitions are never counted.
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
@@ -49,7 +49,10 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     )
     include_system: bool = Field(
         default=True,
-        description="Whether the system prompt counts against the token budget; false budgets the history alone.",
+        description=(
+            "Whether the caller's system prompt counts against the token budget; false budgets the history alone. "
+            "The list of tools on demand and the loaded tool definitions never count."
+        ),
     )
     allow_partial: bool = Field(
         default=False,
@@ -416,35 +419,6 @@ class LlmCheckpointConnectionOptions(RedisConnectionOptions, PostgresConnectionO
     model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_CHECKPOINT_")
 
 
-class ModelReplaySettings(TaiBaseSettings):
-    """Recording and replaying of model calls for tests, read from the ``MODEL_REPLAY_`` env namespace."""
-
-    model_config = SettingsConfigDict(env_prefix="MODEL_REPLAY_")
-
-    # Built models are cached with the mode they were built under, so the mode is the process's for its life.
-    reload_class: ClassVar[ReloadClass] = "excluded"
-
-    mode: Literal["off", "record", "replay"] = Field(
-        default="off",
-        description=(
-            "``off`` calls the models. ``record`` answers a recorded call from its file, and makes and records "
-            "any other. ``replay`` answers a recorded call and refuses any other; it makes no live call."
-        ),
-    )
-    dir: Path | None = Field(
-        default=None,
-        description=(
-            "The recordings directory; required unless the mode is ``off``. It holds prompts and answers verbatim."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _require_dir(self) -> Self:
-        if self.mode != "off" and self.dir is None:
-            raise ValueError(f"MODEL_REPLAY_MODE={self.mode} needs MODEL_REPLAY_DIR, the recordings directory")
-        return self
-
-
 @settings_cache
 def trimming_middleware_settings() -> TrimmingMiddlewareSettings:
     """Return the process-wide :class:`TrimmingMiddlewareSettings`, cached after first load."""
@@ -509,9 +483,3 @@ def embedding_settings() -> EmbeddingSettings:
 def classifier_settings() -> ClassifierSettings:
     """Return the process-wide :class:`ClassifierSettings`, cached after first load."""
     return ClassifierSettings()
-
-
-@settings_cache
-def model_replay_settings() -> ModelReplaySettings:
-    """Return the process-wide :class:`ModelReplaySettings`, cached after first load."""
-    return ModelReplaySettings()

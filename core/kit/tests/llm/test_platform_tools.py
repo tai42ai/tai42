@@ -21,6 +21,7 @@ from tai42_kit.llm.platform_tools import (
     DuplicateToolNameError,
     UncarriedMediaResultError,
     check_unique_tool_names,
+    current_tool_call_id,
     on_error,
     platform_tool_handle,
     preset_arguments_schema,
@@ -60,12 +61,57 @@ async def test_a_handle_calls_the_callers_call_with_its_name_and_the_models_argu
     assert (handle.name, handle.description, handle.args_schema) == ("lookup", "Look a thing up.", {"type": "object"})
 
 
+@pytest.mark.parametrize("by_preset", [False, True])
+async def test_a_running_handle_reads_the_id_of_the_models_call_and_nothing_outside_it(by_preset: bool) -> None:
+    read: list[str | None] = []
+
+    async def call(name: str, arguments: dict[str, Any]) -> str:
+        read.append(current_tool_call_id())
+        return "ok"
+
+    preset = PresetSpec(name="lookup", base_tool="base")
+    handle = preset_tool_handle(preset, call) if by_preset else platform_tool_handle("lookup", "", call)
+
+    await handle.ainvoke(_tool_call("lookup", {}))
+    await handle.ainvoke({"q": "x"})
+
+    assert read == ["call-1", None]
+    assert current_tool_call_id() is None
+
+
 async def test_a_result_that_is_no_text_reaches_the_model_as_its_json_text() -> None:
     handle = platform_tool_handle("lookup", "", _RecordingCall(result={"a": [1, "é"]}))
 
     message = await handle.ainvoke(_tool_call("lookup", {}))
 
     assert message.content == '{"a": [1, "é"]}'
+
+
+@pytest.mark.parametrize(
+    ("value", "content"),
+    [
+        (
+            ["a caption", {"type": "image", "data": "eA==", "mimeType": "image/png"}],
+            '["a caption", {"type": "image", "data": "eA==", "mimeType": "image/png"}]',
+        ),
+        (
+            [{"type": "image", "data": "eA=="}] * 2,
+            '[{"type": "image", "data": "eA=="}, {"type": "image", "data": "eA=="}]',
+        ),
+        ([{"type": "file", "id": 7}], '[{"type": "file", "id": 7}]'),
+        ([{"type": "text", "text": "é"}], '[{"type": "text", "text": "é"}]'),
+        ([{"type": "event"}], '[{"type": "event"}]'),
+        (["one", "two"], ["one", "two"]),
+        ([], []),
+    ],
+    ids=["text-and-image", "two-images", "file", "text", "other-type", "strings", "empty"],
+)
+async def test_a_list_holding_more_than_texts_reaches_the_model_as_its_json_text(value: Any, content: Any) -> None:
+    handle = platform_tool_handle("lookup", "", _RecordingCall(result=value))
+
+    message = await handle.ainvoke(_tool_call("lookup", {}))
+
+    assert message.content == content
 
 
 async def test_a_refused_call_raises_a_tool_exception_with_the_seams_text() -> None:

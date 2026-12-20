@@ -91,7 +91,10 @@ class _TakeUp:
             async for _ in holder.held.kind.turn(holder.runtime, resolved):
                 pass
 
-        async def write_error(held: Any, turn: int, code: str, message: str, **where: Any) -> None:
+        async def no_logged_failure(session_id: str, number: int) -> None:
+            return None
+
+        async def write_turn_failure(holder: Holder, turn: Any, code: str, message: str) -> None:
             self.written.append(code)
 
         async def end_turn(holder: Holder, turn: Any, **ending: Any) -> None:
@@ -103,7 +106,8 @@ class _TakeUp:
         monkeypatch.setattr(inbox, "load_served_media", load_served_media)
         monkeypatch.setattr(turns, "logged_usage", no_logged_usage)
         monkeypatch.setattr(turns, "_run_turn", run_turn)
-        monkeypatch.setattr(turns, "write_error", write_error)
+        monkeypatch.setattr(turns, "logged_failure", no_logged_failure)
+        monkeypatch.setattr(turns, "write_turn_failure", write_turn_failure)
         monkeypatch.setattr(turns, "end_turn", end_turn)
 
     async def taken_up(self) -> None:

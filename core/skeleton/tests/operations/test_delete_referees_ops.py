@@ -39,6 +39,7 @@ from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
 from .._interactions_store import configure_interactions_store
+from .._textless_errors import textless_errors
 
 pytestmark = [
     pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
@@ -287,6 +288,24 @@ def test_a_raising_cascade_fails_the_delete_and_keeps_the_preset(versioning_pg) 
             assert isinstance(failed.value.__cause__, RuntimeError)
             assert instance.app.preset_manager.is_registered("p")
             assert (await instance.app.presets.store.get_preset("p")).name == "p"
+
+    asyncio.run(run())
+
+
+@textless_errors
+def test_a_cascade_that_raises_with_no_text_is_told_by_its_type(versioning_pg, error: Exception) -> None:
+    async def _cleanup_raises(_name: str) -> None:
+        raise error
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            instance.app.tools.register_delete_cascade(_cleanup_raises)
+            with pytest.raises(OperationFailedError) as failed:
+                await preset_ops.delete_preset("p")
+            assert failed.value.message == (
+                f"preset 'p' cannot be deleted — a delete cascade failed for 'p': {type(error).__name__}"
+            )
 
     asyncio.run(run())
 

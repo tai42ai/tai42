@@ -18,29 +18,6 @@ from tai42_e2e_fixtures.tools.driving import driving_as
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
-async def e2e_caller_ask(question: str, expiry_seconds: float) -> object:
-    """Async-ask the run's CALLER, parking the run on a ``to="caller"`` interaction.
-
-    Addresses the CALLER (not the user), so a conversation route classifies the park as an
-    ``asks`` outcome surfaced through ``reply_expr`` and resumed through ``resume_expr``, rather
-    than an out-of-band user park. Asks under the execution identity the turn's door bound, the
-    stored identity the resume rebinds as.
-
-    RPUSHes ``{pid}`` onto ``e2e:rec:caller_ask:{interaction_id}`` so a spec reads that the ask ran
-    EXACTLY ONCE (a resume substitutes the answer, never re-runs this tool). Returns the
-    ``SuspendedInteraction`` the tool seam stamps into the park marker.
-    """
-    from datetime import UTC, datetime, timedelta
-
-    from tai42_skeleton.interactions import ask
-
-    expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
-    suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, to="caller"))
-    await push_probe_record(f"caller_ask:{suspended.interaction_id}", {"pid": os.getpid()})
-    return suspended
-
-
-@tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
 async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: str) -> object:
     """Async-ask (parking the run), recording the execution identity this dispatch is bound under.
 
@@ -48,7 +25,7 @@ async def e2e_schedule_park(question: str, expiry_seconds: float, record_key: st
     schedule fire the recorded identity is the one the fire bound (its ``runs_as`` key with access
     control on, the ``deployment`` principal with it off) and the ask parks under it. A plain tool
     that async-parks is its OWN resuming driver (the platform binds a resume continuation only for
-    an agent run), so it binds ``e2e_schedule_park_deliver`` as the stored continuation before it
+    a model call that can pause), so it binds ``e2e_schedule_park_deliver`` as the stored continuation before it
     asks. RPUSHes ``{identity, interaction_id, pid}`` onto ``e2e:rec:{record_key}`` so a spec reads
     that the fire's run reached the park and under which identity. Returns the
     ``SuspendedInteraction`` the tool seam stamps into the park marker.
@@ -87,8 +64,7 @@ async def e2e_schedule_park_deliver(interaction_id: str, ask_result: Any, answer
 async def e2e_caller_hold(question: str, expiry_seconds: float) -> object:
     """Async-ask the run's CALLER, parking a ``to="caller"`` interaction that waits standalone.
 
-    Unlike ``e2e_caller_ask`` (which rides an agent run's own park machinery), this is a plain tool
-    dispatched directly on a subject door, so it is its OWN resuming driver: it binds
+    A plain tool dispatched directly on a subject door, it is its OWN resuming driver: it binds
     ``e2e_caller_hold_deliver`` as the stored resume continuation before it asks. A later door whose
     ``resume_expr`` names the parked ``to="caller"`` id resumes it, and — the resuming door being
     receiver-less — the continuation's return subject-tracks as a waiting outcome a later run takes.

@@ -869,9 +869,9 @@ def bridge_writes_through(monkeypatch: pytest.MonkeyPatch, through: BridgeWriteT
     def ender(holder: Holder, number: int, work_id: str | None) -> BridgeEndWriter:
         write_end = end_writer(holder, number, work_id)
 
-        async def end(data: dict[str, Any], entry: dict[str, Any]) -> None:
+        async def end(data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
             async def write(event: str, written: dict[str, Any]) -> None:
-                await write_end(written, entry)
+                await write_end(written, entries)
 
             await through(holder, write, "bridge.result", data)
 

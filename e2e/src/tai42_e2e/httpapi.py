@@ -164,6 +164,18 @@ class ApiClient:
                 if line.startswith("data: "):
                     yield _json.loads(line[len("data: ") :])
 
+    @contextlib.asynccontextmanager
+    async def post_stream(
+        self, path: str, *, json: Any, headers: dict[str, str] | None = None, timeout: float | None = None
+    ) -> AsyncGenerator[httpx.Response]:
+        """POST ``json`` to ``path`` and yield the response unread, to be read as it streams; closed on exit."""
+        merged = {**self._headers, **(headers or {})}
+        async with (
+            httpx.AsyncClient(base_url=self._base_url, timeout=timeout or self._timeout) as client,
+            client.stream("POST", path, json=json, headers=merged) as response,
+        ):
+            yield response
+
     async def request_raw(
         self,
         method: str,

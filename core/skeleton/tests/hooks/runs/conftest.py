@@ -49,6 +49,7 @@ from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.models import HookRun
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.interactions import continuation_frame
 
 from ..._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from ..._fakes.mcp_surface import remove_every_surface_tool
@@ -567,7 +568,7 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", bind_no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
 
     await remove_every_surface_tool()
     monkeypatch.setattr(tai42_app, "_impl", _RealApp(instance.app))

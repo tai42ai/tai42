@@ -29,6 +29,7 @@ from tai42_contract.interactions import (
     MediaItem,
     MediaKind,
     MediaOrigin,
+    PrincipalMediaOrigin,
 )
 from tai42_contract.interactions.models.media_errors import (
     MediaError,
@@ -288,12 +289,22 @@ async def _read_capped(
 
 @dataclass(frozen=True, slots=True)
 class _MediaOwner:
-    """Who owns an ingested media: a channel's visitor (with the message it rides on), or a principal."""
+    """Who owns an ingested media, a channel's visitor or a principal, and the record it belongs to, if any yet."""
 
     channel_id: str
     participant_identity: str
-    message_id: str | None
+    record_id: str | None
     principal: str | None = None
+
+
+def _origin_owner(origin: MediaOrigin | PrincipalMediaOrigin) -> _MediaOwner:
+    if isinstance(origin, PrincipalMediaOrigin):
+        return _MediaOwner(
+            channel_id="", participant_identity="", record_id=origin.record_id, principal=origin.principal
+        )
+    return _MediaOwner(
+        channel_id=origin.channel_id, participant_identity=origin.participant_identity, record_id=origin.message_id
+    )
 
 
 async def _ingest(
@@ -327,7 +338,7 @@ async def _ingest(
     storage_path = inbound_media_blob_path(media_id)
     manager = get_conversations_manager()
     meta_store = manager.media_meta
-    pending = owner.message_id is None
+    pending = owner.record_id is None
     now = time.time()
     expiry_at = now + (settings.pending_ttl_seconds if pending else manager.settings.answer_retention_ttl_seconds)
 
@@ -342,7 +353,7 @@ async def _ingest(
         pending=pending,
         owner_channel_id=owner.channel_id,
         owner_participant_identity=owner.participant_identity,
-        bound_record_id=owner.message_id,
+        bound_record_id=owner.record_id,
         expiry_at=expiry_at,
         owner_principal=owner.principal,
     )
@@ -377,9 +388,7 @@ async def ingest_media(
 
     The seam trusts its OWN computed content digest (returned as :attr:`IngestedMedia.sha256`).
     """
-    owner = _MediaOwner(
-        channel_id=origin.channel_id, participant_identity=origin.participant_identity, message_id=origin.message_id
-    )
+    owner = _origin_owner(origin)
     try:
         ingested = await _ingest(
             source=source,
@@ -431,20 +440,23 @@ async def ingest_principal_media(
         declared_mime=declared_mime,
         filename=filename,
         declared_size=declared_size,
-        owner=_MediaOwner(channel_id="", participant_identity="", message_id=None, principal=principal),
+        owner=_MediaOwner(channel_id="", participant_identity="", record_id=None, principal=principal),
     )
 
 
-async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
-    """Bind a media to the message ``origin.message_id`` names (the two-phase attach).
+async def bind_media(media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigin) -> IngestedMedia:
+    """Bind a media to the record ``origin`` names, a visitor's message or a principal's record (the two-phase attach).
 
-    ``origin.message_id`` is REQUIRED. A pending media of the caller is promoted to the message's
-    retention horizon; a re-bind to the same message is idempotent. A media a record already holds
-    stays that record's, the message holding its id. A pending media a written record claims is first
-    settled to that record (:func:`~tai42_skeleton.interactions.media_claims.run_resolving_claims`). Raises
+    A :class:`MediaOrigin`'s ``message_id`` is REQUIRED. A pending media of the owner ``origin`` names is
+    promoted to the record's retention horizon; a re-bind to the same record is idempotent. A media another
+    record already holds stays that record's, the one named holding its id. A pending media a written record
+    claims is first settled to that record
+    (:func:`~tai42_skeleton.interactions.media_claims.run_resolving_claims`). Raises
     :class:`MediaNotFoundError` for any other id (unknown / expired / not-owned — one uniform error).
     """
-    if origin.message_id is None:
+    owner = _origin_owner(origin)
+    record_id = owner.record_id
+    if record_id is None:
         raise ValueError("bind_media requires origin.message_id")
     manager = get_conversations_manager()
     meta_store = manager.media_meta
@@ -453,9 +465,10 @@ async def bind_media(media_id: str, *, origin: MediaOrigin) -> IngestedMedia:
         now = time.time()
         return await meta_store.bind(
             media_id,
-            message_id=str(origin.message_id),
-            channel_id=origin.channel_id,
-            participant_identity=origin.participant_identity,
+            record_id=record_id,
+            channel_id=owner.channel_id,
+            participant_identity=owner.participant_identity,
+            principal=owner.principal,
             now=now,
             expiry_at=now + manager.settings.answer_retention_ttl_seconds,
             resolved=resolved,

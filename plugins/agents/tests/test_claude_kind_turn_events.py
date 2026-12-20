@@ -11,8 +11,8 @@ from tai42_contract.agent_kinds import (
     EngineToolCall,
     EngineToolResult,
     ErrorEvent,
-    FailureText,
     FinalMessage,
+    KindFailure,
     MessageDeltaEvent,
     MessageFinalEvent,
     MessageText,
@@ -71,7 +71,12 @@ def event(name: str, data: dict[str, Any]) -> EventFrame:
         (
             "error",
             {"code": "turn_bound", "message": "the turn ended at its bound: error_max_turns"},
-            ErrorEvent(data=FailureText(code="turn_bound", message="the turn ended at its bound: error_max_turns")),
+            ErrorEvent(data=KindFailure(code="turn_bound", message="the turn ended at its bound: error_max_turns")),
+        ),
+        (
+            "error",
+            {"code": "turn_timeout", "message": "it was stopped", "fails_turn": True},
+            ErrorEvent(data=KindFailure(code="turn_timeout", message="it was stopped", fails_turn=True)),
         ),
         (
             "usage",

@@ -18,11 +18,12 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.ports import allocate_port
@@ -37,14 +38,20 @@ class LlmStub:
     ``{"tool_call": {"name", "arguments"}}`` (a single tool call) or
     ``{"tool_calls": [{"name", "arguments"}, ...]}`` (several tool calls in one
     model step, run in parallel by the agent). Reset the queue between agent tests.
+    On the chat-completions wire a turn may add ``"usage": {"input_tokens",
+    "output_tokens"}``, the figures its reply reports (each ``0`` where unset), or
+    ``"usage": None``, a reply that reports none; a streamed reply reports its figures in a
+    last chunk where the call asks for them (``stream_options.include_usage``), as the
+    service does. A turn ``{"refusal": {"status", "type", "message"}}`` is the service's
+    error answer on either wire.
 
     ``POST /v1/messages`` serves the same queue on the Anthropic Messages wire, streamed
-    as SSE (:attr:`root_url` is the ``ANTHROPIC_BASE_URL``); a call that asks for no
-    stream is refused with a 400. Claude Code's call that names a new session, which
+    as SSE where the call asks for a stream, else whole (:attr:`root_url` is the
+    ``ANTHROPIC_BASE_URL``). Claude Code's call that names a new session, which
     runs beside the session's first turn, is answered with a fixed title and takes no
     turn of the queue. There a turn may add ``"usage": {"input_tokens",
     "output_tokens"}``, the figures its reply reports, each ``0`` where unset, and
-    ``"thinking": str``, the text of a thinking block streamed before what it answers; a
+    ``"thinking": str``, the text of a thinking block sent before what it answers; a
     turn ``{"refusal": {"status", "type", "message"}}`` is the service's error answer:
     that HTTP status, with an error body of that type and message. :meth:`refuse_authentication` answers every
     Messages call as the service refuses a credential it does not accept, until reset.
@@ -235,6 +242,12 @@ class LlmStub:
                     status_code=500,
                     content={"error": {"message": "llmstub: no scripted turn for this call"}},
                 )
+            if "refusal" in turn:
+                refusal = turn["refusal"]
+                return JSONResponse(
+                    status_code=refusal["status"],
+                    content={"error": {"type": refusal["type"], "message": refusal["message"], "code": None}},
+                )
             if self._response_delay_seconds > 0:
                 # Server-side response latency, not a client poll — holds the completion
                 # open so concurrent turns overlap.
@@ -252,14 +265,9 @@ class LlmStub:
             return JSONResponse(
                 status_code=401, content=_messages_error(AUTHENTICATION_REFUSAL, kind="authentication_error")
             )
-        if not body.get("stream"):
-            return JSONResponse(
-                status_code=400,
-                content=_messages_error("llmstub: /v1/messages serves streamed calls alone; this one asks for none"),
-            )
         if _names_the_session(body):
             # Claude Code's own call beside a conversation's first turn, in flight with it: no turn of the script.
-            return StreamingResponse(_message_events(_SESSION_TITLE, body), media_type="text/event-stream")
+            return _messages_reply(_SESSION_TITLE, body)
         try:
             turn = self._next_turn(self._queue_of(body))
         except _UnscriptedError:
@@ -278,7 +286,7 @@ class LlmStub:
             finally:
                 with self._held_lock:
                     self._held_replies -= 1
-        return StreamingResponse(_message_events(turn, body), media_type="text/event-stream")
+        return _messages_reply(turn, body)
 
     def _build_app(self) -> FastAPI:
         app = FastAPI()
@@ -545,16 +553,26 @@ def _message(turn: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return message, "tool_calls"
 
 
+def _completion_usage(turn: dict[str, Any]) -> dict[str, int] | None:
+    """The usage figures a scripted turn's chat-completions reply reports, or ``None`` where it reports none."""
+    if "usage" in turn and turn["usage"] is None:
+        return None
+    usage = turn.get("usage", {})
+    prompt, completion = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+
+
 def _completion(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     message, finish_reason = _message(turn)
-    return {
+    completion = {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": body.get("model", "e2e-scripted"),
         "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
+    usage = _completion_usage(turn)
+    return completion if usage is None else {**completion, "usage": usage}
 
 
 def _stream(turn: dict[str, Any], body: dict[str, Any]):
@@ -592,6 +610,10 @@ def _stream(turn: dict[str, Any], body: dict[str, Any]):
     else:
         yield chunk({"content": message["content"]}, None)
     yield chunk({}, finish_reason)
+    usage = _completion_usage(turn)
+    if usage is not None and (body.get("stream_options") or {}).get("include_usage"):
+        last = {"id": chat_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+        yield f"data: {json.dumps({**last, 'choices': [], 'usage': usage})}\n\n"
     yield "data: [DONE]\n\n"
 
 
@@ -643,27 +665,40 @@ def _streamed_block(block: dict[str, Any]) -> tuple[dict[str, Any], list[dict[st
             return {**block, "input": {}}, [{"type": "input_json_delta", "partial_json": json.dumps(block["input"])}]
 
 
-def _message_events(turn: dict[str, Any], body: dict[str, Any]):
-    """Frame a scripted turn as the Messages API's stream of server-sent events."""
+def _messages_reply(turn: dict[str, Any], body: dict[str, Any]) -> Response:
+    """A scripted turn as the Messages API answers the call: its stream of events where it asks for one, else whole."""
+    message = _whole_message(turn, body)
+    if body.get("stream"):
+        return StreamingResponse(_message_events(message), media_type="text/event-stream")
+    return JSONResponse(content=message)
+
+
+def _whole_message(turn: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """A scripted turn as one message of the Messages API."""
     blocks, stop_reason = _content_blocks(turn)
     usage = turn.get("usage", {})
-    input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
-
-    def event(name: str, data: dict[str, Any]) -> str:
-        return f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n"
-
-    message = {
+    return {
         "id": f"msg_{uuid.uuid4().hex[:24]}",
         "type": "message",
         "role": "assistant",
         "model": body.get("model", "e2e-scripted"),
-        "content": [],
-        "stop_reason": None,
+        "content": blocks,
+        "stop_reason": stop_reason,
         "stop_sequence": None,
-        "usage": {"input_tokens": input_tokens, "output_tokens": 0},
+        "usage": {"input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0)},
     }
-    yield event("message_start", {"message": message})
-    for index, block in enumerate(blocks):
+
+
+def _message_events(message: dict[str, Any]) -> Iterator[str]:
+    """Frame a whole message as the Messages API's stream of server-sent events."""
+
+    def event(name: str, data: dict[str, Any]) -> str:
+        return f"event: {name}\ndata: {json.dumps({'type': name, **data})}\n\n"
+
+    usage = message["usage"]
+    opening = {**message, "content": [], "stop_reason": None, "usage": {**usage, "output_tokens": 0}}
+    yield event("message_start", {"message": opening})
+    for index, block in enumerate(message["content"]):
         opened, deltas = _streamed_block(block)
         yield event("content_block_start", {"index": index, "content_block": opened})
         for delta in deltas:
@@ -671,6 +706,9 @@ def _message_events(turn: dict[str, Any], body: dict[str, Any]):
         yield event("content_block_stop", {"index": index})
     yield event(
         "message_delta",
-        {"delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": {"output_tokens": output_tokens}},
+        {
+            "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
+            "usage": {"output_tokens": usage["output_tokens"]},
+        },
     )
     yield event("message_stop", {})

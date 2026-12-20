@@ -24,7 +24,7 @@ from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 # tool-run surface's ``parked``);
 # ``aborted`` is a run whose dispatch was CANCELLED (``asyncio.CancelledError`` — a
 # user abort, a shutdown drain, an epoch retire) — cancelled is not failed, so it is
-# never conflated with ``error``.
+# never conflated with ``error``; one its turn budget cancelled is an ``error``.
 RunOutcome = Literal["running", "success", "error", "parked", "aborted"]
 
 # The run kinds a row records: an outermost tool dispatch's declared kind (``tool`` or
@@ -39,18 +39,20 @@ class RunRow:
     ``kind`` is the run kind, ``door`` the door the run entered through, ``principal`` the account
     it acted as (``None`` for the platform's own runs under the system door) and ``key`` the minted
     key it acted as (``None`` on an account-bound run). ``tool_name`` is the tool a dispatch's run
-    dispatched (``None`` on a turn row). ``preset_name``/``preset_version`` are set
-    for a dispatch of a registered preset. ``session_id`` and ``turn`` name a turn row's session
-    and turn. ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
-    ``interaction_id`` is the lifecycle-correlation key: a row parked on a
-    ``SuspendedInteraction`` carries the interaction id it parked on, and the later resume
-    dispatch's row carries the SAME id, so one equality query joins a logical run's parked and
-    resume rows. ``ended_at`` is ``None`` while the run is still ``running``. ``cost_usd``,
-    ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``: none
-    reported); ``attempts`` each attempt's outcome; ``calls`` a turn's nested entries;
-    ``connections`` the connections the run used; ``resumed_interactions`` the parked
-    interaction ids this run resumed or took across its dispatch span. Timestamps are ISO-8601
-    strings.
+    dispatched (``None`` on a turn row). ``preset_name``/``preset_version`` are set for a dispatch
+    of a registered preset. ``session_id`` and ``turn`` name a turn row's session and turn.
+    ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
+    ``interaction_id`` is the lifecycle-correlation key: a row parked on a ``SuspendedInteraction``
+    carries the interaction id it parked on, and the later resume dispatch's row carries the SAME
+    id, so one equality query joins a logical run's parked and resume rows. ``error`` is the
+    failure's text on a run whose ``outcome`` is ``error`` (``None`` on every other), each character
+    the row cannot hold replaced by U+FFFD. ``ended_at`` is ``None`` while the run is still ``running``.
+    ``cost_usd``, ``input_tokens`` and ``output_tokens`` are the figures the run reported (``None``:
+    none reported); ``attempts`` each attempt's outcome; ``calls`` one entry per nested call the run
+    made, flat at every depth, in the order they ended: an entry's cost holds the cost of the calls
+    inside it, so the entries' costs are never summed; ``connections`` the connections the run used;
+    ``resumed_interactions`` the parked interaction ids this run resumed or took across its dispatch
+    span. Timestamps are ISO-8601 strings.
     """
 
     run_id: str
@@ -66,6 +68,7 @@ class RunRow:
     turn: int | None
     interaction_id: str | None
     outcome: RunOutcome
+    error: str | None
     started_at: str
     ended_at: str | None
     cost_usd: float | None

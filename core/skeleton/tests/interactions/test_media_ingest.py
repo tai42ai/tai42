@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fakeredis import aioredis
 from pydantic import ValidationError
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaKind, MediaOrigin
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaKind, MediaOrigin, PrincipalMediaOrigin
 from tai42_contract.interactions.models.media_errors import (
     MediaNotFoundError,
     MediaSourceReadError,
@@ -813,6 +813,48 @@ async def test_a_principal_s_media_is_pending_and_owned_by_the_principal(provide
     assert stored.pending is True
     assert stored.owner_principal == "alice"
     assert events == {"ingested": [], "rejected": []}
+
+
+async def test_a_principal_s_pending_media_is_bound_by_its_principal_to_the_record_it_names(provider, meta):
+    media_id = await _principal_png()
+    bound = await bind_media(media_id, origin=PrincipalMediaOrigin(principal="alice", record_id="r-1"))
+    assert (bound.media_id, bound.pending) == (media_id, False)
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (False, "r-1")
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        pytest.param(PrincipalMediaOrigin(principal="bob", record_id="r-1"), id="another principal"),
+        pytest.param(_origin(message_id="m-1", channel_id="web", identity="alice"), id="a visitor"),
+        pytest.param(_origin(message_id="m-1", channel_id="", identity=""), id="a visitor with no name"),
+    ],
+)
+async def test_a_principal_s_pending_media_is_refused_to_any_other_owner(provider, meta, origin):
+    media_id = await _principal_png()
+    with pytest.raises(MediaNotFoundError):
+        await bind_media(media_id, origin=origin)
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (True, None)
+
+
+async def test_a_visitor_s_pending_media_is_refused_to_a_principal(provider, meta):
+    pending = await ingest_media(
+        source=_gen(_PNG),
+        kind_hint="image",
+        declared_mime="image/png",
+        filename=None,
+        declared_size=None,
+        origin=_origin(message_id=None, channel_id="web", identity="alice"),
+    )
+    with pytest.raises(MediaNotFoundError):
+        await bind_media(pending.media_id, origin=PrincipalMediaOrigin(principal="alice", record_id="r-1"))
+    stored = await meta.get(pending.media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (True, None)
 
 
 async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):

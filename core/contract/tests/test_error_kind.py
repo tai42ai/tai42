@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_contract.agent.base import AgentInterruptedError
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_contract.connectors.errors import (
     ConnectionRefusedByResolverError,
@@ -164,8 +163,6 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (SandboxIsADirectoryError("skills"), ErrorKind.BAD_INPUT),
     (SandboxPutFileBoundError(2, 1), ErrorKind.BAD_INPUT),
     (SandboxNotATarStreamError("truncated header"), ErrorKind.BAD_INPUT),
-    # agent
-    (AgentInterruptedError([]), ErrorKind.CANCELLED),
     # versioned-document store
     (DocumentStoreError("k", "n", "m"), ErrorKind.UPSTREAM_ERROR),
     (DocumentExistsError("k", "n"), ErrorKind.CONFLICT),

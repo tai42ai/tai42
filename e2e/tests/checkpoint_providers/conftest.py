@@ -51,7 +51,7 @@ def redis_checkpoint_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactor
     if infra.checkpoint_redis is None:
         pytest.skip(
             "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
+            "`docker compose --profile checkpoint-redis up -d`"
         )
     builder = functools.partial(build_checkpoint_stack, provider="redis")
     yield from boot_stack(infra, tmp_path_factory.mktemp("checkpoint-redis"), builder, allocate_checkpoint_db=True)

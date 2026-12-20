@@ -5,7 +5,6 @@ Runs the SAME pre-store checks the corresponding write route would.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
@@ -53,12 +52,6 @@ from tai42_skeleton.operations.response_models.presets import PresetValidateVerd
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.manager import preset_name_refusal
 
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_authoring_error`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
-
 
 async def _validate_create(
     name: str,
@@ -76,12 +69,11 @@ async def _validate_create(
     """The create route's full pre-store verdict for a brand-new preset, as a verdict rather than a write.
 
     Runs the exact ordered checks create runs before its store write (name safety →
-    quarantine → tool collision → agent-name collision → duplicate → base rules → agent
-    authoring), then the body model → combo → schema → map rules → dry-run bake — as a
-    ``valid``/``error`` verdict rather than a write. A draft may omit ``description``
-    (``None``): the body rule's non-empty check is skipped for an omitted value only, so an
-    unfilled draft validates its structure and the create door applies the rule; an explicit
-    blank is a verdict.
+    quarantine → tool collision → duplicate → base rules), then the body model → combo →
+    schema → map rules → dry-run bake — as a ``valid``/``error`` verdict rather than a write. A
+    draft may omit ``description`` (``None``): the body rule's non-empty check is skipped for an
+    omitted value only, so an unfilled draft validates its structure and the create door applies
+    the rule; an explicit blank is a verdict.
     """
     name_refusal = preset_name_refusal(name)
     if name_refusal is not None:
@@ -98,9 +90,6 @@ async def _validate_create(
     )
     if base_faults:
         return _verdict("\n".join(base_faults))
-    authoring_error = await _pkg._agent_authoring_error(base_tool, fixed_kwargs)
-    if authoring_error is not None:
-        return _verdict(authoring_error)
     return await _verdict_bind_chain(
         base_tool,
         fixed_kwargs,
@@ -161,7 +150,7 @@ async def _verdict_bind_chain(
     combo_error = _combo_registry_error(combos)
     if combo_error is not None:
         return _verdict(combo_error)
-    schema_error = await _output_schema_error(base_tool, output_schema, combos)
+    schema_error = await _output_schema_error(output_schema, combos)
     if schema_error is not None:
         return _verdict(schema_error)
     rules_error = await _input_output_rules_error(
@@ -304,7 +293,6 @@ async def validate_preset(
     return await _validate_version(
         name,
         active.base_tool,
-        fixed_kwargs,
         active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
         description=new_description,
         output_schema=new_output_schema,
@@ -319,7 +307,6 @@ async def validate_preset(
 async def _validate_version(
     name: str,
     base_tool: str,
-    given_fixed_kwargs: dict[str, Any] | None,
     new_fixed_kwargs: dict[str, Any],
     *,
     description: str,
@@ -330,19 +317,12 @@ async def _validate_version(
     extensions: list[list[ExtensionElement]] | None,
     state_binding: StateBinding | None,
 ) -> dict[str, Any]:
-    """VERSION mode's verdict over the resolved fields: base and schema-id references → authoring → the shared tail."""
+    """VERSION mode's verdict over the resolved fields: base and schema-id references → the shared tail."""
     base_faults = await reference_fault_lines(
         [base_reference(base_tool), *schema_references(output_schema, input_schema)]
     )
     if base_faults:
         return _verdict("\n".join(base_faults))
-    # An authored-agent (``fixed_kwargs``) edit runs the full authoring validation
-    # over the carried-forward base tool, exactly as save-version does — only when
-    # fixed_kwargs was provided.
-    if given_fixed_kwargs is not None:
-        authoring_error = await _pkg._agent_authoring_error(base_tool, new_fixed_kwargs)
-        if authoring_error is not None:
-            return _verdict(authoring_error)
     return await _verdict_bind_chain(
         base_tool,
         new_fixed_kwargs,

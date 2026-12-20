@@ -125,6 +125,8 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("POST", "/api/sessions"),
     ("POST", "/api/sessions/{session_id}/fork"),
     ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
+    # A model call that loses its hold on its thread while it runs answers a 503 of its own.
+    ("POST", "/api/model-call"),
     # The limits doors refuse a principal two accounts providers claim with a 503; none is
     # reload-gated, so each carries that 503 alone.
     ("GET", "/api/me/limits"),
@@ -410,6 +412,7 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
 # the gated set: ``reads_body`` is declared per route, so pinning the full set trips
 # on any change to the body-reading surface).
 _EXPECTED_READS_BODY: set[tuple[str, str]] = {
+    ("POST", "/api/model-call"),
     ("POST", "/api/sessions"),
     ("POST", "/api/sessions/{session_id}/input"),
     ("POST", "/api/sessions/{session_id}/close"),

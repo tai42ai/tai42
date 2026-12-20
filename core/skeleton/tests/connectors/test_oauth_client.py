@@ -278,6 +278,20 @@ async def test_exchange_code_transport_error(vendor_app, install_http):
         )
 
 
+async def test_a_transport_error_with_no_text_is_told_by_its_type(vendor_app, install_http):
+    install_http([httpx.ReadTimeout(""), httpx.ReadTimeout("")])
+    with pytest.raises(CodeExchangeFailedError) as exchange:
+        await client.exchange_code(
+            **declared_call(),
+            code="c",
+            code_verifier="v",
+            redirect_uri="https://app.example.com/cb",
+        )
+    with pytest.raises(TokenRefreshFailedError) as refresh:
+        await client.refresh(**declared_call(), refresh_token="rt")
+    assert str(exchange.value) == str(refresh.value) == "transport error: ReadTimeout"
+
+
 async def test_exchange_code_non_200(vendor_app, install_http):
     install_http([FakeHttpResponse(status_code=400, json_body={"error": "invalid_grant"})])
     with pytest.raises(CodeExchangeFailedError, match="status 400"):

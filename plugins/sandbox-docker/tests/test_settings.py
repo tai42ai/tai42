@@ -40,9 +40,8 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.default_cpu is None
     assert settings.default_memory_mb is None
     assert settings.pull_policy == "missing"
-    # Inherited lifecycle knobs from the kit dispatch mixin.
+    # Inherited lifecycle knob from the kit dispatch mixin.
     assert settings.reap_interval_seconds == 300
-    assert settings.exec_default_timeout_seconds == 300
 
 
 def test_mixes_in_dispatch_settings() -> None:

@@ -214,7 +214,7 @@ def test_channel_item_routes_are_optional():
     assert with_routes.routes.base == "channels/web"
 
 
-@pytest.mark.parametrize("kind", ["tool", "agent", "extension", "middleware"])
+@pytest.mark.parametrize("kind", ["tool", "agent-kind", "extension", "middleware"])
 def test_non_router_non_channel_items_forbid_routes(kind: str):
     from pydantic import ValidationError
 

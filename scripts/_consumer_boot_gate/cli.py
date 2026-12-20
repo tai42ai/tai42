@@ -21,7 +21,7 @@ distribution provides the identity provider itself, so the venv holds one source
 Each consumer is mounted the way a deployment layers it: its additive surface
 (routers/tools/channels/extensions/identity providers/lifecycle) plus the exclusive
 provider slot it selects — ``backend_module`` / ``storage_module`` / ``sandbox_module``
-/ ``monitoring_module`` or an ``agents`` entry per agent — so the plugin's module is
+/ ``monitoring_module`` or an ``agents`` row per agent-kind module — so the plugin's module is
 imported and registers, and health-ready proves that registration ran. A provider whose
 boot lifecycle needs a live external service CI has no stand-in for (a config provider,
 selected before the manifest and backed by e.g. the Kubernetes API) is INSTALLED and

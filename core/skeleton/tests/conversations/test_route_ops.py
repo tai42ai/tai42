@@ -33,7 +33,7 @@ from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.session_target_owner import sessions_owned_by
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
-from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
+from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, conversations_router, create_record
 
 
 class _FakeRouteRequest:
@@ -100,17 +100,9 @@ async def test_route_create_seam_binds_extractor_to_the_operation(wired):
 
     Once WITHOUT the key in the body (the default path) and once WITH a
     positive override (proving it persists to the stored row)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    # The conversations router registers its routes against the ``tai42_app`` handle at
-    # import time (as the runtime does), so bind a built app for
-    # that one-shot import; the extractor and the operation themselves need no bound app to
-    # run, and the operation still resolves its agents/manager through the ``wired`` fakes.
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -145,13 +137,9 @@ async def test_route_create_seam_persists_reply_texts(wired):
     """The same extractor -> operation -> store seam carries ``reply_texts``: a body that sets
     the catalogue lands it on the stored row, and a body that omits it stores ``None`` (the
     built-in replies apply at turn time)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -181,12 +169,7 @@ async def test_route_create_seam_persists_reply_texts(wired):
 
 
 async def test_route_create_seam_refuses_a_malformed_reply_catalogue(wired):
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     base = {
         "door": "api:conversations-messages",
@@ -221,12 +204,7 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
 
 
 async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired):
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     sent = "sent-value-7f3a"
     fields: dict[str, Any] = {
@@ -249,13 +227,9 @@ async def test_route_create_seam_persists_locale(wired):
     """The same extractor -> operation -> store seam carries the route's default ``locale``: a
     body that sets it lands the canonicalized default on the stored row (and the public view),
     and a body that omits it stores ``None`` (no route default)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
@@ -506,12 +480,8 @@ def test_the_http_door_answers_a_400_naming_an_unregistered_channel(wired):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(
@@ -1228,7 +1198,7 @@ async def test_delete_route_cancels_parks_before_removing_the_routing_row(
     await _assert_park_cancelled(store, fake, interaction_id="ia", thread_id=thread)
 
 
-# -- the owner-keyed target bind validator + the platform asking-agent rule ----
+# -- the owner-keyed target bind validator + the platform asking-model-call rule ----
 
 
 async def test_create_consults_the_owner_validator_and_refuses_on_messages(wired):
@@ -1381,136 +1351,6 @@ async def test_owner_validator_receives_the_full_route_model_and_candidate(wired
     # echo-tool is a base tool, not a preset, so its candidate body is None.
     assert seen["candidate"] is None
     assert "chat" not in wired.rows
-
-
-async def test_platform_rule_refuses_an_asking_agent_with_no_reply_resume(wired):
-    """The platform's own asking-agent rule runs with NO registration (it is plain bind-check code,
-    not a registry entry): an agent whose tool_names include ``ask`` bound with neither ``reply_expr``
-    nor ``resume_expr`` is refused, and no row is written."""
-    with pytest.raises(ValidationRejectedError, match="no reply_expr and no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api:conversations-messages",
-            target_kind="tool",
-            target_name="asker",
-            runs_as="svc",
-            callback_url="https://example.com/cb",
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_refuses_when_only_one_expr_is_present(wired):
-    """The asking agent needs BOTH exprs: a route giving only ``reply_expr`` is still refused, the
-    message naming the one still missing."""
-    with pytest.raises(ValidationRejectedError, match="no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api:conversations-messages",
-            target_kind="tool",
-            target_name="asker",
-            runs_as="svc",
-            callback_url="https://example.com/cb",
-            reply_expr=TemplatedText(content=".result"),
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_passes_an_asking_agent_with_reply_and_resume(wired):
-    """The asking agent binds cleanly once the route carries both ``reply_expr`` and ``resume_expr``."""
-    result = await ops.create_conversation_route(
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="tool",
-        target_name="asker",
-        runs_as="svc",
-        callback_url="https://example.com/cb",
-        reply_expr=TemplatedText(content=".result"),
-        resume_expr=TemplatedText(content="$parked[0].id"),
-    )
-    assert result["created"] is True
-
-
-async def test_platform_rule_ignores_a_non_asking_agent(wired):
-    """The platform rule only fires for an agent that can ask: a plain agent (no ``ask`` in its
-    tool_names) binds with no exprs at all."""
-    result = await ops.create_conversation_route(
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="agent",
-        target_name="relay",
-        runs_as="svc",
-        callback_url="https://example.com/cb",
-    )
-    assert result["created"] is True
-
-
-async def test_platform_rule_fires_for_an_asking_agent_reached_as_a_tool(wired):
-    """An agent reached through the ``tool`` kind (its run tool) resolves to the agent, so the
-    asking-agent rule fires there too — a second name is not a way around the check."""
-    with pytest.raises(ValidationRejectedError, match="no reply_expr and no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api:conversations-messages",
-            target_kind="tool",
-            target_name="asker",
-            runs_as="svc",
-            callback_url="https://example.com/cb",
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_reads_baked_tool_names_for_a_preset_over_an_agent(wired):
-    """A preset over an agent binds only as ``tool`` and BAKES the agent's tool_names; the asking-agent
-    rule reads the baked list from the candidate body. A preset baking ``ask`` with no reply/resume is
-    refused; one baking an empty list overrides the agent to not-asking and binds."""
-    from tai42_contract.presets import PresetBody
-
-    from tai42_skeleton.conversations.target_validators import target_bind_refusal_lines
-
-    route = ApiConversationRouteCreate(
-        route_name="chat",
-        door="api:conversations-messages",
-        target_kind="tool",
-        target_name="asker-preset",
-        runs_as="svc",
-        callback_url="https://example.com/cb",
-    )
-
-    asking = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": ["ask"]})
-    lines = await target_bind_refusal_lines(route, asking)
-    assert any("no reply_expr and no resume_expr" in line for line in lines)
-
-    quiet = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": []})
-    assert await target_bind_refusal_lines(route, quiet) == []
-
-
-async def test_platform_rule_names_the_agent_and_the_preset_that_runs_it(wired):
-    """The asking-agent line names the agent whose run tool a route targets, and names both the preset and
-    the agent it runs when the route targets a preset over the agent."""
-    from tai42_contract.conversation_target import ConversationTargetKind
-    from tai42_contract.presets import PresetBody
-
-    from tai42_skeleton.conversations.target_validators import target_bind_refusal_lines
-
-    def _route(target_kind: ConversationTargetKind, target_name: str) -> ApiConversationRouteCreate:
-        return ApiConversationRouteCreate(
-            route_name="chat",
-            door="api:conversations-messages",
-            target_kind=target_kind,
-            target_name=target_name,
-            runs_as="svc",
-            callback_url="https://example.com/cb",
-        )
-
-    assert await target_bind_refusal_lines(_route("tool", "asker"), None) == [
-        "agent 'asker' can ask its caller (its tool_names include 'ask') but the route declares no "
-        "reply_expr and no resume_expr: a caller-ask has no reply/resume path"
-    ]
-    asking = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": ["ask"]})
-    assert await target_bind_refusal_lines(_route("tool", "asker-preset"), asking) == [
-        "preset 'asker-preset' runs agent 'asker', which can ask its caller (its tool_names include 'ask') "
-        "but the route declares no reply_expr and no resume_expr: a caller-ask has no reply/resume path"
-    ]
 
 
 # -- A preset write re-checks the routes still bound to the preset ----
@@ -1857,12 +1697,8 @@ def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired,
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     sessions_owned_by(monkeypatch, "someone-else")
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
@@ -1885,13 +1721,10 @@ def test_the_http_door_names_runs_as_on_its_refusal(wired, monkeypatch):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations import _authority as authority
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     set_access_control(monkeypatch, enable=False)
     monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
@@ -1915,12 +1748,8 @@ def test_the_http_door_answers_a_400_for_a_door_expr_on_an_agent_target(wired):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(

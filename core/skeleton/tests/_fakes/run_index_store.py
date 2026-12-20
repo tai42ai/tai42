@@ -75,23 +75,27 @@ class RecordingRunIndexStore:
         outcome: RunOutcome,
         ended_at: str,
         *,
+        error: str | None = None,
         trace_id: str | None = None,
         interaction_id: str | None = None,
         resumed_interactions: list[str] | None = None,
         attempts: list[dict[str, Any]] | None = None,
         connections: list[dict[str, Any]] | None = None,
+        calls: list[dict[str, Any]] | None = None,
         usage: TokenUsage | None = None,
     ) -> None:
         self.terminals.append(
             {
                 "run_id": run_id,
                 "outcome": outcome,
+                "error": error,
                 "ended_at": ended_at,
                 "trace_id": trace_id,
                 "interaction_id": interaction_id,
                 "resumed_interactions": resumed_interactions,
                 "attempts": attempts,
                 "connections": connections,
+                "calls": calls,
                 "usage": usage,
             }
         )

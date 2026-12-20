@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 from tai42_contract.states import StateBinding, StateContext
 
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.door_run import door_run
@@ -59,7 +60,7 @@ async def bind_input(app: TaiMCP, binding: StateBinding, context: StateContext, 
     except InputBindingError:
         raise
     except Exception as exc:
-        raise InputBindingError(f"state binding injection failed: {exc}") from exc
+        raise InputBindingError(f"state binding injection failed: {error_text(exc)}") from exc
     try:
         return ShapedInput.model_validate(run_input)
     except ValidationError as exc:
@@ -111,7 +112,7 @@ class BoundInput:
         except InputBindingError:
             raise
         except Exception as exc:
-            raise InputBindingError(f"state binding update failed: {exc}") from exc
+            raise InputBindingError(f"state binding update failed: {error_text(exc)}") from exc
 
 
 __all__ = ["BoundInput", "InputBinding", "InputBindingError", "bind_input"]

@@ -130,17 +130,20 @@ TAI_E2E_IDENTITY=fixture TAI_E2E_STORAGE=fixture uv run --no-sync pytest tests/r
 backend seam, so the non-default backend legs deselect it with
 `-m "not backendless"` instead of re-running it three times.
 
-### The checkpoint Redis (agents state)
+### The checkpoint Redis (langgraph checkpoint/store)
 
 The langgraph `redis` checkpoint/store provider needs the RediSearch + RedisJSON
 modules, which `redis:7-alpine` does not carry. A second, module-capable Redis is
-compose-gated behind the `agents-redis` profile and pointed at by
-`TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`); the specs that drive it skip
-loudly with the compose hint when it is unset, and session start fails loudly if
+compose-gated behind the `checkpoint-redis` profile and pointed at by
+`TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`). When it is unset the
+`checkpoint_providers` redis stack skips loudly with the compose hint, and the
+`model_call` stacks that allocate a checkpoint DB (`model_call_stack`,
+`model_call_summary_stack`, `model_call_bounds_stack`) error at resource
+allocation; `model_call_memory_stack` needs none. Session start fails loudly if
 the URL points at an image without the modules.
 
 ```bash
-docker compose --profile agents-redis up -d
+docker compose --profile checkpoint-redis up -d
 ```
 
 ## Bug classes
@@ -154,7 +157,7 @@ docker compose --profile agents-redis up -d
 | Cross-process lost-update on shared config files | `tests/crossworker/` |
 | Cross-worker config-write exclusion (a marker on a key a concurrent profile drops) | `tests/crossworker/` |
 | Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors) | `tests/redis_semantics/`, `tests/interactions/`, `tests/connectors/` |
-| Cross-repo running-service contract (agents, webhooks, tool-runs, storage, monitoring) | `tests/agents/`, `tests/webhooks/`, ... |
+| Cross-repo running-service contract (model calls, webhooks, tool-runs, storage, monitoring) | `tests/model_call/`, `tests/webhooks/`, ... |
 | Process-global socket-state bleed (proxy extension) | `tests/proxy/` |
 | Reload / control-plane fan-out divergence | `tests/reload/` |
 | Plugin-switch (backend / identity / storage variants, broker isolation) | `tests/backend/`, `tests/storage/` |

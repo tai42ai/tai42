@@ -162,14 +162,26 @@ class _StoreWritesBase(_StoreKeys):
         )
 
     def _queue_prune(
-        self, pipe: Any, interaction_id: str, group_id: str | None, prune: _PruneFields, *, reason: str | None
+        self,
+        pipe: Any,
+        interaction_id: str,
+        group_id: str | None,
+        prune: _PruneFields,
+        *,
+        reason: str | None,
+        mark: str | None = None,
     ) -> None:
         """Enqueue a pending question's prune: its state, every pending index, its removed event, the settle it owes.
 
         A prune before the deadline withdraws the question, so it owes its delivering channel a
         ``withdrawn`` settle. The run index is the caller's: a kill keeps the member there until its
-        kill-due record's clear.
+        kill-due record's clear. ``mark`` is the cause the question's withdrawn mark keeps until its
+        deadline, ``None`` where the question leaves none.
         """
+        now_ms = ttl.now_ms()
+        remaining_ms = ttl.instant_ms(prune.timeout_at) - now_ms
+        if mark is not None and remaining_ms > 0:
+            pipe.set(self.withdrawn_key(interaction_id), mark, px=remaining_ms)
         pipe.delete(self.state_key(interaction_id))
         pipe.zrem(self._open_key_for(prune.to), interaction_id)
         # Drop any async-expiry member alongside the state (a no-op for a sync question, never a member).
@@ -206,5 +218,5 @@ class _StoreWritesBase(_StoreKeys):
             to=prune.to,
             timeout_at=prune.timeout_at,
             end="withdrawn",
-            now_ms=ttl.now_ms(),
+            now_ms=now_ms,
         )

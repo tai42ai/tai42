@@ -32,6 +32,7 @@ from tai42_skeleton.app.bus.models import (
     _utcnow_iso,
 )
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                     **responder,
                     "phase": "terminal",
                     "outcome": OpOutcome.failed.value,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": named_error_text(exc),
                 }
                 stated = None if failure_payload is None else failure_payload(op_payload, exc)
                 if stated is not None:

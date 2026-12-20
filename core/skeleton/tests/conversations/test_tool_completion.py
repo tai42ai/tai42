@@ -193,6 +193,27 @@ async def test_deliver_tool_completion_unmappable_success_delivers_error_notice(
     assert rec.answer == spanish
 
 
+async def test_a_late_result_that_is_no_reply_on_a_route_with_no_reply_expr_says_what_to_set(
+    conversations_env, monkeypatch
+):
+    _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
+    out = await _fire_tool(
+        result=["hello", {"type": "image", "data": "eA==", "mimeType": "image/png"}],
+        status=PARK_COMPLETION_SUCCEEDED,
+        thread_id="bridge:tool-line:+15550002222",
+        completion_id="tc-no-reply",
+    )
+    await _settle()
+    assert out == {"message_id": "tc-no-reply"}
+    record = await _store().get_record("tc-no-reply")
+    assert record is not None
+    assert record.error is not None
+    assert (
+        "the tool's result is not a reply: element 1 is not a message part; "
+        "set a reply_expr on the route that builds the reply"
+    ) in record.error
+
+
 async def test_deliver_tool_completion_silent_reply_delivers_nothing(conversations_env, monkeypatch):
     # A success whose reply_expr maps to null is a designed silent outcome: nothing delivered,
     # and a terminal silent record anchors it — the landing the turn's held outcome writes settle on.

@@ -13,6 +13,7 @@ from tai42_contract.connectors.providers import ConnectorDescriptor, ConnectorWa
 
 from tai42_skeleton.connectors.runtime.resolver import chosen_signin_record
 from tai42_skeleton.connectors.service.connection_service.validation import installed_connector
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.sessions.signin_order import SigninFallback, signin_credential
 
 
@@ -64,7 +65,7 @@ async def session_way_hosts(kind: AgentKind, owner: str) -> list[str]:
     try:
         return await _read_way_hosts(connector_id, kind, owner)
     except Exception as exc:
-        raise WayHostsUnreadError(str(exc) or type(exc).__name__) from exc
+        raise WayHostsUnreadError(error_text(exc)) from exc
 
 
 __all__ = ["WayHostsUnreadError", "session_way_hosts"]
