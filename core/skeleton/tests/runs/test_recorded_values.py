@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import pytest
@@ -47,7 +48,7 @@ class _Live:
     [
         {"items": [1, 2.5, True, None, "\u00e9", 2**80], "empty": {}},
         ["NaN", "-Infinity", "the six characters \\u0000"],
-        {None: 1, 2: "two"},
+        {uuid.UUID(int=1): 1, 2: "two"},
         {"token": SecretValue("s3cr3t"), "live": _Live()},
         "text",
         None,
@@ -58,15 +59,23 @@ def test_a_value_s_json_reads_back_as_the_value_the_row_holds(value: Any) -> Non
     assert json.loads(row_json(value).encoded) == row_value(value)
 
 
+@pytest.mark.parametrize("beside", [None, SecretValue("s3cr3t")], ids=["json", "beside a secret"])
 @pytest.mark.parametrize("encode", [row_json, row_value])
 @pytest.mark.parametrize(
     "refused",
-    [float("nan"), float("-inf"), "cut\x00off", "lone \ud83d"],
-    ids=["nan", "infinity", "nul", "surrogate"],
+    [float("nan"), float("-inf"), "lone \ud83d", 10**4400],
+    ids=["nan", "infinity", "surrogate", "an integer past the digits json.loads reads"],
 )
-def test_a_value_the_row_s_columns_refuse_is_refused(encode: Any, refused: Any) -> None:
+def test_a_value_its_reader_or_the_wire_refuses_is_refused(encode: Any, refused: Any, beside: Any) -> None:
     with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
-        encode({"held": [refused]})
+        encode({"held": [refused], "beside": beside})
+
+
+@pytest.mark.parametrize("value", ["cut\x00off", {"a\x00key": ["cut\x00off"]}], ids=["text", "nested"])
+def test_a_nul_is_encoded_for_a_json_column_and_refused_for_a_jsonb_one(value: Any) -> None:
+    assert json.loads(row_json(value).encoded) == value
+    with pytest.raises(ValueError, match=r"^a NUL character is not stored$"):
+        row_value(value)
 
 
 def test_a_json_value_is_encoded_in_one_pass_with_no_copy_of_it(monkeypatch: pytest.MonkeyPatch) -> None:

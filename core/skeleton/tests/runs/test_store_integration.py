@@ -6,8 +6,9 @@ and keeps a captured id; ``interaction_id`` is first-set-wins), the inclusive
 paging with the ``run_id`` tiebreak on equal ``started_at``, the reader's scope and its
 whole-or-facts read in the one list statement, the trace read through its row, the
 ``run_index_kind_check`` CHECK, the read of one run's row by its id, the prune-by-cutoff, and
-a usage's figures added to a row's under SQL NULL semantics — SQL behavior a fake only
-approximates.
+a usage's figures added to a row's under SQL NULL semantics, and the ``run_calls`` rows of a
+run's nested calls: their order, their column's limits and their removal with the run — SQL
+behavior a fake only approximates.
 
 It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
 live Postgres. Selected without them, the tests fail."""
@@ -28,12 +29,12 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
-from tests._store_sql import execute_store_sql
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.nested_calls import recorded_result
-from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.runs.recorded_values import RowJson, error_text
 from tai42_skeleton.runs.store import PostgresRunIndexStore
 
 from .._env_gated_tiers import require_real_pg
@@ -404,20 +405,80 @@ async def test_an_error_text_the_column_refuses_is_held_with_those_characters_re
     assert (row.outcome, row.error) == ("error", held)
 
 
-@pytest.mark.parametrize("payload", ["cut\x00off", "lone \ud83d", float("nan")])
-async def test_a_call_whose_result_the_column_refuses_leaves_the_row_s_terminal_written(
+async def test_entries_appended_in_several_writes_read_back_in_order_on_each_run_s_own_row(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    one, other = f"{token}-one", f"{token}-other"
+    for run in (one, other):
+        await _start(s, token, run)
+    async with _transaction() as conn:
+        await s.append_calls_in(conn, one, [{"call_id": "c-9"}, {"call_id": "c-1"}])
+    await _appended(s, other, {"call_id": "o-1"})
+    await _appended(s, one, {"call_id": "c-5"})
+    await s.update_outcome(one, "success", _iso(1), calls=[{"call_id": "c-3"}, {"call_id": "c-2"}])
+    held = {one: ["c-9", "c-1", "c-5", "c-3", "c-2"], other: ["o-1"]}
+    listed = await _rows(s, RunIndexFilter(preset=token))
+    assert {row.run_id: [entry["call_id"] for entry in row.calls] for row in listed} == held
+    row = await s.get(one)
+    assert row is not None
+    assert [entry["call_id"] for entry in row.calls] == held[one]
+
+
+async def test_a_pruned_run_leaves_no_entry(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    pruned, kept = f"{token}-pruned", f"{token}-kept"
+    for run, at in ((pruned, 0), (kept, 20)):
+        await _start(s, token, run, started_at=_iso(at))
+        await _appended(s, run, {"call_id": run})
+    await s.prune(_BASE + timedelta(seconds=10))
+    count = "SELECT count(*) FROM run_calls WHERE run_id = %s"
+    assert [await fetch_store_value(count, (run,)) for run in (pruned, kept)] == [0, 1]
+
+
+async def test_entries_that_together_pass_the_size_of_one_jsonb_value_are_all_written_and_the_run_ends(
+    store: tuple[PostgresRunIndexStore, str],
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    size = 90_000_000
+    result = RowJson(b'"%s"' % (b"x" * size))
+    await s.update_outcome(run, "success", _iso(1), calls=[{"result": result}] * 3)
+    assert await fetch_store_value("SELECT outcome FROM run_index WHERE run_id = %s", (run,)) == "success"
+    held = "SELECT array_agg(length(entry->>'result')) FROM run_calls WHERE run_id = %s"
+    assert await fetch_store_value(held, (run,)) == [size] * 3
+
+
+async def test_a_call_s_result_holding_a_nul_reads_back_as_it_was(store: tuple[PostgresRunIndexStore, str]) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    await s.update_outcome(run, "success", _iso(1), calls=[recorded_result("echo", "cut\x00off", lambda given: given)])
+    row = await s.get(run)
+    assert row is not None
+    assert row.calls == [{"ok": True, "result": "cut\x00off"}]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["lone \ud83d", float("nan"), {"n": 10**4400}, {"n": 10**140_000}],
+    ids=["surrogate", "nan", "4401 digits", "140001 digits"],
+)
+async def test_a_call_whose_result_no_reader_takes_leaves_the_row_s_terminal_written(
     store: tuple[PostgresRunIndexStore, str], payload: Any
 ) -> None:
     s, token = store
     run = f"{token}-r1"
     await _start(s, token, run)
-    with pytest.raises(DataError):
+    with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
         await s.update_outcome(run, "success", _iso(1), calls=[{"ok": True, "result": payload}])
     recorded = recorded_result("echo", payload, lambda result: result)
     await s.update_outcome(run, "success", _iso(1), calls=[recorded])
     row = await s.get(run)
     assert row is not None
     assert (row.outcome, row.calls) == ("success", [{"ok": True}])
+    assert [listed.calls for listed in await _rows(s, RunIndexFilter(preset=token))] == [[{"ok": True}]]
 
 
 async def test_a_usage_is_added_to_the_figures_before_and_after_the_terminal_write(

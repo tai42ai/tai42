@@ -1,4 +1,4 @@
-"""The nested calls of a run: one entry per call, collected in memory and written on the run's row.
+"""The nested calls of a run: one entry per call, collected in memory and written beside the run's row.
 
 A nested dispatch opens no row of its own. Whoever holds the row arms :func:`collecting_nested_calls` around the
 dispatch it records; every nested dispatch inside it, at any depth, adds its entry to that one list as it ends.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -78,7 +78,7 @@ def recorded_digest(name: str, arguments: Mapping[str, Any]) -> str | None:
 def recorded_result(name: str, result: Any, value_of: Callable[[Any], Any]) -> dict[str, Any]:
     """The outcome of nested call ``name`` that answered ``result``, recorded as the value ``value_of`` reads of it.
 
-    The result is held as the JSON the row's write sends. A result the row cannot hold is left out.
+    The result is held as the JSON the entry's write sends. A result the entry cannot hold is left out.
     """
     return {"ok": True, **recordable(_called(name), "result", lambda given: row_json(value_of(given)), result)}
 
@@ -116,30 +116,29 @@ def nested_call_entry(
 
 
 def _part_json(part: Any) -> bytes:
-    return part.encoded if isinstance(part, RowJson) else json.dumps(part).encode()
+    return (part if isinstance(part, RowJson) else row_json(part)).encoded
 
 
-def _pieces(entries: Sequence[Mapping[str, Any]]) -> Iterator[bytes]:
-    for index, entry in enumerate(entries):
-        yield b", {" if index else b"{"
-        for place, (name, part) in enumerate(entry.items()):
-            yield b", " if place else b""
-            yield _part_json(name)
-            yield b": "
-            yield _part_json(part)
-        yield b"}"
+def _pieces(entry: Mapping[str, Any]) -> Iterator[bytes]:
+    yield b"{"
+    for place, (name, part) in enumerate(entry.items()):
+        yield b", " if place else b""
+        yield _part_json(name)
+        yield b": "
+        yield _part_json(part)
+    yield b"}"
 
 
-def calls_json(entries: Sequence[Mapping[str, Any]]) -> bytes:
-    """``entries`` as the JSON array the row's ``calls`` take; a part held encoded goes in as it is, copied once."""
-    return b"".join((b"[", *_pieces(entries), b"]"))
+def entry_json(entry: Mapping[str, Any]) -> bytes:
+    """``entry`` as the JSON its row takes; a part held encoded goes in as it is, copied once."""
+    return b"".join(_pieces(entry))
 
 
 __all__ = [
     "arguments_digest",
-    "calls_json",
     "collecting_nested_calls",
     "engine_call",
+    "entry_json",
     "nested_call_entry",
     "open_nested_calls",
     "recorded_digest",

@@ -22,7 +22,7 @@ from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
-from tai42_skeleton.tools.run_value import _tool_result_value
+from tai42_skeleton.tools.run_value import _tool_result_value, tool_return_value
 
 
 class SchemaInputTool(TransformedTool):
@@ -79,7 +79,7 @@ async def run_transformed_tool_with_result(
     if gate.has_typed_return:
         return TransformedRun(result, gate.typed_return)
     if gate.has_payload:
-        return TransformedRun(result, gate.payload)
+        return TransformedRun(result, tool_return_value(tool.name, gate.payload))
     return TransformedRun(result, _tool_result_value(result))
 
 

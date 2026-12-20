@@ -10,14 +10,14 @@ from tai42_contract.monitoring import TokenUsage
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.runs.models import RunKind, RunOutcome
-from tai42_skeleton.runs.nested_calls import calls_json
+from tai42_skeleton.runs.nested_calls import entry_json
 
 
 class RecordingRunIndexStore:
     """Keeps each start and terminal write as a dict of its arguments, in write order.
 
-    A start holds ``session_id`` and ``turn`` only when the write sets them, and a terminal its ``calls`` as the
-    row's column reads them back.
+    A start holds ``session_id`` and ``turn`` only when the write sets them, and a terminal its ``calls`` as
+    their column reads them back.
 
     ``start_error`` makes every start write raise before it is kept; ``terminal_error`` makes
     every terminal write raise after it is kept.
@@ -98,7 +98,7 @@ class RecordingRunIndexStore:
                 "resumed_interactions": resumed_interactions,
                 "attempts": attempts,
                 "connections": connections,
-                "calls": None if calls is None else json.loads(calls_json(calls)),
+                "calls": None if calls is None else [json.loads(entry_json(entry)) for entry in calls],
                 "usage": usage,
             }
         )

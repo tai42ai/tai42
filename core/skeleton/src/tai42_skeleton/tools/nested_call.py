@@ -18,6 +18,7 @@ from tai42_skeleton.runs.nested_calls import (
     recorded_result,
     taking_engine_call_id,
 )
+from tai42_skeleton.runs.recorded_values import failure_text
 from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts, recorded_by_its_caller
 from tai42_skeleton.tools.door_run import outermost_run
 from tai42_skeleton.tools.reveal_gate import secret_was_revealed
@@ -44,7 +45,8 @@ async def recording_a_nested_call(
 
     The outermost dispatch is the run's row itself, a call its caller records has its entry there, and a run no row
     records collects none: each is run as it is. An entry is added however the dispatch ends, a refusal before the
-    tool ran and a cancel among them; one the turn's spent budget ended holds the error the turn's caller gets.
+    tool ran and a cancel among them; one the turn's spent budget ended holds the error the turn's caller gets. Its
+    name is written as a failure's text is stored, for a call may name no tool there is.
     ``reduced`` is whether ``dispatch`` answers the run's value itself rather than its door's form of it.
     """
     with taking_engine_call_id() as call_id:
@@ -70,7 +72,7 @@ async def recording_a_nested_call(
                 entries.append(
                     nested_call_entry(
                         call_id=call_id,
-                        name=key,
+                        name=failure_text(key),
                         arguments_digest=digest,
                         outcome=outcome,
                         attempts=attempts,

@@ -476,8 +476,9 @@ class _Spelled(BaseModel):
         (_Measured(reading=math.nan), "nan"),
         ({"rows": [_Measured(reading={"x": math.inf})]}, "inf"),
         (_Spelled(reading=-math.inf), "-inf"),
+        (_Spelled(reading=math.nan), "nan"),
     ],
-    ids=["dict", "list", "model", "nested-model", "model-spelling-it-as-text"],
+    ids=["dict", "list", "model", "nested-model", "model-spelling-it-as-text", "model-spelling-a-nan-as-text"],
 )
 def test_a_result_holding_a_non_finite_float_is_refused_never_rendered_as_null(result: object, value: str):
     reg = OperationRegistry()
