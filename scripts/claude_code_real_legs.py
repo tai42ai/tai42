@@ -61,7 +61,7 @@ PYTEST_COMMAND = [
     "pytest",
     "-q",
     "--timeout=120",
-    "--basetemp=stacks-tmp",
+    "--basetemp=stacks-tmp-claude-code-real",
     "-o",
     "log_cli=true",
     "--junitxml=junit-claude-code-real.xml",

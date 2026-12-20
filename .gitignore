@@ -35,6 +35,6 @@ REAL_E2E_CREDENTIALS.env
 .cache/
 site/
 
-# pytest --basetemp of the e2e suites: ci.yml pins e2e/stacks-tmp, a host run names its own .stacks-tmp*
-stacks-tmp/
+# pytest --basetemp of the e2e suites: ci.yml pins e2e/stacks-tmp and e2e/stacks-tmp-<invocation>, a host run names its own .stacks-tmp*
+stacks-tmp*/
 .stacks-tmp*/

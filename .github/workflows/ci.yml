@@ -512,17 +512,20 @@ jobs:
         # coverage accumulated (--cov-append); the final report applies the package's
         # fail_under against the COMBINED data. The service starts each job empty, and the
         # integration fixtures apply their schema and use per-run unique keys. The
-        # ``process_namespace`` tests run in the process-namespace job instead.
+        # ``process_namespace`` tests run in the process-namespace job instead. The
+        # integration pass runs after a red offline pass, and the step fails on either.
         if: ${{ matrix.dir == 'core/kit' }}
         working-directory: ${{ matrix.dir }}
         run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration and not process_namespace" --cov --cov-report= --cov-fail-under=0
+          set -uo pipefail
+          status=0
+          uv run --no-sync pytest -m "not integration and not process_namespace" --cov --cov-report= --cov-fail-under=0 || status=$?
           TAI42_KIT_REAL_PG=1 \
           TAI_DATABASE_DEFAULT_PG_HOST=localhost \
           TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
           TAI42_KIT_REAL_REDIS_URL=redis://localhost:6380 \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing || status=$?
+          exit "$status"
       - name: Pytest (accounts-postgres — offline suite + real-Postgres integration suite)
         # The stores' named-constraint split, advisory-locked bootstrap/last-admin guard,
         # session sweeping, invite consumption, and backup round-trip are exercised against
@@ -533,16 +536,19 @@ jobs:
         # report applies the package's fail_under against the COMBINED data. The service
         # starts each job empty; the integration fixtures apply the plugin's own shipped
         # migration chain through the kit runner and TRUNCATE the account tables per test.
+        # The integration pass runs after a red offline pass, and the step fails on either.
         if: ${{ matrix.dir == 'plugins/accounts-postgres' }}
         working-directory: ${{ matrix.dir }}
         run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration" --cov --cov-report= --cov-fail-under=0
+          set -uo pipefail
+          status=0
+          uv run --no-sync pytest -m "not integration" --cov --cov-report= --cov-fail-under=0 || status=$?
           TAI42_ACCOUNTS_REAL_PG=1 \
           TAI_DATABASE_DEFAULT_PG_HOST=localhost \
           TAI_DATABASE_DEFAULT_PG_DB=postgres \
           TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing || status=$?
+          exit "$status"
       - name: Packaged descriptor
         # Plugins only: the wheel is what users install, so build it from root and
         # assert the descriptor travels inside it at the import path the loader
@@ -1099,43 +1105,52 @@ jobs:
         if: matrix.sets == 'suite'
         working-directory: e2e
         run: >-
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-suite -o log_cli=true
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
           --splits ${{ matrix.splits }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
         # switch itself is exercised rather than pinned to one provider. Only the
         # identity/storage-bearing suites — the other seams do not touch these axes.
+        id: fixture_axis
         if: matrix.sets == 'variant-axes'
         working-directory: e2e
         env:
           TAI_E2E_IDENTITY: fixture
           TAI_E2E_STORAGE: fixture
         run: >-
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true --junitxml=junit-fixture-axis.xml
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-fixture-axis -o log_cli=true --junitxml=junit-fixture-axis.xml
           tests/redis_semantics tests/storage tests/harness
       - name: Run the s3 storage axis (default leg)
         # Third storage-axis value: the s3 provider against a MinIO object store. A
         # `services:` block can't set MinIO's `server` command, so bring the
         # compose `storage` profile up here; the variant defaults (endpoint :9002,
         # user minio / secret miniosecret) match the compose service, so no coordinate
-        # env is needed. Only the storage suite touches this axis.
-        if: matrix.sets == 'variant-axes'
+        # env is needed. Only the storage suite touches this axis. It runs after a red
+        # axis before it, as each axis's tests are independent of the others'.
+        id: s3_axis
+        if: >-
+          !cancelled() && matrix.sets == 'variant-axes'
+          && (success() || steps.fixture_axis.outcome == 'failure')
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: s3
         run: |
           scripts/compose-up.sh storage storage-minio
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-s3-storage.xml tests/storage
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-s3-storage --junitxml=junit-s3-storage.xml tests/storage
       - name: Run the github storage axis (default leg)
         # Fourth storage-axis value: the github provider against the in-process fake
         # GitHub REST stub (brought up by tests/storage/conftest; variant default base
-        # :9099), so no external infra. Only the storage suite touches this axis.
-        if: matrix.sets == 'variant-axes'
+        # :9099), so no external infra. Only the storage suite touches this axis. It
+        # runs after a red axis before it, as each axis's tests are independent of the
+        # others'.
+        if: >-
+          !cancelled() && matrix.sets == 'variant-axes'
+          && (success() || steps.fixture_axis.outcome == 'failure' || steps.s3_axis.outcome == 'failure')
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: github
-        run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
+        run: uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-github-storage --junitxml=junit-github-storage.xml tests/storage
       - name: Bring up the sandbox engine (default leg)
         # The real rootless container engine the next two steps run the docker sandbox
         # provider against.
@@ -1152,16 +1167,19 @@ jobs:
         # environment image. The process-based fake sandbox carries the sandbox
         # surface on every other leg, so this is backend-invariant and one leg
         # suffices: the default (arq) leg.
+        id: sandbox_docker
         if: matrix.sets == 'sandbox-engine'
         working-directory: e2e
-        run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
+        run: uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-sandbox-docker --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
       - name: Run the real Claude Code legs (default leg)
         # The tests marked claude_code_real, which the suite's step deselects: turns on
         # the real engine, on a vendor credential only this step holds. It runs where the
         # run sees either secret; the script runs the legs whose credential is present,
-        # the others left out of the run with their reason in pytest's summary.
+        # the others left out of the run with their reason in pytest's summary. It runs
+        # after a red docker sandbox leg, on the engine that leg ran on.
         if: >-
-          matrix.sets == 'sandbox-engine'
+          !cancelled() && matrix.sets == 'sandbox-engine'
+          && (success() || steps.sandbox_docker.outcome == 'failure')
           && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')
         env:
           ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
@@ -1172,7 +1190,8 @@ jobs:
       - name: Warn that the real Claude Code legs did not run (default leg)
         # A run that sees neither secret (a fork's pull request) is green without them.
         if: >-
-          matrix.sets == 'sandbox-engine'
+          !cancelled() && matrix.sets == 'sandbox-engine'
+          && (success() || steps.sandbox_docker.outcome == 'failure')
           && env.HAS_CLAUDE_CODE_CREDENTIAL != 'true' && env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL != 'true'
         run: |
           echo "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
@@ -1195,21 +1214,20 @@ jobs:
           paths: e2e/junit*.xml
       - name: Upload diagnostics
         # Every stack a test boots is rooted in pytest's temp root, which each
-        # invocation above pins to e2e/stacks-tmp (--basetemp) and KEEP_STACKS keeps
-        # past teardown. Pytest empties that root the first time a test asks for a
-        # temp dir, so the artifact holds the stacks of the last invocation that
-        # booted one, each once (the ``<name>current`` links pytest keeps at the
-        # latest root of each name are left out): a step that fails before its
-        # first stack boots leaves the earlier invocation's stacks in place. Only
-        # the per-process logs travel: a stack's config dir carries the keys the
-        # failure report masks.
+        # invocation above pins to an e2e/stacks-tmp-<invocation> root of its own
+        # (--basetemp) and KEEP_STACKS keeps past teardown. Pytest empties a root the
+        # first time a test asks for a temp dir, so the roots are distinct: an
+        # invocation that runs after a red one leaves the red one's stacks in place.
+        # Each stack travels once (the ``<name>current`` links pytest keeps at the
+        # latest root of each name are left out), and only its per-process logs: a
+        # stack's config dir carries the keys the failure report masks.
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-diagnostics-${{ matrix.backend }}-${{ matrix.part }}
           path: |
-            e2e/stacks-tmp/**/logs/
-            !e2e/stacks-tmp/*current/**
+            e2e/stacks-tmp-*/**/logs/
+            !e2e/stacks-tmp-*/*current/**
           if-no-files-found: ignore
 
   ui-e2e:
@@ -1455,7 +1473,7 @@ jobs:
         # counts, each idle wait's series, the baseline, warm-up, peak and end totals, the
         # largest child, the elapsed time).
         working-directory: e2e
-        run: uv run --no-sync pytest -x -q --basetemp=stacks-tmp -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
+        run: uv run --no-sync pytest -q --basetemp=stacks-tmp -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -94,7 +94,7 @@ def test_both_credentials_run_every_leg_and_print_no_value(
         "pytest",
         "-q",
         "--timeout=120",
-        "--basetemp=stacks-tmp",
+        "--basetemp=stacks-tmp-claude-code-real",
         "-o",
         "log_cli=true",
         "--junitxml=junit-claude-code-real.xml",
