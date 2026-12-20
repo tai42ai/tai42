@@ -4,6 +4,9 @@ index behind a relay a test severs.
 
 Each is seeded with a root key and holds the principals its neutral provider lists, created through the principals
 door before any case runs; its model is the session's scripted stub.
+
+The checkpoint Redis has one usable logical database, and each redis stack holds it until its module ends: a module
+uses at most one of them.
 """
 
 from __future__ import annotations

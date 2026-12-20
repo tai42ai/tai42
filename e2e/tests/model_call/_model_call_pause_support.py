@@ -1,11 +1,13 @@
 """What the pause sets of the model call share: the scripted ask, a paused call's question and its rows, the run's
-subject and the outcome waiting on it, and the pause index as the harness reads it and holds a drive of it.
+subject and the outcome waiting on it, a later call that waits for its thread, and the pause index as the harness
+reads it and holds a drive of it.
 
 A bare-name sibling module (the suite's convention).
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
@@ -14,6 +16,7 @@ from typing import Any
 from redis.asyncio import Redis
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_skeleton.operations.model_call.pause.index import PAUSE_NAMESPACE
+from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CAUSE
 from tai42_skeleton.settings.model_call import ModelCallRedisSettings
 
 from tai42_e2e.httpapi import ApiClient
@@ -25,11 +28,16 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
+from ._model_call_support import called
+
 #: The probe tool that asks asynchronously.
 ASK = "e2e_model_call_async_ask"
 
 #: The probe tool that holds its call until the harness releases it.
 HOLD = "e2e_hold_until_released"
+
+#: The result a question withdrawn by a later call on its thread leaves.
+WITHDRAWN = f"withdrawn: {LATER_CALL_CAUSE}"
 
 
 def asking(question: str, *, on_expiry: str = "kill", expiry_seconds: float = 3600) -> dict[str, Any]:
@@ -59,6 +67,14 @@ def paused_on(body: dict[str, Any]) -> str:
     """The interaction id a paused call's answer names."""
     assert "answer" not in body, body
     return body["pause"]["suspended"]["interaction_id"]
+
+
+async def waiting_call(api: ApiClient, body: dict[str, Any]) -> asyncio.Task[dict[str, Any]]:
+    """A call of ``body`` under way, still waiting after two reads of its paused thread."""
+    call = asyncio.create_task(called(api, body))
+    await asyncio.sleep(2)  # noqa: TID251 — the call reads the paused thread each second; it waits past two reads
+    assert not call.done()
+    return call
 
 
 async def row_with(api: ApiClient, interaction_id: str, door: str) -> dict[str, Any]:
@@ -158,6 +174,7 @@ async def step_ended(stack: TaiStack, thread_key: str) -> None:
 __all__ = [
     "ASK",
     "HOLD",
+    "WITHDRAWN",
     "answer",
     "asking",
     "asking_call",
@@ -174,4 +191,5 @@ __all__ = [
     "stack_pause_index",
     "step_ended",
     "taken_from",
+    "waiting_call",
 ]

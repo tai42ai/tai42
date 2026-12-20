@@ -3,13 +3,11 @@
 Over ``model_call_stack``: two asks of one step resume the run once, after the second answer; an ask to the caller is
 answered by a run on the call's subject through ``resume_parked``; a resume runs as the account the run paused as,
 whoever answered; the end of a run started on a ``subject`` waits there until a visit takes it; a second answer is
-refused and runs nothing. A pause outlives a sweep that meets its thread marked finished past its retention. Over
-``model_call_bounds_stack`` an answer redelivered while its run drives runs nothing twice.
+refused and runs nothing. A pause outlives a sweep that meets its thread marked finished past its retention.
 """
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -21,17 +19,13 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.session_setup import account, person, person_key
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tcprelay import TcpRelay
 
 from ._model_call_pause_support import (
     ASK,
-    HOLD,
     answer,
     asking,
     asking_call,
     entries_on,
-    held,
-    holding,
     paused_on,
     pending_with,
     ran_on,
@@ -156,23 +150,3 @@ async def test_a_pause_outlives_a_sweep(
     resumed = await row_with(api, interaction_id, "continuation")
     assert (resumed["kind"], resumed["outcome"]) == ("model-call", "success")
     assert "still here" in tool_messages(sent_messages(llm_stub))[0]
-
-
-async def test_an_answer_redelivered_while_its_run_drives_runs_nothing_twice(
-    model_call_bounds_stack: tuple[TaiStack, TcpRelay], llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    stack, _relay = model_call_bounds_stack
-    api = person(stack, uniq)
-    hold = uniq("hold")
-    llm_stub.reset()
-    llm_stub.script([asking(uniq("question")), holding(hold), {"content": "once"}])
-
-    interaction_id = paused_on(await called(api, {"input": text_input(uniq("ask me")), "tools": [ASK, HOLD]}))
-    await answer(api, interaction_id, "go on")
-    await held(stack, hold)
-    await asyncio.sleep(4)  # noqa: TID251 — past the first redeliveries of the answer, one second and up apart
-    stack.infra.redis.release(hold)
-
-    assert (await row_with(api, interaction_id, "continuation"))["outcome"] == "success"
-    assert len(decoded_records(stack, hold)) == 1
-    assert len(llm_stub.requests) == 3
