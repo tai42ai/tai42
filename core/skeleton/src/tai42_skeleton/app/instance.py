@@ -437,7 +437,7 @@ def _register_platform_state_seams(app: TaiMCP) -> None:
 
     The consumer-lister and attach-validator registries are reset on each start(), so the
     platform-owned entries re-register at boot and on every reload (the public seams are for
-    plugins, which register their own). The consumer listers (hooks/schedules/agents/presets) show a
+    plugins, which register their own). The consumer listers (hooks/schedules/presets) show a
     state bound only by one of them as a consumer and refuse its deletion; the attach validator
     keeps a programs template off a state a stored door binding reads or changes through a custom jq.
     """

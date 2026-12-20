@@ -283,7 +283,7 @@ class FoldReport(BaseModel):
 class StateConsumerList(RootModel[list[ConsumerRow]]):
     """The bare-list body of ``state_consumers`` — everything that binds the state.
 
-    Each is a ``ConsumerRow`` (hooks, schedules, agents, and any consumer engine); an unlistable consumer family
+    Each is a ``ConsumerRow`` (hooks, schedules, presets and a plugin's own); an unlistable consumer family
     is a labelled ``unavailable`` row.
     """
 

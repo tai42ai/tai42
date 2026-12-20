@@ -723,7 +723,7 @@ class WritesPage(BaseModel):
 class ConsumerLink(BaseModel):
     """Where the Studio opens a consumer.
 
-    A feature ``token`` + ``search`` (a states page → hooks/scheduling/agents cross-link) OR a
+    A feature ``token`` + ``search`` (a states page → hooks/scheduling/presets cross-link) OR a
     ``plugin_path`` + ``search`` (a plugin's own screen). All optional — a consumer that renders no
     link supplies none.
     """
@@ -738,7 +738,7 @@ class ConsumerLink(BaseModel):
 class ConsumerRow(BaseModel):
     """One thing that binds a state, as the Consumers tab reads it.
 
-    Its ``kind`` (hook / schedule / agent / preset / a consumer plugin's own kind), ``name``,
+    Its ``kind`` (hook / schedule / preset / a consumer plugin's own kind), ``name``,
     human ``detail`` and optional ``link``. ``unavailable`` (mutually exclusive with the rest) marks a
     consumer family that cannot be listed on this deployment (e.g. no scheduling backend), surfaced
     as a muted line — never swallowed.
