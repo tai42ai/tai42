@@ -28,6 +28,7 @@ and the prune cutoff compare as the real ``timestamptz`` column would; reads yie
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -193,7 +194,7 @@ class _FakeCursor:
                     if connections is not None:
                         r["connections"] = connections.obj
                     if calls is not None:
-                        r["calls"] = calls.obj
+                        r["calls"] = json.loads(calls.dumps(calls.obj))
                     r["cost_usd"] = _added(r["cost_usd"], cost_usd)
                     r["input_tokens"] = _added(r["input_tokens"], input_tokens)
                     r["output_tokens"] = _added(r["output_tokens"], output_tokens)

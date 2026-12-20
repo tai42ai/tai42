@@ -10,15 +10,19 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from pydantic_core import PydanticSerializationError, to_jsonable_python
+from pydantic_core import PydanticSerializationError, to_json, to_jsonable_python
 from tai42_contract.secrets import mask_secrets
 
 logger = logging.getLogger(__name__)
 
 # A text and a JSON string of Postgres refuse these characters.
 _REFUSED_CHARACTER = re.compile("[\x00\ud800-\udfff]")
+
+# How an encode spells a number that is not finite and a NUL character; a text may hold the same spelling.
+_MAYBE_REFUSED = (b"NaN", b"Infinity", b"\\u0000")
 
 
 def json_value(value: Any) -> Any:
@@ -29,16 +33,45 @@ def json_value(value: Any) -> Any:
         return to_jsonable_python(mask_secrets(value), fallback=str)
 
 
-def row_value(value: Any) -> Any:
-    """``value`` as the row's columns hold it; raises ``ValueError`` for a value they refuse.
+@dataclass(frozen=True, slots=True)
+class RowJson:
+    """A value as the JSON a row's column takes, encoded once and written as it is."""
+
+    encoded: bytes
+
+
+def _row_json(held: Any) -> bytes:
+    """JSON value ``held`` as the JSON of the row's columns; raises ``ValueError`` for a value they refuse.
 
     They refuse a number that is not finite, a lone surrogate and a NUL character.
     """
-    held = json_value(value)
     text = json.dumps(held, ensure_ascii=False, allow_nan=False)
-    text.encode()
+    encoded = text.encode()
     if "\\u0000" in text and _holds_nul(held):
         raise ValueError("a NUL character is not stored")
+    return encoded
+
+
+def row_json(value: Any) -> RowJson:
+    """A run's ``value`` as the JSON the row's columns take; raises ``ValueError`` for a value they refuse.
+
+    ``value`` is JSON but for the secrets and the objects it holds. One encode decides a value it takes and spells
+    without a refused number or character: it renders what :func:`json_value` renders and refuses a lone surrogate.
+    Any other value is rendered by :func:`json_value` first.
+    """
+    try:
+        encoded = to_json(value)
+    except PydanticSerializationError:
+        return RowJson(_row_json(json_value(value)))
+    if any(spelling in encoded for spelling in _MAYBE_REFUSED):
+        return RowJson(_row_json(json_value(value)))
+    return RowJson(encoded)
+
+
+def row_value(value: Any) -> Any:
+    """``value`` as the row's columns hold it; raises ``ValueError`` for a value they refuse."""
+    held = json_value(value)
+    _row_json(held)
     return held
 
 
@@ -86,4 +119,13 @@ def named_error_text(error: BaseException) -> str:
     return failure_text(f"{name}: {text}" if text else name)
 
 
-__all__ = ["error_text", "failure_text", "json_value", "named_error_text", "recordable", "row_value"]
+__all__ = [
+    "RowJson",
+    "error_text",
+    "failure_text",
+    "json_value",
+    "named_error_text",
+    "recordable",
+    "row_json",
+    "row_value",
+]

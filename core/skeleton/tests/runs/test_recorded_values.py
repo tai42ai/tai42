@@ -1,10 +1,15 @@
-"""An exception's recorded text: its own, its type's name beside it or in its place where it gives none."""
+"""What a row holds: an exception's text, its type's name beside it or in its place where it gives none, and a value."""
 
 from __future__ import annotations
 
-import pytest
+import json
+from typing import Any
 
-from tai42_skeleton.runs.recorded_values import error_text, named_error_text
+import pytest
+from tai42_contract.secrets import SecretValue
+
+from tai42_skeleton.runs import recorded_values
+from tai42_skeleton.runs.recorded_values import error_text, named_error_text, row_json, row_value
 
 from .._textless_errors import RaisingTextError, textless_errors
 
@@ -28,3 +33,45 @@ def test_what_an_error_s_text_method_raised_is_logged(caplog: pytest.LogCaptureF
     [record] = caplog.records
     assert record.getMessage() == "the text of a RaisingTextError cannot be read"
     assert record.exc_info is not None
+
+
+class _Live:
+    """An object no JSON encoder renders."""
+
+    def __str__(self) -> str:
+        return "a live object"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"items": [1, 2.5, True, None, "\u00e9", 2**80], "empty": {}},
+        ["NaN", "-Infinity", "the six characters \\u0000"],
+        {None: 1, 2: "two"},
+        {"token": SecretValue("s3cr3t"), "live": _Live()},
+        "text",
+        None,
+    ],
+    ids=["json", "spellings in text", "keys", "secret and object", "text", "none"],
+)
+def test_a_value_s_json_reads_back_as_the_value_the_row_holds(value: Any) -> None:
+    assert json.loads(row_json(value).encoded) == row_value(value)
+
+
+@pytest.mark.parametrize("encode", [row_json, row_value])
+@pytest.mark.parametrize(
+    "refused",
+    [float("nan"), float("-inf"), "cut\x00off", "lone \ud83d"],
+    ids=["nan", "infinity", "nul", "surrogate"],
+)
+def test_a_value_the_row_s_columns_refuse_is_refused(encode: Any, refused: Any) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
+        encode({"held": [refused]})
+
+
+def test_a_json_value_is_encoded_in_one_pass_with_no_copy_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    def copied(_value: Any) -> Any:
+        raise AssertionError("the value was copied")
+
+    monkeypatch.setattr(recorded_values, "json_value", copied)
+    assert json.loads(row_json({"items": [1, None, "text"]}).encoded) == {"items": [1, None, "text"]}

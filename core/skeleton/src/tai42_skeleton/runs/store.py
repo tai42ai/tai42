@@ -35,6 +35,7 @@ from tai42_skeleton.runs.models import (
     RunScope,
     ScopedRunRow,
 )
+from tai42_skeleton.runs.nested_calls import calls_json
 
 _COLUMNS = (
     "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
@@ -307,7 +308,7 @@ class PostgresRunIndexStore:
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
         recorded_connections = Json(connections) if connections is not None else None
-        recorded_calls = Json(calls) if calls is not None else None
+        recorded_calls = Json(calls, dumps=calls_json) if calls is not None else None
         cur = await conn.execute(
             _OUTCOME_SQL,
             (
@@ -340,7 +341,8 @@ class PostgresRunIndexStore:
         Before or after the run's terminal write. A run the index does not hold is refused: the entries would be lost.
         """
         cur = await conn.execute(
-            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json(entries), run_id)
+            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s",
+            (Json(entries, dumps=calls_json), run_id),
         )
         _refuse_missing_run(cur, run_id)
 

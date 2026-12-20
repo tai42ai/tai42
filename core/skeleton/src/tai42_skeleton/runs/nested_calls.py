@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from tai42_skeleton.runs.recorded_values import error_text, json_value, recordable, row_value
+from tai42_skeleton.runs.recorded_values import RowJson, error_text, json_value, recordable, row_json
 
 # One shared list: a task created inside the armed block runs on a copy of the context and adds to the same list.
 _nested_calls: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_nested_calls", default=None)
@@ -78,9 +78,9 @@ def recorded_digest(name: str, arguments: Mapping[str, Any]) -> str | None:
 def recorded_result(name: str, result: Any, value_of: Callable[[Any], Any]) -> dict[str, Any]:
     """The outcome of nested call ``name`` that answered ``result``, recorded as the value ``value_of`` reads of it.
 
-    A result the row cannot hold is left out.
+    The result is held as the JSON the row's write sends. A result the row cannot hold is left out.
     """
-    return {"ok": True, **recordable(_called(name), "result", lambda given: row_value(value_of(given)), result)}
+    return {"ok": True, **recordable(_called(name), "result", lambda given: row_json(value_of(given)), result)}
 
 
 def recorded_error(error: BaseException) -> dict[str, Any]:
@@ -115,8 +115,29 @@ def nested_call_entry(
     }
 
 
+def _part_json(part: Any) -> bytes:
+    return part.encoded if isinstance(part, RowJson) else json.dumps(part).encode()
+
+
+def _pieces(entries: Sequence[Mapping[str, Any]]) -> Iterator[bytes]:
+    for index, entry in enumerate(entries):
+        yield b", {" if index else b"{"
+        for place, (name, part) in enumerate(entry.items()):
+            yield b", " if place else b""
+            yield _part_json(name)
+            yield b": "
+            yield _part_json(part)
+        yield b"}"
+
+
+def calls_json(entries: Sequence[Mapping[str, Any]]) -> bytes:
+    """``entries`` as the JSON array the row's ``calls`` take; a part held encoded goes in as it is, copied once."""
+    return b"".join((b"[", *_pieces(entries), b"]"))
+
+
 __all__ = [
     "arguments_digest",
+    "calls_json",
     "collecting_nested_calls",
     "engine_call",
     "nested_call_entry",

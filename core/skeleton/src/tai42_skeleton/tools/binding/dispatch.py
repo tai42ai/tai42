@@ -92,7 +92,7 @@ class _DispatchMixin(_ResolutionMixin):
                 door_call=door_call,
             )
 
-        return await recording_a_nested_call(key, arguments, dispatch)
+        return await recording_a_nested_call(key, arguments, dispatch, reduced=door_call is None)
 
     async def _dispatch(
         self,

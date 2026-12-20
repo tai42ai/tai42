@@ -25,22 +25,27 @@ from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_return_
 from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 
-def _run_value(key: str, result: Any) -> Any:
-    """``key``'s ``result``, in whichever form its door's call answers it, as the value ``run_tool`` makes of it."""
+def _run_value(key: str, result: Any, *, reduced: bool) -> Any:
+    """``key``'s ``result`` as the value ``run_tool`` makes of it: itself where ``reduced``, else its door's form."""
     if secret_was_revealed():
         return SECRET_PLACEHOLDER
+    if reduced:
+        return result
     try:
         return tool_return_value(key, result)
     except ToolResultEncodingError:
         return result
 
 
-async def recording_a_nested_call(key: str, arguments: dict[str, Any], dispatch: Callable[[], Awaitable[Any]]) -> Any:
+async def recording_a_nested_call(
+    key: str, arguments: dict[str, Any], dispatch: Callable[[], Awaitable[Any]], *, reduced: bool
+) -> Any:
     """Run ``dispatch``, the whole dispatch of ``key``, and add its entry to its run's nested calls as it ends.
 
     The outermost dispatch is the run's row itself, a call its caller records has its entry there, and a run no row
     records collects none: each is run as it is. An entry is added however the dispatch ends, a refusal before the
     tool ran and a cancel among them; one the turn's spent budget ended holds the error the turn's caller gets.
+    ``reduced`` is whether ``dispatch`` answers the run's value itself rather than its door's form of it.
     """
     with taking_engine_call_id() as call_id:
         entries = open_nested_calls()
@@ -59,7 +64,7 @@ async def recording_a_nested_call(key: str, arguments: dict[str, Any], dispatch:
                 outcome = recorded_error(spent_budget_error(exc) or exc)
                 raise
             else:
-                outcome = recorded_result(key, result, lambda answered: _run_value(key, answered))
+                outcome = recorded_result(key, result, lambda answered: _run_value(key, answered, reduced=reduced))
                 return result
             finally:
                 entries.append(

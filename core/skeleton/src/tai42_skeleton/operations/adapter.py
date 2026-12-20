@@ -41,6 +41,10 @@ if TYPE_CHECKING:
 # Renders any envelope to JSON in one pass, each model in it by its own config, as ``model_dump_json`` renders a model.
 _ENVELOPE: Final = TypeAdapter(Any)
 
+# How the render spells a non-finite float, by the config of the model that holds it; a ``None`` and a text may hold
+# the same spelling, so only the value itself tells them apart.
+_NON_FINITE_SPELLINGS: Final = (b"null", b"NaN", b"Infinity")
+
 # Methods whose adapter reads a JSON request body; a GET reads its typed
 # parameters from the query string instead (never a GET body).
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -389,8 +393,10 @@ def _build_handler(
 def _render_envelope(result: object) -> bytes:
     # A result holding a non-finite float is refused: a server error, never a silent ``null``.
     data = _wire_result(result)
-    refuse_non_finite_floats(_ENVELOPE.dump_python(data), "the operation's result")
-    return _ENVELOPE.dump_json({"data": data})
+    rendered = _ENVELOPE.dump_json({"data": data})
+    if any(spelling in rendered for spelling in _NON_FINITE_SPELLINGS):
+        refuse_non_finite_floats(_ENVELOPE.dump_python(data), "the operation's result")
+    return rendered
 
 
 def _wire_result(result: object) -> object:

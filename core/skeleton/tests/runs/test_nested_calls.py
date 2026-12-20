@@ -28,7 +28,10 @@ from tai42_kit.time_testing import park_until_first_done, wait_reached
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.runs.nested_calls import calls_json
+from tai42_skeleton.runs.recorded_values import RowJson
 from tai42_skeleton.settings.turn import TurnSettings
+from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.binding import dispatch as dispatch_module
 from tai42_skeleton.tools.reveal_gate import note_secret_reveal
@@ -199,6 +202,30 @@ async def test_a_tool_called_by_a_tool_is_one_entry_of_the_run_s_row(platform: _
             "connection": None,
         }
     ]
+
+
+async def test_a_nested_call_s_result_is_reduced_by_its_own_dispatch_alone(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reduced: list[Any] = []
+    serialize = run_value.serialize_tool_result
+
+    def counted(result: Any, path: str = "$") -> Any:
+        reduced.append(result)
+        return serialize(result, path)
+
+    monkeypatch.setattr(run_value, "serialize_tool_result", counted)
+    await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": {"held": 1}}})
+    assert reduced == [{"held": 1}, {"held": 1}], "once for echo's return and once for relay's"
+    assert [entry["result"] for entry in platform.calls] == [{"held": 1}]
+
+
+def test_a_part_held_encoded_goes_into_the_row_s_calls_as_it_is() -> None:
+    entries = [{"ok": True, "result": RowJson(b'{"held":  [1,2]}')}, {"ok": False, "error": 'it "broke"'}]
+    assert (
+        calls_json(entries) == b'[{"ok": true, "result": {"held":  [1,2]}}, {"ok": false, "error": "it \\"broke\\""}]'
+    )
+    assert calls_json([]) == b"[]"
 
 
 async def test_a_tool_that_raises_leaves_its_error_s_text_on_the_run_s_row(platform: _Platform) -> None:
