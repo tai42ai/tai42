@@ -85,13 +85,22 @@ class CallerAskNoLanding(RunTerminalFailed):
     never as a tool's error or a slot of its result. The driver whose own step met it ends its own
     run on it with that text and raises its own failed end, never this signal; a run holding that
     driver reads the end as a nested run's failure.
+
+    ``label`` is the declaring door's or holder's name; a pickle or copy rebuilds the signal from it.
     """
+
+    label: str
 
     def __init__(self, label: str) -> None:
         """Carry the no-landing ``outcome`` for the door or holder ``label``, its message as the text."""
         outcome = caller_ask_no_landing_outcome(label)
         super().__init__(outcome)
         self.args = (outcome["message"],)
+        self.label = label
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Rebuild from ``label``, never from the text ``args`` holds, then restore the instance's attributes."""
+        return (type(self), (self.label,), self.__dict__)
 
 
 _door_caller_ask_landing: ContextVar[CallerAskLanding | None] = ContextVar("tai42_caller_ask_landing", default=None)

@@ -8,6 +8,12 @@ them as they are.
 
 from __future__ import annotations
 
+import copy
+import pickle
+from collections.abc import Callable
+
+import pytest
+
 from tai42_contract.interactions import (
     CALLER_ASK_TOOL,
     CallerAskLanding,
@@ -82,6 +88,34 @@ def test_the_no_landing_signal_is_a_terminal_failure_carrying_the_outcome_and_it
     assert signal.outcome == caller_ask_no_landing_outcome("chat")
     assert str(signal) == caller_ask_no_landing_outcome("chat")["message"]
     assert signal.reply is None
+
+
+def _pickle_round_trip(signal: CallerAskNoLanding) -> CallerAskNoLanding:
+    return pickle.loads(pickle.dumps(signal))  # noqa: S301 -- the test's own payload
+
+
+@pytest.mark.parametrize(
+    "rebuild",
+    [_pickle_round_trip, copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+def test_the_no_landing_signal_rebuilds_from_its_label_through_a_copy(
+    rebuild: Callable[[CallerAskNoLanding], CallerAskNoLanding],
+):
+    signal = CallerAskNoLanding("chat")
+    rebuilt = rebuild(signal)
+    assert type(rebuilt) is CallerAskNoLanding
+    assert rebuilt.label == "chat"
+    assert str(rebuilt) == str(signal)
+    assert rebuilt.outcome == signal.outcome
+    assert rebuilt.reply is None
+
+
+def test_the_no_landing_signal_restores_from_its_label():
+    signal = CallerAskNoLanding("chat")
+    restored = CallerAskNoLanding(signal.label)
+    assert str(restored) == str(signal)
+    assert restored.outcome == signal.outcome
 
 
 def test_a_holders_declaration_outranks_the_doors_and_leaves_it_readable():
