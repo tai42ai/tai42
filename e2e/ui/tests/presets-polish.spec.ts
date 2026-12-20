@@ -6,8 +6,9 @@
  * real skeleton doors it calls.
  */
 import { expect, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, fillFixedKwargs, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 import { pickTool } from './pickers';
 
 const declared = needs(

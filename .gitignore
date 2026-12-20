@@ -12,6 +12,7 @@ dist/
 # JS toolchain
 node_modules/
 **/ui/test-results/
+e2e/playwright-target/test-results/
 **/ui/playwright-report/
 **/ui/.cache/
 

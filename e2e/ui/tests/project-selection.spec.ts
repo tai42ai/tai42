@@ -7,9 +7,10 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { FETCH_STREAMS_TAG } from './engine-tags';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const CONFIG_DIR = fileURLToPath(new URL('..', import.meta.url));
 const CLI = fileURLToPath(import.meta.resolve('@playwright/test/cli'));

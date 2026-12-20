@@ -27,7 +27,7 @@ updates:
       - dependency-name: "typescript"
         versions: [">=7"]
   - package-ecosystem: npm
-    directory: /e2e/ui
+    directory: /e2e
     schedule:
       interval: weekly
     groups:

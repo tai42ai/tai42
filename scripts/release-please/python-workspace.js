@@ -78,9 +78,10 @@ class PythonWorkspace extends WorkspacePlugin {
     return strategiesByPath;
   }
 
-  // Every package of the manifest is a workspace release unit.
-  inScope(_candidate) {
-    return true;
+  // Every package of the manifest but a node one is a workspace release unit; a node
+  // package carries no first-party range or contract pin, and range_sync.py refuses its path.
+  inScope(candidate) {
+    return this.repositoryConfig[candidate.path].releaseType !== 'node';
   }
 
   packageNameFromPackage(pkg) {

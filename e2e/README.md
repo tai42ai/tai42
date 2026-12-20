@@ -68,6 +68,7 @@ Playwright:
 | Need | Met by | Examples |
 |------|--------|----------|
 | `kind:<kind>`, `kind:<kind>:<name>` | the stack reports that kind on (and names `<name>`) | `kind:storage`, `kind:channels:web` |
+| `off:<kind>`, in a browser spec only | the stack reports that kind off | `off:monitoring` |
 | `probe-tools`, `mutable`, `package-runners` | the target file lists it under `provides` | the probe tools are loaded; the test changes stack-wide state; the stack can launch `uvx` and `npx` packages |
 | `process`, `store`, `files`, `helper`, `setting`, `topology`, `cli`, `metrics`, `second-stack`, `fixture-page`, `no-stack` | only a stack the run builds | `helper:llm`, `store:redis`, `setting:ACCESS_CONTROL_ENABLE=false` |
 
@@ -79,7 +80,8 @@ async def test_restart_keeps_the_record(...): ...
 ```
 
 ```ts
-import { needs, test } from './needs';
+import { needs } from '@tai42/e2e-playwright-target';
+import { test } from './test';
 
 // the file, in an untitled group that leaves the test titles as written
 test.describe('', { tag: needs('kind:identity') }, () => {
@@ -90,10 +92,9 @@ test.describe('', { tag: needs('kind:identity') }, () => {
 
 When the run builds its own stack, declarations change nothing. Against a target each
 test either fits the target's facts and runs, or is left out of the run: pytest deselects
-it, and the browser run's left-out reporter (`ui/left-out-reporter.ts`) excludes it before
-any test runs. A test that declares nothing is built-stack only and is left out too. A
-test that needs nothing beyond the API and the key declares no facts: a bare
-`@pytest.mark.needs`, or `needs()` in a spec. An unknown need word fails collection.
+it, and the browser run's left-out reporter excludes it before any test runs. A test that
+declares nothing is built-stack only and is left out too. A test that needs nothing beyond
+the API and the key declares no facts: a bare `@pytest.mark.needs`, or `needs()` in a spec. An unknown need word fails collection.
 
 The run states why it left tests out. pytest ends with a `left out against the e2e
 target` section, one line per reason with its count of tests — `3 tests: target reports
@@ -108,6 +109,13 @@ the `TAI_E2E_TARGET` repository variable, and the key from the `TAI_E2E_KEY` sec
 a target set they skip their service containers and every stack-building step, and the
 pytest suite runs once, unsharded and on one backend leg. A run whose whole selection the
 target leaves out fails: pytest exits 5 and Playwright finds no tests.
+
+The browser side of this — reading the target, `needs` and the left-out reporter — is the npm
+package `@tai42/e2e-playwright-target` in `playwright-target/`, which any Playwright suite
+can install. `e2e/` is a pnpm workspace of that package and `ui/`: `pnpm install` in either
+directory installs both and builds the package, so the suite here runs on the in-tree copy.
+After an edit to the package's source, `pnpm run build` in `playwright-target/` rebuilds it
+and `pnpm test` there rebuilds and tests it.
 
 ### The JUnit report
 
@@ -250,9 +258,9 @@ dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane
   `tai42-marketplace` and booting it as harness processes.
 - `ui-e2e` — needs `e2e`; boots redis + postgres, clones `tai-studio`, builds the
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
-  `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui`, a manual
-  `workflow_dispatch` of the `full` or `ui-e2e` lane, or the weekly schedule; a
-  dispatch with `browsers=chromium` keeps it off) it also
+  `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui` or
+  `e2e/playwright-target`, a manual `workflow_dispatch` of the `full` or `ui-e2e`
+  lane, or the weekly schedule; a dispatch with `browsers=chromium` keeps it off) it also
   widens the matrix onto firefox + webkit. With the token it also runs the Studio's
   marketplace spec (`marketplace.spec.ts`) over the registry, under
   `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site

@@ -55,6 +55,19 @@ DESCRIPTOR_DIRS = _plugin_dirs_with(lambda d: not (d / "pyproject.toml").is_file
 PACKAGED_PATHS = [d.relative_to(ROOT).as_posix() for d in PACKAGED_DIRS]
 DESCRIPTOR_PATHS = [d.relative_to(ROOT).as_posix() for d in DESCRIPTOR_DIRS]
 
+
+def _npm_package_dirs() -> list[Path]:
+    """The dirs whose ``package.json`` is published to npm: one not marked private."""
+    return [
+        manifest.parent
+        for manifest in sorted(ROOT.glob("*/*/package.json"))
+        if json.loads(manifest.read_text()).get("private") is not True
+    ]
+
+
+NPM_DIRS = _npm_package_dirs()
+NPM_PATHS = [d.relative_to(ROOT).as_posix() for d in NPM_DIRS]
+
 # name -> current pyproject version, over all members (for cap admission)
 SIBLING_VERSIONS: dict[str, str] = {}
 for _d in MEMBER_DIRS:
@@ -212,8 +225,8 @@ def test_manifest_sanity():
     manifest_keys = set(manifest.keys())
 
     # The release-please universe = packaged workspace members (core/*, e2e, and
-    # every packaged plugin) unioned with the descriptor-only plugin dirs.
-    expected = set(MEMBER_PATHS) | set(DESCRIPTOR_PATHS)
+    # every packaged plugin), the descriptor-only plugin dirs and the npm packages.
+    expected = set(MEMBER_PATHS) | set(DESCRIPTOR_PATHS) | set(NPM_PATHS)
     assert config_keys == manifest_keys == expected, (
         f"config={sorted(config_keys)} manifest={sorted(manifest_keys)} expected={sorted(expected)}"
     )
@@ -238,6 +251,33 @@ def test_manifest_sanity():
         )
 
 
+@pytest.mark.parametrize("package_dir", NPM_DIRS, ids=NPM_PATHS)
+def test_npm_package_releases_under_its_own_name(package_dir: Path):
+    path = package_dir.relative_to(ROOT).as_posix()
+    entry = _root_config()["packages"][path]
+    package = json.loads((package_dir / "package.json").read_text())
+
+    assert entry["release-type"] == "node"
+    assert entry["package-name"] == package["name"]
+    assert _manifest()[path] == package["version"], f"{path}: manifest={_manifest()[path]} != {package['version']}"
+    for sidecar in ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md"):
+        assert (package_dir / sidecar).is_file(), f"{path}: missing {sidecar}"
+
+
+@pytest.mark.parametrize("package_dir", NPM_DIRS, ids=NPM_PATHS)
+def test_npm_package_tag_reaches_the_npm_lane_alone(package_dir: Path):
+    path = package_dir.relative_to(ROOT).as_posix()
+    tag = f"{_root_config()['packages'][path]['component']}-v*"
+    workflows = ROOT / ".github" / "workflows"
+
+    def tags(workflow: str) -> list[str]:
+        # YAML 1.1 reads the bare key ``on`` as the boolean true.
+        return yaml.safe_load((workflows / workflow).read_text())[True]["push"]["tags"]
+
+    assert tag in tags("release-npm.yml")
+    assert tags("release.yml")[-1] == f"!{tag}"
+
+
 def test_release_pr_is_rebuilt_on_every_target_branch_push():
     # sync-lock derives the release PR's ranges from the tree the PR was built on;
     # a PR left at an older base would merge ranges that no longer match main.
@@ -248,7 +288,7 @@ def test_release_pr_is_rebuilt_on_every_target_branch_push():
 _UNPUBLISHED_SUBDIRS = ("tests", "examples")
 
 
-@pytest.mark.parametrize("member_dir", MEMBER_DIRS, ids=MEMBER_PATHS)
+@pytest.mark.parametrize("member_dir", [*MEMBER_DIRS, *NPM_DIRS], ids=[*MEMBER_PATHS, *NPM_PATHS])
 def test_a_members_unpublished_trees_attribute_no_release(member_dir: Path):
     path = member_dir.relative_to(ROOT).as_posix()
     excluded = _root_config()["packages"][path].get("exclude-paths", [])

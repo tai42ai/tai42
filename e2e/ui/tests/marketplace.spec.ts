@@ -15,8 +15,9 @@
  * proof still polls to convergence rather than reading once.
  */
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, awaitMutation, MP_URL, mpAdminHeaders, seedCredential, sendRepeatable, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs(
   'kind:marketplace_store',

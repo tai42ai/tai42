@@ -10,9 +10,10 @@
  * buttons disabled while it shows. Both run buttons are disabled while an upload is in flight.
  */
 import { expect, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, LLM_PORT, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
   const LLM = `http://127.0.0.1:${String(LLM_PORT)}`;

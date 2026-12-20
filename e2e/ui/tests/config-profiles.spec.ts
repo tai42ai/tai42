@@ -26,6 +26,7 @@
  * (`data-testid=apply-report`) with its Hot-swapped section, not a fleet alert.
  */
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import {
   apiHeaders,
   awaitMutation,
@@ -34,7 +35,7 @@ import {
   uniq,
   waitForReloadSettle,
 } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('mutable', 'setting:TAI_BUS_HEARTBEAT_TTL=unset') }, () => {
   /** The client-side mask ProfilesTab renders for a masked value (6 bullets). */

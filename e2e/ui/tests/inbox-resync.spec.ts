@@ -8,9 +8,10 @@
  * refetch has finished after the last of those responses.
  */
 import { expect, type Page, type Request, type Response } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { trackInboxResync } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs() }, () => {
   const BASE_URL = 'http://127.0.0.1:8770/api/interactions?page_size=50';

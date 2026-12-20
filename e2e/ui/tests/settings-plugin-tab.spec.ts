@@ -6,8 +6,9 @@
  * regression guard on the shell's host-state nav path.
  */
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { loginViaUi } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_plugin') }, () => {
   test('the reference plugin contributes a Settings tab (after core tabs) and a nav entry', async ({

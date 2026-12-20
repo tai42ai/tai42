@@ -95,6 +95,7 @@ packages follow as `tai42_<name>`.
 | Distribution — PyPI, `pip install`, dependency pins | `tai42-<name>` |
 | Import package | `tai42_<name>` |
 | Repository path | `core/<name>`, `plugins/<name>`, `e2e` |
+| npm package | `@tai42/e2e-playwright-target`, in `e2e/playwright-target` |
 
 Deliberately neither, and never renamed: the `tai` CLI command (`tai42` is an
 alias), the Prometheus metric namespace (`tai_tool_*`), `TAI_*` environment
@@ -155,6 +156,12 @@ rebase merges.
 release-please is pinned once, in `scripts/release-please/package-lock.json`,
 for both the `release-label` check and the release workflow. Install it with
 `npm ci --prefix scripts/release-please` before running `pytest scripts/tests`.
+
+The npm package `@tai42/e2e-playwright-target` is released by the same release PR and
+tagged `tai42-e2e-playwright-target-v<version>`, which `release-npm.yml` publishes.
+That workflow runs only where the repository variable `NPM_PUBLISH` is `true`, and signs
+in with npm Trusted Publishing or the `NPM_TOKEN` secret. The API-diff gate reads Python
+packages, so it does not cover this one: mark a breaking change to its exports yourself.
 
 ## Cross-repo e2e
 

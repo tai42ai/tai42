@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["tests", "fixtures", "playwright.config.ts", "left-out-reporter.ts"]
+  "include": ["tests", "playwright.config.ts"]
 }

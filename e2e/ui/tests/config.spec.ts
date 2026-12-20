@@ -11,8 +11,9 @@
  * the restore below drives.
  */
 import { expect, type APIRequestContext } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, awaitMutation, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('mutable') }, () => {
   /** The stored env map GET /api/config/env exposes under `data.env`. */

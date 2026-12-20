@@ -4,9 +4,10 @@
  * addressed.
  */
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { repeatableReads, sendRepeatable } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs() }, () => {
   const RESET = 'apiRequestContext.get: socket hang up';

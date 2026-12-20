@@ -1,5 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig, devices } from "@playwright/test";
+import {
+  defineConfig,
+  devices,
+  type ReporterDescription,
+} from "@playwright/test";
 
 import {
   API_KEY,
@@ -12,7 +16,7 @@ import {
   UI_PORT,
 } from "./tests/helpers";
 import { FETCH_STREAMS_TAG } from "./tests/engine-tags";
-import { TARGET } from "./tests/target";
+import { TARGET, TARGETS_DIR } from "./tests/target";
 
 /**
  * The live browser-e2e harness. The Studio is SERVED BY THE SKELETON (never
@@ -37,6 +41,12 @@ import { TARGET } from "./tests/target";
 // stack this run boots.
 const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
 
+/** Leaves out of the run the tests the target cannot serve. */
+const leftOutReporter: ReporterDescription = [
+  "@tai42/e2e-playwright-target/left-out-reporter",
+  { targetsDir: TARGETS_DIR },
+];
+
 /** A pattern for each named spec file under `testDir`. */
 function specFiles(...names: string[]): RegExp[] {
   return names.map((name) => new RegExp(`(^|/)${name}\\.spec\\.ts$`));
@@ -54,7 +64,6 @@ const notOptedIn = specFiles(
 const chromiumOnly = specFiles(
   "viewport-sweep",
   "a11y-audit",
-  "left-out-reporter",
   "project-selection",
   "login",
 );
@@ -82,11 +91,11 @@ export default defineConfig({
   reporter: process.env.CI
     ? [
         ["github"],
-        ["./left-out-reporter.ts"],
+        leftOutReporter,
         ["html", { open: "never" }],
         ["junit", { outputFile: "junit.xml" }],
       ]
-    : [["list"], ["./left-out-reporter.ts"], ["junit", { outputFile: "junit.xml" }]],
+    : [["list"], leftOutReporter, ["junit", { outputFile: "junit.xml" }]],
   use: {
     baseURL,
     trace: "retain-on-failure",
@@ -100,8 +109,7 @@ export default defineConfig({
   // accessibility audit in `a11y-audit.spec.ts`: each sets its own per-test
   // viewport/theme, so the two widening browsers leave them out rather than laying
   // out the whole 320-1920 ladder — and re-running the axe pass — three times over.
-  // `left-out-reporter.spec.ts` and `project-selection.spec.ts` drive no browser, so they
-  // too run on chromium alone.
+  // `project-selection.spec.ts` drives no browser, so it too runs on chromium alone.
   // `login.spec.ts` drives its OWN stack (the unseeded setup stack on SETUP_URL, via a
   // file-level `test.use({ baseURL })`) whose setup flow mutates that stack once, so a
   // second engine would find the deployment already initialized: the widening browsers

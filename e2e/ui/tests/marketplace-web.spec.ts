@@ -9,8 +9,9 @@
  * rendering is asserted, so this stays order-independent from the Studio spec.
  */
 import { expect, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { MP_URL, MP_WEB_URL, mpAdminHeaders, sendRepeatable, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {
   const ALPHA_REF = 'tai42/e2e-alpha';

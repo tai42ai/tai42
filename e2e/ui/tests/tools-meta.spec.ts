@@ -23,8 +23,9 @@
  * session reaches "Edit" on every tool row and its save lands in the overlay store.
  */
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, createMemberSession, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs('kind:tool_meta', 'probe-tools', 'mutable', 'setting:tool:generate_uuid');
 

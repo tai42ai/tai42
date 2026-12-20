@@ -18,8 +18,9 @@
  */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { MP_WEB_URL } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {
   const ALPHA_REF = 'tai42/e2e-alpha';

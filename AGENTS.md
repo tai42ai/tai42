@@ -3,7 +3,9 @@
 Contributor and agent rules for this repository. Terse by design.
 
 This is one uv workspace: `core/*` (contract, kit, cli, skeleton), `plugins/*`, and
-`e2e`. Workspace siblings resolve in-tree — never from the index.
+`e2e`. Workspace siblings resolve in-tree — never from the index. `e2e/playwright-target`
+is an npm package, in the pnpm workspace `e2e/` with the browser suite `e2e/ui`; its
+checks are `pnpm typecheck` and `pnpm test` in its directory.
 
 ## Commits
 

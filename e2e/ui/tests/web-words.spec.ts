@@ -8,10 +8,11 @@
  * The ask sets no `answer.rejected` sentence of its own, so the line is the route's.
  */
 import { expect, type APIResponse } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   const SCHEMA = {

@@ -17,8 +17,9 @@
  * absent `read_only` as `false`).
  */
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, mintKey, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs('kind:identity', 'mutable', 'setting:seeded-access-control');
 

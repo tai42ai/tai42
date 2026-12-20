@@ -9,8 +9,9 @@
  */
 import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:storage:local') }, () => {
   /** Open an object's detail from its list row; the detail is a region named by its id. */

@@ -10,8 +10,9 @@
  * loud negative launches `e2e_fail`, whose run surfaces its error verbatim.
  */
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:tool_runs', 'probe-tools') }, () => {
   test('launch a background e2e_echo run; UI detail terminal + API record agree', async ({

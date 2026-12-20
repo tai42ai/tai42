@@ -25,9 +25,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   /** Where the page shots land: `SHOTS_OUT` when set, else a gitignored dir beside the tests. */

@@ -6,8 +6,9 @@
  * session reads the preset with the no-grant line in place of "New version".
  */
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, createMemberSession, fillFixedKwargs, runTool, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 import { pickTool } from './pickers';
 
 test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, () => {

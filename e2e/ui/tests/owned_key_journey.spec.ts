@@ -20,6 +20,7 @@
  * `access_control_mapper` enforcement shape). The admin root still reaches it via `*`.
  */
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import {
   apiHeaders,
   armInboxResynced,
@@ -33,7 +34,7 @@ import {
   uniq,
 } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs(
   'kind:identity',

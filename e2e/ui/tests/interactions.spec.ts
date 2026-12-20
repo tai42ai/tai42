@@ -9,9 +9,10 @@
  * answered value. The loud negative answers a nonexistent interaction (404).
  */
 import { expect } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, armInboxResynced, seedCredential, uniq } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { needs, test } from './needs';
+import { test } from './test';
 
 test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () => {
   test('ask blocks a run, is answered in the browser, and the run unblocks', usesFetchStreams, async ({

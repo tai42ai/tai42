@@ -2,8 +2,9 @@
 
 Release bookkeeping is what a release-please train writes beside the code it
 releases: each released member's ``pyproject.toml`` ``version`` line, its
-``tai-plugin.yml`` descriptor version and the ``version.txt`` a ``simple``
-release type writes; the first-party ``tai42-*`` dependency ranges and
+``tai-plugin.yml`` descriptor version, the ``version.txt`` a ``simple``
+release type writes and the ``package.json`` version a ``node`` one writes; the
+first-party ``tai42-*`` dependency ranges and
 descriptor ``contract:`` pins ``scripts/range_sync.py`` derives from those
 versions; the release manifest, the first-party workspace ``version``
 entries the lockfile records, and the changelogs. Any other content — source, a
@@ -49,6 +50,8 @@ _FIRST_PARTY_REQUIREMENT = re.compile(
 )
 _DESCRIPTOR_KEY = re.compile(r"^[+-](?P<key>version|contract):\s*\S.*$")
 _VERSION_TXT = re.compile(r"^[+-]\d+\.\d+\.\d+\S*$")
+# The top-level key alone: a nested one is indented deeper.
+_PACKAGE_JSON_VERSION = re.compile(r'^[+-]  "version": "[^"]*",?$')
 _MANIFEST_VERSION = re.compile(r'^[+-]\s*"[^"]+":\s*"[^"]*"\s*,?\s*$')
 _LOCK_VERSION = re.compile(r'^[+-]version = "[^"]*"$')
 _LOCK_NAME = re.compile(r'^[ +-]name = "([^"]*)"$')
@@ -89,6 +92,10 @@ def _descriptor_key(line: str) -> str | None:
     return match["key"] if match else None
 
 
+def _package_json_key(line: str) -> str | None:
+    return "version" if _PACKAGE_JSON_VERSION.match(line) else None
+
+
 def _lock_is_version_only(diff: str) -> bool:
     """A lockfile diff is bookkeeping when every changed line is a ``version =`` line in a first-party block.
 
@@ -126,6 +133,8 @@ def _path_is_bookkeeping(path: str, diff: str) -> bool:
         return _rewrites_only(_changed_lines(diff), _pyproject_key)
     if name == "tai-plugin.yml":
         return _rewrites_only(_changed_lines(diff), _descriptor_key)
+    if name == "package.json":
+        return _rewrites_only(_changed_lines(diff), _package_json_key)
     if name == "version.txt":
         lines = _changed_lines(diff)
         return bool(lines) and all(_VERSION_TXT.match(line) for line in lines)

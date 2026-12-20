@@ -14,8 +14,9 @@
  * keeps the recorded row from colliding with any sibling spec on the shared stack.
  */
 import { expect, type APIRequestContext } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, runTool, seedCredential, uniq } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs('kind:identity', 'kind:interactions', 'setting:tool:notify_user');
 

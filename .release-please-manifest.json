@@ -31,5 +31,6 @@
   "plugins/tools-whatsapp": "3.0.28",
   "plugins/webhook-verifier-github": "2.0.18",
   "plugins/webhook-verifier-stripe": "2.0.18",
-  "e2e": "39.0.0"
+  "e2e": "39.0.0",
+  "e2e/playwright-target": "0.0.0"
 }

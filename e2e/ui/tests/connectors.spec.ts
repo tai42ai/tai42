@@ -16,8 +16,9 @@
  * dialog on the screen for its connector.
  */
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, awaitMutation, IDP_CONTROL_URL, seedCredential } from './helpers';
-import { needs, test } from './needs';
+import { test } from './test';
 
 const declared = needs('kind:connectors', 'mutable', 'helper:idp', 'setting:fixture-connector');
 
