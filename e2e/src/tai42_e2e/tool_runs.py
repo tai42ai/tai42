@@ -13,6 +13,14 @@ _TERMINAL = {"succeeded", "failed"}
 _RUN_TOOL = "/api/run-tool"
 
 
+def _tool_call_body(tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> dict[str, Any]:
+    """The body both tool doors take: ``subject`` only when given."""
+    body: dict[str, Any] = {"tool_name": tool_name, "arguments": arguments}
+    if subject is not None:
+        body["subject"] = subject
+    return body
+
+
 async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
     """Run ``tool_name`` at ``api:tools`` and return its result."""
     return await run_result(api, tool_name, arguments)
@@ -20,25 +28,19 @@ async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
 
 async def run_result(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> Any:
     """Run ``tool_name`` at ``api:tools``, under ``subject`` when given, and return its result."""
-    body: dict[str, Any] = {"tool_name": tool_name, "arguments": arguments}
-    if subject is not None:
-        body["subject"] = subject
-    outcome = await api.post(_RUN_TOOL, json=body)
+    outcome = await api.post(_RUN_TOOL, json=_tool_call_body(tool_name, arguments, subject))
     assert outcome["kind"] == "result", outcome
     return outcome["result"]
 
 
 async def run_refused(api: Any, tool_name: str, **arguments: Any) -> tuple[int, str]:
     """The status and the text ``api:tools`` answers a run of ``tool_name`` with."""
-    return await refusal_of(api, "POST", _RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
+    return await refusal_of(api, "POST", _RUN_TOOL, json=_tool_call_body(tool_name, arguments))
 
 
 async def submit(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> str:
     """Submit ``tool_name`` as a detached run, under ``subject`` when given, and return its run id."""
-    body: dict[str, Any] = {"tool_name": tool_name, "arguments": arguments}
-    if subject is not None:
-        body["subject"] = subject
-    submitted = await api.post("/api/tool-runs", json=body, expect=202)
+    submitted = await api.post("/api/tool-runs", json=_tool_call_body(tool_name, arguments, subject), expect=202)
     return submitted["run_id"]
 
 
@@ -79,4 +81,13 @@ async def await_result(api: Any, run_id: str, *, deadline: float = 20.0) -> Any:
     return view["result"]
 
 
-__all__ = ["await_result", "await_status", "await_succeeded", "await_terminal", "run_now", "run_refused", "submit"]
+__all__ = [
+    "await_result",
+    "await_status",
+    "await_succeeded",
+    "await_terminal",
+    "run_now",
+    "run_refused",
+    "run_result",
+    "submit",
+]
