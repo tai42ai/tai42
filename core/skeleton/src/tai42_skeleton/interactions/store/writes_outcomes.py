@@ -55,6 +55,9 @@ class _StoreOutcomeWrites(_StoreKeys):
         so an aged outcome always leaves through the sweep's loud event, never a silent TTL delete.
         ``run_delivery_id`` rides the row (with ``interaction_id``) so the sweep's dropped-untaken
         event names the run.
+
+        A result holding a non-finite float, which JSON cannot carry, is refused with
+        :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`: nothing of it is written then.
         """
         descriptor = records.subjects_descriptor(candidates)
         subject_keys = records.iter_subject_keys(descriptor)
