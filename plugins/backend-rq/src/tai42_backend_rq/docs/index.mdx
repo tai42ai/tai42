@@ -36,7 +36,7 @@ path, the worker and the beat — is built from them.
 | `RQ_SOCKET_CONNECT_TIMEOUT` | unset | Seconds a Redis connect may take; redis-py's default when unset. |
 | `RQ_RQ_PREFIX` | `rq:` | Key prefix for every RQ structure in Redis. |
 | `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
-| `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under, and how long a synchronous dispatch waits for a result. |
+| `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under, and how long a synchronous dispatch waits for a result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget). |
 | `RQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env var the worker stores the manifest JSON under, inherited by forked work-horses. |
 | `RQ_TOOL_NAME_ARG` | `backend_tool_name` | Queued-job kwarg naming the target tool. |
 
@@ -79,10 +79,12 @@ the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
 are the host's, released at its stop. rq's own scheduler, which moves delayed
 (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
 process on every pool; on this one a job that holds the CPU stalls the host loop
-and that thread alike until it yields. A job past `RQ_TASK_TIMEOUT` has its
+and that thread alike until it yields. A job's run is cut shortly before
+`RQ_TASK_TIMEOUT`, on every pool: unless it handles the cut it fails there with a
+`TimeoutError` naming the budget. A job still running at `RQ_TASK_TIMEOUT` has its
 coroutine cancelled on that loop at the budget, its cleanup run there, and fails
 with rq's `JobTimeoutException`. On `prefork` and `solo` each job runs its
-coroutine on a fresh loop of its own. A job past `RQ_TASK_TIMEOUT` there has its
+coroutine on a fresh loop of its own. A job still running at `RQ_TASK_TIMEOUT` there has its
 coroutine cancelled and its cleanup run on that loop, then fails with
 `JobTimeoutException`; on `prefork` a thread the job awaits (a sync tool's) is
 not waited for and ends on its own. A coroutine that catches the cancel and runs

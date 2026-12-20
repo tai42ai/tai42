@@ -108,10 +108,10 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
         try:
             yield svc, state
         finally:
-            await svc.detach(state, template)
             await execute("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
             await execute("DELETE FROM state_writes WHERE state = %s", (state,))
             await execute("DELETE FROM state_records WHERE state = %s", (state,))
+            await svc.detach(state, template)
             await execute("DELETE FROM state_declarations WHERE name = %s", (state,))
             await svc.delete_template(template)
 

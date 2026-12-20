@@ -33,8 +33,7 @@ _current_run_attribution: ContextVar[RunAttribution | None] = ContextVar("tai42_
 # Armed while the OUTERMOST registered-preset dispatch of a run holds the preset
 # attribution scope; a nested (sub-)preset dispatch seen armed layers NO second
 # preset stamp, so the root trace carries exactly the outermost preset's
-# ``preset:``/``preset-v:`` tags and its version — mirroring ``turn_budget``'s
-# ``_turn_budget_armed`` re-entrancy guard.
+# ``preset:``/``preset-v:`` tags and its version.
 _preset_attribution_armed: ContextVar[bool] = ContextVar("tai42_preset_attribution_armed", default=False)
 
 

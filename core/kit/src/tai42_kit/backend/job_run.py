@@ -3,8 +3,9 @@
 A worker executes a dequeued job with no live caller holding a connection, so the job is a
 detached run (:mod:`tai42_kit.utils.detached_util`: the turn budget does not apply); it runs
 under the backend's job budget (``task_timeout``, the limit every backend binds its worker's
-job limit to), so it is a bounded run that ends at that budget and, at its exit, runs the work
-it owes (:mod:`tai42_kit.utils.run_bound`); and it is admitted through the app's
+job limit to), so it is a bounded run that is cut ahead of that budget, may handle the cut as
+its own failure until the budget ends, and, at its exit, runs the work it owes
+(:mod:`tai42_kit.utils.run_bound`); and it is admitted through the app's
 ``admitted_job`` door, so a job running on the serving loop is counted as the live serving
 generation's work, which a reload's retire drains before it closes that generation's loop-bound
 resources. :func:`dispatched_job` is the one place that sets and resets these facts.
@@ -28,6 +29,8 @@ from tai42_kit.utils.run_bound import bounded_run
 async def dispatched_job(*, budget: float) -> AsyncIterator[None]:
     """Run the scope as a dispatched job's run: detached, bounded by ``budget`` seconds and admitted on the app.
 
+    A job still running at the bound's cut is cancelled there and may fail with its own error
+    until the budget ends; one that does not handle the cut raises ``TimeoutError``.
     The job is admitted for its body only; the work its bound owes runs at the bound's exit,
     after the admission ended.
     """
@@ -45,10 +48,10 @@ async def run_dispatched_tool(kwargs: dict[str, Any], *, job_id: str, settings: 
 
     ``job_id`` is the backend's id of the job being run: the same on every run of one job, another
     for every other job. ``settings`` are the backend's dispatch settings: the job runs under their
-    ``task_timeout``. Pops the tool name from ``kwargs[settings.tool_name_arg]``; a job without it
-    raises ``KeyError``. The job's door signals are popped too, and the tool runs through
-    :func:`~tai42_kit.backend.worker_fire.backend_fire`, which binds the job's identity; a park
-    comes back as the re-park sentinel it returns.
+    ``task_timeout``, cut ahead of it as :func:`dispatched_job` says. Pops the tool name from
+    ``kwargs[settings.tool_name_arg]``; a job without it raises ``KeyError``. The job's door signals
+    are popped too, and the tool runs through :func:`~tai42_kit.backend.worker_fire.backend_fire`,
+    which binds the job's identity; a park comes back as the re-park sentinel it returns.
     """
     tool_name = kwargs.pop(settings.tool_name_arg)
     signals = pop_job_signals(kwargs)

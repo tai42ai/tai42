@@ -16,7 +16,7 @@ import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.state_records import record_path, record_writes, wait_record
+from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record
 
 from ._doors_support import slug
 
@@ -37,15 +37,7 @@ async def test_a_receiverless_resume_lands_the_deferred_binding_updates(
     key = uniq("park")
     topic = slug(uniq, "door-deferred-topic")
     subject = {"target_kind": "agent", "target_name": "relay", "kind": "thread", "key": key}
-    await api.put(
-        f"/api/states/{state}",
-        json={
-            "description": "e2e deferred binding target",
-            "schema": {"type": "object", "properties": {"answer": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
-        },
-    )
+    await declare_state(api, state, "thread", {"answer": {"type": "string"}})
     await api.post(
         "/api/hooks",
         json={

@@ -2,8 +2,8 @@
 
 Covers ``/api/states*``, ``/api/state-pending-saves*`` and ``/api/state-retention/prune``.
 
-Thin wrappers over the platform state routes: declare and inspect states, attach templates,
-read/write/erase/fold a subject's record, page a subject's write audit trail, list a
+Thin wrappers over the platform state routes: declare, migrate and inspect states, attach
+templates, read/write/erase/fold a subject's record, page a subject's write audit trail, list a
 state's consumers, prune expired records, and list, retry or discard the pending saves
 written before a reply and applied after it. A record is addressed by its subject —
 ``--target-kind``/``--target-name``/``--kind``/``--key`` — and a document/patch/op batch is
@@ -27,6 +27,7 @@ from tai42_cli.commands._common import (
     parse_json_value,
     parse_json_value_or_file,
     read_json_document,
+    read_migration,
     seg,
 )
 
@@ -73,10 +74,18 @@ def put_state(
     name: Annotated[str, typer.Argument(help="The state name.")],
     data: Annotated[str | None, typer.Option("--data", help="The declaration JSON object.")] = None,
     file: Annotated[Path | None, typer.Option("--file", help="A file holding the declaration JSON.")] = None,
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration", help="A file holding the jq program that rewrites every stored record to the new schema."
+        ),
+    ] = None,
 ) -> None:
-    """Create or re-declare a state from a declaration document."""
+    """Create or re-declare a state from a declaration document, migrating its records with ``--migration``."""
     ctx_obj = app_context(ctx)
-    body = read_json_document(data, file)
+    body = {"declaration": read_json_document(data, file)}
+    if migration is not None:
+        body["migration"] = read_migration(migration)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}", json=body))
 
@@ -97,6 +106,15 @@ def state_stats(ctx: typer.Context, name: Annotated[str, typer.Argument(help="Th
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/stats"))
+
+
+@app.command("migrations")
+@covers(("GET", "/api/states/{name}/migrations"))
+def list_state_migrations(ctx: typer.Context, name: Annotated[str, typer.Argument(help="The state name.")]) -> None:
+    """List the migrations applied to a state's records, newest first."""
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        emit_result(ctx_obj, client.get(f"/api/states/{seg(name)}/migrations"))
 
 
 # -- attachments --------------------------------------------------------------
@@ -148,10 +166,20 @@ def attach_state_template(
         str | None, typer.Option("--data", help="The attach body JSON (path/parameters/declarations).")
     ] = None,
     file: Annotated[Path | None, typer.Option("--file", help="A file holding the attach body JSON.")] = None,
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration", help="A file holding the jq program that rewrites every stored record to the new schema."
+        ),
+    ] = None,
 ) -> None:
-    """Attach a template on a state at a path with its parameters and declarations."""
+    """Attach a template on a state at a path, migrating the state's records with ``--migration``."""
     ctx_obj = app_context(ctx)
     body = read_json_document(data, file)
+    if migration is not None:
+        if not isinstance(body, dict):
+            raise typer.BadParameter("the attach body must be a JSON object")
+        body["migration"] = read_migration(migration)
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
 
@@ -183,11 +211,19 @@ def detach_state_template(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The state name.")],
     template: Annotated[str, typer.Argument(help="The template name.")],
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration",
+            help="A file holding the jq program that rewrites every stored record to the schema without the template.",
+        ),
+    ] = None,
 ) -> None:
-    """Detach a template from a state."""
+    """Detach a template from a state, migrating the state's records with ``--migration``."""
     ctx_obj = app_context(ctx)
+    body = None if migration is None else {"migration": read_migration(migration)}
     with ctx_obj.client() as client:
-        emit_result(ctx_obj, client.delete(f"/api/states/{seg(name)}/attachments/{seg(template)}"))
+        emit_result(ctx_obj, client.delete(f"/api/states/{seg(name)}/attachments/{seg(template)}", json=body))
 
 
 # -- subjects + records -------------------------------------------------------

@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
     from psycopg import AsyncConnection
     from tai42_contract.states.consumer_seams import AttachReconciler
+    from tai42_contract.states.migration import StateMigration
     from tai42_contract.states.models import (
         ApplyResult,
         CompletedOrigin,
@@ -29,21 +30,24 @@ if TYPE_CHECKING:
         TemplateJqApplyResult,
         WriteOrigin,
     )
-    from tai42_contract.states.pending import RecordCheckPage
+    from tai42_contract.states.pending import HeldPendingSave, RecordCheckPage
     from tai42_contract.states.validation import RecordValidation
     from tai42_contract.template import TemplatedText
 
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
     from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.schema_change import ChangedDeclaration, WriteRow
     from tai42_skeleton.states.templates import StateTemplate
 
     from .catalog import CatalogSnapshot, StateEntry, TemplateEntry
+    from .migration import ProgramBinding
     from .registries import (
         StatesAttachReconcilerRegistry,
         StatesAttachValidatorRegistry,
         StatesConsumerListerRegistry,
     )
     from .rendered import RenderedEntry, RenderedTemplates
+    from .schema_change import DoorCheck, SchemaChange
     from .staging import StagedItemRecord, StagedReplace
     from .template_jq import ResolvedProgram
     from .unit import _StateUnit
@@ -68,6 +72,20 @@ class _StatesServiceBase:
     def context(self) -> StateContext | None: ...
 
     def _complete_origin(self, origin: WriteOrigin) -> CompletedOrigin: ...
+
+    async def apply_schema_change(
+        self,
+        change: SchemaChange,
+        *,
+        write_row: WriteRow,
+        held_saves: list[HeldPendingSave],
+        migration: StateMigration | None = None,
+        binding: ProgramBinding = ...,
+        origin: WriteOrigin | None = None,
+        creates: bool = False,
+        check: DoorCheck | None = None,
+        conn: AsyncConnection[Any] | None = None,
+    ) -> ChangedDeclaration: ...
 
     async def _admit_subject(
         self, state: str, subject: StateSubject, *, admit_erasing: bool = False

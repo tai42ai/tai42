@@ -20,7 +20,7 @@ from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
 def _through_json_dumps(payload: Any, expression: str = ".") -> Any:
     """The result jq gives when the envelope is encoded by ``json.dumps``."""
     text = json.dumps(envelope(payload, {}, 1))
-    return compile_jq(JqSource(expression, "", ())).input_text(text).first()
+    return json.loads(compile_jq(JqSource(expression, "", ())).input_text(text).first())
 
 
 class _Str(str):

@@ -2634,7 +2634,7 @@
         "type": "object"
       },
       "AttachAck": {
-        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``held`` names the saves held by a failed save or by a reply's outcome whose subjects were read over their\ncommitted records.",
+        "description": "A template-attach confirmation — the ``state`` and ``template`` attached.\n\n``version`` is the state's new catalog version and ``migrated`` how many records its migration rewrote (``null``\nwhen it carried none). ``held`` names the saves held by a failed save or by a reply's outcome whose subjects were\nread over their committed records.",
         "properties": {
           "attached": {
             "title": "Attached",
@@ -2643,6 +2643,18 @@
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList"
           },
+          "migrated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Migrated"
+          },
           "state": {
             "title": "State",
             "type": "string"
@@ -2650,14 +2662,60 @@
           "template": {
             "title": "Template",
             "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
           "attached",
           "state",
-          "template"
+          "template",
+          "version"
         ],
         "title": "AttachAck",
+        "type": "object"
+      },
+      "AttachBody": {
+        "additionalProperties": false,
+        "description": "An attach request placing a template's fragment at a path in a state's document.\n\n``path`` is where the fragment lands; the request also carries the attachment's parameter\nvalues, its static ``declarations``, and ``options`` — a free-form, per-operation directive\nbag a registered attach reconciler reads (how to reconcile OPEN records against the new\ndeclarations). ``options`` is passed to the reconcilers for THIS attach only, never stored or\nserved back. ``migration`` rewrites the state's stored documents into the recomposed schema, and\nis recorded in the state's migration history. Every other key is refused.",
+        "properties": {
+          "declarations": {
+            "additionalProperties": true,
+            "title": "Declarations",
+            "type": "object"
+          },
+          "migration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateMigration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "options": {
+            "additionalProperties": true,
+            "title": "Options",
+            "type": "object"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "title": "Parameters",
+            "type": "object"
+          },
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          }
+        },
+        "title": "AttachBody",
         "type": "object"
       },
       "AttachUpdateAck": {
@@ -6458,11 +6516,23 @@
         "type": "string"
       },
       "DetachAck": {
-        "description": "A template-detach confirmation — the ``state`` and ``template`` detached.",
+        "description": "A template-detach confirmation — the ``state`` and ``template`` detached.\n\n``version`` is the state's new catalog version and ``migrated`` how many records its migration rewrote (``null``\nwhen it carried none).",
         "properties": {
           "detached": {
             "title": "Detached",
             "type": "boolean"
+          },
+          "migrated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Migrated"
           },
           "state": {
             "title": "State",
@@ -6471,12 +6541,17 @@
           "template": {
             "title": "Template",
             "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
           "detached",
           "state",
-          "template"
+          "template",
+          "version"
         ],
         "title": "DetachAck",
         "type": "object"
@@ -21670,7 +21745,7 @@
       },
       "StateDeclarationPutResponse": {
         "additionalProperties": false,
-        "description": "The stored declaration a create or re-declare answers, with the held saves it was accepted beside.",
+        "description": "The stored declaration a create or re-declare answers.\n\nWith the catalog ``version`` it was stored at, the held saves it was accepted beside, and how many\nrecords its migration rewrote (``migrated``, ``null`` when it carried none).",
         "properties": {
           "default_subject_kind": {
             "title": "Default Subject Kind",
@@ -21696,6 +21771,18 @@
           },
           "held": {
             "$ref": "#/components/schemas/HeldPendingSaveList"
+          },
+          "migrated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Migrated"
           },
           "name": {
             "title": "Name",
@@ -21762,12 +21849,17 @@
             ],
             "default": null,
             "title": "Updated At"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
           }
         },
         "required": [
           "name",
           "subject_kinds",
-          "default_subject_kind"
+          "default_subject_kind",
+          "version"
         ],
         "title": "StateDeclarationPutResponse",
         "type": "object"
@@ -21789,6 +21881,26 @@
           "name"
         ],
         "title": "StateDeleteResult",
+        "type": "object"
+      },
+      "StateDetachRequest": {
+        "additionalProperties": false,
+        "description": "A detach's optional body: the ``migration`` of the documents stored under the template's fields.",
+        "properties": {
+          "migration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateMigration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rewrites every stored document into the state's shape without the template."
+          }
+        },
+        "title": "StateDetachRequest",
         "type": "object"
       },
       "StateInjection-Input": {
@@ -21944,6 +22056,111 @@
         ],
         "title": "StateInjection",
         "type": "object"
+      },
+      "StateMigration": {
+        "additionalProperties": false,
+        "description": "How the stored documents move when a door changes a state's effective schema.\n\n``program`` is a jq program evaluated once per stored document, and it emits exactly one value.\n\n- On a re-declare, an attach and a detach, ``.`` is the whole document in the current shape and\n  the result is the whole document in the new one.\n- On a template replace, ``.`` is the subtree at the attach path, read as ``{}`` when the document\n  holds no object there, and the result is the new subtree. ``$parameters`` is the attachment's\n  effective parameters, and the template's own jq file's functions are callable.\n\n``$subject`` is the record's subject (``target_kind``, ``target_name``, ``kind``, ``key``) at every\ndoor. The whole document is validated against the new effective schema before anything is kept.",
+        "properties": {
+          "program": {
+            "minLength": 1,
+            "title": "Program",
+            "type": "string"
+          }
+        },
+        "required": [
+          "program"
+        ],
+        "title": "StateMigration",
+        "type": "object"
+      },
+      "StateMigrationEntry": {
+        "additionalProperties": false,
+        "description": "One applied migration of a state.\n\nThe declaration versions it moved the state between, its jq ``program``, how many ``records`` it\nrewrote, when it was applied, and the ``door`` and ``actor`` that asked for it. ``template`` and\n``path`` name the attachment whose attach, detach or template replace carried the program; both are\n``None`` for a re-declare.",
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor"
+          },
+          "applied_at": {
+            "format": "date-time",
+            "title": "Applied At",
+            "type": "string"
+          },
+          "door": {
+            "minLength": 1,
+            "title": "Door",
+            "type": "string"
+          },
+          "from_version": {
+            "title": "From Version",
+            "type": "integer"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "program": {
+            "title": "Program",
+            "type": "string"
+          },
+          "records": {
+            "title": "Records",
+            "type": "integer"
+          },
+          "template": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Template"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_version",
+          "to_version",
+          "program",
+          "records",
+          "applied_at",
+          "door"
+        ],
+        "title": "StateMigrationEntry",
+        "type": "object"
+      },
+      "StateMigrationList": {
+        "description": "The bare-list body of ``list_state_migrations`` — every migration applied to the state, newest first.",
+        "items": {
+          "$ref": "#/components/schemas/StateMigrationEntry"
+        },
+        "title": "StateMigrationList",
+        "type": "array"
       },
       "StatePendingSave": {
         "description": "One outstanding pending state save, without its record data or call arguments.\n\n``status`` is ``awaiting_outcome`` (writes and calls a conversation turn holds until its reply\nreaches its first announced delivery status; an operator may discard it), ``parked`` (what a\nturn that parked held, waiting for the resumed turn's reply and holding nothing up meanwhile; an\noperator may discard it), ``pending`` (records not yet applied), ``calls`` (records applied,\ncalls queued), ``running`` (a call is running) or ``failed`` (held until an operator retries or\ndiscards it; ``failed_phase`` says which part failed). ``landed_status`` is the delivery status\na held save was released with, ``null`` for any other save. ``run_id`` is the runs-index row of the\nrun the save was committed in, ``null`` where it was committed in no dispatch's scope.",
@@ -22208,6 +22425,37 @@
           "parked"
         ],
         "title": "StatePendingSavesPage",
+        "type": "object"
+      },
+      "StatePutRequest": {
+        "additionalProperties": false,
+        "description": "A create or re-declare: the ``declaration``, and the ``migration`` of the documents stored under the old one.",
+        "properties": {
+          "declaration": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "The state declaration: `schema`, `subject_kinds`, `default_subject_kind` and the optional `description` and `retention_days`. The state's name is the path's.",
+            "title": "Declaration",
+            "type": "object"
+          },
+          "migration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateMigration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Rewrites every stored document into the new shape; only for a state that exists."
+          }
+        },
+        "required": [
+          "declaration"
+        ],
+        "title": "StatePutRequest",
         "type": "object"
       },
       "StateRecord": {
@@ -22754,6 +23002,167 @@
       },
       "StateTemplateParameter": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "StateTemplatePutRequest": {
+        "description": "A template upload: the ``document``, its ``jq`` file, and the ``migration`` of the stored documents.",
+        "properties": {
+          "document": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "description": "The template document. The template's name is the path's.",
+            "title": "Document",
+            "type": "object"
+          },
+          "jq": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The text of the jq file the document's programs call.",
+            "title": "Jq"
+          },
+          "migration": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateMigration"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "On a replace, rewrites the part at the attach path of every stored document of every state the template is attached to."
+          }
+        },
+        "required": [
+          "document"
+        ],
+        "title": "StateTemplatePutRequest",
+        "type": "object"
+      },
+      "StateTemplatePutResponse": {
+        "additionalProperties": false,
+        "description": "The stored template document an upload answers.\n\nWith the catalog ``version`` it was stored at, and how many records its migration rewrote over every state it is\nattached to (``migrated``, ``null`` when it carried none).",
+        "properties": {
+          "declarations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateTemplateDeclarations"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "const": "state-template",
+            "default": "state-template",
+            "title": "Kind",
+            "type": "string"
+          },
+          "migrated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Migrated"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/StateTemplateParameter"
+            },
+            "title": "Parameters",
+            "type": "object"
+          },
+          "reads": {
+            "default": "free",
+            "enum": [
+              "programs",
+              "free"
+            ],
+            "title": "Reads",
+            "type": "string"
+          },
+          "reconcile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateTemplateReconcile"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/StateRegimeRule"
+            },
+            "title": "Regimes",
+            "type": "array"
+          },
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemplatedText-Output"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Schema"
+          },
+          "template_jq": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/StateTemplateJq"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Template Jq"
+          },
+          "trace": {
+            "$ref": "#/components/schemas/StateTemplateTrace"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "title": "StateTemplatePutResponse",
         "type": "object"
       },
       "StateTemplateReconcile": {
@@ -27047,7 +27456,7 @@
   "info": {
     "description": "The operator HTTP surface served under /api/*. The platform's core routes. Plugin routes are published by each plugin.",
     "title": "tai42-skeleton API",
-    "version": "59.0.0"
+    "version": "60.0.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -49180,7 +49589,7 @@
         ]
       },
       "put": {
-        "description": "Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the\ntemplate's jq library file; without it the template has none, and a replace removes the one it had. The\nlibrary with this file is verified, the document's programs and every other stored template's compile against\nit, before anything is written.",
+        "description": "Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.\n\nAn existing name without ``replace`` is refused so an overwrite is deliberate. ``jq`` is stored as the\ntemplate's jq library file; without it the template has none, and a replace removes the one it had. The\nlibrary with this file is verified, the document's programs and every other stored template's compile against\nit, before anything is written.\n\nA replace recomposes the schema of every state the template is attached to. A state whose stored records the new\nschema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``\n(``{\"program\": \"<jq>\"}``) rewrites them: the program runs once per stored document of every attached state, where\n``.`` is the part of the document at the attach path, ``$subject`` its subject and ``$parameters`` the attachment's\nparameters, and emits that part in the new shape. Every state is rewritten in one transaction, or nothing changes.\n``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.",
         "operationId": "put_api_state_templates_name",
         "parameters": [
           {
@@ -49192,6 +49601,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateTemplatePutRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -49199,7 +49618,7 @@
                 "schema": {
                   "properties": {
                     "data": {
-                      "$ref": "#/components/schemas/StateTemplateDocument"
+                      "$ref": "#/components/schemas/StateTemplatePutResponse"
                     }
                   },
                   "required": [
@@ -49250,6 +49669,16 @@
               }
             },
             "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -49488,7 +49917,7 @@
         ]
       },
       "put": {
-        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present the new schema must be compatible: an added optional field, an added\nchoice value, a loosened limit or a reworded description is accepted; a removed or renamed\nfield, a tightened type, a new required field or a removed choice value is refused, and so is\nany schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.",
+        "description": "Upsert a state declaration; the ``name`` is taken from the path.\n\nWith records present the new schema must be compatible: an added optional field, an added\nchoice value, a loosened limit or a reworded description is accepted; a removed or renamed\nfield, a tightened type, a new required field or a removed choice value is refused, and so is\nany schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed\nsave or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.\n\n``migration`` (``{\"program\": \"<jq>\"}``) lets an existing state take a schema that narrows: the program runs once\nper stored document (``.`` is the document, ``$subject`` its subject) and emits the document in the new shape.\nEvery document is rewritten and checked against the new schema in one transaction, or nothing changes and the\nrefusal names the first record that failed; writes to the state wait meanwhile. Any held save refuses a\nre-declare that carries a migration. ``migrated`` answers how many documents were rewritten.",
         "operationId": "put_api_states_name",
         "parameters": [
           {
@@ -49500,6 +49929,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatePutRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -49669,7 +50108,7 @@
     },
     "/api/states/{name}/attachments/{template}": {
       "delete": {
-        "description": "Remove a template's attachment and recompose the effective schema — nothing else.\n\nA template still named by a live door binding (a preset version, a conversation config, a\nhook, a schedule, a plugin's binding) is a 409 that detaches nothing and lists those\nholders, so a binding never faults at run time on a template detached out from under it.",
+        "description": "Remove a template's attachment and recompose the effective schema.\n\nOver stored records the template's fields are lost, so ``migration`` (``{\"program\": \"<jq>\"}``) must say what\nbecomes of their data, as on a re-declare: ``del(.notes)`` drops it. No data is dropped without one. The body is\noptional. ``version`` answers the declaration's new version and ``migrated`` how many documents were rewritten.\n\nA template still named by a live door binding (a preset version, a conversation config, a\nhook, a schedule, a plugin's binding) is a 409 that detaches nothing and lists those\nholders, so a binding never faults at run time on a template detached out from under it.",
         "operationId": "delete_api_states_name_attachments_template",
         "parameters": [
           {
@@ -49689,6 +50128,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateDetachRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -49757,6 +50206,16 @@
               }
             },
             "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -49964,7 +50423,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "Attach ``template`` on the state at the body's ``path`` with its parameters and static declarations.\n\nRecomposes and validates the effective schema in one transaction.",
+        "description": "Attach ``template`` on the state at the body's ``path`` with its parameters and static declarations.\n\nRecomposes and validates the effective schema in one transaction. Over stored records a schema that removes or\nnarrows a field, or that a record does not fit, is refused unless the body's ``migration``\n(``{\"program\": \"<jq>\"}``) rewrites them, as on a re-declare. ``version`` answers the declaration's new version and\n``migrated`` how many documents were rewritten.",
         "operationId": "put_api_states_name_attachments_template",
         "parameters": [
           {
@@ -49984,6 +50443,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -50229,6 +50698,81 @@
           }
         ],
         "summary": "A state's consumers",
+        "tags": [
+          "states"
+        ]
+      }
+    },
+    "/api/states/{name}/migrations": {
+      "get": {
+        "description": "Every migration applied to the state, newest first.\n\nEach names the declaration versions it moved between, its jq program, how many records it rewrote, when, and the\ndoor and actor that asked for it.",
+        "operationId": "get_api_states_name_migrations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/StateMigrationList"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing or invalid api key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Resource not found."
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "A state's migration history",
         "tags": [
           "states"
         ]

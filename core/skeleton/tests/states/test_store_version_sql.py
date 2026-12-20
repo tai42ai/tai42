@@ -17,6 +17,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
+from .guarded_writes import guarded, redeclare
 
 _SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}}}
 _EFF = {"type": "object"}
@@ -26,14 +27,8 @@ def _version(pg: FakeStatesPg, state: str = "alerts") -> int:
     return pg.declarations[state]["version"]
 
 
-async def _never(existing, per_kind, held, records) -> None:
-    return None
-
-
 async def _declare(store: PostgresStatesStore) -> None:
-    await store.upsert_declaration_guarded(
-        "alerts", "", _SCHEMA, ["thread"], "thread", None, effective_schema=_SCHEMA, decide=_never
-    )
+    await redeclare(store, "alerts", _SCHEMA)
 
 
 async def test_each_declaration_write_rises_the_version(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -51,13 +46,13 @@ async def test_each_attachment_writer_bumps_the_declaration(
     await _declare(store)
     await store.upsert_template("m", {"name": "m"}, None)
     seen = [_version(states_pg)]
-    await store.upsert_attachment("alerts", "m", [], {}, {}, effective_schema=_EFF)
+    await guarded(store, store.upsert_attachment, "alerts", "m", [], {}, {}, effective_schema=_EFF)
     seen.append(_version(states_pg))
-    await store.update_attachment_declarations("alerts", "m", {"x": 1}, effective_schema=_EFF)
+    await guarded(store, store.update_attachment_declarations, "alerts", "m", {"x": 1}, effective_schema=_EFF)
     seen.append(_version(states_pg))
-    await store.update_attachment_parameters("alerts", "m", {"p": 1}, effective_schema=_EFF)
+    await guarded(store, store.update_attachment_parameters, "alerts", "m", {"p": 1}, effective_schema=_EFF)
     seen.append(_version(states_pg))
-    await store.delete_attachment("alerts", "m", effective_schema=_EFF)
+    await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=_EFF)
     seen.append(_version(states_pg))
     assert seen == sorted(set(seen))
 

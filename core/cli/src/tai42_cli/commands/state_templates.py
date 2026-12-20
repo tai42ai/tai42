@@ -4,7 +4,8 @@ A state template is a reusable schema fragment plus its parameters, write regime
 attach-time declarations and trace switch — the platform half of a template document,
 attached onto a state through ``tai states attach``. The document is read from a JSON
 ``--data`` string, a ``--file`` path, or stdin; ``put --jq`` sends the template's jq file
-beside it, the defs its jq programs call by name.
+beside it, the defs its jq programs call by name, and ``put --migration`` the program that
+rewrites the records of the states the template is attached to.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_result,
     read_json_document,
+    read_migration,
     read_text_file,
     seg,
 )
@@ -62,12 +64,22 @@ def put_state_template(
         ),
     ] = None,
     replace: Annotated[bool, typer.Option("--replace", help="Overwrite an existing template of this name.")] = False,
+    migration: Annotated[
+        Path | None,
+        typer.Option(
+            "--migration",
+            help="A file holding the jq program that rewrites the template's part of every record "
+            "of every state it is attached to.",
+        ),
+    ] = None,
 ) -> None:
-    """Create or replace a state-template document and its jq file."""
+    """Create or replace a state-template document and its jq file, migrating records with ``--migration``."""
     ctx_obj = app_context(ctx)
     body: dict[str, Any] = {"document": read_json_document(data, file)}
     if jq is not None:
         body["jq"] = read_text_file(jq, param_hint="--jq")
+    if migration is not None:
+        body["migration"] = read_migration(migration)
     params = {"replace": "true"} if replace else None
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/state-templates/{seg(name)}", json=body, params=params))

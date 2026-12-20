@@ -65,7 +65,7 @@ async def test_core_stack_composed_state_store_path(core_stack: TaiStack, uniq: 
         "subject_kinds": ["thread"],
         "default_subject_kind": "thread",
     }
-    saved = await api.put(f"/api/states/{state}", json=declaration)
+    saved = await api.put(f"/api/states/{state}", json={"declaration": declaration})
     assert saved["name"] == state
     assert saved["default_subject_kind"] == "thread"
 
@@ -189,10 +189,12 @@ async def test_core_stack_record_validate_matches_the_store_free_validator(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e validate parity",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e validate parity",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.put(
@@ -267,10 +269,12 @@ async def test_core_stack_mount_check_reads_effective_parameters(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e capped",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e capped",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.put(
@@ -329,10 +333,12 @@ async def test_core_stack_template_parameter_with_a_null_default_round_trips(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e nullable defaults",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e nullable defaults",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     saved = await api.put(
@@ -389,7 +395,9 @@ async def test_core_stack_state_shaped_by_a_template_at_its_root(
 
     await api.put(
         f"/api/states/{state}",
-        json={"schema": {"type": "object"}, "subject_kinds": ["thread"], "default_subject_kind": "thread"},
+        json={
+            "declaration": {"schema": {"type": "object"}, "subject_kinds": ["thread"], "default_subject_kind": "thread"}
+        },
     )
     assert (await api.get(f"/api/states/{state}"))["effective_schema"] == {"type": "object"}
 
@@ -428,10 +436,12 @@ async def test_core_stack_template_jq_input_and_update(core_stack: TaiStack, uni
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e template_jq",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e template_jq",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.put(
@@ -522,10 +532,12 @@ async def test_core_stack_record_key_with_slash_round_trips_by_url(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e slashed-key round-trip",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e slashed-key round-trip",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
 
@@ -583,10 +595,12 @@ async def test_auth_stack_slashed_key_record_door_is_gated_for_a_non_admin_key(
     await admin.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e slashed-key non-admin round-trip",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e slashed-key non-admin round-trip",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
 
@@ -654,10 +668,12 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e door binding",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e door binding",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.put(
@@ -751,7 +767,9 @@ async def test_off_stack_state_doors_refuse_501(off_stack: TaiStack) -> None:
         off_stack,
         "PUT",
         "/api/states/status-off",
-        json={"schema": {"type": "object"}, "subject_kinds": ["thread"], "default_subject_kind": "thread"},
+        json={
+            "declaration": {"schema": {"type": "object"}, "subject_kinds": ["thread"], "default_subject_kind": "thread"}
+        },
     )
     # A record write door.
     await _assert_states_off(
@@ -794,9 +812,11 @@ async def test_a_template_replace_on_one_worker_is_served_on_the_other(
     await api_a.put(
         f"/api/states/{state}",
         json={
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api_a.put(f"/api/state-templates/{template}", json={"document": _template('"before"', "single")})
@@ -838,9 +858,11 @@ async def test_a_state_and_template_recreated_on_one_worker_are_served_anew_on_t
         await api_a.put(
             f"/api/states/{state}",
             json={
-                "schema": {"type": "object", "properties": {"note": {"type": note_type}}},
-                "subject_kinds": ["thread"],
-                "default_subject_kind": "thread",
+                "declaration": {
+                    "schema": {"type": "object", "properties": {"note": {"type": note_type}}},
+                    "subject_kinds": ["thread"],
+                    "default_subject_kind": "thread",
+                }
             },
         )
         await api_a.put(
@@ -861,9 +883,8 @@ async def test_a_state_and_template_recreated_on_one_worker_are_served_anew_on_t
     await api_b.put(record, json={"note": 1})
     assert (await api_b.get(f"{record}/template-jq/answer"))["value"] == "before"
 
-    await api_a.delete(f"/api/states/{state}/attachments/{template}")
-    await api_a.delete(f"/api/state-templates/{template}")
     await api_a.delete(f"/api/states/{state}")
+    await api_a.delete(f"/api/state-templates/{template}")
     await create("string", '"after"')
 
     await api_b.put(record, json={"note": 2}, expect=422)

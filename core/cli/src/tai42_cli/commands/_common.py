@@ -302,6 +302,11 @@ def upload_media(client: ApiClient, file: tuple[str, bytes]) -> str:
     return client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"]
 
 
+def read_migration(path: Path) -> dict[str, str]:
+    """The ``migration`` object of a request: the jq program in the ``--migration`` file at ``path``."""
+    return {"program": read_text_file(path, param_hint="--migration")}
+
+
 def read_json_document(data: str | None, file: Path | None) -> Any:
     """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
 

@@ -1,4 +1,8 @@
-"""The ``state_attachments`` table — attach reads and the effective-schema-recomposing writes."""
+"""The ``state_attachments`` table — its reads and its row writes.
+
+An attachment write changes its state's effective schema, so each runs as the row write of a guarded schema change
+(:mod:`tai42_skeleton.states.store.schema_change`), which holds the declaration's lock and stamps the new schema.
+"""
 
 from __future__ import annotations
 
@@ -93,20 +97,10 @@ class _AttachmentStore(_StoreBase):
         parameters: dict[str, Any],
         declarations: dict[str, Any],
         *,
-        effective_schema: dict[str, Any],
         conn: AsyncConnection[Any] | None = None,
     ) -> None:
-        """Write a attach row and the state's recomposed effective schema in ONE txn.
-
-        Runs under the declaration lock (serializing against every schema change, so the
-        effective schema a concurrent write validates against is never half-composed).
-        Refuses loudly when the state is not declared. With ``conn`` the write joins the
-        caller's transaction (a reconciler's writes commit or roll back with the attach).
-        """
+        """Write an attachment row."""
         async with self._write_cursor(conn) as cur:
-            await cur.execute("SELECT name FROM state_declarations WHERE name = %s FOR UPDATE", (state,))
-            if await cur.fetchone() is None:
-                raise StateNotFoundError(f"no state declared as {state!r}")
             await cur.execute(
                 "INSERT INTO state_attachments (state, template, path, parameters, declarations, updated_at) "
                 "VALUES (%s, %s, %s, %s, %s, now()) "
@@ -114,97 +108,43 @@ class _AttachmentStore(_StoreBase):
                 "parameters = EXCLUDED.parameters, declarations = EXCLUDED.declarations, updated_at = now()",
                 (state, template, Jsonb(path), Jsonb(parameters), Jsonb(declarations)),
             )
-            await cur.execute(
-                "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
-                "version = nextval('state_catalog_versions') WHERE name = %s",
-                (Jsonb(effective_schema), state),
-            )
 
     async def update_attachment_declarations(
-        self,
-        state: str,
-        template: str,
-        declarations: dict[str, Any],
-        *,
-        effective_schema: dict[str, Any],
-        conn: AsyncConnection[Any] | None = None,
-    ) -> bool:
-        """Rewrite a attach's declarations (values only) and the state's effective schema in ONE txn.
-
-        Runs under the declaration lock. ``False`` when no such attach exists. With
-        ``conn`` the write joins the caller's transaction.
-        """
+        self, state: str, template: str, declarations: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
+    ) -> None:
+        """Rewrite an attachment's declarations; :class:`StateNotFoundError` when there is no such attachment."""
         async with self._write_cursor(conn) as cur:
-            await cur.execute("SELECT name FROM state_declarations WHERE name = %s FOR UPDATE", (state,))
-            if await cur.fetchone() is None:
-                raise StateNotFoundError(f"no state declared as {state!r}")
             await cur.execute(
                 "UPDATE state_attachments SET declarations = %s, updated_at = now() WHERE state = %s AND template = %s",
                 (Jsonb(declarations), state, template),
             )
-            if cur.rowcount == 0:
-                return False
-            await cur.execute(
-                "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
-                "version = nextval('state_catalog_versions') WHERE name = %s",
-                (Jsonb(effective_schema), state),
-            )
-            return True
+            _refuse_unattached(cur, state, template)
 
     async def update_attachment_parameters(
-        self,
-        state: str,
-        template: str,
-        parameters: dict[str, Any],
-        *,
-        effective_schema: dict[str, Any],
-        conn: AsyncConnection[Any] | None = None,
-    ) -> bool:
-        """Rewrite a attach's stored (effective) parameters and the state's effective schema in ONE txn.
+        self, state: str, template: str, parameters: dict[str, Any], *, conn: AsyncConnection[Any] | None = None
+    ) -> None:
+        """Rewrite an attachment's effective parameters; :class:`StateNotFoundError` when there is no such attachment.
 
-        Runs under the declaration lock — used by a template replace to backfill a newly
-        defaulted parameter into a live attach and to bump the declaration's version with the
-        template's. ``False`` when no such attach exists. With ``conn`` the write joins the
-        caller's transaction.
+        A template replace stores a newly defaulted parameter into a live attachment with it.
         """
         async with self._write_cursor(conn) as cur:
-            await cur.execute("SELECT name FROM state_declarations WHERE name = %s FOR UPDATE", (state,))
-            if await cur.fetchone() is None:
-                raise StateNotFoundError(f"no state declared as {state!r}")
             await cur.execute(
                 "UPDATE state_attachments SET parameters = %s, updated_at = now() WHERE state = %s AND template = %s",
                 (Jsonb(parameters), state, template),
             )
-            if cur.rowcount == 0:
-                return False
-            await cur.execute(
-                "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
-                "version = nextval('state_catalog_versions') WHERE name = %s",
-                (Jsonb(effective_schema), state),
-            )
-            return True
+            _refuse_unattached(cur, state, template)
 
-    async def delete_attachment(self, state: str, template: str, *, effective_schema: dict[str, Any]) -> bool:
-        """Delete a attach row and rewrite the state's effective schema, in ONE txn under the declaration lock.
+    async def delete_attachment(self, state: str, template: str, *, conn: AsyncConnection[Any] | None = None) -> None:
+        """Delete an attachment row; :class:`StateNotFoundError` when there is no such attachment.
 
-        ``False`` when no such attach exists. A consumer's bindings are DERIVED (never
-        stored), so a attach delete cleans up nothing else.
+        A consumer's bindings are DERIVED (never stored), so the delete cleans up nothing else.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
-            await cur.execute("SELECT name FROM state_declarations WHERE name = %s FOR UPDATE", (state,))
-            if await cur.fetchone() is None:
-                raise StateNotFoundError(f"no state declared as {state!r}")
+        async with self._write_cursor(conn) as cur:
             await cur.execute("DELETE FROM state_attachments WHERE state = %s AND template = %s", (state, template))
-            if cur.rowcount == 0:
-                return False
-            await cur.execute(
-                "UPDATE state_declarations SET effective_schema = %s, updated_at = now(), "
-                "version = nextval('state_catalog_versions') WHERE name = %s",
-                (Jsonb(effective_schema), state),
-            )
-            return True
+            _refuse_unattached(cur, state, template)
+
+
+def _refuse_unattached(cur: Any, state: str, template: str) -> None:
+    """Refuse a write of one attachment row that matched none."""
+    if cur.rowcount == 0:
+        raise StateNotFoundError(f"template {template!r} is not attached on state {state!r}")

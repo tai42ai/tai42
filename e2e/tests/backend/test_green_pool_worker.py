@@ -6,9 +6,8 @@ each serving only the queue named after its pool, and binds a stdio managed MCP 
 place, through its runtime's prelude: its jobs run in the process the harness started, a job sent
 with a countdown runs there once it falls due, a job's callback whose jq ``expr`` maps the job's
 result into the follow-up tool's arguments runs there with the mapped values, it runs two slow
-jobs as many at once as its pool declares (side by side, or one after the other), on a pool that
-can end a job at the job budget a job past it fails with that pool's budget error and the worker
-runs the next job (a pool that cannot end one skips that step), it applies a fleet
+jobs as many at once as its pool declares (side by side, or one after the other), a job that
+runs into the job budget fails saying so and the worker runs the next job, it applies a fleet
 ``reload_config`` (re-probing its stdio MCP child) and runs jobs after it, it logs no fork-gate
 refusal, and the harness's stop ends it with exit status 0.
 """
@@ -159,11 +158,11 @@ async def _start_slow_jobs(stack: TaiStack, pool: str, green: GreenPoolWorker, k
     return task_ids
 
 
-async def _overrun_the_budget(stack: TaiStack, pool: str, past_budget_error: str, uniq: Callable[[str], str]) -> None:
-    """A job that runs past the job budget fails with ``past_budget_error`` in its failure."""
+async def _overrun_the_budget(stack: TaiStack, pool: str, uniq: Callable[[str], str]) -> None:
+    """A job that runs into the job budget fails with that budget named in its failure."""
     key = uniq(f"{pool}-overrun")
     task_id = await queue_async_task(stack, "e2e_slow_task", {"key": key, "seconds": _OVERRUN_SECONDS, "queue": pool})
-    with pytest.raises(ToolError, match=past_budget_error):
+    with pytest.raises(ToolError, match=f"the run exceeded its {_BUDGET_SECONDS}s time budget"):
         await task_result(stack, task_id)
     assert stack.records(key), "the overrunning job never started"
 
@@ -199,10 +198,9 @@ async def test_a_green_pool_worker_runs_its_jobs_reloads_and_stops_clean(
     for task_id in task_ids:
         await task_result(stack, task_id)
 
-    if green.past_budget_error is not None:
-        await _overrun_the_budget(stack, pool, green.past_budget_error, uniq)
-        after_overrun = await _worker_info(stack, pool)
-        assert after_overrun["pid"] == worker.pid, (after_overrun, worker.log_tail())
+    await _overrun_the_budget(stack, pool, uniq)
+    after_overrun = await _worker_info(stack, pool)
+    assert after_overrun["pid"] == worker.pid, (after_overrun, worker.log_tail())
 
     outcomes = await _reload_fleet(stack)
     assert outcomes.get(info["name"]) == "applied", (info["name"], outcomes, worker.log_tail())

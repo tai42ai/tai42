@@ -291,9 +291,15 @@ class ApiClient:
         """Send an auth'd PUT and return the unwrapped ``data`` payload."""
         return self.request("PUT", path, json=json, params=params)
 
-    def delete(self, path: str, *, params: Mapping[str, Any] | None = None) -> Any:
+    def delete(
+        self,
+        path: str,
+        *,
+        json: Any | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> Any:
         """Send an auth'd DELETE and return the unwrapped ``data`` payload."""
-        return self.request("DELETE", path, params=params)
+        return self.request("DELETE", path, json=json, params=params)
 
     @contextmanager
     def open_raw(

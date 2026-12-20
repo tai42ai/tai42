@@ -6,8 +6,9 @@ Thin, request-free operations over the ``tai42_app.states`` facet (the HTTP rout
 :mod:`tai42_skeleton.routers.states` are their adapters). Every operation runs its facet
 call inside :func:`~tai42_skeleton.operations.states_door.states_door`, which maps the store's typed errors
 (:mod:`tai42_contract.states.errors`) to the operation error the adapter answers with —
-501 not-configured, 404 not-found, 409 exists/in-use/conflict, 422 schema/subject/regime/
-path/value, 412 narrowing-needs-confirmation — so one mapping governs every door.
+501 not-configured, 404 not-found, 409 exists/in-use/conflict/narrows/migration-failed, 422
+schema/subject/regime/path/value/migration-program, 503 a pending save not finished in time —
+so one mapping governs every door.
 
 A write door supplies an empty :class:`~tai42_contract.states.WriteOrigin`: the platform
 write chokepoint completes it from the state context the request's route deposited (its
@@ -60,12 +61,15 @@ from tai42_skeleton.operations.response_models.states import (
     StateDeclarationList,
     StateDeclarationPutResponse,
     StateDeleteResult,
+    StateDetachRequest,
+    StateMigrationList,
+    StatePutRequest,
     StateRecordOrNull,
     StateSearchPage,
     StateStats,
     StateSubjectsPage,
 )
-from tai42_skeleton.operations.states_door import states_door, states_facet
+from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
 from tai42_skeleton.states.service.records import FoldMode
 
 #: The largest page a paged states door serves. A larger ``page_size`` is capped to it, never refused.
@@ -127,9 +131,10 @@ async def get_state(name: str) -> dict[str, Any]:
     tags=["states"],
     destructive=True,
     errors=[NotSupportedError, ValidationRejectedError, ConflictError, NotFoundError, UnavailableError],
+    request_model=StatePutRequest,
     response_model=StateDeclarationPutResponse,
 )
-async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
+async def put_state(name: str, declaration: dict[str, Any], migration: dict[str, Any] | None = None) -> dict[str, Any]:
     """Upsert a state declaration; the ``name`` is taken from the path.
 
     With records present the new schema must be compatible: an added optional field, an added
@@ -137,17 +142,29 @@ async def put_state(name: str, declaration: dict[str, Any]) -> dict[str, Any]:
     field, a tightened type, a new required field or a removed choice value is refused, and so is
     any schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed
     save or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.
+
+    ``migration`` (``{"program": "<jq>"}``) lets an existing state take a schema that narrows: the program runs once
+    per stored document (``.`` is the document, ``$subject`` its subject) and emits the document in the new shape.
+    Every document is rewritten and checked against the new schema in one transaction, or nothing changes and the
+    refusal names the first record that failed; writes to the state wait meanwhile. Any held save refuses a
+    re-declare that carries a migration. ``migrated`` answers how many documents were rewritten.
     """
     body = {**declaration, "name": name}
     decl = validate_body(StateDeclaration, body, "declaration", error=ValidationRejectedError)
+    rewrite = parse_migration(migration)
     with states_door():
         try:
-            saved = await states_facet().put_declaration(decl)
+            saved = await states_facet().put_declaration(decl, migration=rewrite, origin=WriteOrigin())
         except ValueError as exc:
             # ``effective_schema`` supplied by a client (computed by the platform) is a
             # rejected input, not a store fault.
             raise ValidationRejectedError(str(exc)) from exc
-    return {**saved.declaration.model_dump(mode="json"), "held": [h.model_dump(mode="json") for h in saved.held]}
+    return {
+        **saved.declaration.model_dump(mode="json"),
+        "version": saved.version,
+        "held": [h.model_dump(mode="json") for h in saved.held],
+        "migrated": saved.migrated,
+    }
 
 
 @operation(
@@ -174,6 +191,22 @@ async def state_stats(name: str) -> dict[str, Any]:
     """Record counts for a state — the total and the per-subject-kind breakdown."""
     with states_door():
         return await states_facet().stats(name)
+
+
+@operation(
+    summary="A state's migration history",
+    tags=["states"],
+    errors=[NotSupportedError, NotFoundError],
+    response_model=StateMigrationList,
+)
+async def list_state_migrations(name: str) -> list[dict[str, Any]]:
+    """Every migration applied to the state, newest first.
+
+    Each names the declaration versions it moved between, its jq program, how many records it rewrote, when, and the
+    door and actor that asked for it.
+    """
+    with states_door():
+        return [entry.model_dump(mode="json") for entry in await states_facet().list_migrations(name)]
 
 
 # --------------------------------------------------------------------------- #
@@ -214,17 +247,21 @@ async def get_state_attachment(name: str, template: str) -> dict[str, Any]:
     tags=["states"],
     destructive=True,
     errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    request_model=AttachBody,
     response_model=AttachAck,
 )
 async def attach_state_template(name: str, template: str, body: dict[str, Any]) -> dict[str, Any]:
     """Attach ``template`` on the state at the body's ``path`` with its parameters and static declarations.
 
-    Recomposes and validates the effective schema in one transaction.
+    Recomposes and validates the effective schema in one transaction. Over stored records a schema that removes or
+    narrows a field, or that a record does not fit, is refused unless the body's ``migration``
+    (``{"program": "<jq>"}``) rewrites them, as on a re-declare. ``version`` answers the declaration's new version and
+    ``migrated`` how many documents were rewritten.
     """
     attach_body = validate_body(AttachBody, body, "attach body", error=ValidationRejectedError)
     with states_door():
-        held = await states_facet().attach(name, template, attach_body)
-    return {"attached": True, "state": name, "template": template, "held": [h.model_dump(mode="json") for h in held]}
+        saved = await states_facet().attach(name, template, attach_body, origin=WriteOrigin())
+    return {"attached": True, "state": name, "template": template, **saved.model_dump(mode="json")}
 
 
 @operation(
@@ -275,16 +312,22 @@ async def state_template_referees(name: str, template: str) -> dict[str, Any]:
     summary="Detach a template from a state",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NotFoundError, ConflictError, ValidationRejectedError],
+    errors=[NotSupportedError, NotFoundError, ConflictError, ValidationRejectedError, UnavailableError],
+    request_model=StateDetachRequest,
     response_model=DetachAck,
 )
-async def detach_state_template(name: str, template: str) -> dict[str, Any]:
-    """Remove a template's attachment and recompose the effective schema — nothing else.
+async def detach_state_template(name: str, template: str, migration: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Remove a template's attachment and recompose the effective schema.
+
+    Over stored records the template's fields are lost, so ``migration`` (``{"program": "<jq>"}``) must say what
+    becomes of their data, as on a re-declare: ``del(.notes)`` drops it. No data is dropped without one. The body is
+    optional. ``version`` answers the declaration's new version and ``migrated`` how many documents were rewritten.
 
     A template still named by a live door binding (a preset version, a conversation config, a
     hook, a schedule, a plugin's binding) is a 409 that detaches nothing and lists those
     holders, so a binding never faults at run time on a template detached out from under it.
     """
+    rewrite = parse_migration(migration)
     await _require_attachment(name, template)
     holders = await detach_holders(name, template)
     if holders:
@@ -292,8 +335,8 @@ async def detach_state_template(name: str, template: str) -> dict[str, Any]:
             f"template {template!r} on state {name!r} cannot be detached", holders, "change those bindings first"
         )
     with states_door():
-        await states_facet().detach(name, template)
-    return {"detached": True, "state": name, "template": template}
+        saved = await states_facet().detach(name, template, migration=rewrite, origin=WriteOrigin())
+    return {"detached": True, "state": name, "template": template, **saved.model_dump(mode="json")}
 
 
 # --------------------------------------------------------------------------- #

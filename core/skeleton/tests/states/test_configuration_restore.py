@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.binding import StateAttach, StateBinding
-from tai42_contract.states.errors import NonAdditiveRedeclareError, StateNotFoundError
+from tai42_contract.states.errors import SchemaNarrowsError, StateNotFoundError
 from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
@@ -352,8 +352,8 @@ async def test_with_records_present_a_narrowing_restored_schema_is_refused_with_
     with bound_caller_identity("root", is_admin=True):
         report = await _restored(payload)
     assert report.errors == [
-        "declaration 'alerts': state 'alerts' has records and the new schema narrows it ($.n: the field is "
-        "removed) — erase the records first",
+        "declaration 'alerts': state 'alerts' has records and the restore narrows its schema ($.n: the field "
+        "is removed) — erase the records first",
         "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it",
     ]
     assert target.declarations()["alerts"]["effective_schema"] == stored
@@ -373,8 +373,8 @@ async def test_with_records_present_a_compatible_restored_schema_a_stored_record
         report = await _restored(payload)
     assert len(report.errors) == 2
     assert re.fullmatch(
-        r"declaration 'alerts': state 'alerts' has a record the new schema refuses \(agent/a thread/t2: .* at "
-        r"\$\.z: 5 is not of type 'string'\) — erase or correct the record first",
+        r"declaration 'alerts': state 'alerts' has a record the schema of the restore refuses \(agent/a thread/t2: "
+        r".* at \$\.z: 5 is not of type 'string'\) — erase or correct the record first",
         report.errors[0],
     )
     assert report.errors[1] == "attachment 'alerts' ← 'frag-by-id': its state 'alerts' is not restored with it"
@@ -415,7 +415,7 @@ async def test_a_record_landing_after_the_row_checks_that_the_restored_schema_re
     monkeypatch.setattr(store, "lock_declarations", lock_after_a_record_lands)
     with (
         bound_caller_identity("root", is_admin=True),
-        pytest.raises(NonAdditiveRedeclareError, match=r"agent/a thread/t2: .* at \$\.z: 5 is not of type 'string'"),
+        pytest.raises(SchemaNarrowsError, match=r"agent/a thread/t2: .* at \$\.z: 5 is not of type 'string'"),
     ):
         await _restored(payload)
     assert target.declarations()["alerts"] == stored

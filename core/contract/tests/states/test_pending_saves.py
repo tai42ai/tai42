@@ -72,8 +72,10 @@ def test_a_saved_declaration_carries_the_declaration_and_its_held_saves():
     decl = StateDeclaration(
         name="notes", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
     )
-    saved = StateDeclarationSaved(declaration=decl, held=[])
+    saved = StateDeclarationSaved(declaration=decl, version=3, held=[])
     assert saved.declaration.name == "notes"
+    assert saved.version == 3
+    assert saved.migrated is None
     with pytest.raises(ValidationError):
         saved.held = []  # type: ignore[misc]
 

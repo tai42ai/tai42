@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.states import StateDetached
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
@@ -69,8 +70,9 @@ def _patch_detach(monkeypatch, attached: set[tuple[str, str]] | None = None) -> 
     async def list_attachments(state=None, *, template=None):
         return [{"state": state, "template": template}] if (state, template) in pairs else []
 
-    async def detach(state, template):
+    async def detach(state, template, *, migration, origin):
         detached.append((state, template))
+        return StateDetached(version=3)
 
     monkeypatch.setattr(instance.app._states_facet, "list_attachments", list_attachments)
     monkeypatch.setattr(instance.app._states_facet, "detach", detach)
@@ -116,7 +118,13 @@ def test_an_allowing_referee_lets_the_detach_proceed(monkeypatch) -> None:
             detached = _patch_detach(monkeypatch)
             instance.app.tools.register_detach_referee(_allows)
             result = await states_ops.detach_state_template("status", "t1")
-            assert result == {"detached": True, "state": "status", "template": "t1"}
+            assert result == {
+                "detached": True,
+                "state": "status",
+                "template": "t1",
+                "version": 3,
+                "migrated": None,
+            }
             assert detached == [("status", "t1")]
 
     asyncio.run(run())

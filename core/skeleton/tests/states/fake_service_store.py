@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
 
 from .._fakes.template_renderer import FakeTemplateRenderer
 
@@ -52,6 +54,7 @@ class FakeStatesStore:
         self.records: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.write_rows: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
         self.applied_origins: list[Any] = []
+        self.migrations: dict[str, list[dict[str, Any]]] = {}
         self.upsert_attach_calls = 0
         self.update_decl_calls = 0
         self.upsert_template_calls = 0
@@ -135,11 +138,20 @@ class FakeStatesStore:
             copy.deepcopy(self.attachments),
             copy.deepcopy(self.declarations),
             copy.deepcopy(self.templates),
+            copy.deepcopy(self.migrations),
+            list(self.applied_origins),
         )
         try:
             yield object()
         except BaseException:
-            self.records, self.attachments, self.declarations, self.templates = snapshot
+            (
+                self.records,
+                self.attachments,
+                self.declarations,
+                self.templates,
+                self.migrations,
+                self.applied_origins,
+            ) = snapshot
             raise
 
     # declarations
@@ -149,7 +161,7 @@ class FakeStatesStore:
     async def list_declarations(self):
         return copy.deepcopy(list(self.declarations.values()))
 
-    async def upsert_declaration_guarded(
+    async def upsert_declaration_row(
         self,
         name,
         description,
@@ -159,27 +171,8 @@ class FakeStatesStore:
         retention_days,
         *,
         effective_schema,
-        decide,
-        held_saves=(),
-        conn=None,
+        conn,
     ):
-        stored = self.declarations.get(name)
-        existing = (
-            None
-            if stored is None
-            else {
-                "schema": stored["schema"],
-                "effective_schema": stored["effective_schema"],
-                "subject_kinds": list(stored["subject_kinds"]),
-                "default_subject_kind": stored["default_subject_kind"],
-            }
-        )
-        per_kind: dict[str, int] = {}
-        for state, _tk, _tn, sk, _key in self.records:
-            if state == name:
-                per_kind[sk] = per_kind.get(sk, 0) + 1
-        await decide(existing, per_kind, [], self.stream_state_records(conn, name))
-        version = self._next_version()
         self.declarations[name] = {
             "name": name,
             "description": description,
@@ -189,9 +182,49 @@ class FakeStatesStore:
             "default_subject_kind": default_subject_kind,
             "retention_days": retention_days,
             "updated_at": 1,
-            "version": version,
         }
-        return list(held_saves)
+
+    async def change_declaration_guarded(
+        self, name, *, effective_schema, decide, write_row, held_saves=(), migration=None, conn=None
+    ):
+        async with self.begin() if conn is None else nullcontext(conn) as joined:
+            existing = copy.deepcopy(self.declarations.get(name))
+            per_kind: dict[str, int] = {}
+            for state, _tk, _tn, sk, _key in self.records:
+                if state == name:
+                    per_kind[sk] = per_kind.get(sk, 0) + 1
+            held = HeldUnderLock(saves=list(held_saves), records=[], written_since=[])
+            await decide(existing, per_kind, held, self.stream_state_records(joined, name))
+            await write_row(joined)
+            self.declarations[name]["effective_schema"] = effective_schema
+            self._bump(name)
+            version = self.declarations[name]["version"]
+            migrated = None
+            if migration is not None and existing is not None:
+                migrated = 0
+                async for row in self.stream_state_records(joined, name):
+                    key = (name, row["target_kind"], row["target_name"], row["subject_kind"], row["subject_key"])
+                    self.records[key] = await migration.migrate(row)
+                    self.applied_origins.append(migration.origin)
+                    migrated += 1
+                self.migrations.setdefault(name, []).insert(
+                    0,
+                    {
+                        "from_version": existing.get("version", 1),
+                        "to_version": version,
+                        "program": migration.program,
+                        "records": migrated,
+                        "applied_at": datetime.now(UTC),
+                        "door": migration.origin.door,
+                        "actor": migration.origin.actor,
+                        "template": migration.template,
+                        "path": migration.path,
+                    },
+                )
+            return ChangedDeclaration(version=version, held=list(held_saves), migrated=migrated)
+
+    async def list_migrations(self, state):
+        return copy.deepcopy(self.migrations.get(state, []))
 
     async def stream_state_records(self, conn, state):
         for (name, target_kind, target_name, kind, key), data in sorted(self.records.items(), key=lambda kv: kv[0]):
@@ -205,7 +238,11 @@ class FakeStatesStore:
                 }
 
     async def delete_declaration(self, name):
+        self.migrations.pop(name, None)
         return self.declarations.pop(name, None) is not None
+
+    async def count_records(self, state):
+        return sum(1 for stored, *_ in self.records if stored == state)
 
     async def field_stats(self, state):
         per_kind: dict[str, int] = {}
@@ -244,6 +281,7 @@ class FakeStatesStore:
             "updated_at": 1,
             "version": version,
         }
+        return version
 
     async def delete_template(self, name):
         return self.templates.pop(name, None) is not None
@@ -270,7 +308,7 @@ class FakeStatesStore:
             finally:
                 self.events.append(("exit",))
 
-    async def upsert_attachment(self, state, template, path, parameters, declarations, *, effective_schema, conn=None):
+    async def upsert_attachment(self, state, template, path, parameters, declarations, *, conn=None):
         self.upsert_attach_calls += 1
         self.events.append(("attach", state, template))
         self.attachments[(state, template)] = {
@@ -281,28 +319,17 @@ class FakeStatesStore:
             "declarations": declarations,
             "updated_at": 1,
         }
-        self.declarations[state]["effective_schema"] = effective_schema
-        self._bump(state)
 
-    async def update_attachment_declarations(self, state, template, declarations, *, effective_schema, conn=None):
+    async def update_attachment_declarations(self, state, template, declarations, *, conn=None):
         self.update_decl_calls += 1
         self.attachments[(state, template)]["declarations"] = declarations
-        self.declarations[state]["effective_schema"] = effective_schema
-        self._bump(state)
-        return True
 
-    async def update_attachment_parameters(self, state, template, parameters, *, effective_schema, conn=None):
+    async def update_attachment_parameters(self, state, template, parameters, *, conn=None):
         self.attachments[(state, template)]["parameters"] = parameters
-        self.declarations[state]["effective_schema"] = effective_schema
-        self._bump(state)
-        return True
 
-    async def delete_attachment(self, state, template, *, effective_schema):
+    async def delete_attachment(self, state, template, *, conn=None):
         self.events.append(("detach", state, template))
-        self.attachments.pop((state, template), None)
-        self.declarations[state]["effective_schema"] = effective_schema
-        self._bump(state)
-        return True
+        del self.attachments[(state, template)]
 
     # records
     async def read_record_view(self, state, subject, *, conn=None, check_outbox=True):

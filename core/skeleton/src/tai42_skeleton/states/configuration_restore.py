@@ -32,9 +32,11 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Collection
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
+from psycopg import AsyncConnection
 from pydantic import BaseModel, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import StatesError, TemplateValidationError
@@ -52,12 +54,14 @@ from tai42_skeleton.states.service.attachments import (
     validate_attach_declarations_schema,
     validate_attach_parameters,
 )
-from tai42_skeleton.states.service.declarations import records_rules
+from tai42_skeleton.states.service.declarations import removed_kinds_check
 from tai42_skeleton.states.service.program_compile import (
     ProgramRender,
     compile_programs_reading_no_stored_text,
     judged_at_use,
 )
+from tai42_skeleton.states.service.schema_change import SchemaChange, change_decision
+from tai42_skeleton.states.store.schema_change import HeldUnderLock
 from tai42_skeleton.states.template_refs import declaration_template_refs, state_template_template_refs
 from tai42_skeleton.states.templates import validate_template_document, validate_template_fragment
 from tai42_skeleton.storage.references import assert_templates_recorded
@@ -240,16 +244,23 @@ async def _check_declarations(
 async def _check_records_rules(
     service: StatesService, decl: StateDeclaration, effective: dict[str, Any], existing: dict[str, Any] | None
 ) -> None:
-    """The door's records rules over the stored and restored effective schemas; no held save may stand."""
+    """The schema change's rules over the stored and restored effective schemas; no held save may stand."""
     if existing is None:
         return
     store = service._store
     deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
     await drain_state(service, decl.name, deadline, held="raise", scan="restore")
     _total, _per_field, per_kind = await store.field_stats(decl.name)
-    decide = records_rules(decl.name, decl.subject_kinds, effective, [])
+    decide = change_decision(
+        _restore_change(decl, effective), [], migrating=False, creates=True, check=removed_kinds_check(decl, [])
+    )
     async with aclosing(_stored_records(service, decl.name)) as records:
-        await decide(existing, per_kind, [], records)
+        await decide(existing, per_kind, HeldUnderLock(saves=[], records=[], written_since=[]), records)
+
+
+def _restore_change(decl: StateDeclaration, effective: dict[str, Any]) -> SchemaChange:
+    """The change of ``decl``'s effective schema to ``effective``, the backup's composition, a restore makes."""
+    return SchemaChange(state=decl.name, effective_schema=effective, act="restore", migratable=False)
 
 
 async def _stored_records(service: StatesService, state: str) -> AsyncGenerator[dict[str, Any]]:
@@ -394,7 +405,11 @@ async def _existing(service: StatesService, rows: _Rows) -> dict[str, set[Any]]:
 
 
 async def _write(service: StatesService, decision: _Decision) -> None:
-    """Write the surviving rows in one transaction under the declaration locks; no render, no composition."""
+    """Write the surviving rows in one transaction under the declaration locks; no render, no composition.
+
+    Each state's declaration row and its attachment rows are the row write of one guarded schema change to the
+    backup's effective schema.
+    """
     rows = decision.rows
     if not (rows.templates or rows.declarations or rows.attachments):
         return
@@ -403,29 +418,49 @@ async def _write(service: StatesService, decision: _Decision) -> None:
         await store.lock_declarations(sorted(rows.declarations), conn=conn)
         for name, (_doc, entry) in sorted(rows.templates.items()):
             await store.upsert_template(name, entry, None, conn=conn)
-        for name, (decl, effective) in sorted(rows.declarations.items()):
-            await store.upsert_declaration_guarded(
-                name,
-                decl.description,
-                decl.schema_.model_dump() if isinstance(decl.schema_, TemplatedText) else decl.schema_,
-                decl.subject_kinds,
-                decl.default_subject_kind,
-                decl.retention_days,
-                effective_schema=effective,
-                decide=records_rules(name, decl.subject_kinds, effective, []),
+        for _name, (decl, effective) in sorted(rows.declarations.items()):
+            await service.apply_schema_change(
+                _restore_change(decl, effective),
+                write_row=partial(_write_state_rows, service, decision, decl, effective),
+                held_saves=[],
+                creates=True,
+                check=removed_kinds_check(decl, []),
                 conn=conn,
             )
-        for (state, template), entry in sorted(rows.attachments.items()):
-            doc = rows.templates[template][0] if template in rows.templates else decision.kept.templates[template]
-            await store.upsert_attachment(
-                state,
-                template,
-                list(entry.get("path") or []),
-                attach_parameters(doc, dict(entry.get("parameters") or {})),
-                dict(entry.get("declarations") or {}),
-                effective_schema=rows.declarations[state][1],
-                conn=conn,
-            )
+
+
+async def _write_state_rows(
+    service: StatesService,
+    decision: _Decision,
+    decl: StateDeclaration,
+    effective: dict[str, Any],
+    conn: AsyncConnection[Any],
+) -> None:
+    """Write ``decl``'s declaration row and every surviving attachment row on its state, on ``conn``."""
+    store = service._store
+    await store.upsert_declaration_row(
+        decl.name,
+        decl.description,
+        decl.schema_.model_dump() if isinstance(decl.schema_, TemplatedText) else decl.schema_,
+        decl.subject_kinds,
+        decl.default_subject_kind,
+        decl.retention_days,
+        effective_schema=effective,
+        conn=conn,
+    )
+    rows = decision.rows
+    for (state, template), entry in sorted(rows.attachments.items()):
+        if state != decl.name:
+            continue
+        doc = rows.templates[template][0] if template in rows.templates else decision.kept.templates[template]
+        await store.upsert_attachment(
+            state,
+            template,
+            list(entry.get("path") or []),
+            attach_parameters(doc, dict(entry.get("parameters") or {})),
+            dict(entry.get("declarations") or {}),
+            conn=conn,
+        )
 
 
 def _tally(report: dict[str, Any], decision: _Decision, existed: dict[str, set[Any]]) -> None:

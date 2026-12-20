@@ -48,11 +48,56 @@ def test_put_reads_the_declaration_data(monkeypatch: pytest.MonkeyPatch) -> None
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "PUT"
         assert request.url.path == "/api/states/status"
-        assert json.loads(request.content) == {"schema": {"type": "object"}}
+        assert json.loads(request.content) == {"declaration": {"schema": {"type": "object"}}}
         return data_response({"name": "status"})
 
     result = run_cli(monkeypatch, handler, ["states", "put", "status", "--data", '{"schema": {"type": "object"}}'])
     assert result.exit_code == 0, result.output
+
+
+def test_put_reads_the_migration_program_from_its_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "rename.jq"
+    program.write_text(".note = .text\n| del(.text)\n")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert json.loads(request.content) == {
+            "declaration": {"schema": {"type": "object"}},
+            "migration": {"program": ".note = .text\n| del(.text)\n"},
+        }
+        return data_response({"name": "status", "version": 4, "migrated": 2})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["states", "put", "status", "--data", '{"schema": {"type": "object"}}', "--migration", str(program)],
+        json_output=True,
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["migrated"] == 2
+
+
+def test_put_surfaces_a_failed_migration(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "bad.jq"
+    program.write_text(".")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response("the migration of state 'status' failed on the record agent/relay person/alice", 409)
+
+    result = run_cli(monkeypatch, handler, ["states", "put", "status", "--data", "{}", "--migration", str(program)])
+    assert result.exit_code != 0
+    assert "agent/relay person/alice" in visible(result.output)
+
+
+def test_migrations_lists_the_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/api/states/status/migrations"
+        return data_response([{"from_version": 3, "to_version": 4, "program": ".", "records": 2}])
+
+    result = run_cli(monkeypatch, handler, ["states", "migrations", "status"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["records"] == 2
 
 
 def test_put_rejects_both_data_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -176,6 +221,31 @@ def test_attach_puts_the_body_from_a_file(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert result.exit_code == 0, result.output
 
 
+def test_attach_reads_the_migration_program_from_its_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "migration.jq"
+    program.write_text(".count = 0")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"path": ["counters"], "migration": {"program": ".count = 0"}}
+        return data_response({"version": 2, "held": [], "migrated": 3})
+
+    argv = ["states", "attach", "status", "counters", "--data", '{"path": ["counters"]}', "--migration", str(program)]
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 0, result.output
+
+
+def test_attach_refuses_a_migration_beside_a_body_that_is_no_object(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "migration.jq"
+    program.write_text(".")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    argv = ["states", "attach", "status", "counters", "--data", "[]", "--migration", str(program)]
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 2
+
+
 def test_update_attachment_patches_the_declarations(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "PATCH"
@@ -215,11 +285,25 @@ def test_update_attachment_sends_options_when_given(monkeypatch: pytest.MonkeyPa
     assert result.exit_code == 0, result.output
 
 
+def test_detach_reads_the_migration_program_from_its_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "migration.jq"
+    program.write_text("del(.counters)")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        assert json.loads(request.content) == {"migration": {"program": "del(.counters)"}}
+        return data_response({"version": 3, "migrated": 2})
+
+    result = run_cli(monkeypatch, handler, ["states", "detach", "status", "counters", "--migration", str(program)])
+    assert result.exit_code == 0, result.output
+
+
 def test_detach_deletes_the_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "DELETE"
         assert request.url.path == "/api/states/status/attachments/counters"
-        return data_response({"detached": True})
+        assert request.content == b""
+        return data_response({"version": 3, "migrated": None})
 
     result = run_cli(monkeypatch, handler, ["states", "detach", "status", "counters"])
     assert result.exit_code == 0, result.output
@@ -895,7 +979,7 @@ def test_states_put_reads_its_document_as_utf8_whatever_the_locale(tmp_path, sou
     exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=_UTF8_DOCUMENT)
 
     assert exit_code == 0, output
-    assert bodies == [{"label": "caf\u00e9"}]
+    assert bodies == [{"declaration": {"label": "caf\u00e9"}}]
 
 
 def test_states_template_jq_apply_reads_an_input_file_as_utf8_whatever_the_locale(tmp_path) -> None:
@@ -922,3 +1006,46 @@ def test_states_template_jq_apply_reads_an_input_file_as_utf8_whatever_the_local
 
     assert exit_code == 0, output
     assert [body["input"] for body in bodies] == [{"label": "caf\u00e9"}]
+
+
+# -- files named on the command line ------------------------------------------
+
+_RECORD_ARGS = ["--target-kind", "agent", "--target-name", "relay", "--kind", "person", "--key", "alice"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["put", "status", "--file"],
+        ["put", "status", "--data", "{}", "--migration"],
+        ["attach", "status", "counters", "--file"],
+        ["attach", "status", "counters", "--data", "{}", "--migration"],
+        ["detach", "status", "counters", "--migration"],
+        ["validate", "status", "--file"],
+        ["replace", "status", *_RECORD_ARGS, "--file"],
+        ["merge", "status", *_RECORD_ARGS, "--file"],
+        ["apply", "status", *_RECORD_ARGS, "--file"],
+    ],
+    ids=lambda argv: f"{argv[0]}{argv[-1]}",
+)
+@pytest.mark.parametrize("named", ["missing", "a-directory"])
+def test_a_file_option_refuses_a_path_that_holds_no_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, argv: list[str], named: str
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    path = tmp_path / "missing.json" if named == "missing" else tmp_path
+    result = run_cli(monkeypatch, handler, ["states", *argv, str(path)])
+    assert result.exit_code == 2
+    assert f"Invalid value for {argv[-1]}: cannot read {str(path)!r}" in visible(result.output)
+
+
+def test_template_jq_input_refuses_a_missing_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    argv = ["states", "template-jq", "apply", "status", "bump", *_RECORD_ARGS, "--input", f"@{tmp_path / 'missing'}"]
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 2
+    assert "Invalid value for --input" in visible(result.output)

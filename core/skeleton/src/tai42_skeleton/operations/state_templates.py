@@ -13,7 +13,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from tai42_contract.states import StateTemplateDocument
+from tai42_contract.errors import UnavailableError
+from tai42_contract.states import StateTemplateDocument, WriteOrigin
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
 from tai42_skeleton.jq_library import template_library_file
@@ -29,8 +30,10 @@ from tai42_skeleton.operations.response_models.states import (
     StateDeleteResult,
     StateTemplateCatalog,
     StateTemplateInstall,
+    StateTemplatePutRequest,
+    StateTemplatePutResponse,
 )
-from tai42_skeleton.operations.states_door import states_door, states_facet
+from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.template.errors import NoStorageProviderError
 
@@ -73,11 +76,16 @@ async def get_state_template(name: str) -> dict[str, Any]:
     summary="Create or replace a state template and its jq file",
     tags=["states"],
     destructive=True,
-    errors=[NotSupportedError, NoStorageProviderError, ValidationRejectedError, ConflictError],
-    response_model=StateTemplateDocument,
+    errors=[NotSupportedError, NoStorageProviderError, ValidationRejectedError, ConflictError, UnavailableError],
+    request_model=StateTemplatePutRequest,
+    response_model=StateTemplatePutResponse,
 )
 async def put_state_template(
-    name: str, document: dict[str, Any], jq: str | None = None, replace: bool = False
+    name: str,
+    document: dict[str, Any],
+    jq: str | None = None,
+    migration: dict[str, Any] | None = None,
+    replace: bool = False,
 ) -> dict[str, Any]:
     """Upload a state-template document and the jq file its programs call; the ``name`` is taken from the path.
 
@@ -85,14 +93,24 @@ async def put_state_template(
     template's jq library file; without it the template has none, and a replace removes the one it had. The
     library with this file is verified, the document's programs and every other stored template's compile against
     it, before anything is written.
+
+    A replace recomposes the schema of every state the template is attached to. A state whose stored records the new
+    schema removes or narrows a field of, or does not fit, refuses the whole replace by name, unless ``migration``
+    (``{"program": "<jq>"}``) rewrites them: the program runs once per stored document of every attached state, where
+    ``.`` is the part of the document at the attach path, ``$subject`` its subject and ``$parameters`` the attachment's
+    parameters, and emits that part in the new shape. Every state is rewritten in one transaction, or nothing changes.
+    ``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.
     """
     doc = validate_body(
         StateTemplateDocument, {**document, "name": name}, "template document", error=ValidationRejectedError
     )
+    rewrite = parse_migration(migration)
     with states_door(), _library_door():
         async with template_door():
-            saved = await states_facet().put_template(doc, jq=jq, replace=replace)
-    return saved.model_dump()
+            saved = await states_facet().put_template(
+                doc, jq=jq, replace=replace, migration=rewrite, origin=WriteOrigin()
+            )
+    return {**saved.template.model_dump(), "version": saved.version, "migrated": saved.migrated}
 
 
 @operation(

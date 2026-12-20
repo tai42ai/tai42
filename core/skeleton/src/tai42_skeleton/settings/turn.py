@@ -28,7 +28,9 @@ class TurnSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Wall-clock budget in seconds for one synchronous turn; unset = unbounded. "
-            "On expiry the turn is cancelled with a typed turn-exceeded error; a turn "
+            "The turn is cut 3 seconds before it (at half of a budget under 6 seconds), so its own "
+            "failure handling runs inside the budget; a turn that does not handle the cut ends "
+            "with a typed turn-exceeded error; a turn "
             "killed while parked on an unanswered question names that question "
             "in the error."
         ),

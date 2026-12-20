@@ -360,10 +360,12 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     await api.put(
         f"/api/states/{state}",
         json={
-            "description": "e2e backup binding target",
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "description": "e2e backup binding target",
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     await api.put(
@@ -550,9 +552,11 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     await api.put(
         f"/api/states/{state}",
         json={
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     document = {

@@ -28,13 +28,13 @@ _EVERY_VALUE = 1_000_000
 
 
 def _first(program, data, variables=None):
-    """Evaluate a compiled program over an envelope that takes one value, and take ``.first()``."""
-    return program.input(envelope(data, variables, 1)).first()
+    """Evaluate a compiled program over an envelope that takes one value, and read its first value."""
+    return json.loads(program.input(envelope(data, variables, 1)).first())
 
 
 def _all(program, data, variables=None):
-    """Evaluate a compiled program over an envelope that takes every value, and take ``.all()``."""
-    return program.input(envelope(data, variables, _EVERY_VALUE)).all()
+    """Evaluate a compiled program over an envelope that takes every value, and read them all."""
+    return [json.loads(text) for text in program.input(envelope(data, variables, _EVERY_VALUE)).all()]
 
 
 def _text(data, variables=None, count: int = 1) -> str:

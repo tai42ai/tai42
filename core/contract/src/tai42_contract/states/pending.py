@@ -1,4 +1,4 @@
-"""The pending-save shapes a state scan or a re-declare answers with.
+"""The answers of a state's scans and schema changes, and the held saves they name.
 
 A run's validated writes and deferred calls are saved durably before the reply and applied after
 it, in per-subject order. A save that failed holds its subjects until an operator retries or
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from tai42_contract.states.models import StateDeclaration, StateSubject
+from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument
 from tai42_contract.states.validation import RecordCheckItem
 
 
@@ -41,12 +41,60 @@ class PruneResult(BaseModel):
 
 
 class StateDeclarationSaved(BaseModel):
-    """A declare's answer: the stored ``declaration`` and the held saves it was accepted beside. Frozen."""
+    """A declare's answer. Frozen.
+
+    The stored ``declaration`` and its catalog ``version``, the held saves it was accepted beside, and
+    how many records its migration rewrote (``migrated``, ``None`` when it carried no migration).
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     declaration: StateDeclaration
+    version: int
     held: list[HeldPendingSave] = Field(default_factory=list[HeldPendingSave])
+    migrated: int | None = None
+
+
+class StateAttached(BaseModel):
+    """An attach's answer. Frozen.
+
+    The declaration's new catalog ``version``, the held saves whose subjects the validators and
+    reconcilers read over their committed records, and how many records its migration rewrote
+    (``migrated``, ``None`` when it carried no migration).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int
+    held: list[HeldPendingSave] = Field(default_factory=list[HeldPendingSave])
+    migrated: int | None = None
+
+
+class StateDetached(BaseModel):
+    """A detach's answer: the declaration's new catalog ``version`` and how many records its migration rewrote.
+
+    ``migrated`` is ``None`` when it carried no migration. Frozen.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int
+    migrated: int | None = None
+
+
+class StateTemplateSaved(BaseModel):
+    """A template store's answer. Frozen.
+
+    The stored ``template`` document and its catalog ``version``, and how many records its migration
+    rewrote over every state the template is attached to (``migrated``, ``None`` when it carried no
+    migration). Each state's own declaration versions are in its migration history.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    template: StateTemplateDocument
+    version: int
+    migrated: int | None = None
 
 
 class RecordCheckPage(BaseModel):

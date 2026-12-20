@@ -10,11 +10,17 @@ only when the worker reports a miss, so a warm evaluation ships the digest and t
 The number of values an evaluation takes travels in the envelope and bounds the program itself, so a
 worker runs every program to its end and keeps no evaluation's input past it; a program that ends
 itself does so through the same end, ``halt`` ending its stream and ``halt_error`` raising.
+A program emits each value as JSON text, which the worker parses (:func:`_parse_value`): a number the
+program passes through keeps every digit it was written with, where the binding's own conversion makes
+each number a double; a number the program computes is the double jq prints, to 17 digits.
 A program that does not compile raises :class:`~tai42_kit.utils.data.jq_errors.JqCompileError`; one
 that raises while it runs, :class:`~tai42_kit.utils.data.jq_errors.JqEvaluationError`.
 """
 
+import json
+import math
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -76,9 +82,10 @@ _ENVELOPE_COUNT = "n"
 # its next run, and a state whose stream ended holds no input. The bound opens at
 # the end of the generated line, so the author's text keeps its line numbers; it
 # closes after two newlines, which end a trailing comment and a comment continued
-# by a final backslash.
+# by a final backslash. Past the bound each value becomes its JSON text; the author's
+# text ends inside the bound's parens, so a ``tojson`` it defines is not the one called.
 _BOUND_OPEN = f"limit($__in.{_ENVELOPE_COUNT}; ("
-_BOUND_CLOSE = "\n\n))"
+_BOUND_CLOSE = "\n\n)) | tojson"
 
 # Variable names an author may not bind, because the binding mechanism and jq
 # reserve them: ``__in`` is the envelope binding, ``ENV`` the sealed environment
@@ -256,7 +263,7 @@ def compile_jq(source: JqSource):
 
     The author's text is compiled bare first, and that compile alone accepts or refuses it. The
     program returned wraps the accepted text in the bound (``limit`` over the envelope's ``n``),
-    which emits the text's first ``n`` values over the same ``.``; wrapping text the bare compile
+    which emits the text's first ``n`` values over the same ``.``, each as JSON text; wrapping text the bare compile
     accepted cannot change what compiles, so a wrapped compile that fails raises ``RuntimeError``.
 
     The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
@@ -353,9 +360,34 @@ def _compile_into_cache(key: str, source: JqSource) -> Any:
 def _run(program: Any, input_text: str) -> list[Any]:
     # Nothing but the program runs inside the iteration, so jq's ``ValueError`` here is the program's.
     try:
-        return list(program.input_text(input_text))
+        texts = list(program.input_text(input_text))
     except ValueError as exc:
         raise JqEvaluationError(str(exc)) from exc
+    return [_parse_value(text) for text in texts]
+
+
+def _parse_value(text: str) -> Any:
+    """The value of one emitted JSON text, an integer with every digit jq wrote.
+
+    Raises :class:`JqEvaluationError` for a text Python cannot hold as a value: an integer past the
+    interpreter's digit limit, or nesting past its recursion limit or past the depth jq writes out
+    (jq puts a bare ``<skipped: too deep>`` there, which is not JSON).
+    """
+    try:
+        return json.loads(text, parse_float=_parse_fraction)
+    except (ValueError, RecursionError) as exc:
+        raise JqEvaluationError(f"jq: a result value cannot be read: {exc}") from exc
+
+
+def _parse_fraction(text: str) -> int | float:
+    """A number jq wrote with a fraction or an exponent: an integral one as an ``int``, else a ``float``.
+
+    jq has no infinity: a number at or past the double's range is the largest double, a ``float``.
+    """
+    number = float(text)
+    if abs(number) >= sys.float_info.max:
+        return math.copysign(sys.float_info.max, number)
+    return int(number) if number.is_integer() else number
 
 
 def check_compile_job(source: JqSource) -> None:
@@ -382,7 +414,8 @@ def evaluate_cached_job(key: str, input_text: str) -> list[Any] | None:
     The program emits at most the envelope's count of values (:func:`envelope`). ``None`` when
     this worker holds no program under ``key``: the caller then sends the source through
     :func:`compile_and_evaluate_job`. A program that raises while it runs raises
-    :class:`JqEvaluationError` with jq's message.
+    :class:`JqEvaluationError` with jq's message, and so does a value that cannot be read
+    (:func:`_parse_value`), with Python's.
     """
     program = _cached(key)
     if program is None:

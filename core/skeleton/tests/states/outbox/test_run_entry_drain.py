@@ -24,6 +24,7 @@ from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
 from ..conftest import REAL_POSTGRES_FIXTURES
+from ..guarded_writes import guarded
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
 pytestmark = [
@@ -282,9 +283,12 @@ async def test_a_waiting_entry_raises_at_once_when_the_released_save_fails(
 
     waiter = asyncio.create_task(_enter())
     await asyncio.sleep(0.2)
-    # The program the held write names is gone by the time the outcome lands: its apply fails.
-    template = (await marks.svc.served_declaration(marks.state))["attachments"][0]["template"]
-    await marks.svc.detach(marks.state, template)
+    # The program the held write names is gone by the time the outcome lands: its apply fails. The row goes straight
+    # through the store, since a detach waits for the held save.
+    declaration = await marks.svc.served_declaration(marks.state)
+    store = marks.svc._store
+    template = declaration["attachments"][0]["template"]
+    await guarded(store, store.delete_attachment, marks.state, template, effective_schema=declaration["schema"])
     await outcome_mod.release_outcome_writes(turn, "delivered")
     with pytest.raises(StatePendingSaveFailedError) as raised:
         await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)

@@ -11,8 +11,9 @@ events, with the values filled so far, to :func:`react` — the single seam that
   declared shape is checked by the surface before a reaction and by the answer door after submit;
 * runs the asker's ``reaction_tool`` through ``run_tool`` as the park's run, inside its
   ``continuation`` frame (the stored identity rebound, the captured context under the
-  ``continuation`` door), bounded by ONE deadline here, so a handler
-  that raises or times out surfaces LOUDLY — never a stale or silent value;
+  ``continuation`` door), as a bounded run of ONE deadline set here: it is cut a little ahead of
+  the deadline, so its own failure handling runs, and a handler that raises or times out surfaces
+  LOUDLY — never a stale or silent value;
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
   display only for declared slots);
@@ -36,7 +37,6 @@ never a submitted value), so no submitted check applies there — nothing unvett
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -60,6 +60,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions import display_blocks_of, display_slot_text
 from tai42_kit.model_refusals import refusals_text
+from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
@@ -263,22 +264,25 @@ async def _run_reaction(
     deadline: float,
 ) -> Any:
     # The handler runs as the park's identity, inside its ``continuation`` frame, bounded by the one
-    # deadline; its saves name the row of the dispatch it runs in. A raise or a deadline miss
-    # surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS: nothing is
-    # recorded, resolved, or rewritten.
+    # deadline; its saves name the row of the dispatch it runs in. The bound cuts the handler, which
+    # may handle that as its own failure; a raise or a deadline miss surfaces LOUDLY as a handler
+    # error — never a stale/silent value. STATELESS: nothing is recorded, resolved, or rewritten.
     args = {"interaction_id": interaction_id, "event": event, "values": values}
+    bound: RunBound | None = None
     try:
-        async with continuation_frame(identity, fingerprint, state_ctx):
-            return await asyncio.wait_for(
-                tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by),
-                timeout=deadline,
-            )
-    except TimeoutError as exc:
-        logger.exception(
-            "reaction handler %r for interaction %s exceeded the %ss deadline", reaction_tool, interaction_id, deadline
-        )
-        raise FormReactionHandlerError(f"reaction handler {reaction_tool!r} exceeded the {deadline}s deadline") from exc
+        async with continuation_frame(identity, fingerprint, state_ctx), bounded_run(deadline) as bound:
+            return await tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by)
     except Exception as exc:
+        if isinstance(exc, TimeoutError) and bound is not None and bound.timed_out():
+            logger.exception(
+                "reaction handler %r for interaction %s exceeded the %ss deadline",
+                reaction_tool,
+                interaction_id,
+                deadline,
+            )
+            raise FormReactionHandlerError(
+                f"reaction handler {reaction_tool!r} exceeded the {deadline}s deadline"
+            ) from exc
         logger.exception("reaction handler %r for interaction %s failed", reaction_tool, interaction_id)
         raise FormReactionHandlerError(f"reaction handler {reaction_tool!r} failed") from exc
 

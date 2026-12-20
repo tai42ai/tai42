@@ -198,8 +198,10 @@ the queue via the `celery.tool_execution` task. A dispatched tool runs once;
 retries are declared per tool with a `ToolRetryPolicy` and applied by the
 platform, never by Celery (Celery still retries publishing the task message on
 connection loss, the `retry` option below). Every task — dispatched or fired by
-beat — is bounded by the dispatch job budget `CELERY_TASK_TIMEOUT` (Celery's
-`task_time_limit`: the prefork pool enforces it by ending the child, the `gevent`
+beat — is bounded by the dispatch job budget `CELERY_TASK_TIMEOUT`. Its run is cut
+shortly before the budget: unless it handles the cut it fails there with a
+`TimeoutError` naming the budget. A job that did not stop by then meets Celery's
+`task_time_limit` at the budget (the prefork pool enforces it by ending the child, the `gevent`
 pool cancels the job's work at it, and on every in-process pool a job still
 running a tick past the budget stops the worker's liveness reports, see
 [Liveness](#liveness)). Task options exposed on every branch: `queue` (a worker
@@ -335,7 +337,7 @@ Settings are read from the `CELERY_` environment group (see `CelerySettings`):
 | `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks |
 | `CELERY_QUEUE_NAME` | `celery` | The Celery queue the host sends to, beat fires on, and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<CELERY_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one broker set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
 | `CELERY_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg name the dispatch injects the target tool into |
-| `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker (`task_time_limit`), and how long a `sync_task` branch waits for the result |
+| `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker (`task_time_limit`), and how long a `sync_task` branch waits for the result. The run is cut shortly before it, to handle its own failure. |
 | `CELERY_MANIFEST_KEY` | `MANIFEST_KEY` | Env var carrying the live manifest JSON (prefork inheritance) |
 | `CELERY_WORKER_CONCURRENCY` | `1` | Prefork pool size — one child by default |
 

@@ -738,7 +738,7 @@ async def test_states_facet_forwarding():
     assert await f.apply("s", "subj", [], op_id="o", origin="orig") == "apply-result"  # type: ignore[arg-type]
     svc.apply.assert_awaited_once_with("s", "subj", [], op_id="o", origin="orig")
     assert await f.attach("s", "m", "body") == "attach-result"  # type: ignore[arg-type]
-    svc.attach.assert_awaited_once_with("s", "m", "body")
+    svc.attach.assert_awaited_once_with("s", "m", "body", origin=None)
 
     assert (
         await f.update_attachment_declarations("s", "m", {"n": 1}, options={"x": 2})

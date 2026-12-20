@@ -6,8 +6,9 @@ template's document in the ``states`` section and its jq file in the ``jq_librar
 section. A write's jq files are one checked jq library write
 (:func:`~tai42_skeleton.jq_library.checked_library_write`): its library lock is held outer, the states attachments
 lock inner, the library the files make as the writer renders them is pinned while the documents' programs compile,
-and the files are written once every check of every document has passed, right before the documents. The state
-store's jq library referee, registered here, refuses a library write that breaks another stored template's programs.
+and the files are written once every check of every document has passed, inside the transaction that writes the
+documents. The state store's jq library referee, registered here, refuses a library write that breaks another stored
+template's programs.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.jq_library import JqLibraryChanges, checked_library_write, template_file_id
 
 if TYPE_CHECKING:
-    from tai42_contract.states import StateTemplateDocument
+    from tai42_contract.states import StateMigration, StateTemplateDocument, StateTemplateSaved, WriteOrigin
 
     from tai42_skeleton.states.service import StatesService
 
@@ -68,10 +69,25 @@ def _templates_library_changes(
 
 
 async def install_template(
-    service: StatesService, doc: StateTemplateDocument, jq: str | None, *, replace: bool
-) -> StateTemplateDocument:
-    """Store ``doc`` through ``service`` with ``jq`` as its jq file: :func:`install_templates` of the one entry."""
-    return (await install_templates(service, [(doc, jq)], replace=replace))[0]
+    service: StatesService,
+    doc: StateTemplateDocument,
+    jq: str | None,
+    *,
+    replace: bool,
+    migration: StateMigration | None = None,
+    origin: WriteOrigin | None = None,
+) -> StateTemplateSaved:
+    """Store ``doc`` through ``service`` with ``jq`` as its jq file, as :func:`install_templates` stores a set.
+
+    ``migration`` rewrites the records of every state the template is attached to
+    (:meth:`~tai42_skeleton.states.service.StatesService.put_template`); its program compiles under the library the
+    write makes.
+    """
+    await service.refuse_existing_template(doc.name, replace=replace)
+    async with checked_library_write(_templates_library_changes([(doc, jq)])) as write:
+        return await service.put_template(
+            doc, replace=replace, before_write=write.commit, migration=migration, origin=origin
+        )
 
 
 async def uninstall_template(service: StatesService, name: str) -> None:

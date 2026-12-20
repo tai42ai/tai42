@@ -53,9 +53,11 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
     await api.put(
         f"/api/states/{state}",
         json={
-            "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
-            "subject_kinds": ["thread"],
-            "default_subject_kind": "thread",
+            "declaration": {
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}},
+                "subject_kinds": ["thread"],
+                "default_subject_kind": "thread",
+            }
         },
     )
     saved = await api.put(f"/api/state-templates/{template}", json={"document": document, "jq": jq_file})
@@ -83,7 +85,7 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
     assert (await api.get(f"{record}/template-jq/at_least?min=1"))["value"] is True
 
     # -- the template's delete removes its jq file with the document -------------
-    await api.delete(f"/api/states/{state}/attachments/{template}")
+    await api.delete(f"/api/states/{state}/attachments/{template}", json={"migration": {"program": "del(.box)"}})
     await api.delete(f"/api/state-templates/{template}")
     await api.get(f"/api/state-templates/{template}", expect=404)
     calling = {**document, "name": uniq("calling-tmpl").replace("_", "-")}

@@ -18,10 +18,12 @@ async def declare_state(api: ApiClient, name: str, default_kind: str, properties
     await api.put(
         f"/api/states/{name}",
         json={
-            "description": "e2e status",
-            "schema": {"type": "object", "properties": properties},
-            "subject_kinds": [default_kind],
-            "default_subject_kind": default_kind,
+            "declaration": {
+                "description": "e2e status",
+                "schema": {"type": "object", "properties": properties},
+                "subject_kinds": [default_kind],
+                "default_subject_kind": default_kind,
+            }
         },
     )
 

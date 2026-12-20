@@ -1,4 +1,4 @@
-"""The ``state_declarations`` SQL — reads, guarded upsert, cascade delete, and record
+"""The ``state_declarations`` SQL — reads, guarded schema change, cascade delete, and record
 counts/field stats — driven against the in-memory fake Postgres (the ``states_pg``/``store``
 fixtures in ``conftest``), so each method's statement shape runs through its true SQL with no
 live database.
@@ -7,10 +7,14 @@ live database.
 from __future__ import annotations
 
 import pytest
+from tai42_contract.states.models import CompletedOrigin
 
 from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.migrations import RecordMigration
+from tai42_skeleton.states.store.schema_change import HeldUnderLock
 
 from .conftest import FakeStatesPg
+from .guarded_writes import redeclare
 
 
 async def test_get_declaration_hit_and_miss(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -53,7 +57,7 @@ async def test_upsert_declaration_uses_explicit_effective_schema(
     assert states_pg.declarations["alerts"]["effective_schema"] == effective
 
 
-async def test_upsert_declaration_guarded_insert_calls_decide_with_no_existing(
+async def test_a_guarded_change_of_a_new_state_calls_decide_with_no_existing(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     seen: list[tuple] = []
@@ -62,14 +66,12 @@ async def test_upsert_declaration_guarded_insert_calls_decide_with_no_existing(
         seen.append((existing, per_kind, held))
 
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
-    await store.upsert_declaration_guarded(
-        "alerts", "", schema, ["thread"], "thread", None, effective_schema=schema, decide=decide
-    )
-    assert seen == [(None, {}, [])]
+    await redeclare(store, "alerts", schema, decide=decide)
+    assert seen == [(None, {}, HeldUnderLock(saves=[], records=[], written_since=[]))]
     assert "alerts" in states_pg.declarations
 
 
-async def test_upsert_declaration_guarded_reads_per_kind_counts_under_lock(
+async def test_a_guarded_change_reads_per_kind_counts_under_lock(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
@@ -82,15 +84,11 @@ async def test_upsert_declaration_guarded_reads_per_kind_counts_under_lock(
     async def decide(existing, per_kind, held, records):
         seen.update(per_kind)
 
-    await store.upsert_declaration_guarded(
-        "alerts", "", schema, ["thread", "person"], "thread", None, effective_schema=schema, decide=decide
-    )
+    await redeclare(store, "alerts", schema, subject_kinds=("thread", "person"), decide=decide)
     assert seen == {"thread": 2, "person": 1}
 
 
-async def test_upsert_declaration_guarded_decide_raise_rolls_back(
-    states_pg: FakeStatesPg, store: PostgresStatesStore
-) -> None:
+async def test_a_guarded_change_decide_raise_rolls_back(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
     states_pg.seed_declaration("alerts", schema=schema, description="original")
 
@@ -98,14 +96,12 @@ async def test_upsert_declaration_guarded_decide_raise_rolls_back(
         raise ValueError("refused")
 
     with pytest.raises(ValueError, match="refused"):
-        await store.upsert_declaration_guarded(
-            "alerts", "changed", schema, ["thread"], "thread", None, effective_schema=schema, decide=decide
-        )
+        await redeclare(store, "alerts", schema, description="changed", decide=decide)
     # the txn rolled back — the description is untouched
     assert states_pg.declarations["alerts"]["description"] == "original"
 
 
-async def test_upsert_declaration_guarded_streams_only_the_states_records(
+async def test_a_guarded_change_streams_only_the_states_records(
     states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
@@ -119,10 +115,72 @@ async def test_upsert_declaration_guarded_streams_only_the_states_records(
     async def decide(existing, per_kind, held, records):
         seen.extend([(row["subject_key"], row["data"]) async for row in records])
 
-    await store.upsert_declaration_guarded(
-        "alerts", "", schema, ["thread"], "thread", None, effective_schema=schema, decide=decide
-    )
+    await redeclare(store, "alerts", schema, decide=decide)
     assert seen == [("t1", {"n": 1}), ("t2", {"n": 2})]
+
+
+async def test_a_guarded_change_migrates_the_records_and_keeps_the_history(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    states_pg.seed_declaration("alerts", schema=schema)
+    states_pg.seed_declaration("beacons", schema=schema)
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})
+    states_pg.seed_record("beacons", "agent", "a", "thread", "t1", {"n": 3})
+
+    async def migrate(row):
+        return {"n": row["data"]["n"] * 10}
+
+    saved = await redeclare(
+        store,
+        "alerts",
+        schema,
+        migration=RecordMigration(program=".n *= 10", migrate=migrate, origin=CompletedOrigin(door="api", actor="u")),
+    )
+    assert saved.migrated == 2
+    assert {key[0] + "/" + key[4]: row["data"]["n"] for key, row in states_pg.records.items()} == {
+        "alerts/t1": 10,
+        "alerts/t2": 20,
+        "beacons/t1": 3,
+    }
+    assert [(w["subject_key"], w["door"], w["actor"]) for w in states_pg.writes] == [
+        ("t1", "api", "u"),
+        ("t2", "api", "u"),
+    ]
+    (entry,) = await store.list_migrations("alerts")
+    assert (entry["to_version"], entry["records"], entry["program"]) == (saved.version, 2, ".n *= 10")
+    assert await store.list_migrations("beacons") == []
+
+    assert await store.delete_declaration("alerts") is True
+    assert await store.list_migrations("alerts") == []
+
+
+async def test_a_migration_that_raises_rolls_back_every_table(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    schema = {"type": "object", "properties": {"n": {"type": "integer"}}}
+    states_pg.seed_declaration("alerts", schema=schema, description="original")
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t1", {"n": 1})
+    states_pg.seed_record("alerts", "agent", "a", "thread", "t2", {"n": 2})
+
+    async def migrate(row):
+        if row["subject_key"] == "t2":
+            raise ValueError("refused")
+        return {"n": 10}
+
+    with pytest.raises(ValueError, match="refused"):
+        await redeclare(
+            store,
+            "alerts",
+            schema,
+            description="changed",
+            migration=RecordMigration(program=".", migrate=migrate, origin=CompletedOrigin(door="api", actor="u")),
+        )
+    assert states_pg.declarations["alerts"]["description"] == "original"
+    assert [row["data"] for row in states_pg.records.values()] == [{"n": 1}, {"n": 2}]
+    assert states_pg.writes == []
+    assert states_pg.migrations == []
 
 
 async def test_delete_declaration_cascades_and_reports(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:

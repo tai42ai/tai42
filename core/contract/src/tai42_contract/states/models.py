@@ -42,6 +42,7 @@ from pydantic import (
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.states.migration import StateMigration
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 #: A subject ``kind`` (and every entry of a declaration's ``subject_kinds``): a
@@ -544,7 +545,8 @@ class AttachBody(BaseModel):
     values, its static ``declarations``, and ``options`` — a free-form, per-operation directive
     bag a registered attach reconciler reads (how to reconcile OPEN records against the new
     declarations). ``options`` is passed to the reconcilers for THIS attach only, never stored or
-    served back; every other key is refused.
+    served back. ``migration`` rewrites the state's stored documents into the recomposed schema, and
+    is recorded in the state's migration history. Every other key is refused.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -553,6 +555,7 @@ class AttachBody(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
     declarations: dict[str, Any] = Field(default_factory=dict)
     options: dict[str, Any] = Field(default_factory=dict)
+    migration: StateMigration | None = None
 
 
 class StateRecord(BaseModel):

@@ -18,6 +18,7 @@ from tai42_contract.interactions import (
     InteractionRequest,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import reaction as reaction_module
@@ -352,6 +353,47 @@ async def test_handler_deadline_surfaces_loudly(monkeypatch):
 
     with pytest.raises(FormReactionHandlerError, match="deadline"):
         await _run_with_tool(monkeypatch, _slow, deadline=0.01)
+
+
+async def test_a_handler_that_handles_its_cut_fails_with_its_own_error(monkeypatch):
+    # The handler is cut ahead of the deadline and reads that its time is spent, so its own
+    # failure handling runs, and what it raises is why the reaction failed.
+    cut: list[bool] = []
+    own = RuntimeError("the handler's own failure")
+
+    async def _handles(tool, args, continues_chain=None):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            bound = run_bound()
+            assert bound is not None
+            cut.append(bound.timed_out())
+            raise own from None
+
+    with pytest.raises(FormReactionHandlerError, match="'react_tool' failed") as caught:
+        await _run_with_tool(monkeypatch, _handles, deadline=0.1)
+    assert cut == [True]
+    assert caught.value.__cause__ is own
+
+
+async def test_a_handler_s_own_timeout_error_is_a_failure_not_the_deadline(monkeypatch):
+    async def _own_timeout(tool, args, continues_chain=None):
+        raise TimeoutError("a service the handler called")
+
+    with pytest.raises(FormReactionHandlerError, match="'react_tool' failed"):
+        await _run_with_tool(monkeypatch, _own_timeout, deadline=30)
+
+
+async def test_the_deadline_holds_for_a_reaction_inside_a_longer_bounded_run(monkeypatch):
+    # A tool call may answer or react to a form inside its own turn's budget: the handler still
+    # ends at the reaction's deadline, and the turn around it goes on.
+    async def _slow(tool, args, continues_chain=None):
+        await asyncio.sleep(30)
+
+    async with bounded_run(30) as turn:
+        with pytest.raises(FormReactionHandlerError, match="deadline"):
+            await _run_with_tool(monkeypatch, _slow, deadline=0.05)
+        assert turn.timed_out() is False
 
 
 async def test_handler_raise_surfaces_loudly(monkeypatch):

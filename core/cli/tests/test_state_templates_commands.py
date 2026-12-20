@@ -97,6 +97,22 @@ def test_put_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
 
 
+def test_put_sends_the_migration_program_beside_the_document(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    program = tmp_path / "migration.jq"
+    program.write_text(".total = 0")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {
+            "document": {"schema": {"type": "object"}},
+            "migration": {"program": ".total = 0"},
+        }
+        return data_response({"template": {"name": "counters"}, "version": 2, "migrated": 5})
+
+    argv = ["state-templates", "put", "counters", "--data", '{"schema": {"type": "object"}}', "--replace"]
+    result = run_cli(monkeypatch, handler, [*argv, "--migration", str(program)])
+    assert result.exit_code == 0, result.output
+
+
 def test_put_sends_the_jq_file_beside_the_document(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     library = tmp_path / "counters.jq"
     library.write_text("def counters_total($params): $params.items | length;\n")
@@ -189,3 +205,13 @@ def test_state_templates_put_reads_its_document_as_utf8_whatever_the_locale(tmp_
 
     assert exit_code == 0, output
     assert bodies == [{"document": {"label": "caf\u00e9"}}]
+
+
+def test_put_refuses_a_document_file_that_does_not_exist(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    argv = ["state-templates", "put", "counters", "--file", str(tmp_path / "missing.json")]
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code == 2
+    assert f"Invalid value for --file: cannot read {str(tmp_path / 'missing.json')!r}" in visible(result.output)

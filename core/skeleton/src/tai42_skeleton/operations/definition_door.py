@@ -10,7 +10,13 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from tai42_contract.states.errors import AttachConflictError, StateNotFoundError, StatesError
+from tai42_contract.states.errors import (
+    AttachConflictError,
+    DeclarationInUseError,
+    SchemaNarrowsError,
+    StateNotFoundError,
+    StatesError,
+)
 
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
@@ -21,7 +27,8 @@ def definition_door(definition: str) -> Iterator[None]:
     """Answer a refused definition as a 4xx and let every other failure surface as a 500.
 
     A binding refusal is a 404 when it names something absent (a state, a template, a program), a
-    409 for an occupied attach path, otherwise a 400; a non-store ``ValueError`` (a jq that does
+    409 when the state as it is stored refuses the attach (an occupied path, records or held saves the
+    attach's schema does not fit), otherwise a 400; a non-store ``ValueError`` (a jq that does
     not compile, a write service's own refusal) is a 400. The message is
     ``invalid <definition>: <the refusal's own text>``.
     """
@@ -33,7 +40,7 @@ def definition_door(definition: str) -> Iterator[None]:
         status: type[BadRequestError | ConflictError | NotFoundError]
         if type(exc) is StateNotFoundError:
             status = NotFoundError
-        elif type(exc) is AttachConflictError:
+        elif type(exc) in (AttachConflictError, SchemaNarrowsError, DeclarationInUseError):
             status = ConflictError
         else:
             status = BadRequestError

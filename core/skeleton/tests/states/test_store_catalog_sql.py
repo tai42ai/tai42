@@ -1,5 +1,5 @@
 """The ``state_templates`` and ``state_attachments`` SQL — template reads/upsert/delete, attach
-reads, and the effective-schema-recomposing attach writes — driven against the in-memory fake
+reads, and the attach writes as the rows of a guarded schema change — driven against the in-memory fake
 Postgres (the ``states_pg``/``store`` fixtures in ``conftest``).
 """
 
@@ -11,6 +11,7 @@ from tai42_contract.states.errors import StateNotFoundError
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
+from .guarded_writes import guarded
 
 
 async def test_template_upsert_get_list_delete(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -68,17 +69,12 @@ async def test_upsert_attach_writes_row_and_effective_schema(
 ) -> None:
     states_pg.seed_declaration("alerts")
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
-    await store.upsert_attachment("alerts", "m", ["a"], {"k": 1}, {"d": 2}, effective_schema=eff)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {"k": 1}, {"d": 2}, effective_schema=eff)
     assert states_pg.attachments[("alerts", "m")]["path"] == ["a"]
     assert states_pg.declarations["alerts"]["effective_schema"] == eff
     # a second upsert on the same (state, template) updates in place
-    await store.upsert_attachment("alerts", "m", ["b"], {}, {}, effective_schema=eff)
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["b"], {}, {}, effective_schema=eff)
     assert states_pg.attachments[("alerts", "m")]["path"] == ["b"]
-
-
-async def test_upsert_attach_undeclared_raises(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    with pytest.raises(StateNotFoundError):
-        await store.upsert_attachment("nope", "m", ["a"], {}, {}, effective_schema={})
 
 
 async def test_update_attach_declarations(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -92,18 +88,11 @@ async def test_update_attach_declarations(states_pg: FakeStatesPg, store: Postgr
         "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
-    assert await store.update_attachment_declarations("alerts", "m", {"new": 2}, effective_schema=eff) is True
+    await guarded(store, store.update_attachment_declarations, "alerts", "m", {"new": 2}, effective_schema=eff)
     assert states_pg.attachments[("alerts", "m")]["declarations"] == {"new": 2}
     assert states_pg.declarations["alerts"]["effective_schema"] == eff
-    # no such attach → False (and the declaration lock passed since the state exists)
-    assert await store.update_attachment_declarations("alerts", "absent", {}, effective_schema=eff) is False
-
-
-async def test_update_attach_declarations_undeclared_raises(
-    states_pg: FakeStatesPg, store: PostgresStatesStore
-) -> None:
-    with pytest.raises(StateNotFoundError):
-        await store.update_attachment_declarations("nope", "m", {}, effective_schema={})
+    with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
+        await guarded(store, store.update_attachment_declarations, "alerts", "absent", {}, effective_schema=eff)
 
 
 async def test_update_attach_parameters(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -117,14 +106,10 @@ async def test_update_attach_parameters(states_pg: FakeStatesPg, store: Postgres
         "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
-    assert await store.update_attachment_parameters("alerts", "m", {"k": 2}, effective_schema=eff) is True
+    await guarded(store, store.update_attachment_parameters, "alerts", "m", {"k": 2}, effective_schema=eff)
     assert states_pg.attachments[("alerts", "m")]["parameters"] == {"k": 2}
-    assert await store.update_attachment_parameters("alerts", "absent", {}, effective_schema=eff) is False
-
-
-async def test_update_attach_parameters_undeclared_raises(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    with pytest.raises(StateNotFoundError):
-        await store.update_attachment_parameters("nope", "m", {}, effective_schema={})
+    with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
+        await guarded(store, store.update_attachment_parameters, "alerts", "absent", {}, effective_schema=eff)
 
 
 async def test_delete_attach(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
@@ -138,15 +123,11 @@ async def test_delete_attach(states_pg: FakeStatesPg, store: PostgresStatesStore
         "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {}}
-    assert await store.delete_attachment("alerts", "m", effective_schema=eff) is True
+    await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=eff)
     assert ("alerts", "m") not in states_pg.attachments
     assert states_pg.declarations["alerts"]["effective_schema"] == eff
-    assert await store.delete_attachment("alerts", "m", effective_schema=eff) is False
-
-
-async def test_delete_attach_undeclared_raises(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    with pytest.raises(StateNotFoundError):
-        await store.delete_attachment("nope", "m", effective_schema={})
+    with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
+        await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=eff)
 
 
 async def test_a_fetched_row_is_a_snapshot_a_later_write_leaves_unchanged(
@@ -162,7 +143,7 @@ async def test_a_fetched_row_is_a_snapshot_a_later_write_leaves_unchanged(
     assert declaration is not None
     template_version, declaration_version = template["version"], declaration["version"]
     await store.upsert_template("m", {"name": "m", "v": 2}, None)
-    await store.upsert_attachment("alerts", "m", ["a"], {}, {}, effective_schema={"type": "object"})
+    await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {}, {}, effective_schema={"type": "object"})
     assert template["body"] == {"name": "m", "v": 1}
     assert template["version"] == template_version
     assert listed[0]["body"] == {"name": "m", "v": 1}

@@ -157,8 +157,9 @@ class InteractionsSettings(TaiBaseSettings):
         default=10,
         gt=0,
         description=(
-            "Seconds one live reaction of an open form (its reaction tool call) may take; past it the reaction "
-            "fails and the person sees the error."
+            "Seconds one live reaction of an open form (its reaction tool call) may take. The call is "
+            "cut 3 seconds before it (at half of a deadline under 6 seconds), so its own failure handling runs "
+            "inside the deadline; the reaction then fails and the person sees the error."
         ),
     )
 

@@ -4,7 +4,7 @@
 -- the (target_kind, target_name) pair is the only tenancy this platform has, kind
 -- names the subject family a state declares, key addresses one subject in it.
 --
--- Eight tables under the `states` component, bound through the kit DB registry
+-- Nine tables under the `states` component, bound through the kit DB registry
 -- (env TAI_DB_BINDING_STATES, defaulting to the `default` database like `skeleton`).
 -- The column comments state the invariants the tables cannot express; the store
 -- (states/store.py) enforces the rest.
@@ -183,3 +183,24 @@ CREATE INDEX IF NOT EXISTS state_outbox_targets_gin ON state_outbox USING gin (t
 CREATE INDEX IF NOT EXISTS state_outbox_states_gin ON state_outbox USING gin (states);
 CREATE INDEX IF NOT EXISTS state_outbox_status_idx ON state_outbox (status, id);
 CREATE INDEX IF NOT EXISTS state_outbox_turn_idx ON state_outbox (turn_id) WHERE turn_id IS NOT NULL;
+
+-- One applied migration: a schema change that rewrote every stored record of the state
+-- through a jq `program`, moving its declaration from `from_version` to `to_version`.
+-- Four changes write one: a re-declare, an attach, a detach, and a template replace, which
+-- writes one per attached state. `template`/`path` name the attachment of the last three and
+-- are NULL for a re-declare. The row is written in the change's own transaction, so a failed
+-- migration leaves none; `door`/`actor` are the change's completed origin, as on
+-- `state_writes`, and a declaration delete removes the state's rows.
+CREATE TABLE IF NOT EXISTS state_migrations (
+    state        TEXT        NOT NULL,
+    from_version BIGINT      NOT NULL,
+    to_version   BIGINT      NOT NULL,
+    program      TEXT        NOT NULL,
+    records      INTEGER     NOT NULL,
+    applied_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    door         TEXT        NOT NULL,
+    actor        TEXT,
+    template     TEXT,
+    path         JSONB,
+    PRIMARY KEY (state, to_version)
+);

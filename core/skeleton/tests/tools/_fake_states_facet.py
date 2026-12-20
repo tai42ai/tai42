@@ -199,7 +199,7 @@ class FakeStates(_SubjectMixin):
         if template not in self._templates:
             raise StateNotFoundError(f"template {template!r} does not exist")
 
-    async def detach(self, state: str, template: str) -> None:
+    async def take_back_attachment(self, state: str, template: str) -> None:
         self.detached_now.append((state, template))
         self._attached[state].remove(template)
 

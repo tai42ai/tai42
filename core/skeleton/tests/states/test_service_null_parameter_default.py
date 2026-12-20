@@ -43,7 +43,7 @@ def _assert_parameters_kept(parameters: dict[str, Any]) -> None:
 
 
 async def test_put_template_keeps_an_explicit_null_default_apart_from_no_default(svc: StatesService) -> None:
-    saved = await svc.put_template(_null_default_doc(), replace=False)
+    saved = (await svc.put_template(_null_default_doc(), replace=False)).template
     _assert_parameters_kept(saved.model_dump()["parameters"])
     assert saved.parameters["nullable"].has_default
     assert not saved.parameters["cap"].has_default

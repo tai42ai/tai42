@@ -1,14 +1,14 @@
 """A stateful in-memory fake Postgres for the subject-keyed state store tests, and the store and
 service fixtures the states tests share, with the neutral deferred-call kind ``probe``.
 
-``FakeStatesPg`` models the eight tables :class:`~tai42_skeleton.states.store.
+``FakeStatesPg`` models the nine tables :class:`~tai42_skeleton.states.store.
 PostgresStatesStore` touches — ``state_declarations``, ``state_templates``, ``state_attachments``,
 ``state_records``, ``state_subject_aliases``, ``state_applied_ops`` (the idempotency
-ledger), ``state_writes`` (the write-provenance ledger) and ``state_outbox`` (the pending saves:
-the enqueue, the record apply, the drains and the guard's held-save read; the calls claim and the
-operator doors run on real Postgres only) — and interprets the store's
-EXACT SQL by normalized text, monkeypatched in over the pooled ``client_ctx`` so the REAL
-store runs against it with no live database. It is faithful to the Postgres semantics the
+ledger), ``state_writes`` (the write-provenance ledger), ``state_migrations`` (the migration
+history) and ``state_outbox`` (the pending saves: the enqueue, the record apply, the drains and the
+guard's held-save read; the calls claim and the operator doors run on real Postgres only) — and
+interprets the store's EXACT SQL by normalized text, monkeypatched in over the pooled ``client_ctx``
+so the REAL store runs against it with no live database. It is faithful to the Postgres semantics the
 store leans on:
 
 * every result set is a deep copy taken when the statement runs, so a row a reader holds is
@@ -125,7 +125,7 @@ class _FakeTxn:
 
 class _FakeCursor:
     def __init__(self, conn: _FakeConn, *, row_factory: Any = None) -> None:
-        self._conn = conn
+        self.connection = conn
         self._pg = conn._pg
         self.rowcount = 0
         self._one: Any = None
@@ -138,13 +138,13 @@ class _FakeCursor:
         return False
 
     async def execute(self, sql: str, params: Any = ()) -> None:
-        if self._conn.aborted:
+        if self.connection.aborted:
             raise InFailedSqlTransaction("current transaction is aborted, commands ignored until end of transaction")
         try:
             await self._dispatch(sql, params)
         except Exception:
-            if self._conn.in_transaction:
-                self._conn.aborted = True
+            if self.connection.in_transaction:
+                self.connection.aborted = True
             raise
 
     async def _dispatch(self, sql: str, params: Any) -> None:
@@ -218,6 +218,7 @@ class FakeStatesPg:
         self.aliases: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         self.applied_ops: dict[str, datetime] = {}  # op_id -> applied_at
         self.writes: list[dict[str, Any]] = []
+        self.migrations: list[dict[str, Any]] = []
         self.outbox: dict[int, dict[str, Any]] = {}  # id -> row
         self._outbox_id = 0  # BIGSERIAL: never rewound by a rollback
         self.executed: list[tuple[str, Any]] = []
@@ -265,6 +266,7 @@ class FakeStatesPg:
             "aliases": copy.deepcopy(self.aliases),
             "applied_ops": dict(self.applied_ops),
             "writes": copy.deepcopy(self.writes),
+            "migrations": copy.deepcopy(self.migrations),
             "outbox": copy.deepcopy(self.outbox),
         }
 
@@ -276,6 +278,7 @@ class FakeStatesPg:
         self.aliases = snap["aliases"]
         self.applied_ops = snap["applied_ops"]
         self.writes = snap["writes"]
+        self.migrations = snap["migrations"]
         self.outbox = snap["outbox"]
 
     # -- convenience seeding for tests --------------------------------------
@@ -435,9 +438,11 @@ def _upsert_declaration(pg, params):
 )
 def _insert_decl(cur, pg, norm, params):
     _upsert_declaration(pg, params)
+    if norm.endswith("RETURNING version"):
+        cur._one = {"version": pg.declarations[params[0]]["version"]}
 
 
-@_on(r"SELECT effective_schema, subject_kinds FROM state_declarations WHERE name = %s FOR UPDATE$")
+@_on(r"SELECT effective_schema, subject_kinds, version FROM state_declarations WHERE name = %s FOR UPDATE$")
 def _lock_decl_for_guard(cur, pg, norm, params):
     (name,) = params
     row = pg.declarations.get(name)
@@ -445,10 +450,9 @@ def _lock_decl_for_guard(cur, pg, norm, params):
         None
         if row is None
         else {
-            "schema": row["schema"],
             "effective_schema": row["effective_schema"],
             "subject_kinds": list(row["subject_kinds"]),
-            "default_subject_kind": row["default_subject_kind"],
+            "version": row["version"],
         }
     )
 
@@ -512,6 +516,60 @@ def _apply_attach_rows(cur, pg, norm, params):
         )
     rows.sort(key=lambda r: r["template"])
     cur._all = rows
+
+
+@_on(r"DELETE FROM state_migrations WHERE state = %s$")
+def _del_migrations(cur, pg, norm, params):
+    (state,) = params
+    before = len(pg.migrations)
+    pg.migrations = [m for m in pg.migrations if m["state"] != state]
+    cur.rowcount = before - len(pg.migrations)
+
+
+@_on(
+    r"INSERT INTO state_migrations "
+    r"\(state, from_version, to_version, program, records, door, actor, template, path\)"
+)
+def _insert_migration(cur, pg, norm, params):
+    (state, from_version, to_version, program, records, door, actor, template, path) = params
+    pg.migrations.append(
+        {
+            "state": state,
+            "from_version": from_version,
+            "to_version": to_version,
+            "program": program,
+            "records": records,
+            "applied_at": pg.now(),
+            "door": door,
+            "actor": actor,
+            "template": template,
+            "path": _unwrap(path),
+        }
+    )
+
+
+@_on(
+    r"SELECT from_version, to_version, program, records, applied_at, door, actor, template, path "
+    r"FROM state_migrations WHERE state = %s ORDER BY to_version DESC$"
+)
+def _list_migrations(cur, pg, norm, params):
+    (state,) = params
+    rows = sorted((m for m in pg.migrations if m["state"] == state), key=lambda m: -m["to_version"])
+    cur._all = [{k: v for k, v in m.items() if k != "state"} for m in rows]
+
+
+@_on(
+    r"UPDATE state_records SET data = %s, updated_at = clock_timestamp\(\) WHERE state = %s AND target_kind = %s "
+    r"AND target_name = %s AND subject_kind = %s AND subject_key = %s RETURNING"
+)
+def _migrate_record(cur, pg, norm, params):
+    data, *key = params
+    rec = pg.records.get(tuple(key))
+    if rec is None:
+        return
+    rec["data"] = _unwrap(data)
+    rec["updated_at"] = pg.tick()
+    cur._one = {"seq": rec["updated_at"].timestamp()}
 
 
 @_on(r"DELETE FROM state_writes WHERE state = %s$")
@@ -617,6 +675,7 @@ def _upsert_template(cur, pg, norm, params):
     else:
         row.update(values)
         row["version"] = pg.next_catalog_version()
+    cur._one = {"version": pg.templates[name]["version"]}
 
 
 @_on(r"DELETE FROM state_templates WHERE name = %s$")
@@ -712,7 +771,7 @@ def _delete_attach(cur, pg, norm, params):
 
 @_on(
     r"UPDATE state_declarations SET effective_schema = %s, updated_at = now\(\), "
-    r"version = nextval\('state_catalog_versions'\) WHERE name = %s$"
+    r"version = nextval\('state_catalog_versions'\) WHERE name = %s RETURNING version$"
 )
 def _update_effective_schema(cur, pg, norm, params):
     effective, name = params
@@ -722,6 +781,7 @@ def _update_effective_schema(cur, pg, norm, params):
         row["updated_at"] = pg.now()
         row["version"] = pg.next_catalog_version()
         cur.rowcount = 1
+        cur._one = {"version": row["version"]}
 
 
 # -- alias resolution --------------------------------------------------------

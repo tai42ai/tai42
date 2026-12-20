@@ -2,40 +2,33 @@
 
 While records exist a re-declare accepts only a schema that narrows nothing and that every record
 fits, and refuses removing a subject kind still present in records; ``retention_days`` is
-metadata, never gated.
+metadata, never gated. A re-declare that carries a migration rewrites every record into the new
+shape instead of refusing for it.
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
 from time import monotonic
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from tai42_contract.states.errors import (
-    DeclarationInUseError,
-    NonAdditiveRedeclareError,
-    StateNotFoundError,
-    ValueValidationError,
-)
-from tai42_contract.states.models import StateDeclaration, StateSubject
+from psycopg import AsyncConnection
+from tai42_contract.states.errors import DeclarationInUseError, StateNotFoundError, ValueValidationError
+from tai42_contract.states.migration import StateMigration
+from tai42_contract.states.models import StateDeclaration, WriteOrigin
 from tai42_contract.states.pending import HeldPendingSave, StateDeclarationSaved
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 
-from tai42_skeleton.states.compatibility import canonical, narrowing_reasons
 from tai42_skeleton.states.db import states_settings
-from tai42_skeleton.states.outbox.drain import drain_state, held_subjects
-from tai42_skeleton.states.outbox.models import HeldRecord
-from tai42_skeleton.states.schema import validate_document, validate_schema
+from tai42_skeleton.states.outbox.drain import drain_state
+from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
+from tai42_skeleton.states.service.migration import check_migration_program, nothing_to_migrate
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
+from tai42_skeleton.states.service.schema_change import DoorCheck, SchemaChange, held_extra, subject_text
+from tai42_skeleton.states.store.schema_change import HeldUnderLock
 from tai42_skeleton.states.template_refs import declaration_template_refs
 from tai42_skeleton.storage.references import assert_templates_usable
-
-logger = logging.getLogger(__name__)
 
 
 class _DeclarationMixin(_StatesServiceBase):
@@ -55,10 +48,12 @@ class _DeclarationMixin(_StatesServiceBase):
         entry = await self._catalog.catalog_entry(name)
         return None if entry is None else _served_declaration(entry)
 
-    async def put_declaration(self, decl: StateDeclaration) -> StateDeclarationSaved:
-        """Create or plain re-declare a state.
+    async def put_declaration(
+        self, decl: StateDeclaration, *, migration: StateMigration | None = None, origin: WriteOrigin | None = None
+    ) -> StateDeclarationSaved:
+        """Create or re-declare a state.
 
-        With records present, a re-declare is refused (:class:`NonAdditiveRedeclareError`) when its
+        With records present, a re-declare is refused (:class:`SchemaNarrowsError`) when its
         effective schema narrows the stored one
         (:func:`~tai42_skeleton.states.compatibility.narrowing_reasons`) or when a record does not
         fit it, and removing a subject kind still present in records raises
@@ -68,9 +63,19 @@ class _DeclarationMixin(_StatesServiceBase):
         held save's document, or remove a subject kind it writes, raises
         :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema`` given
         by an id the store lacks raises :class:`ValueValidationError` before any render.
+
+        With ``migration`` the records are rewritten rather than refused for: under the same lock its
+        program runs once per record, each result is validated against the new effective schema, and
+        the first failure raises :class:`MigrationFailedError` with nothing changed. A removed subject
+        kind is refused as above, and any held save refuses, since its write is authored in the old
+        shape. Each rewritten record's ledger row is completed from ``origin`` (an omitted one carries
+        no consumer provenance). An undeclared state, or a program that does not compile, raises
+        :class:`MigrationProgramError` before anything is drained or locked.
+
+        The effective schema is composed and stored under the attachments lock, so a concurrent
+        attachment write neither misses the new base schema nor is lost to it.
         """
         self._ensure_available()
-
         await assert_templates_usable(declaration_template_refs(decl), ValueValidationError)
         if decl.effective_schema is not None:
             raise ValueError("effective_schema is computed by the platform")
@@ -78,6 +83,10 @@ class _DeclarationMixin(_StatesServiceBase):
             raise ValueError("regimes are computed by the platform")
         if decl.updated_at is not None:
             raise ValueError("updated_at is set by the platform")
+        if migration is not None:
+            if await self._store.declaration_version(decl.name) is None:
+                raise nothing_to_migrate(decl.name)
+            await check_migration_program(f"state {decl.name!r}", migration)
         # The base ``schema`` is the ``TemplatedText | dict`` union: resolve it ONCE here — the
         # save-and-use door — to its schema dict for validation and effective composition. An
         # unfetchable by-id schema (or one that does not render to a JSON object) fails the save
@@ -85,35 +94,37 @@ class _DeclarationMixin(_StatesServiceBase):
         # (baseline), so a read serves the by-id reference back.
         resolved_schema = await _resolve_state_schema(f"state {decl.name!r} schema", decl.schema_)
         validate_schema(resolved_schema)
-        effective_schema = await self._compose_effective(decl.name, resolved_schema)
         stored_schema = decl.schema_.model_dump() if isinstance(decl.schema_, TemplatedText) else decl.schema_
-        deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
-        held_saves = await drain_state(self, decl.name, deadline, held="count", scan="re-declare")
+        async with self.attachments_lock():
+            effective_schema = await self._compose_effective(decl.name, resolved_schema)
+            deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
+            held_saves = await drain_state(self, decl.name, deadline, held="count", scan="re-declare")
 
-        saved_held = await self._store.upsert_declaration_guarded(
-            decl.name,
-            decl.description,
-            stored_schema,
-            decl.subject_kinds,
-            decl.default_subject_kind,
-            decl.retention_days,
-            effective_schema=effective_schema,
-            decide=records_rules(decl.name, decl.subject_kinds, effective_schema, held_saves),
-            held_saves=held_saves,
-        )
-        if saved_held:
-            subjects = held_subjects(saved_held)
-            logger.warning(
-                "states: re-declare of state %r accepted with %d subject(s) held by pending save(s) %s: %s",
-                decl.name,
-                len(subjects),
-                sorted({h.held_by for h in saved_held}),
-                subjects,
+            async def write_row(conn: AsyncConnection[Any]) -> None:
+                await self._store.upsert_declaration_row(
+                    decl.name,
+                    decl.description,
+                    stored_schema,
+                    decl.subject_kinds,
+                    decl.default_subject_kind,
+                    decl.retention_days,
+                    effective_schema=effective_schema,
+                    conn=conn,
+                )
+
+            saved = await self.apply_schema_change(
+                SchemaChange(state=decl.name, effective_schema=effective_schema, act="re-declare"),
+                write_row=write_row,
+                held_saves=held_saves,
+                migration=migration,
+                origin=origin,
+                creates=True,
+                check=removed_kinds_check(decl, held_saves),
             )
-        return StateDeclarationSaved(declaration=decl, held=saved_held)
+        return StateDeclarationSaved(declaration=decl, version=saved.version, held=saved.held, migrated=saved.migrated)
 
     async def delete_declaration(self, name: str) -> None:
-        """Delete a state with its records, attachments and aliases.
+        """Delete a state with its records, attachments, aliases and migration history.
 
         Refuses while a registered consumer still binds it (:class:`DeclarationInUseError`).
         """
@@ -150,106 +161,28 @@ class _DeclarationMixin(_StatesServiceBase):
         }
 
 
-type RecordsDecide = Callable[
-    [dict[str, Any] | None, dict[str, int], list[HeldRecord], AsyncIterator[dict[str, Any]]], Awaitable[None]
-]
+def removed_kinds_check(decl: StateDeclaration, held_saves: list[HeldPendingSave]) -> DoorCheck:
+    """The refusal of a re-declare removing a subject kind that stored records, or a held save's, are under."""
 
-
-def records_rules(
-    name: str, subject_kinds: list[str], effective_schema: dict[str, Any], held_saves: list[HeldPendingSave]
-) -> RecordsDecide:
-    """The re-declare's records rules for state ``name``, as the store's guarded ``decide``.
-
-    The returned ``decide(existing, per_kind, held, records)`` raises to refuse writing
-    ``subject_kinds`` and ``effective_schema`` over ``existing``, the stored row.
-    """
-
-    async def decide(
-        existing: dict[str, Any] | None,
-        per_kind: dict[str, int],
-        held: list[HeldRecord],
-        records: AsyncIterator[dict[str, Any]],
-    ) -> None:
-        if existing is None:
-            return
-        changed = bool(per_kind) and canonical(existing["effective_schema"]) != canonical(effective_schema)
-        if changed and (reasons := narrowing_reasons(existing["effective_schema"], effective_schema)):
-            raise NonAdditiveRedeclareError(
-                f"state {name!r} has records and the new schema narrows it ({'; '.join(reasons)}) — "
-                f"erase the records first"
-            )
-        removed = set(existing["subject_kinds"]) - set(subject_kinds)
+    def check(existing: dict[str, Any], per_kind: dict[str, int], held: HeldUnderLock) -> None:
+        removed = set(existing["subject_kinds"]) - set(decl.subject_kinds)
         in_use = sorted(k for k in removed if per_kind.get(k, 0) > 0)
         if in_use:
             raise DeclarationInUseError(
-                f"state {name!r} still has records under subject kind(s) {in_use}; erase them before "
+                f"state {decl.name!r} still has records under subject kind(s) {in_use}; erase them before "
                 f"removing the kind(s)"
             )
-        if changed:
-            await _refuse_for_records(name, records, effective_schema)
-        _refuse_for_held(name, removed, held, held_saves, effective_schema)
-
-    return decide
-
-
-async def _refuse_for_records(
-    name: str, records: AsyncIterator[dict[str, Any]], effective_schema: dict[str, Any]
-) -> None:
-    """Refuse a re-declare whose effective schema a stored record does not fit, naming the first such record."""
-    validator = Draft202012Validator(effective_schema, registry=SCHEMA_REFS)
-    async for row in records:
-        target = f"{row['target_kind']}/{row['target_name']}"
-        try:
-            validate_document(validator, row["data"], where=f"{target} {row['subject_kind']}/{row['subject_key']}")
-        except ValueValidationError as exc:
-            raise NonAdditiveRedeclareError(
-                f"state {name!r} has a record the new schema refuses ({exc}) — erase or correct the record first"
-            ) from exc
-
-
-def _refuse_for_held(
-    name: str,
-    removed: set[str],
-    held: list[HeldRecord],
-    held_saves: list[HeldPendingSave],
-    effective_schema: dict[str, Any],
-) -> None:
-    """Refuse a re-declare under which a held save's apply would fail.
-
-    A subject kind a held save writes is removed, or the new effective schema refuses its document.
-    """
-    if not held:
-        return
-    by_id = {h.save_id: h for h in held_saves}
-
-    def named(save_ids: list[str]) -> list[dict[str, Any]]:
-        return [by_id[i].model_dump(mode="json") for i in save_ids if i in by_id]
-
-    kinds = sorted({r.subject.kind for r in held if r.subject.kind in removed})
-    if kinds:
-        hit = [r for r in held if r.subject.kind in removed]
-        ids = sorted({r.save_id for r in hit})
-        raise DeclarationInUseError(
-            f"state {name!r} has held pending save(s) {ids} writing subject kind(s) {kinds} "
-            f"(subjects {[_subject_text(r.subject) for r in hit]}); keep the kind(s), or discard the save(s)",
-            extra={"held": named(ids)},
-        )
-    validator = Draft202012Validator(effective_schema, registry=SCHEMA_REFS)
-    for record in held:
-        try:
-            validate_document(validator, record.document)
-        except ValueValidationError as exc:
-            ids = sorted({r.save_id for r in held})
+        hit = [r for r in held.records if r.subject.kind in removed]
+        if hit:
+            ids = sorted({r.save_id for r in hit})
             raise DeclarationInUseError(
-                f"state {name!r} has held pending save(s) {ids} whose document the new declaration refuses "
-                f"(save {record.save_id}, subject {_subject_text(record.subject)}: {exc}); widen the declaration "
-                f"so the held save(s) validate, or discard them",
-                extra={"held": named(ids)},
-            ) from exc
+                f"state {decl.name!r} has held pending save(s) {ids} writing subject kind(s) "
+                f"{sorted({r.subject.kind for r in hit})} (subjects {[subject_text(r.subject) for r in hit]}); "
+                f"keep the kind(s), or discard the save(s)",
+                extra={"held": held_extra(held_saves, ids)},
+            )
 
-
-def _subject_text(subject: StateSubject) -> str:
-    return f"{subject.kind}/{subject.key}"
+    return check
 
 
 def _served_declaration(entry: StateEntry) -> StateDeclaration:

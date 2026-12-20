@@ -4,8 +4,9 @@ ALL SQL lives here; service and route code never write SQL. The subject-keyed re
 substrate: ``state_declarations`` (base ``schema`` + composed ``effective_schema`` +
 the ``subject_kinds`` and ``default_subject_kind`` it serves), ``state_records``,
 ``state_applied_ops`` (the idempotency ledger), ``state_subject_aliases``,
-``state_templates``, ``state_attachments``, and ``state_writes`` (the write provenance
-ledger). Connection settings are read per operation through ``component_store_settings``,
+``state_templates``, ``state_attachments``, ``state_writes`` (the write provenance
+ledger) and ``state_migrations`` (the history of the migrations applied to a state's
+records). Connection settings are read per operation through ``component_store_settings``,
 which serves them resolved once per process and re-reads them after a settings reset
 (every config reload) or a change of the env file, so a config reload re-targets the
 store.
