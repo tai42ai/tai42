@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue, SecretStr, ValidationError
+from tai42_kit.llm.call_settings import NO_KEY
 from tai42_kit.llm.classifier import ClassifyQuestion, ClassifyResponse, NoulAnswer, NoulQuestion
-from tai42_kit.llm.settings import ClassifierSettings
+from tai42_kit.llm.settings import ClassifierSettings, LLMProviderSettings
 
 from tai42_toolbox.tools.classify import classify
 
@@ -58,9 +59,12 @@ def test_classify_uses_the_configured_provider_by_default(monkeypatch: pytest.Mo
 
 def test_classify_honours_an_explicit_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     captured = _serve_classifier(monkeypatch)
+    monkeypatch.setattr(
+        "tai42_toolbox.tools.classify.llm_provider_settings", lambda: LLMProviderSettings(classifier="configured")
+    )
 
-    asyncio.run(classify(_STATE, _QUESTIONS, classifier_provider="other"))
-    assert captured["provider"] == "other"
+    asyncio.run(classify(_STATE, _QUESTIONS, classifier_provider="typesafe"))
+    assert captured["provider"] == "typesafe"
 
 
 def test_classifier_settings_flow_into_the_factory_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -84,6 +88,18 @@ def test_classifier_kwargs_win_over_the_configured_settings(monkeypatch: pytest.
     monkeypatch.setattr("tai42_toolbox.tools.classify.classifier_settings", lambda: ClassifierSettings())
     asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"model": "from-caller"}))
     assert captured["kwargs"]["model"] == "from-caller"
+
+
+def test_an_address_and_no_key_carry_no_key_of_the_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _serve_classifier(monkeypatch)
+
+    monkeypatch.setattr(
+        "tai42_toolbox.tools.classify.classifier_settings",
+        lambda: ClassifierSettings(api_key=SecretStr("deployment-key")),
+    )
+    asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"base_url": "http://127.0.0.1:1"}))
+    assert captured["kwargs"]["base_url"] == "http://127.0.0.1:1"
+    assert captured["kwargs"]["api_key"] == NO_KEY
 
 
 def test_classify_returns_the_typed_response_from_the_runnable(monkeypatch: pytest.MonkeyPatch) -> None:

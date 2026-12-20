@@ -15,12 +15,15 @@ from typing import Any
 
 from langchain_core.embeddings import Embeddings
 
-from tai42_kit.llm._carry import carried, parameters, refuse_twice, set_client_option
+from tai42_kit.llm._carry import ConnectionNames, carried, field_names, parameters, refuse_twice, set_client_option
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
-from tai42_kit.llm.models import _ollama_client_options
+from tai42_kit.llm.models import _ollama_client_options, _renamed, ollama_key_elsewhere
 from tai42_kit.llm.replay import replay_embeddings_class
 
 _MODEL = "embedding model"
+
+# The flat settings under the names Mistral's embedding class takes.
+_MISTRAL_NAMES = {"base_url": "endpoint"}
 
 
 async def get_embedding_async(provider: str, **kwargs) -> Embeddings:
@@ -49,12 +52,8 @@ def _build_embedding(provider: str, **kwargs) -> Embeddings:
         case "mistral":
             from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
 
-            # The class takes its base URL as ``endpoint``; ``max_concurrent_requests`` is declared but
-            # never read by the class.
-            if "base_url" in kwargs:
-                if "endpoint" in kwargs:
-                    refuse_twice("mistral", "base_url", "endpoint")
-                kwargs["endpoint"] = kwargs.pop("base_url")
+            # ``max_concurrent_requests`` is declared but never read by the class.
+            kwargs = _renamed("mistral", kwargs, _MISTRAL_NAMES)
             return replay_embeddings_class(MistralAIEmbeddings)(
                 **carried(
                     "mistral",
@@ -99,6 +98,39 @@ def _build_embedding(provider: str, **kwargs) -> Embeddings:
                 **carried("ollama", kwargs, OllamaEmbeddings, frozenset(), model=_MODEL)
             )
 
+    raise ValueError(f"Unsupported embedding model provider: '{provider}'")
+
+
+def embedding_connection_names(provider: str) -> ConnectionNames:
+    """The names ``provider``'s embedding build takes its address and its key under.
+
+    The ``match`` mirrors :func:`_build_embedding`'s and an unknown provider is refused loudly. Ollama's
+    embedding class declares no key: the build takes the flat ``api_key`` (or a key in another form,
+    :func:`~tai42_kit.llm.models.ollama_key_elsewhere`). Hugging Face's loads a local model, which takes
+    no address.
+    """
+    match provider:
+        case "openai":
+            from langchain_openai import OpenAIEmbeddings
+
+            return ConnectionNames.declared(OpenAIEmbeddings)
+        case "mistral":
+            from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
+
+            address = field_names(MistralAIEmbeddings, _MISTRAL_NAMES["base_url"]) | {"base_url"}
+            return ConnectionNames(address, field_names(MistralAIEmbeddings, "api_key"))
+        case "google":
+            from langchain_google_genai import GoogleGenerativeAIEmbeddings  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames.declared(GoogleGenerativeAIEmbeddings)
+        case "ollama":
+            from langchain_ollama import OllamaEmbeddings  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames(
+                field_names(OllamaEmbeddings, "base_url"), frozenset({"api_key"}), ollama_key_elsewhere
+            )
+        case "huggingface":
+            return ConnectionNames(frozenset(), frozenset({"api_key"}))
     raise ValueError(f"Unsupported embedding model provider: '{provider}'")
 
 

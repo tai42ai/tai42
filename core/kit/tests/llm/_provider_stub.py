@@ -1,4 +1,4 @@
-"""A local HTTP server standing in for every provider's API, and the chat models built through the kit against it."""
+"""A local HTTP server standing in for every provider's API, and the models built through the kit against it."""
 
 import json
 import threading
@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tai42_kit.llm import embedding, models
+from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.time_testing import poll_until_blocking
 
 # google-genai (the google provider's client) subclasses ``aiohttp.ClientSession`` for its async
@@ -59,6 +59,8 @@ _OPENAI_EMBEDDING_REPLY = {
 }
 _GEMINI_EMBEDDING_REPLY = {"embeddings": [{"values": [0.1, 0.2]}]}
 _OLLAMA_EMBEDDING_REPLY = {"model": "m", "embeddings": [[0.1, 0.2]]}
+# Every question of a classifier request is answered as a ``noul``.
+_NOUL_ANSWER = {"type": "noul", "noul": 0.5}
 _OLLAMA_REPLY = {
     "model": "m",
     "created_at": "2026-01-01T00:00:00Z",
@@ -68,6 +70,14 @@ _OLLAMA_REPLY = {
     "prompt_eval_count": 1,
     "eval_count": 1,
 }
+
+
+def _classifier_reply(request: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": request["model"],
+        "answers": dict.fromkeys(request["questions"], _NOUL_ANSWER),
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
 
 
 @dataclass
@@ -91,7 +101,7 @@ class SeenRequest:
 
 
 class ProviderStub:
-    """A local HTTP server answering each provider's chat endpoint and recording every request."""
+    """A local HTTP server answering each provider's model endpoints and recording every request."""
 
     def __init__(self) -> None:
         self.requests: list[SeenRequest] = []
@@ -113,6 +123,8 @@ class ProviderStub:
                     reply = _GEMINI_EMBEDDING_REPLY
                 elif self.path.endswith("/api/embed"):
                     reply = _OLLAMA_EMBEDDING_REPLY
+                elif self.path.endswith("/v1/systemone"):
+                    reply = _classifier_reply(json.loads(raw))
                 elif self.path.endswith("/chat/completions"):
                     reply = _OPENAI_REPLY
                 elif self.path.endswith("/messages"):
@@ -148,9 +160,11 @@ def running_provider_stub() -> Iterator[ProviderStub]:
     server = ProviderStub()
     models._cached_llm.cache_clear()
     embedding._cached_embedding.cache_clear()
+    classifier._cached_classifier.cache_clear()
     yield server
     models._cached_llm.cache_clear()
     embedding._cached_embedding.cache_clear()
+    classifier._cached_classifier.cache_clear()
     server.close()
     # A header field sent on two lines reaches a first-value server with only one of them.
     assert [(seen.path, seen.repeated_fields()) for seen in server.requests if seen.repeated_fields()] == []
@@ -177,6 +191,26 @@ PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
         lambda url: {"base_url": url, "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
+}
+
+
+# provider -> (its embedding package, the kwargs that point it at the stub, the credential header the stub sees)
+EMBEDDING_PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
+    "openai": (
+        "langchain_openai",
+        lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
+        ("authorization", "Bearer k"),
+    ),
+    "mistral": (
+        "langchain_mistralai",
+        lambda url: {"base_url": f"{url}/v1/", "api_key": "k"},
+        ("authorization", "Bearer k"),
+    ),
+    "google": ("langchain_google_genai", lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
+    "ollama": ("langchain_ollama", lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
+    # A local sentence-transformers model: no HTTP client, so every connection setting but the hub token
+    # (``api_key``, see the dedicated test) is refused.
+    "huggingface": ("langchain_huggingface", lambda url: {}, None),
 }
 
 

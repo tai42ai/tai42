@@ -11,9 +11,11 @@ naming both, never collapsed to one value.
 
 import inspect
 from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel
+from pydantic.fields import FieldInfo
 
 # What a model forwards through ``model_kwargs``: a fixed set of names, ``None`` for any name, or a
 # function of the class, the declared kwargs and the forwarded ``model_kwargs`` that names the set for
@@ -21,18 +23,51 @@ from pydantic import AliasChoices, BaseModel
 type Forwardable = frozenset[str] | Callable[[type[BaseModel], dict[str, Any], dict[str, Any]], frozenset[str]] | None
 
 
+def _field_names(name: str, info: FieldInfo) -> frozenset[str]:
+    """The names one field is accepted by: its own and its aliases."""
+    names = {name}
+    if isinstance(info.alias, str):
+        names.add(info.alias)
+    if isinstance(info.validation_alias, str):
+        names.add(info.validation_alias)
+    elif isinstance(info.validation_alias, AliasChoices):
+        names.update(choice for choice in info.validation_alias.choices if isinstance(choice, str))
+    return frozenset(names)
+
+
 def declared_names(model_cls: type[BaseModel]) -> frozenset[str]:
     """Every name ``model_cls`` accepts at construction: its fields and their aliases."""
-    names: set[str] = set()
-    for name, info in model_cls.model_fields.items():
-        names.add(name)
-        if isinstance(info.alias, str):
-            names.add(info.alias)
-        if isinstance(info.validation_alias, str):
-            names.add(info.validation_alias)
-        elif isinstance(info.validation_alias, AliasChoices):
-            names.update(choice for choice in info.validation_alias.choices if isinstance(choice, str))
-    return frozenset(names)
+    return frozenset[str]().union(*(_field_names(name, info) for name, info in model_cls.model_fields.items()))
+
+
+def field_names(model_cls: type[BaseModel], name: str) -> frozenset[str]:
+    """Every name of the field ``model_cls`` accepts ``name`` for; empty where it accepts no such name."""
+    for field, info in model_cls.model_fields.items():
+        names = _field_names(field, info)
+        if name in names:
+            return names
+    return frozenset()
+
+
+def _no_key_elsewhere(_kwargs: Mapping[str, Any]) -> bool:
+    return False
+
+
+@dataclass(frozen=True)
+class ConnectionNames:
+    """The names a provider's build takes its address and its key under.
+
+    ``key_elsewhere`` answers whether settings give the build its key in another form it takes as the key.
+    """
+
+    address: frozenset[str]
+    key: frozenset[str]
+    key_elsewhere: Callable[[Mapping[str, Any]], bool] = _no_key_elsewhere
+
+    @classmethod
+    def declared(cls, model_cls: type[BaseModel]) -> "ConnectionNames":
+        """The names of ``model_cls``'s own fields that the flat ``base_url`` and ``api_key`` reach."""
+        return cls(field_names(model_cls, "base_url"), field_names(model_cls, "api_key"))
 
 
 def parameters(*calls: Callable[..., Any]) -> frozenset[str]:
@@ -117,6 +152,23 @@ def set_client_option(
     the same client (a per-client override of ``path[0]``). A value the caller already set at that place
     in any of them is refused as the same setting given twice, never overwritten.
     """
+    taken = client_option_taken(kwargs, path, header=header, also=also)
+    if taken is not None:
+        refuse_twice(provider, flat, taken)
+    target = kwargs
+    for part in path[:-1]:
+        target[part] = dict(target.get(part) or {})
+        target = target[part]
+    target[path[-1]] = value
+
+
+def client_option_taken(
+    kwargs: Mapping[str, Any], path: tuple[str, ...], *, header: bool = False, also: tuple[str, ...] = ()
+) -> str | None:
+    """Where the caller already set the client option ``path`` in ``kwargs``, or ``None``.
+
+    ``header`` and ``also`` read as :func:`set_client_option` reads them.
+    """
     last = path[-1]
     for container in (path[0], *also):
         node: Any = kwargs.get(container) or {}
@@ -124,9 +176,5 @@ def set_client_option(
             node = (node or {}).get(part) or {}
         taken = [key for key in node if (key.lower() == last.lower() if header else key == last)]
         if taken:
-            refuse_twice(provider, flat, _option_path((container, *path[1:-1], taken[0])))
-    target = kwargs
-    for part in path[:-1]:
-        target[part] = dict(target.get(part) or {})
-        target = target[part]
-    target[last] = value
+            return _option_path((container, *path[1:-1], taken[0]))
+    return None

@@ -33,6 +33,7 @@ from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
 from tai42_contract.tools import report_dispatch_usage
 
+from tai42_kit.llm._carry import ConnectionNames
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replayed_classifier
@@ -332,4 +333,17 @@ def _build_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, Clas
                 replayed_classifier(pipeline, model=model_label(classifier), response_type=ClassifyResponse)
             )
 
+    raise ValueError(f"Unsupported classifier provider: '{provider}'")
+
+
+def classifier_connection_names(provider: str) -> ConnectionNames:
+    """The names ``provider``'s classifier build takes its address and its key under.
+
+    The ``match`` mirrors :func:`_build_classifier`'s and an unknown provider is refused loudly.
+    """
+    match provider:
+        case "typesafe":
+            from langchain_typesafe import TypeSafeClassifier
+
+            return ConnectionNames.declared(TypeSafeClassifier)
     raise ValueError(f"Unsupported classifier provider: '{provider}'")

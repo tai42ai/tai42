@@ -17,6 +17,7 @@ except ImportError as exc:
     ) from exc
 
 from tai42_contract.app import tai42_app
+from tai42_kit.llm.call_settings import settings_for_call
 from tai42_kit.llm.settings import embedding_settings, llm_provider_settings
 
 
@@ -31,7 +32,9 @@ async def generate_embeddings(
     ``embedding_kwargs`` keys such as ``base_url`` and ``api_key`` are legitimate
     multi-model routing options, but they are caller-supplied on an LLM-fillable
     tool: expose ``generate_embeddings`` only to trusted callers, since a caller
-    can redirect embedding requests to an arbitrary endpoint through them.
+    can redirect embedding requests to an arbitrary endpoint through them. A call
+    that sets an address carries its own ``api_key`` or none, never the
+    deployment's.
 
     Args:
         texts: A string or list of strings to embed.
@@ -49,6 +52,6 @@ async def generate_embeddings(
     embedding_provider = embedding_provider or llm_provider_settings().embedding
     model = await get_embedding_async(
         provider=embedding_provider,
-        **embedding_settings().with_fallbacks(embedding_kwargs or {}),
+        **settings_for_call(embedding_provider, embedding_settings(), embedding_kwargs or {}),
     )
     return await model.aembed_documents(texts)

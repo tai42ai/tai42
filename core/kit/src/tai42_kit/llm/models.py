@@ -17,6 +17,7 @@ that first call with ``TypeError``, before any request is sent.
 
 import asyncio
 import copy
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
@@ -25,7 +26,17 @@ from langchain_core.messages import HumanMessage
 from pydantic import BaseModel
 from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
-from tai42_kit.llm._carry import carried, declared_names, parameters, refuse, refuse_twice, set_client_option
+from tai42_kit.llm._carry import (
+    ConnectionNames,
+    carried,
+    client_option_taken,
+    declared_names,
+    field_names,
+    parameters,
+    refuse,
+    refuse_twice,
+    set_client_option,
+)
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
@@ -237,10 +248,7 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
             also=_OLLAMA_CLIENT_OVERRIDES,
         )
     if "api_key" in kwargs:
-        from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
-
-        _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
-        if url_auth:
+        if _ollama_address_credentials(kwargs):
             refuse_twice(provider, "api_key", "base_url")
         bearer = f"Bearer {kwargs.pop('api_key')}"
         set_client_option(
@@ -252,6 +260,26 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
             header=True,
             also=_OLLAMA_CLIENT_OVERRIDES,
         )
+
+
+def _ollama_address_credentials(kwargs: Mapping[str, Any]) -> bool:
+    """Whether Ollama's ``base_url`` carries credentials, read with the library's own ``parse_url_with_auth``."""
+    from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
+
+    _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
+    return bool(url_auth)
+
+
+def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
+    """Whether ``kwargs`` give Ollama's HTTP clients a key other than ``api_key``.
+
+    Credentials in the ``base_url`` and an ``authorization`` header in its client options are each a key
+    the build refuses an ``api_key`` beside.
+    """
+    header = client_option_taken(
+        kwargs, ("client_kwargs", "headers", "authorization"), header=True, also=_OLLAMA_CLIENT_OVERRIDES
+    )
+    return header is not None or _ollama_address_credentials(kwargs)
 
 
 # What ``ChatHuggingFace`` fills itself in each chat-completion call.
@@ -306,6 +334,43 @@ def _build_huggingface_chat(
     # its own; only a configured ``max_tokens`` is sent.
     chat.max_tokens = max_tokens
     return chat
+
+
+def chat_connection_names(provider: str) -> ConnectionNames:
+    """The names ``provider``'s chat build takes its address and its key under.
+
+    The ``match`` mirrors :func:`_build_llm`'s and an unknown provider is refused loudly. Ollama's chat
+    model declares no key: the build takes the flat ``api_key`` (or a key in another form,
+    :func:`ollama_key_elsewhere`). Hugging Face's build takes the flat ``base_url`` and ``api_key`` itself.
+    """
+    match provider:
+        case "anthropic":
+            from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames.declared(ChatAnthropic)
+        case "mistral":
+            from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames.declared(ChatMistralAI)
+        case "openai":
+            from langchain_openai import ChatOpenAI
+
+            return ConnectionNames.declared(ChatOpenAI)
+        case "google":
+            from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames.declared(ChatGoogleGenerativeAI)
+        case "xai":
+            from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames.declared(ChatXAI)
+        case "ollama":
+            from langchain_ollama import ChatOllama  # pyright: ignore[reportMissingImports]
+
+            return ConnectionNames(field_names(ChatOllama, "base_url"), frozenset({"api_key"}), ollama_key_elsewhere)
+        case "huggingface":
+            return ConnectionNames(frozenset({"base_url"}), frozenset({"api_key"}))
+    raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
 def _validate_reasoning_effort(llm: BaseChatModel, effort: Any) -> None:

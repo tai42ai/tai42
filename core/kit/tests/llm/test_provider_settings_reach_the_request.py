@@ -14,7 +14,7 @@ import pytest
 
 from tai42_kit.llm import embedding, models
 
-from ._provider_stub import PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
+from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
 
 pytestmark = VENDOR_IMPORT_WARNINGS
 
@@ -233,25 +233,6 @@ def test_the_timeout_is_applied_by_the_client(stub: ProviderStub, provider: str)
 
 # -- embedding builders ------------------------------------------------------------------------------
 
-# provider -> (its package, the kwargs that point it at the stub, the credential header the stub sees)
-_EMBEDDING_PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
-    "openai": (
-        "langchain_openai",
-        lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
-        ("authorization", "Bearer k"),
-    ),
-    "mistral": (
-        "langchain_mistralai",
-        lambda url: {"base_url": f"{url}/v1/", "api_key": "k"},
-        ("authorization", "Bearer k"),
-    ),
-    "google": ("langchain_google_genai", lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
-    "ollama": ("langchain_ollama", lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
-    # A local sentence-transformers model: no HTTP client, so every connection setting but the hub token
-    # (``api_key``, see the dedicated test) is refused.
-    "huggingface": ("langchain_huggingface", lambda url: {}, None),
-}
-
 # The request header a setting shows as.
 _HEADER = object()
 
@@ -325,7 +306,7 @@ _EMBEDDING_SENT_AS: dict[tuple[str, str], Any] = {("openai", "model_kwargs"): "u
 
 
 def _build_embedding(provider: str, stub: ProviderStub, **settings: Any) -> Any:
-    package, target, _ = _EMBEDDING_PROVIDERS[provider]
+    package, target, _ = EMBEDDING_PROVIDERS[provider]
     pytest.importorskip(package)
     return embedding._build_embedding(provider, model="m", **{**target(stub.url), **settings})
 
@@ -368,11 +349,11 @@ def test_an_embedding_setting_reaches_the_request_or_is_refused_at_build(
     assert sent == _EMBEDDING_SENT_AS.get((provider, setting), value)
 
 
-@pytest.mark.parametrize("provider", [name for name, spec in _EMBEDDING_PROVIDERS.items() if spec[2] is not None])
+@pytest.mark.parametrize("provider", [name for name, spec in EMBEDDING_PROVIDERS.items() if spec[2] is not None])
 def test_the_embedding_connection_settings_reach_the_request(stub: ProviderStub, provider: str) -> None:
     _build_embedding(provider, stub).embed_query("hello")
     assert len(stub.requests) == 1
-    header = _EMBEDDING_PROVIDERS[provider][2]
+    header = EMBEDDING_PROVIDERS[provider][2]
     assert header is not None
     assert stub.requests[0].headers[header[0]] == header[1]
 
