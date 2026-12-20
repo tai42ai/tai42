@@ -273,7 +273,7 @@ class _FakeStates:
         return [
             ConsumerRow(kind="hook", name="on-alert", detail="supplies kind person", link=ConsumerLink(token="hooks")),
             ConsumerRow(kind="schedule", unavailable="no scheduling backend"),
-            ConsumerRow(kind="agent", name="assistant", detail="uses state_read", link=ConsumerLink(token="agents")),
+            ConsumerRow(kind="relay", name="main", detail="uses state_read", link=ConsumerLink(plugin_path="relay")),
             ConsumerRow(kind="preset", name="greeter", detail="binds state_merge", link=ConsumerLink(token="presets")),
         ]
 
@@ -594,7 +594,7 @@ def test_consumers_union_serializes_every_family_including_unavailable(monkeypat
     _install_fake_states(monkeypatch)
     rows = asyncio.run(ops.state_consumers("alerts"))
     kinds = [r["kind"] for r in rows]
-    assert kinds == ["hook", "schedule", "agent", "preset"]
+    assert kinds == ["hook", "schedule", "relay", "preset"]
     # The muted, cannot-list row survives serialization (surfaced, never swallowed).
     schedule_row = next(r for r in rows if r["kind"] == "schedule")
     assert schedule_row["unavailable"] == "no scheduling backend"

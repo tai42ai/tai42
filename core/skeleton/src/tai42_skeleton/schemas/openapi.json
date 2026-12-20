@@ -5160,7 +5160,7 @@
       },
       "ConsumerLink": {
         "additionalProperties": false,
-        "description": "Where the Studio opens a consumer.\n\nA feature ``token`` + ``search`` (a states page → hooks/scheduling/agents cross-link) OR a\n``plugin_path`` + ``search`` (a plugin's own screen). All optional — a consumer that renders no\nlink supplies none.",
+        "description": "Where the Studio opens a consumer.\n\nA feature ``token`` + ``search`` (a states page → hooks/scheduling/presets cross-link) OR a\n``plugin_path`` + ``search`` (a plugin's own screen). All optional — a consumer that renders no\nlink supplies none.",
         "properties": {
           "plugin_path": {
             "anyOf": [
@@ -5205,7 +5205,7 @@
       },
       "ConsumerRow": {
         "additionalProperties": false,
-        "description": "One thing that binds a state, as the Consumers tab reads it.\n\nIts ``kind`` (hook / schedule / agent / preset / a consumer plugin's own kind), ``name``,\nhuman ``detail`` and optional ``link``. ``unavailable`` (mutually exclusive with the rest) marks a\nconsumer family that cannot be listed on this deployment (e.g. no scheduling backend), surfaced\nas a muted line — never swallowed.",
+        "description": "One thing that binds a state, as the Consumers tab reads it.\n\nIts ``kind`` (hook / schedule / preset / a consumer plugin's own kind), ``name``,\nhuman ``detail`` and optional ``link``. ``unavailable`` (mutually exclusive with the rest) marks a\nconsumer family that cannot be listed on this deployment (e.g. no scheduling backend), surfaced\nas a muted line — never swallowed.",
         "properties": {
           "detail": {
             "anyOf": [
@@ -21552,7 +21552,7 @@
         "type": "object"
       },
       "StateConsumerList": {
-        "description": "The bare-list body of ``state_consumers`` — everything that binds the state.\n\nEach is a ``ConsumerRow`` (hooks, schedules, agents, and any consumer engine); an unlistable consumer family\nis a labelled ``unavailable`` row.",
+        "description": "The bare-list body of ``state_consumers`` — everything that binds the state.\n\nEach is a ``ConsumerRow`` (hooks, schedules, presets, and any consumer engine); an unlistable consumer family\nis a labelled ``unavailable`` row.",
         "items": {
           "$ref": "#/components/schemas/ConsumerRow"
         },
