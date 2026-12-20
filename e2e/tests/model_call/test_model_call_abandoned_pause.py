@@ -112,7 +112,7 @@ async def test_a_step_whose_kill_reached_its_bound_is_ended_by_the_next_call(
     with _severed(relay):
         await api.post(f"/api/interactions/{interaction_id}/cancel")
         await _event_of(stack, events, interaction_id)
-    assert await entries_on(api, subject) == []
+    assert await entries_on(stack, subject) == []
     body = await called(api, {"input": text_input(uniq("second")), "thread": thread})
 
     assert body["answer"] == "second answer"
@@ -137,7 +137,7 @@ async def test_a_step_whose_give_up_reached_its_bound_is_ended_by_the_next_call(
     with _severed(relay):
         await answer(api, interaction_id, "never driven")
         await _event_of(stack, events, interaction_id)
-    await outcome_on(api, subject, "failed")
+    await outcome_on(stack, subject, "failed")
     body = await called(api, {"input": text_input(uniq("second")), "thread": thread})
 
     assert body["answer"] == "second answer"

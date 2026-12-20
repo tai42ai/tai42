@@ -93,33 +93,33 @@ def run_subject(key: str) -> dict[str, str]:
     return {"target_kind": "tool", "target_name": "model_call", "kind": "person", "key": key}
 
 
-async def ran_on(api: ApiClient, subject: dict[str, str], tool: str, arguments: dict[str, Any]) -> Any:
-    """The result of ``tool`` run on ``subject`` through the tools door."""
+async def ran_on(stack: TaiStack, subject: dict[str, str], tool: str, arguments: dict[str, Any]) -> Any:
+    """The result of ``tool`` run on ``subject`` through the tools door, which admits an administrator alone."""
     body = {"tool_name": tool, "arguments": arguments, "subject": subject}
-    ran = await api.post("/api/run-tool", json=body)
+    ran = await stack.api().post("/api/run-tool", json=body)
     assert ran["kind"] == "result", ran
     return ran["result"]
 
 
-async def entries_on(api: ApiClient, subject: dict[str, str]) -> list[dict[str, Any]]:
+async def entries_on(stack: TaiStack, subject: dict[str, str]) -> list[dict[str, Any]]:
     """The entries parked on ``subject``: its open asks and its waiting outcomes."""
-    return await ran_on(api, subject, "list_parked", {})
+    return await ran_on(stack, subject, "list_parked", {})
 
 
-async def outcome_on(api: ApiClient, subject: dict[str, str], status: str) -> dict[str, Any]:
+async def outcome_on(stack: TaiStack, subject: dict[str, str], status: str) -> dict[str, Any]:
     """The one outcome of ``status`` waiting on ``subject``, once it waits."""
 
     async def waiting() -> dict[str, Any] | None:
-        entries = [entry for entry in await entries_on(api, subject) if entry["status"] == status]
+        entries = [entry for entry in await entries_on(stack, subject) if entry["status"] == status]
         return entries[0] if entries else None
 
     return await wait_for_async(waiting, deadline=SESSION_DEADLINE, message=f"no {status} outcome on {subject}")
 
 
-async def taken_from(api: ApiClient, subject: dict[str, str]) -> Any:
+async def taken_from(stack: TaiStack, subject: dict[str, str]) -> Any:
     """The finished outcome waiting on ``subject``, taken from it once it waits."""
-    entry = await outcome_on(api, subject, "finished")
-    taken = await ran_on(api, subject, "resume_parked", {"interaction_id": entry["id"]})
+    entry = await outcome_on(stack, subject, "finished")
+    taken = await ran_on(stack, subject, "resume_parked", {"interaction_id": entry["id"]})
     assert taken["action"] == "taken", taken
     return taken["result"]
 

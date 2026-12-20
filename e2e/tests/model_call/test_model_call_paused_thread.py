@@ -88,7 +88,7 @@ async def test_the_question_is_withdrawn_everywhere_and_the_thread_holds_all_of_
     await left_the_inbox(api, interaction_id)
     (settled,) = await wait_channel_acts(model_call_stack, address, "settle")
     assert (settled["interaction_id"], settled["end"]) == (interaction_id, "withdrawn")
-    assert await entries_on(api, subject) == []
+    assert await entries_on(model_call_stack, subject) == []
     await called(api, {"input": text_input(third), "thread": thread})
     spoken = [message for message in sent_messages(llm_stub) if message["role"] in ("user", "tool")]
     assert [message_text(message) for message in spoken] == [first, _WITHDRAWN, second, third]
@@ -167,7 +167,7 @@ async def test_a_call_made_once_the_answer_was_taken_waits_for_the_resume(
         call = await _waiting_call(api, {"input": text_input(uniq("second")), "thread": thread})
 
     assert (await call)["answer"] == "second answer"
-    assert await taken_from(api, subject) == resumed_end
+    assert await taken_from(stack, subject) == resumed_end
     assert holds(sent_messages(llm_stub), resumed_end)
 
 

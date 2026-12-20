@@ -70,7 +70,7 @@ async def test_the_nested_run_s_answer_is_the_outer_call_s_tool_result(
     paused_on(await called(api, {"input": text_input(uniq("nest")), "tools": [saved], "subject": subject}))
     await answer(api, (await pending_with(api, question))["interaction_id"], "go on")
 
-    assert await taken_from(api, subject) == "outer end"
+    assert await taken_from(model_call_stack, subject) == "outer end"
     assert tool_messages(sent_messages(llm_stub)) == [nested_end]
 
 
@@ -93,7 +93,7 @@ async def test_the_nested_run_s_failure_is_the_outer_call_s_tool_error(
     paused_on(await called(api, {"input": text_input(uniq("nest")), "tools": [saved], "subject": subject}))
     await answer(api, (await pending_with(api, question))["interaction_id"], "go on")
 
-    assert await taken_from(api, subject) == "outer went on"
+    assert await taken_from(model_call_stack, subject) == "outer went on"
     (failure,) = tool_messages(sent_messages(llm_stub))
     assert refusal in failure, failure
 
@@ -133,7 +133,7 @@ async def test_a_call_on_the_nested_thread_ends_the_outer_run_withdrawn(
     body = await called(api, {"input": text_input(uniq("second")), "thread": nested})
 
     assert body["answer"] == "on the nested thread"
-    assert await entries_on(api, subject) == []
+    assert await entries_on(model_call_stack, subject) == []
     await called(api, {"input": text_input(uniq("third")), "thread": outer})
     assert tool_messages(sent_messages(llm_stub)) == [f"withdrawn: {LATER_CALL_CAUSE}"]
 

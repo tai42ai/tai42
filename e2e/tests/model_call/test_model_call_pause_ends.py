@@ -39,7 +39,7 @@ async def test_an_expiry_ends_the_run_failed(
     async with stack.mcp(auth=stack.auth_token) as mcp:
         await mcp.call_tool("e2e_expire_park", {"interaction_id": interaction_id})
 
-    await outcome_on(api, subject, "failed")
+    await outcome_on(stack, subject, "failed")
     assert len(llm_stub.requests) == 1
     await called(api, {"input": text_input(uniq("next")), "thread": thread})
     assert tool_messages(sent_messages(llm_stub)) == ["withdrawn: expired"]
@@ -59,7 +59,7 @@ async def test_a_cancel_withdraws_the_run_and_the_next_call_reads_the_withdrawn_
     cancelled = await api.post(f"/api/interactions/{interaction_id}/cancel")
     assert cancelled["status"] == "cancelled", cancelled
     await left_the_inbox(api, interaction_id)
-    assert await entries_on(api, subject) == []
+    assert await entries_on(model_call_stack, subject) == []
     assert len(llm_stub.requests) == 1
 
     body = await called(api, {"input": text_input(uniq("next")), "thread": thread})

@@ -56,12 +56,12 @@ async def test_two_asks_of_one_step_resume_the_run_once_after_the_second(
     paused_on(await called(api, {"input": text_input(uniq("ask twice")), "tools": [ASK], "subject": subject}))
     first, second = await pending_with(api, one), await pending_with(api, two)
     await answer(api, first["interaction_id"], "answer one")
-    still_asking = [entry["id"] for entry in await entries_on(api, subject) if entry["status"] == "asking"]
+    still_asking = [entry["id"] for entry in await entries_on(model_call_stack, subject) if entry["status"] == "asking"]
     assert still_asking == [second["interaction_id"]]
     assert len(llm_stub.requests) == 1
     await answer(api, second["interaction_id"], "answer two")
 
-    assert await taken_from(api, subject) == "both answered"
+    assert await taken_from(model_call_stack, subject) == "both answered"
     assert len(llm_stub.requests) == 2
     told = tool_messages(sent_messages(llm_stub))
     assert ["answer one" in told[0], "answer two" in told[1]] == [True, True], told
@@ -85,7 +85,7 @@ async def test_an_ask_to_the_caller_is_answered_through_resume_parked(
     assert body["pause"]["kind"] == "asks", body
     (asked,) = body["pause"]["asks"]
     outcome = await ran_on(
-        api, subject, "resume_parked", {"interaction_id": asked["id"], "payload": "the caller's answer"}
+        model_call_stack, subject, "resume_parked", {"interaction_id": asked["id"], "payload": "the caller's answer"}
     )
 
     assert (outcome["action"], outcome["kind"], outcome["result"]) == ("resumed", "result", "resumed by the caller")
@@ -124,8 +124,8 @@ async def test_the_end_waits_on_the_subject_until_it_is_taken_and_a_second_answe
     )
     await answer(api, interaction_id, "go on")
 
-    assert await taken_from(api, subject) == "the end"
-    assert await entries_on(api, subject) == []
+    assert await taken_from(model_call_stack, subject) == "the end"
+    assert await entries_on(model_call_stack, subject) == []
     again = await api.request_raw("POST", f"/api/interactions/{interaction_id}/answer", json={"answer": "again"})
     assert (again.status_code, again.json()["error"]) == (409, "Interaction already answered")
     assert len(llm_stub.requests) == 2
