@@ -9,7 +9,7 @@ from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
     STUB_CHANNEL_MODULE,
     _base_env,
-    _memory_checkpoint_and_store_env,
+    _memory_checkpoint_env,
 )
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
@@ -397,7 +397,7 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_checkpoint_and_store_env())
+    env.update(_memory_checkpoint_env())
     # A recycled worker's replacement must boot + rejoin the census within the recycle
     # orchestrator's per-step budget (``shutdown_drain_seconds``); a fresh process boot is far
     # slower than the 10s default, so widen it for this leg. The step stays the replacement's

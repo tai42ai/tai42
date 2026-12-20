@@ -503,9 +503,9 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox
       - name: Pytest (kit — offline suite + real-Postgres integration suite)
-        # The Postgres client pool, the LangGraph postgres checkpoint saver, and the
-        # LangGraph postgres store are exercised against a real Postgres, and the
-        # LangGraph Redis checkpoint saver against a real Redis 8, by the
+        # The Postgres client pool and the LangGraph postgres checkpoint saver are
+        # exercised against a real Postgres, and the LangGraph Redis checkpoint saver
+        # against a real Redis 8, by the
         # ``integration`` suite (their SQL and driver behavior cannot be faked); that
         # coverage carries part of the kit floor. The rest of the suite runs OFFLINE and
         # must NOT see a configured database. So the two halves run as two passes with

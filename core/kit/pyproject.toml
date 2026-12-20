@@ -80,7 +80,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/kit/CHANGELOG.md"
 # The LLM stack (tai42_kit.llm + tai42_kit.utils.lc) — everything LangChain-shaped
 # is opt-in so the bare install stays a light leaf kit. openai + redis ship
 # inside this extra because they are the default llm/embedding and
-# checkpoint/store providers (llm/settings.py). langgraph-checkpoint-redis is
+# checkpoint providers (llm/settings.py). langgraph-checkpoint-redis is
 # held to the 0.5.x line from 0.5.2: the kit's Redis checkpoint codec, its
 # metadata write and its thread delete rely on that saver's internals,
 # proven on 0.5.2 (tests/llm/test_checkpoint_saver_pin.py). postgres/sqlite
@@ -92,8 +92,8 @@ llm = [
     "langgraph>=1.2.12,<2",
     "langgraph-checkpoint>=4.2.0",
     "langgraph-checkpoint-redis>=0.5.2,<0.6",
-    # Imported directly by llm/checkpoint/checkpoint.py and llm/store/store.py:
-    # the redis client for the checkpoint saver / store is built here and injected,
+    # The redis client of the checkpoint saver is built by the kit
+    # (llm/checkpoint/stores/redis.py through clients/impl/redis.py) and injected,
     # never left for the saver to build from a URL.
     "redis>=5",
     # Imported directly by llm/checkpoint/codec.py: the thread delete counts what a
@@ -129,8 +129,8 @@ huggingface = [
 # stable-resolution guard stays green.
 typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.0.1a3,<0.1"]
 
-# Checkpoint/store backends — imported lazily by llm/checkpoint/checkpoint.py and
-# llm/store/store.py inside the per-backend match branches.
+# Checkpoint backends — imported lazily by llm/checkpoint/stores/ inside the
+# per-backend builders.
 langgraph-checkpoint-postgres = [
     "tai42-kit[llm]",
     "langgraph-checkpoint-postgres>=3.0.5",
@@ -261,7 +261,7 @@ ignore = ["N815", "TRY003"]
 include = ["src", "tests"]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
-# The LLM provider + checkpoint/store backends are optional extras, imported
+# The LLM provider + checkpoint backends are optional extras, imported
 # lazily inside guarded match-branches. Type-checking them needs every optional
 # (incl. heavy ML) dep installed, so a missing one is a warning here, not an
 # error — guarded optional imports are by design.

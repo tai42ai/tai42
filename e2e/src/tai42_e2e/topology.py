@@ -53,7 +53,7 @@ class Infra:
     variants: Variants
     # The module-capable checkpoint Redis admin (RediSearch + RedisJSON), present
     # only when ``TAI_E2E_CHECKPOINT_REDIS_URL`` is set; a stack that needs the
-    # langgraph redis checkpoint/store allocates its own logical DB here.
+    # langgraph redis checkpoint allocates its own logical DB here.
     checkpoint_redis: RedisAdmin | None = None
     # The running stack this process drives instead of building stacks, or ``None``.
     # With a target the admin clients above are never connected.
@@ -89,7 +89,7 @@ class StackResources:
     broker_url: str | None = None
     broker_lease: BrokerLease | None = None
     # The per-stack logical DB on the module-capable checkpoint Redis (the
-    # langgraph redis checkpoint/store provider's home). ``None`` on every stack
+    # langgraph redis checkpoint provider's home). ``None`` on every stack
     # that runs the in-process ``memory`` provider instead.
     checkpoint_redis_idx: int | None = None
     checkpoint_redis_url: str | None = None

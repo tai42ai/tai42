@@ -25,7 +25,7 @@ count is the speed budget. The profiles:
 - `schedule_stack` — REPLICAS + backend + the backend's scheduler process, with the
   `schedule_task` probe branch. The scheduling spec's home, held apart from the
   reload-heavy `replicas` profile (see `build_schedule_stack` for why).
-- `agents_stack` — MULTIWORKER(1) + metrics + the in-process `memory` checkpoint/store provider.
+- `agents_stack` — MULTIWORKER(1) + metrics + the in-process `memory` checkpoint provider.
 - `extensions_stack` — MULTIWORKER(1), no backend, loading the cache / chain /
   output_schema / monitor / ask_external tool extensions with the fixture
   monitoring backend. One worker, because the `cache` store is process-local.

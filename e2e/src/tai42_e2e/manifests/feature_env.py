@@ -163,33 +163,26 @@ def _llm_env(res: StackResources) -> dict[str, str]:
     return env
 
 
-def _memory_checkpoint_and_store_env() -> dict[str, str]:
-    """Pin the langgraph checkpoint + long-term store to the in-process
-    ``memory`` provider. The default ``redis`` provider's saver builds RediSearch
-    indexes on setup, which the module-free plain ``redis:7-alpine`` rejects; a single
-    run's checkpoint/store lives only for the run, so in-process is faithful here."""
-    return {
-        "LLM_PROVIDER_CHECKPOINT": "memory",
-        "LLM_PROVIDER_STORE": "memory",
-    }
+def _memory_checkpoint_env() -> dict[str, str]:
+    """Pin the langgraph checkpoint to the in-process ``memory`` provider. The default
+    ``redis`` provider's saver builds RediSearch indexes on setup, which the module-free
+    plain ``redis:7-alpine`` rejects; a single run's checkpoint lives only for the run,
+    so in-process is faithful here."""
+    return {"LLM_PROVIDER_CHECKPOINT": "memory"}
 
 
-def _redis_checkpoint_and_store_env(res: StackResources) -> dict[str, str]:
-    """Pin the langgraph checkpoint + long-term store to the production default
-    ``redis`` provider on the module-capable checkpoint Redis, this stack's logical DB.
-    The saver/store build RediSearch indexes + RedisJSON on setup, which the plain shared
-    ``redis:7-alpine`` rejects. Both connection strings target the same DB (their key
-    namespaces do not collide)."""
+def _redis_checkpoint_env(res: StackResources) -> dict[str, str]:
+    """Pin the langgraph checkpoint to the production default ``redis`` provider on the
+    module-capable checkpoint Redis, this stack's logical DB. The saver builds RediSearch
+    indexes + RedisJSON on setup, which the plain shared ``redis:7-alpine`` rejects."""
     if res.checkpoint_redis_url is None:
         raise RuntimeError(
-            "the redis checkpoint and store require resources.checkpoint_redis_url; allocate_resources must run "
+            "the redis checkpoint requires resources.checkpoint_redis_url; allocate_resources must run "
             "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
         )
     return {
         "LLM_PROVIDER_CHECKPOINT": "redis",
         "LLM_PROVIDER_CHECKPOINT_CONN_STRING": res.checkpoint_redis_url,
-        "LLM_PROVIDER_STORE": "redis",
-        "LLM_PROVIDER_STORE_CONN_STRING": res.checkpoint_redis_url,
     }
 
 

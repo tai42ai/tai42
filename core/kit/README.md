@@ -7,7 +7,7 @@ for the TAI ecosystem. It provides the reusable building blocks the server is
 composed from: data and text transforms, LangChain/FastMCP/MCP tool glue, the
 pooled-client facade and concrete drivers (`redis`, `curl`, `mcp`, `postgres`,
 `http`), the SSRF URL guard and safe download, MCP client transports over a UDS
-socket, the settings machinery, LLM/embedding factories with checkpoint/store
+socket, the settings machinery, LLM/embedding factories with checkpoint
 backends, logging setup, and the backend liveness file with its
 `tai42-backend-probe` console script. Heavier backends are gated behind extras and
 imported lazily. Typed package (`py.typed`).
@@ -54,7 +54,7 @@ uv add --editable ../tai42/core/kit
 
 Backends are gated behind extras, so install the ones you need — e.g. the
 pooled-client drivers `tai42-kit[redis]`, `tai42-kit[postgres]`, `tai42-kit[curl]`, the
-checkpoint/store backends `tai42-kit[langgraph-checkpoint-postgres]`,
+checkpoint backends `tai42-kit[langgraph-checkpoint-postgres]`,
 `tai42-kit[langgraph-checkpoint-sqlite]`, and LLM-provider backends like
 `tai42-kit[anthropic]`, `tai42-kit[google]`, `tai42-kit[mistral]`, `tai42-kit[xai]`,
 `tai42-kit[ollama]`, `tai42-kit[huggingface]`.
@@ -62,7 +62,7 @@ checkpoint/store backends `tai42-kit[langgraph-checkpoint-postgres]`,
 ## Loop-bound resources
 
 The kit keeps its pooled clients and its long-lived async resources (checkpoint
-savers, stores) per event loop and per client epoch. `tai42_kit.loop_bound` holds
+savers) per event loop and per client epoch. `tai42_kit.loop_bound` holds
 the registry machinery behind the resources (`ResourceRegistry`,
 `LoopRegistryMap`) and the two closes. `release_loop_bound_resources()` is
 awaited on the loop by whatever ends the kit's use of it: a loop's end, or an

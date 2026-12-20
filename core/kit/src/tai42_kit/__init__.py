@@ -1,6 +1,6 @@
 """tai42-kit — generic leaf helpers, LLM factories, pooled clients, and settings for the TAI ecosystem.
 
-Utilities (data/runtime/langchain helpers), LLM provider + checkpoint/store
+Utilities (data/runtime/langchain helpers), LLM provider + checkpoint
 factories, pooled clients + MCP transports, and co-located pydantic-settings.
 The only tai-* dependency is ``tai42-contract`` (the leaf rule): kit implements its
 ``BaseClient`` Protocol and consumes its manifest types; it imports no other

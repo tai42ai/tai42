@@ -159,9 +159,9 @@ TAI_E2E_IDENTITY=fixture TAI_E2E_STORAGE=fixture uv run --no-sync pytest tests/r
 backend seam, so the non-default backend legs deselect it with
 `-m "not backendless"` instead of re-running it three times.
 
-### The checkpoint Redis (langgraph checkpoint/store)
+### The checkpoint Redis (langgraph checkpoint)
 
-The langgraph `redis` checkpoint/store provider needs the RediSearch + RedisJSON
+The langgraph `redis` checkpoint provider needs the RediSearch + RedisJSON
 modules, which `redis:7-alpine` does not carry. A second, module-capable Redis is
 compose-gated behind the `checkpoint-redis` profile and pointed at by
 `TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`). When it is unset the

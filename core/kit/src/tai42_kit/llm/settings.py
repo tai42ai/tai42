@@ -5,12 +5,11 @@ consumed as one ``model_dump -> **kwargs -> get_llm/get_embedding`` bundle; thos
 builders unwrap any ``SecretStr`` kwarg at their seam, so the plaintext is
 revealed from the unwrap onward (the JSON cache key and provider construction) —
 masked everywhere upstream of that seam. The LangGraph ``checkpoint_conn_string``
-/ ``store_conn_string`` stay opaque connection URLs (addresses, not discrete
-secrets); they default to ``None`` and are resolved per provider at the
-checkpoint/store call sites, falling back to the shared connection settings when
-left unset. A set conn string takes its identity from the string alone and its
-connection behaviour (retry, timeouts) from its own namespace:
-:class:`LlmStoreConnectionOptions` / :class:`LlmCheckpointConnectionOptions`.
+stays an opaque connection URL (an address, not a discrete secret); it defaults to
+``None`` and is resolved per provider at the checkpoint call site, falling back to
+the shared connection settings when left unset. A set conn string takes its identity
+from the string alone and its connection behaviour (retry, timeouts) from its own
+namespace: :class:`LlmCheckpointConnectionOptions`.
 """
 
 from collections.abc import Sequence
@@ -319,7 +318,7 @@ class LLMLoopSettings(TaiBaseSettings):
 
 
 class LLMProviderSettings(TaiBaseSettings):
-    """Selects the LLM, embedding, checkpoint, and store provider implementations and their connection strings."""
+    """Selects the LLM, embedding, classifier, and checkpoint provider implementations and the checkpoint connection."""
 
     # ``null`` sets an optional value to ``None`` (an empty value means "unset" and keeps the default),
     # so a deployment can turn the inline checkpoint compression off or leave the shared values to the store.
@@ -376,13 +375,6 @@ class LLMProviderSettings(TaiBaseSettings):
         description="Where large values are stored once, a sub-value whose encoding is larger than this many "
         "bytes is stored once per thread and referenced.",
     )
-    store: str = Field(
-        default="redis", description="Store that keeps agent long-term memory: memory, sqlite, postgres or redis."
-    )
-    store_conn_string: str | None = Field(
-        default=None,
-        description="Connection string of the memory store; empty uses the store's default connection settings.",
-    )
 
     @model_validator(mode="after")
     def _finished_within_waiting(self) -> Self:
@@ -397,23 +389,13 @@ class LLMProviderSettings(TaiBaseSettings):
         return self
 
 
-class LlmStoreConnectionOptions(RedisConnectionOptions, PostgresConnectionOptions):
-    """Connection behaviour of the store opened on ``LLM_PROVIDER_STORE_CONN_STRING``.
-
-    Read only when that conn string is set: the string is the store's whole identity,
-    and these options are its retry and timeouts (the Redis ones for a Redis string,
-    ``pg_retry_attempts`` for a Postgres one). With the conn string unset the store
-    uses the base connection namespace, these options included.
-    """
-
-    model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_STORE_")
-
-
 class LlmCheckpointConnectionOptions(RedisConnectionOptions, PostgresConnectionOptions):
     """Connection behaviour of the checkpointer opened on ``LLM_PROVIDER_CHECKPOINT_CONN_STRING``.
 
-    Read only when that conn string is set, as :class:`LlmStoreConnectionOptions` is for
-    the store.
+    Read only when that conn string is set: the string is the checkpointer's whole identity,
+    and these options are its retry and timeouts (the Redis ones for a Redis string,
+    ``pg_retry_attempts`` for a Postgres one). With the conn string unset the checkpointer
+    uses the base connection namespace, these options included.
     """
 
     model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_CHECKPOINT_")
@@ -447,12 +429,6 @@ def context_editing_settings() -> ContextEditingSettings:
 def llm_provider_settings() -> LLMProviderSettings:
     """Return the process-wide :class:`LLMProviderSettings`, cached after first load."""
     return LLMProviderSettings()
-
-
-@settings_cache
-def llm_store_connection_options() -> LlmStoreConnectionOptions:
-    """Return the process-wide :class:`LlmStoreConnectionOptions`, cached after first load."""
-    return LlmStoreConnectionOptions()
 
 
 @settings_cache

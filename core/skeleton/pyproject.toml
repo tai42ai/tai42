@@ -27,7 +27,7 @@ dependencies = [
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # Generic leaf helpers + pooled-client framework. Extras: the LLM stack
-    # (agent facets, checkpoint/store registries), jq (hooks + policy
+    # (agent facets, the checkpoint registry), jq (hooks + policy
     # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. Used directly:
     # `tai42_kit.fork_gate`, which the reload gate holds around a reload body that
     # re-imports modules, `tai42_kit.process_lock`, the lock the reload gate and the

@@ -335,7 +335,7 @@ class LifespanMixin(LifecycleState):
 
         Runs on ``app_context`` — the single seam both the served (HTTP / stdio)
         and backend-worker entrypoints cross — so neither path leaks the kit's
-        loop-bound resources (pooled clients, checkpoint savers, stores) or the
+        loop-bound resources (pooled clients, checkpoint savers) or the
         compute pool's worker processes, nor loses buffered monitoring spans. Each
         step runs whatever an earlier one raised (:class:`_StopSteps`), and what the
         steps raised is raised once the last ran.

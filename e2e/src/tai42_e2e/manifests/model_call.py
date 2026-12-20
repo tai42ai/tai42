@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 
-from tai42_e2e.manifests.feature_env import _llm_env, _memory_checkpoint_and_store_env, _redis_checkpoint_and_store_env
+from tai42_e2e.manifests.feature_env import _llm_env, _memory_checkpoint_env, _redis_checkpoint_env
 from tai42_e2e.manifests.ownership import build_ownership_stack
 from tai42_e2e.topology import StackConfig, StackResources
 
@@ -52,7 +52,7 @@ def build_model_call_memory_stack(res: StackResources, variants: Variants) -> St
     env = {
         **base.env,
         **_llm_env(res),
-        **_memory_checkpoint_and_store_env(),
+        **_memory_checkpoint_env(),
         "TAI_MODEL_CALL_REDIS_URL": res.redis_url,
         "INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS": "1",
     }
@@ -68,7 +68,7 @@ def build_model_call_stack(res: StackResources, variants: Variants) -> StackConf
             "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
         )
     base = build_model_call_memory_stack(res, variants)
-    return replace(base, name="model-call", env={**base.env, **_redis_checkpoint_and_store_env(res)})
+    return replace(base, name="model-call", env={**base.env, **_redis_checkpoint_env(res)})
 
 
 def build_model_call_summary_stack(res: StackResources, variants: Variants) -> StackConfig:

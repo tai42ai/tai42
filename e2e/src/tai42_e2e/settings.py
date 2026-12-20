@@ -302,7 +302,7 @@ class HarnessSettings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379"
 
     # The module-capable Redis (RediSearch + RedisJSON) the langgraph redis
-    # checkpoint/store provider requires (the plain shared ``redis_url`` lacks the
+    # checkpoint provider requires (the plain shared ``redis_url`` lacks the
     # modules); ``None`` when not configured. Each stack that needs it is pinned to its
     # own logical DB here.
     checkpoint_redis_url: str | None = None

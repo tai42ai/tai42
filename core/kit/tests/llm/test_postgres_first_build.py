@@ -1,4 +1,4 @@
-"""Concurrent first builds of the Postgres checkpoint resource and store against a fresh database.
+"""Concurrent first builds of the Postgres checkpoint resource against a fresh database.
 
 Every builder opens its own dedicated pool, so the builds run on separate Postgres sessions, as
 separate processes booting at once do. Each round builds on a database no builder has touched;
@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
-from tai42_kit.llm.store.store import create_store_resource, get_store_from_resource
 
 from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 
@@ -76,17 +75,5 @@ async def test_concurrent_first_checkpoint_builds_all_come_back_ready(fresh_data
             for resource, _cleanup in built:
                 saver = get_saver_from_resource("postgres", resource)
                 assert await saver.aget_tuple({"configurable": {"thread_id": "t", "checkpoint_ns": ""}}) is None
-        finally:
-            await asyncio.gather(*(cleanup() for _resource, cleanup in built))
-
-
-async def test_concurrent_first_store_builds_all_come_back_ready(fresh_database: FreshDatabase) -> None:
-    for _ in range(_ROUNDS):
-        dsn = await fresh_database()
-        built = await _build_all(lambda dsn=dsn: create_store_resource("postgres", dsn))
-        try:
-            for resource, _cleanup in built:
-                store = get_store_from_resource("postgres", resource)
-                assert await store.aget(("first_build",), "k") is None
         finally:
             await asyncio.gather(*(cleanup() for _resource, cleanup in built))

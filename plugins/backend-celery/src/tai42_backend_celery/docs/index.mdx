@@ -240,7 +240,7 @@ The process that ran the jobs shuts their work down once, whenever Celery runs i
 warm stop: on `prefork` in each child as it exits, and on `solo`, `threads`,
 `gevent` and `eventlet` in the worker process once the pool has stopped. It closes
 the jobs' own event loops with the kit resources bound to them (pooled clients,
-checkpoint savers, stores) and lets the host's loop go (on a green pool, the loop
+checkpoint savers) and lets the host's loop go (on a green pool, the loop
 the jobs ran on; it and its resources are released at the host's stop), then
 flushes buffered spans. A stop Celery takes as a cold stop, or a child
 killed at the hard time limit, may cut the step short or skip it.

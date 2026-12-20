@@ -58,7 +58,7 @@ async def test_polls_until_the_lock_is_free_then_releases_it() -> None:
 
 async def test_a_tuple_row_is_read_by_position() -> None:
     conn = _Conn([(False,), (True,)])
-    async with serialised_setup(conn, "store_migrations"):  # type: ignore[arg-type]
+    async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
         pass
     assert len(conn.statements) == 3
 

@@ -55,7 +55,7 @@ class RedisAdmin:
 
     def check_search_json_modules(self) -> None:
         """Assert the RediSearch + RedisJSON commands the langgraph redis
-        checkpoint/store provider needs are available.
+        checkpoint provider needs are available.
 
         A module-free Redis mistakenly pointed at the checkpoint URL pings fine but
         then fails cryptically at stack boot with ``unknown command 'FT._LIST'`` /

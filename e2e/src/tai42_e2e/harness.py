@@ -95,7 +95,7 @@ def allocate_resources(
     a manifest/env builder needs.
 
     ``allocate_checkpoint_db`` additionally reserves a logical DB on the
-    module-capable checkpoint Redis (the langgraph redis checkpoint/store leg);
+    module-capable checkpoint Redis (the langgraph redis checkpoint leg);
     it requires the checkpoint Redis to be configured (``connect_infra`` built
     it), raising loudly otherwise so a mis-gated fixture never silently runs the
     memory provider.

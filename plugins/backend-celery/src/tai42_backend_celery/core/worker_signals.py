@@ -9,7 +9,7 @@ connect for the same app replaces nothing and adds nothing.
 On macOS, ``worker_process_init`` warns in each forked pool child that the system resolver is
 not fork-safe. A process that ran jobs shuts their work down once, as it stops
 (:func:`shut_down_jobs`): it closes every loop the jobs ran on, with the kit resources bound to it
-(pooled clients, checkpoint savers, stores), then flushes buffered monitoring spans. A prefork
+(pooled clients, checkpoint savers), then flushes buffered monitoring spans. A prefork
 child does it at its exit (``worker_process_shutdown``, which only the prefork pool sends); the
 worker process of a pool that runs its jobs in it (``solo``, ``threads``, ``gevent``,
 ``eventlet``) does it once a warm stop has stopped the pool (``worker_shutdown``).

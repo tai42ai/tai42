@@ -21,7 +21,7 @@ cleanup included, and the job then raises the exception. A further exception whi
 what the job ends with, the first exception as its context; the loop so left with its work unended
 is closed at once (:meth:`PrivateLoop.close`) and serves no further job.
 
-The kit keeps its loop-bound resources (pooled clients, checkpoint savers, stores) per loop, and the
+The kit keeps its loop-bound resources (pooled clients, checkpoint savers) per loop, and the
 loop's close ends the loop in the order ``asyncio.Runner`` does, with the kit's release as the
 application's own clean-up that runs inside the run, before the runner's close: after the mark below, the
 release runs on the loop itself, while every task left on it is still alive, since a resource may own

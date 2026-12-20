@@ -1,6 +1,6 @@
 """The kit's loop-bound resource registries, kept per event loop and per client epoch as its client pools are.
 
-A registry caches long-lived async resources (connection pools, savers, stores)
+A registry caches long-lived async resources (connection pools, checkpoint savers)
 that bind to the event loop that first opened them. ``ResourceRegistry`` owns the
 per-key create-once/cache lifecycle and the collect-all-errors ``close_all``;
 ``LoopRegistryMap`` owns the per-loop, per-epoch instance map and its accessor.

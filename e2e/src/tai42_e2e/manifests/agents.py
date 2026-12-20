@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_and_store_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _PROJECTED_API_TOOLS,
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """MULTIWORKER(1) + metrics + local stack resources with the in-process ``memory`` checkpoint/store
+    """MULTIWORKER(1) + metrics + local stack resources with the in-process ``memory`` checkpoint
     provider."""
     manifest = {
         "default_routers": "none",
@@ -33,7 +33,7 @@ def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_checkpoint_and_store_env())
+    env.update(_memory_checkpoint_env())
     return StackConfig(
         name="agents",
         topology=Topology.MULTIWORKER,

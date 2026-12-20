@@ -74,7 +74,7 @@ class KwargsCacheKey:
     def __init__(self, kwargs: dict[str, Any]) -> None:
         self.kwargs = kwargs
         # ``default=repr`` fingerprints any non-serializable leaf (e.g. an
-        # embedding object) rather than crashing, matching store_registry's key.
+        # embedding object) rather than crashing.
         self._key = json.dumps(_mask_secrets(kwargs), sort_keys=True, default=repr)
 
     def __hash__(self) -> int:

@@ -5,7 +5,7 @@ Both are :class:`AsyncTask` subclasses, whose jobs run on long-lived event loops
 host's loop (:class:`~tai42_kit.backend.shared_loop.SharedLoop`), handed to the jobs on the app
 the worker runs by the launch (``share_loop``) and let go by ``close_shared_loop``;
 :func:`~tai42_backend_celery.core.worker_signals.shut_down_jobs` runs both. The kit's
-loop-bound resources (pooled clients, checkpoint savers, stores) are so reused across invocations.
+loop-bound resources (pooled clients, checkpoint savers) are so reused across invocations.
 ``tool_execution`` runs the target tool inside :func:`prevent_celery_stream_capture`. A
 dispatched tool runs once; retries are declared per tool with a ``ToolRetryPolicy`` and applied
 by the platform's dispatch seam, never by Celery.

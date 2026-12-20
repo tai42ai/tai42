@@ -114,7 +114,7 @@ first: the same process id and the same arguments, and one
 - Every job's coroutine runs on the host's event loop, the one loop the
   process's OS thread runs, beside the process's own work on it (the worker
   bus subscription). The kit resources bound to that loop (pooled clients,
-  checkpoint savers, stores) are the host's, released at its stop.
+  checkpoint savers) are the host's, released at its stop.
 
 ## Fleet ops and the worker bus
 
@@ -245,7 +245,7 @@ Worker shutdown: the process that ran the jobs shuts their work down once,
 whenever Celery runs its warm stop: on `prefork` in each child as it exits, and
 on `solo`, `threads`, `gevent` and `eventlet` in the worker process once the
 pool has stopped (`shut_down_jobs`). The step closes the jobs' own task loops
-with the kit resources bound to them (pooled clients, checkpoint savers, stores)
+with the kit resources bound to them (pooled clients, checkpoint savers)
 and lets the host's loop go (a later job on a green pool is refused; the loop
 and its resources are the host's, released at its stop), then flushes buffered
 spans. A stop Celery takes as a cold stop, or a child

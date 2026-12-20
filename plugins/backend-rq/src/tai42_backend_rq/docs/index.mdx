@@ -75,7 +75,7 @@ first: the same process id and the same arguments, and one
 `restarting with process prelude gevent.monkey:patch_all` log line. Every job's
 coroutine then runs on the host's event loop, the one loop the process's OS
 thread runs, beside the process's own work on it (the worker-bus subscription);
-the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
+the kit resources bound to that loop (pooled clients, checkpoint savers)
 are the host's, released at its stop. rq's own scheduler, which moves delayed
 (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
 process on every pool; on this one a job that holds the CPU stalls the host loop

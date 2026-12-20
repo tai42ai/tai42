@@ -136,7 +136,7 @@ from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
     _base_env,
     _llm_env,
-    _memory_checkpoint_and_store_env,
+    _memory_checkpoint_env,
     _redis_feature_env,
 )
 from tai42_e2e.manifests.hook_runs import build_hook_runs_replicas_stack, build_hook_runs_stack
@@ -321,7 +321,7 @@ __all__ = [
     "_base_env",
     "_builtin_entries",
     "_llm_env",
-    "_memory_checkpoint_and_store_env",
+    "_memory_checkpoint_env",
     "_probe_tools_entry",
     "_redis_feature_env",
     "_toolbox_tools_entry",

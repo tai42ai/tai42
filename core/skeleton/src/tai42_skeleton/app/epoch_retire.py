@@ -4,7 +4,7 @@ The retire cancels the old generation's periodic loops, drains its admitted work
 requests, session calls, backend jobs on the serving loop) and background runs, resets the
 settings caches, closes its transports (its FastMCP lifespan and the sub-app lifespans it
 adopted), then its retired client pools and its retired loop-bound registries (checkpoint
-savers, stores), and arms the generation's certification
+savers), and arms the generation's certification
 (:func:`~tai42_skeleton.app.retired_generations.arm_retired_generation_certification`).
 
 The drain budget bounds the work that can finish on its own. Some work cannot finish before a
@@ -216,7 +216,7 @@ async def _close_generation(old: Epoch, retired: int, budget: float) -> None:
     session and drops its session manager, so the fresh epoch serves a NEW session-id space and
     stateful clients re-initialise — no handoff. The pool drain then waits, within the drain
     budget, for the leases the generation's work still holds on its client pools, and closes
-    them. Last, the retired epoch's loop-bound registries (checkpoint savers, stores) of the
+    them. Last, the retired epoch's loop-bound registries (checkpoint savers) of the
     serving loop are closed and dropped. The close follows the bounded drain: the
     generation's admitted work has ended or the drain budget ran out (logged loudly), so work
     still running past the budget may find its registries closed. Each step runs even when

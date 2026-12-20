@@ -8,7 +8,7 @@ the same way and differ only in the loop a coroutine it returns runs on.
 ``prefork`` and ``solo`` (:class:`PrivateLoopJob`) give each job's run an OS thread with no loop
 running on it, so a job runs its coroutine on a fresh loop of its own
 (:class:`~tai42_kit.backend.private_loop.PrivateLoop`), which ends with the job: the kit's loop-bound
-resources (pooled clients, checkpoint savers, stores) are released on it, then the tasks left on it
+resources (pooled clients, checkpoint savers) are released on it, then the tasks left on it
 end, and it closes.
 
 ``gevent`` (:class:`HostLoopJob`) runs the work loop as a green thread of the host's OS thread, where
