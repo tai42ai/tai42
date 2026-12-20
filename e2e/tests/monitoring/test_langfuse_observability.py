@@ -16,6 +16,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 # The monitoring stack runs no backend worker; skip this module on non-default
 # backend legs (they exercise no backend seam).
@@ -194,7 +195,7 @@ async def test_direct_run_tool_of_a_preset_opens_a_trace_root_and_populates_the_
     name = uniq("dlpreset")
     await _create_preset(api, name, "e2e_echo", {"payload": uniq("p")})
 
-    await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
+    await run_result(api, name, {})
 
     row = await wait_for_async(
         lambda: _traced_row(api, name),
@@ -256,10 +257,9 @@ async def test_a_run_with_a_deferred_step_is_one_trace_with_one_root(
     caller = uniq("dfcaller")
     await _create_preset(api, caller, "e2e_defer_after_reply", {"target": target})
 
-    answer = await api.post("/api/run-tool", json={"tool_name": caller, "arguments": {}}, expect=200)
-    assert answer["kind"] == "result", answer
-    trace_id = answer["result"]["trace_id"]
-    live_span_id = answer["result"]["span_id"]
+    deferring = await run_result(api, caller, {})
+    trace_id = deferring["trace_id"]
+    live_span_id = deferring["span_id"]
     deferred_name = f"deferred-call:{target}"
     target_nodes = {"first", "second"}
 

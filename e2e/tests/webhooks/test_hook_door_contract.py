@@ -27,7 +27,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_result
+from tai42_e2e.tool_runs import run_answer, run_result
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("probe-tools")
@@ -52,15 +52,6 @@ async def _register_hook(api: ApiClient, *, topic: str, tool: str, **contract: A
 
 async def _fire(api: ApiClient, topic: str, payload: dict[str, Any]) -> None:
     await api.request_raw("POST", f"/universal_webhook/{topic}", json=payload)
-
-
-async def _run_tool(api: ApiClient, tool_name: str, arguments: dict[str, Any], subject: dict[str, str]) -> Any:
-    """The sync door's run answer, discriminated on ``kind``."""
-    return await api.post(
-        "/api/run-tool",
-        json={"tool_name": tool_name, "arguments": arguments, "subject": subject},
-        expect=200,
-    )
 
 
 async def _parked(api: ApiClient, subject: dict[str, str]) -> list[dict[str, Any]]:
@@ -161,7 +152,7 @@ async def test_hook_cancel_expr_cancels_a_parked_interaction(
     api = replicas_stack.api(port=replicas_stack.port_a)
     subject = _subject(uniq("job"))
 
-    parked = await _run_tool(
+    parked = await run_answer(
         api, "e2e_caller_hold", {"question": uniq("hook-q"), "expiry_seconds": _PARK_EXPIRY_SECONDS}, subject
     )
     assert parked["kind"] == "asks", parked

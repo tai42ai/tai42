@@ -18,7 +18,7 @@ from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_log import turn_reply
 from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_now, run_refused
+from tai42_e2e.tool_runs import run_refused, run_result
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -37,8 +37,8 @@ async def test_a_free_answer_through_the_run_s_tool_is_checked_by_the_door_and_h
     question = {"question": "Approve the release?", "answer_format": "free", "schema": _APPROVAL}
     agent = await template(api, uniq, tools=["ask"], kind_settings={"call_tool": "ask", "call_arguments": question})
     session_id = await opened(api, agent)
-    accepted = await run_now(api, "session_input", session_id=session_id, text="go")
-    ask = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
+    accepted = await run_result(api, "session_input", {"session_id": session_id, "text": "go"})
+    ask = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))["ask"]
     assert ask["answer_format"] == "free"
     ask_id = ask["interaction_id"]
 
@@ -47,10 +47,10 @@ async def test_a_free_answer_through_the_run_s_tool_is_checked_by_the_door_and_h
     by_the_tool = await run_refused(api, "interaction_answer", interaction_id=ask_id, answer=missed)
     assert by_the_route[0] == 400
     assert by_the_tool == by_the_route
-    still = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    still = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert still["ask"]["interaction_id"] == ask_id
 
-    answered = await run_now(api, "interaction_answer", interaction_id=ask_id, answer={"approve": True})
+    answered = await run_result(api, "interaction_answer", {"interaction_id": ask_id, "answer": {"approve": True}})
     assert answered == {"interaction_id": ask_id, "status": "answered"}
     call = json.loads((await turn_reply(api, session_id)).removeprefix("echo: "))
     assert call == {

@@ -109,8 +109,8 @@ TargetBindValidator = Callable[
     ["ApiConversationRouteCreate | ChannelConversationRouteCreate", "PresetBody | None"], Awaitable[Sequence[str]]
 ]
 
-#: A thread's conversation control mode: ``agent`` runs the target turn (an agent run or a
-#: tool dispatch); ``manual`` suppresses the target turn so an operator answers by hand,
+#: A thread's conversation control mode: ``agent`` runs the target turn (a tool dispatch or a
+#: session's input); ``manual`` suppresses the target turn so an operator answers by hand,
 #: while platform control turns (pairing, first-contact greeting) still run.
 ConversationMode = Literal["agent", "manual"]
 

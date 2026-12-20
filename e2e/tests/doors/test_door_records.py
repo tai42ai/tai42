@@ -19,6 +19,7 @@ import pytest
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record, wait_subjects
+from tai42_e2e.tool_runs import run_result
 
 from ._doors_support import (
     SCHEDULE_INTERVAL_SECONDS,
@@ -75,11 +76,7 @@ async def test_a_direct_tool_run_records_the_run_tool_door(doors_stack: TaiStack
     state = uniq("door_api_tools")
     await declare_state(api, state, "job", _LAST)
     subject = _job_subject(uniq("job"))
-    answer = await api.post(
-        "/api/run-tool",
-        json={"tool_name": _MERGE, "arguments": {"state": state, "patch": {"last": "run"}}, "subject": subject},
-    )
-    assert answer["kind"] == "result", answer
+    await run_result(api, _MERGE, {"state": state, "patch": {"last": "run"}}, subject)
     await _assert_ledgered_door(api, state, subject, "api:tools")
 
 

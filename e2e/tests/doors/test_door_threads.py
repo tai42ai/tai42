@@ -24,6 +24,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
@@ -47,8 +48,7 @@ async def test_the_run_tool_door_deposits_its_name_and_no_thread(
     doors_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     key = uniq("api-tools")
-    answer = await doors_stack.api().post("/api/run-tool", json={"tool_name": _PROBE, "arguments": {"record_key": key}})
-    assert answer["kind"] == "result", answer
+    await run_result(doors_stack.api(), _PROBE, {"record_key": key})
     observed = await _observed(doors_stack, key)
     assert (observed["door"], observed["thread"]) == ("api:tools", None), observed
     assert observed["principal"] == DEPLOYMENT_PRINCIPAL, observed

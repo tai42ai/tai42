@@ -24,7 +24,7 @@ from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.tool_runs import run_refused, submit
+from tai42_e2e.tool_runs import run_refused, run_result, submit
 from tai42_e2e.waiting import wait_for_async
 
 from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
@@ -54,10 +54,7 @@ async def _assert_a_model_call_under(stack: TaiStack, observed: dict[str, Any], 
 
 async def test_a_model_call_through_the_tools_door(doors_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     record_key = uniq("mc-api-tools")
-    answer = await doors_stack.api().post(
-        "/api/run-tool", json={"tool_name": _PROBE, "arguments": {"record_key": record_key}}
-    )
-    assert answer["kind"] == "result", answer
+    await run_result(doors_stack.api(), _PROBE, {"record_key": record_key})
     await _assert_a_model_call_under(doors_stack, await _observed(doors_stack, record_key), "api:tools")
 
 
@@ -85,8 +82,7 @@ async def test_a_preset_over_a_model_call_tool_is_a_model_call(
             "fixed_kwargs": {"record_key": record_key},
         },
     )
-    answer = await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
-    assert answer["kind"] == "result", answer
+    await run_result(api, name, {})
     row = await _assert_a_model_call_under(doors_stack, await _observed(doors_stack, record_key), "api:tools")
     assert row["preset"] == name, row
 

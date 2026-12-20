@@ -25,6 +25,7 @@ from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.session_route_targets import served_attachment
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_answer
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 
 from ._model_call_support import (
@@ -72,7 +73,7 @@ async def test_through_the_tools_door_the_tool_face_answers_its_answer_alone(
     llm_stub.reset()
     llm_stub.script([{"content": answer}])
 
-    ran = await api.post("/api/run-tool", json={"tool_name": MODEL_CALL_TOOL, "arguments": {"input": text_input(text)}})
+    ran = await run_answer(api, MODEL_CALL_TOOL, {"input": text_input(text)})
 
     assert ran == {"kind": "result", "result": answer}
     await _assert_a_model_call_on(api, llm_stub, seen, "api:tools", text)

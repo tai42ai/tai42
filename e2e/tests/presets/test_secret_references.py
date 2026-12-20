@@ -32,7 +32,7 @@ from tai42_contract.secrets import SECRET_PLACEHOLDER
 
 from tai42_e2e.manifests import build_bare_stack
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_status, submit
+from tai42_e2e.tool_runs import await_status, run_answer, submit
 from tai42_e2e.topology import StackConfig, StackResources
 
 if TYPE_CHECKING:
@@ -128,7 +128,7 @@ async def test_secret_reference_round_trips_every_door(
     assert projected["fixed_kwargs"] == {"payload": _MARKER}
 
     # -- dispatch: the probe receives the resolved value; the record masks it ----------
-    revealed = await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
+    revealed = await run_answer(api, name, {})
     assert revealed == {"kind": "result", "result": {"payload": _SECRET_VALUE}}, revealed
 
     run_id = await submit(api, name, {})
@@ -189,7 +189,7 @@ async def test_secret_reference_reaches_a_typed_str_parameter(
     detail = await api.get(f"/api/presets/{name}")
     assert detail["fixed_kwargs"] == {"token": _MARKER}
 
-    received = await api.post("/api/run-tool", json={"tool_name": name, "arguments": {}})
+    received = await run_answer(api, name, {})
     assert received == {
         "kind": "result",
         "result": {"type": "str", "length": len(_SECRET_VALUE), "last": _SECRET_VALUE[-1]},

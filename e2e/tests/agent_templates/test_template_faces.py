@@ -16,7 +16,7 @@ from tai42_e2e.manifests.sessions import SESSIONS_EXCLUDED_FACE
 from tai42_e2e.session_log import turn_reply, turn_tool_call
 from tai42_e2e.session_setup import calling_session, close, opened, person, person_key, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import run_now
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e_kinds.names import FAKE_KIND
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -90,7 +90,7 @@ async def test_a_template_beyond_the_calling_session_s_reach_is_refused_and_crea
         name = _name(uniq)
         refused = await turn_tool_call(api, calling, "create_agent", **_body(name, tools))
         assert (refused["ok"], refused["error"]) == (False, refusal)
-        created = await run_now(sessions_stack.api(), "create_agent", **_body(name, tools))
+        created = await run_result(sessions_stack.api(), "create_agent", _body(name, tools))
         assert created["name"] == name
     await close(api, calling)
 

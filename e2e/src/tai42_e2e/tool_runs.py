@@ -1,5 +1,5 @@
-"""Tool runs as a caller drives them over HTTP: one run at ``api:tools`` to its result or its refusal, and a detached
-one submitted, its run view waited for to a status, to a terminal, or to its result."""
+"""Tool runs as a caller drives them over HTTP: one run at ``api:tools`` to its whole answer, its result or its
+refusal, and a detached one submitted, its run view waited for to a status, to a terminal, or to its result."""
 
 from __future__ import annotations
 
@@ -21,14 +21,30 @@ def _tool_call_body(tool_name: str, arguments: dict[str, Any], subject: dict[str
     return body
 
 
-async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
-    """Run ``tool_name`` at ``api:tools`` and return its result."""
-    return await run_result(api, tool_name, arguments)
+async def run_answer(
+    api: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    subject: dict[str, str] | None = None,
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Run ``tool_name`` at ``api:tools``, under ``subject`` when given, and return the whole run answer;
+    ``timeout`` overrides the client's read timeout for this call."""
+    return await api.post(_RUN_TOOL, json=_tool_call_body(tool_name, arguments, subject), timeout=timeout)
 
 
-async def run_result(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> Any:
-    """Run ``tool_name`` at ``api:tools``, under ``subject`` when given, and return its result."""
-    outcome = await api.post(_RUN_TOOL, json=_tool_call_body(tool_name, arguments, subject))
+async def run_result(
+    api: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    subject: dict[str, str] | None = None,
+    *,
+    timeout: float | None = None,
+) -> Any:
+    """Run ``tool_name`` at ``api:tools``, under ``subject`` when given, and return its result; ``timeout`` as
+    :func:`run_answer` takes it."""
+    outcome = await run_answer(api, tool_name, arguments, subject, timeout=timeout)
     assert outcome["kind"] == "result", outcome
     return outcome["result"]
 
@@ -86,7 +102,7 @@ __all__ = [
     "await_status",
     "await_succeeded",
     "await_terminal",
-    "run_now",
+    "run_answer",
     "run_refused",
     "run_result",
     "submit",

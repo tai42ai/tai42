@@ -27,6 +27,7 @@ from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import build_misbehaving_mcp_stack, misbehaving_mcp_tool_name
 from tai42_e2e.nested_strings import string_leaves
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_answer
 
 pytestmark = pytest.mark.needs("setting:manifest-mcp-misbehaving")
 
@@ -95,7 +96,7 @@ async def test_misbehaving_tools_are_mounted(misbehaving_mcp_stack: TaiStack) ->
 
 
 async def test_healthy_tool_round_trips(misbehaving_mcp_stack: TaiStack) -> None:
-    data = await misbehaving_mcp_stack.api().post("/api/run-tool", json={"tool_name": _OK_TOOL, "arguments": {}})
+    data = await run_answer(misbehaving_mcp_stack.api(), _OK_TOOL, {})
     assert data == {"kind": "result", "result": {"ok": True}}, f"the healthy tool did not round trip: {data!r}"
 
 

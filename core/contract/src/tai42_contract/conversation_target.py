@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-#: A conversation route's target: an ``agent`` run, a ``tool`` dispatch or a ``session``. The
+#: A conversation route's target: an ``agent`` template, a ``tool`` dispatch or a ``session``. The
 #: kind and the target's name are also the state store's subject scope (the only tenancy this
 #: platform has).
 ConversationTargetKind = Literal["agent", "tool", "session"]

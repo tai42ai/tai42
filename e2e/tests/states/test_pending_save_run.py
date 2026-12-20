@@ -18,6 +18,7 @@ from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = [
     pytest.mark.backendless,
@@ -59,8 +60,7 @@ async def test_a_pending_save_names_the_runs_index_row_of_its_run(
     caller = uniq("pscaller")
     await _create_preset(api, caller, "e2e_defer_after_reply", {"target": gate})
 
-    answer = await api.post("/api/run-tool", json={"tool_name": caller, "arguments": {}}, expect=200)
-    assert answer["kind"] == "result", answer
+    await run_result(api, caller, {})
 
     [row] = await listed(api, preset=caller)
     save = await wait_for_async(

@@ -16,7 +16,7 @@ import pytest
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_status, submit
+from tai42_e2e.tool_runs import await_status, run_answer, submit
 
 pytestmark = pytest.mark.needs("probe-tools")
 
@@ -25,9 +25,7 @@ _TOOL = "e2e_secret_value"
 
 async def test_sync_run_tool_door_reveals_the_real_value(core_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     secret = uniq("credential")
-    result = await core_stack.api().post(
-        "/api/run-tool", json={"tool_name": _TOOL, "arguments": {"credential": secret}}
-    )
+    result = await run_answer(core_stack.api(), _TOOL, {"credential": secret})
     assert result == {"kind": "result", "result": {"credential": secret}}, result
 
 

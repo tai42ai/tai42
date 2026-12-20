@@ -24,6 +24,7 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_answer
 
 from ._model_call_support import (
     MODEL_CALL_TOOL,
@@ -251,7 +252,7 @@ async def test_a_saved_model_call_answers_through_the_tools_door_with_its_preset
     llm_stub.reset()
     llm_stub.script([{"content": answer}])
 
-    ran = await api.post("/api/run-tool", json={"tool_name": name, "arguments": {"input": text_input(uniq("ask"))}})
+    ran = await run_answer(api, name, {"input": text_input(uniq("ask"))})
 
     assert (ran["kind"], ran["result"]) == ("result", answer), ran
     assert holds(sent_messages(llm_stub), instructions)
@@ -269,7 +270,7 @@ async def test_a_model_call_a_tool_run_dispatches_has_no_row_of_its_own(
     llm_stub.script([{"content": answer}])
 
     nested = {"tool_name": MODEL_CALL_TOOL, "arguments": {"input": text_input(uniq("ask"))}}
-    ran = await api.post("/api/run-tool", json={"tool_name": "run_tool", "arguments": nested})
+    ran = await run_answer(api, "run_tool", nested)
 
     assert (ran["kind"], ran["result"]) == ("result", answer), ran
     (row,) = [row for row in await listed(api) if row["runId"] not in seen]

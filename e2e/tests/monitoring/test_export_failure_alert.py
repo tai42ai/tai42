@@ -15,6 +15,7 @@ import pytest
 from tai42_e2e import wait_for_async
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = [
     pytest.mark.backendless,
@@ -46,8 +47,7 @@ async def test_a_dead_collector_is_counted_and_alerted(
         },
     )
 
-    answer = await api.post("/api/run-tool", json={"tool_name": "e2e_echo", "arguments": {"payload": "p"}})
-    assert answer["kind"] == "result", answer
+    await run_result(api, "e2e_echo", {"payload": "p"})
 
     async def export_failures_counted() -> float | None:
         value = stack.app_scrape().sample("tai42_monitoring_export_failures_total", {})

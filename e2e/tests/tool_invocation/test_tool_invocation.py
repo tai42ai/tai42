@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.runs_index import row_of
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 from ._runs_scope_support import USAGE, USAGE_PROBE, assert_recorded
 
@@ -86,8 +87,7 @@ async def test_an_mcp_tools_call_is_one_row_under_the_mcp_door(seams_stack: TaiS
 
 async def test_a_plain_run_tool_call_is_one_row_under_the_tools_door(seams_stack: TaiStack) -> None:
     api = seams_stack.api()
-    answer = await api.post("/api/run-tool", json={"tool_name": "e2e_run_probe", "arguments": {}})
-    run = answer["result"]["run"]
+    run = (await run_result(api, "e2e_run_probe", {}))["run"]
     row = await row_of(api, run)
     assert (row["kind"], row["door"], row["outcome"]) == ("tool", "api:tools", "success")
 

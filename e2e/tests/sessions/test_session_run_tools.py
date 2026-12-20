@@ -24,7 +24,7 @@ from tai42_e2e.session_log import event, events_named, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import account, close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_result, await_terminal, run_now, run_refused, submit
+from tai42_e2e.tool_runs import await_result, await_terminal, run_refused, run_result, submit
 from tai42_e2e_kinds.engine import WORK_WORDS
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
@@ -39,7 +39,7 @@ async def _session(api: Any, uniq: Callable[[str], str], **fields: Any) -> str:
 
 
 async def _sent(api: Any, session_id: str, text: str) -> dict[str, Any]:
-    return await run_now(api, "session_input", session_id=session_id, text=text)
+    return await run_result(api, "session_input", {"session_id": session_id, "text": text})
 
 
 async def _run_detached(api: Any, tool_name: str, **arguments: Any) -> Any:
@@ -66,7 +66,7 @@ async def test_an_input_from_a_run_at_api_tools_records_that_door_and_the_read_a
     (received,) = await events_named(api, session_id, "input.received")
     assert (received["data"]["input_id"], received["data"]["door"]) == (accepted["input_id"], "api:tools")
 
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert ended["turn"] == 1
     assert ended["stopped"] is False
     assert "cause" not in ended
@@ -82,7 +82,7 @@ async def test_the_read_answers_the_turn_s_own_final_and_usage_never_its_work_s(
     session_id = await _session(api, uniq, kind_settings={"worded_work": "before"})
     accepted = await _sent(api, session_id, "hi")
 
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert (ended["message"], ended["usage"]) == (
         "echo: hi",
         {"input_tokens": 1, "output_tokens": 1, "cost_usd": 0.0},
@@ -174,16 +174,18 @@ async def test_the_read_hands_the_pending_ask_a_free_answer_through_the_tool_goe
     session_id = await _session(api, uniq, **_asking("Which release?", answer_format="free"))
     accepted = await _sent(api, session_id, "go")
 
-    waiting = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    waiting = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     ask = waiting["ask"]
     assert waiting["turn"] == 1
     assert (ask["question"], ask["answer_format"]) == ("Which release?", "free")
     asked = await event(api, session_id, "ask")
     assert ask["interaction_id"] == asked["data"]["ask_id"]
 
-    answered = await run_now(api, "interaction_answer", interaction_id=ask["interaction_id"], answer={"approve": True})
+    answered = await run_result(
+        api, "interaction_answer", {"interaction_id": ask["interaction_id"], "answer": {"approve": True}}
+    )
     assert answered == {"interaction_id": ask["interaction_id"], "status": "answered"}
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert ended["stopped"] is False
     reply = json.loads(ended["message"].removeprefix("echo: "))
     assert reply["answer"]["answer"] == {"approve": True}
@@ -200,7 +202,7 @@ async def test_the_bound_refuses_the_read_and_a_read_after_it_finds_the_turn_whe
         api, "session_wait", session_id=session_id, input_id=accepted["input_id"]
     ) == _bound_refusal(accepted["input_id"])
     await api.post(f"/api/sessions/{session_id}/stop")
-    stopped = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    stopped = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert stopped["stopped"] is True
     assert "cause" not in stopped
     assert "message" not in stopped
@@ -214,7 +216,7 @@ async def test_a_turn_ended_by_its_ask_expired_with_kill_is_read_with_its_cause(
     session_id = await _session(api, uniq, **_asking("Still there?", on_expiry="kill", expiry_seconds=2))
     accepted = await _sent(api, session_id, "go")
     await event(api, session_id, "ask.expired")
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert (ended["stopped"], ended["cause"]) == (True, "ask expired")
     await close(api, session_id)
 
@@ -225,7 +227,7 @@ async def test_an_ask_the_owner_answered_first_is_refused_to_the_run_and_its_nex
     api = sessions_stack.api()
     session_id = await _session(api, uniq, **_asking("Ship it?", answer_format="confirm"))
     accepted = await _sent(api, session_id, "go")
-    ask = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
+    ask = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))["ask"]
 
     await api.post(f"/api/interactions/{ask['interaction_id']}/answer", json={"answer": True})
 
@@ -233,7 +235,7 @@ async def test_an_ask_the_owner_answered_first_is_refused_to_the_run_and_its_nex
         409,
         "Interaction already answered",
     )
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert ended["stopped"] is False
     await close(api, session_id)
 
@@ -265,10 +267,10 @@ async def test_an_ask_withdrawn_worker_lost_under_the_run_s_answer_is_refused_an
         409,
         f"ask {ask_id} was withdrawn (worker lost)",
     )
-    waiting = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    waiting = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert waiting["ask"]["interaction_id"] == own_id
-    await run_now(api, "interaction_answer", interaction_id=own_id, answer=True)
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    await run_result(api, "interaction_answer", {"interaction_id": own_id, "answer": True})
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert ended["stopped"] is False
     reply = json.loads(ended["message"].removeprefix("echo: "))
     assert reply["call"] == {"ok": False, "result": None, "error": f"call {call_id} was lost with its worker"}
@@ -304,13 +306,15 @@ async def test_two_asks_side_by_side_are_handed_oldest_first_and_never_again_onc
     await event(api, session_id, "ask", count=2)
     asked = [entry["data"] for entry in await events_named(api, session_id, "ask")]
 
-    first = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
+    first = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))["ask"]
     assert first["interaction_id"] == asked[0]["ask_id"]
-    await run_now(api, "interaction_answer", interaction_id=first["interaction_id"], answer="one")
-    second = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
+    await run_result(api, "interaction_answer", {"interaction_id": first["interaction_id"], "answer": "one"})
+    second = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))[
+        "ask"
+    ]
     assert second["interaction_id"] == asked[1]["ask_id"]
-    await run_now(api, "interaction_answer", interaction_id=second["interaction_id"], answer="two")
-    ended = await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"])
+    await run_result(api, "interaction_answer", {"interaction_id": second["interaction_id"], "answer": "two"})
+    ended = await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]})
     assert ended["stopped"] is False
     await close(api, session_id)
 
@@ -335,9 +339,11 @@ async def test_the_read_waits_through_a_connect_ask_and_hands_the_confirm_ask_be
     assert connect["question"] == f"Connect {SIGNIN_KIND}"
     assert connect["url"] == f"{PUBLIC_BASE_URL}/connections/connect/{SIGNIN_CONNECTOR}?ask={connect['ask_id']}"
 
-    confirm = (await run_now(api, "session_wait", session_id=session_id, input_id=accepted["input_id"]))["ask"]
+    confirm = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": accepted["input_id"]}))[
+        "ask"
+    ]
     assert confirm["answer_format"] == "confirm"
-    await run_now(api, "interaction_answer", interaction_id=confirm["interaction_id"], answer=True)
+    await run_result(api, "interaction_answer", {"interaction_id": confirm["interaction_id"], "answer": True})
     assert await run_refused(
         api, "session_wait", session_id=session_id, input_id=accepted["input_id"]
     ) == _bound_refusal(accepted["input_id"])
@@ -384,16 +390,16 @@ async def test_an_answer_sent_as_an_input_is_the_next_turn_s_input_and_answers_n
     api = sessions_stack.api()
     session_id = await _session(api, uniq, **_asking("Ship it?", answer_format="confirm"))
     first = await _sent(api, session_id, "go")
-    ask = (await run_now(api, "session_wait", session_id=session_id, input_id=first["input_id"]))["ask"]
+    ask = (await run_result(api, "session_wait", {"session_id": session_id, "input_id": first["input_id"]}))["ask"]
 
     sent_as_input = await _sent(api, session_id, "yes")
     assert sent_as_input["turn"] is None
-    still = await run_now(api, "session_wait", session_id=session_id, input_id=first["input_id"])
+    still = await run_result(api, "session_wait", {"session_id": session_id, "input_id": first["input_id"]})
     assert still["ask"]["interaction_id"] == ask["interaction_id"]
 
-    await run_now(api, "interaction_answer", interaction_id=ask["interaction_id"], answer=True)
-    await run_now(api, "session_wait", session_id=session_id, input_id=first["input_id"])
-    second = await run_now(api, "session_wait", session_id=session_id, input_id=sent_as_input["input_id"])
+    await run_result(api, "interaction_answer", {"interaction_id": ask["interaction_id"], "answer": True})
+    await run_result(api, "session_wait", {"session_id": session_id, "input_id": first["input_id"]})
+    second = await run_result(api, "session_wait", {"session_id": session_id, "input_id": sent_as_input["input_id"]})
     assert second["turn"] == 2
     assert second["ask"]["interaction_id"] != ask["interaction_id"]
     await close(api, session_id)

@@ -37,7 +37,7 @@ from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
 from tai42_e2e.seeding import ROOT_KEY_ID, ROOT_OWNER_ID, SeededKey, remint_key, seed_editor_principal
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.tool_runs import submit
+from tai42_e2e.tool_runs import run_result, submit
 
 from ._doors_support import SCHEDULE_INTERVAL_SECONDS, create_tool_route, record_key_expr, send_stub_inbound, slug
 
@@ -100,11 +100,8 @@ async def test_the_run_tool_door_binds_an_administrators_key(
     stack = access_controlled_doors_stack
     record_key = uniq("api-tools")
 
-    answer = await stack.api().post(
-        "/api/run-tool", json={"tool_name": _PROBE, "arguments": {"record_key": record_key}}
-    )
+    await run_result(stack.api(), _PROBE, {"record_key": record_key})
 
-    assert answer["kind"] == "result", answer
     observed = await _observed(stack, record_key)
     assert observed["door"] == "api:tools", observed
     assert (observed["principal"], observed["identity"]) == (ROOT_OWNER_ID, ROOT_KEY_ID), observed

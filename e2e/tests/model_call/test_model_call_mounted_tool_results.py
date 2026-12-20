@@ -20,6 +20,7 @@ import pytest
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e_fixtures.media_results import (
     CAPTION,
     PDF_DATA_URL,
@@ -134,11 +135,8 @@ async def test_through_the_tools_door_the_image_is_its_json_and_the_structured_c
 ) -> None:
     api = model_call_stack.api()
 
-    image = await api.post("/api/run-tool", json={"tool_name": _TOOL, "arguments": {"form": "image"}})
-    structured = await api.post(
-        "/api/run-tool", json={"tool_name": _TOOL, "arguments": {"form": "structured-and-image"}}
-    )
+    image = await run_result(api, _TOOL, {"form": "image"})
+    structured = await run_result(api, _TOOL, {"form": "structured-and-image"})
 
-    assert image["kind"] == "result", image
-    assert PNG_BASE64 in str(image["result"]), image
-    assert (structured["kind"], structured["result"]) == ("result", STRUCTURED), structured
+    assert PNG_BASE64 in str(image), image
+    assert structured == STRUCTURED, structured

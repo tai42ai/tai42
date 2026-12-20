@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = pytest.mark.needs("kind:interactions", "probe-tools")
 
@@ -31,13 +32,7 @@ def _subject(key: str) -> dict[str, str]:
 async def _parked_ids(api: Any, subject: dict[str, str]) -> list[str]:
     """The ids ``list_parked`` reports for ``subject``, read through the run-tool HTTP door which
     deposits that subject's context — the same interaction store the MCP edge parked into."""
-    answer = await api.post(
-        "/api/run-tool",
-        json={"tool_name": "list_parked", "arguments": {}, "subject": subject},
-        expect=200,
-    )
-    assert answer["kind"] == "result", answer
-    return [entry["id"] for entry in answer["result"]]
+    return [entry["id"] for entry in await run_result(api, "list_parked", {}, subject)]
 
 
 async def test_mcp_call_edge_carries_subject(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:

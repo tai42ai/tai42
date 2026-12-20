@@ -12,7 +12,7 @@ import pytest
 
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_status, run_now, submit
+from tai42_e2e.tool_runs import await_status, run_result, submit
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:interactions")
@@ -32,7 +32,7 @@ async def test_a_run_s_ask_answered_through_the_tool_is_the_door_s_answer_and_th
     interaction_id = item["interaction_id"]
     assert item["origin"] == run_id
 
-    answered = await run_now(api, "interaction_answer", interaction_id=interaction_id, answer="acme-release")
+    answered = await run_result(api, "interaction_answer", {"interaction_id": interaction_id, "answer": "acme-release"})
     assert answered == {"interaction_id": interaction_id, "status": "answered"}
     view = await await_status(api, run_id, "succeeded")
     assert view["result"]["answer"] == "acme-release"

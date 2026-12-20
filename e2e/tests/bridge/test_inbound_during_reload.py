@@ -25,6 +25,7 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
@@ -88,11 +89,7 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
     # Hold a request open on B. Its ``started`` record proves the request was admitted on B while
     # B's gate was free, so a later 503 on B is the forced reload, not the boot-time self-resync.
     hold = asyncio.create_task(
-        api_b.post(
-            "/api/run-tool",
-            json={"tool_name": "e2e_hold_until_released", "arguments": {"key": hold_key}},
-            timeout=_FLEET_WRITE_TIMEOUT_SECONDS,
-        )
+        run_result(api_b, "e2e_hold_until_released", {"key": hold_key}, timeout=_FLEET_WRITE_TIMEOUT_SECONDS)
     )
     reload_task: asyncio.Task | None = None
     try:
@@ -131,8 +128,8 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
 
         # Release the hold; B's retire drains it and the fleet reload completes.
         stack.infra.redis.release(hold_key)
-        answer = await hold
-        assert answer["result"] == "released", answer
+        released = await hold
+        assert released == "released", released
         written = await reload_task
         fanout = written["fanout"]
         assert fanout["mode"] == "fleet", fanout

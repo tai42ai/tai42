@@ -16,7 +16,7 @@ from typing import Any
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_owned, provision_human
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_succeeded, submit
+from tai42_e2e.tool_runs import await_succeeded, run_result, submit
 
 #: The probe every run here dispatches, and the usage it reports.
 USAGE_PROBE = "e2e_usage_probe"
@@ -72,11 +72,8 @@ async def provision_person(
 
 async def run_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str, Any] | None = None) -> str:
     """Dispatch ``tool`` through ``POST /api/run-tool``; answer the run id its result names."""
-    answer = await api.post(
-        "/api/run-tool", json={"tool_name": tool, "arguments": USAGE if arguments is None else arguments}
-    )
-    assert answer["kind"] == "result", answer
-    return answer["result"]["run"]
+    result = await run_result(api, tool, USAGE if arguments is None else arguments)
+    return result["run"]
 
 
 async def submit_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str, Any] | None = None) -> str:

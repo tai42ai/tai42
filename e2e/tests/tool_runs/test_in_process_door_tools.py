@@ -25,6 +25,7 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
@@ -69,13 +70,6 @@ async def _create_tool_api_route(api: ApiClient, *, route_name: str, tool: str, 
     await api.post(f"/api/conversations/{route_name}", json=body, expect=200)
 
 
-async def _run_tool(api: ApiClient, tool_name: str, arguments: dict[str, Any]) -> dict:
-    """The finished run's own value: the sync door's answer must be a ``result``."""
-    answer = await api.post("/api/run-tool", json={"tool_name": tool_name, "arguments": arguments}, expect=200)
-    assert answer["kind"] == "result", answer
-    return answer["result"]
-
-
 @pytest.mark.needs("setting:seeded-key-id=bridge-root")
 async def test_message_door_posts_under_the_run_identity_and_answers_by_the_route_own_delivery(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
@@ -94,7 +88,7 @@ async def test_message_door_posts_under_the_run_identity_and_answers_by_the_rout
     )
 
     text = uniq("md-text")
-    receipt = await _run_tool(
+    receipt = await run_result(
         api, "send_conversation_message", {"route_name": route_name, "external_user_id": uniq("md-user"), "text": text}
     )
     # The tool returns a receipt only — never the answer inline.
@@ -132,7 +126,7 @@ async def test_event_door_delivers_onto_an_existing_thread_and_the_turn_runs(
     )
 
     # A first message mints the thread the event will address.
-    opened = await _run_tool(
+    opened = await run_result(
         api,
         "send_conversation_message",
         {"route_name": route_name, "external_user_id": uniq("ed-user"), "text": uniq("ed-open")},
@@ -141,7 +135,7 @@ async def test_event_door_delivers_onto_an_existing_thread_and_the_turn_runs(
 
     # The event door delivers a structured event onto that EXISTING thread; the target turn runs it.
     marker = uniq("ed-evt")
-    await _run_tool(
+    await run_result(
         api,
         "send_conversation_event",
         {
