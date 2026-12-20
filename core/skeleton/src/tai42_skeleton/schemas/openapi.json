@@ -21552,7 +21552,7 @@
         "type": "object"
       },
       "StateConsumerList": {
-        "description": "The bare-list body of ``state_consumers`` — everything that binds the state.\n\nEach is a ``ConsumerRow`` (hooks, schedules, presets, and any consumer engine); an unlistable consumer family\nis a labelled ``unavailable`` row.",
+        "description": "The bare-list body of ``state_consumers`` — everything that binds the state.\n\nEach is a ``ConsumerRow`` (hooks, schedules, presets and a plugin's own); an unlistable consumer family\nis a labelled ``unavailable`` row.",
         "items": {
           "$ref": "#/components/schemas/ConsumerRow"
         },
