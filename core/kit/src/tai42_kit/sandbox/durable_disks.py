@@ -29,7 +29,7 @@ async def ensure_disks(sandbox: ManagedSandbox, workspace_key: str, spec: Sandbo
             if await sandbox._disk_stands(workspace_key, disk):
                 continue
             made.append(disk)
-            if not await sandbox._make_disk(workspace_key, disk):
+            if not await sandbox._make_disk(workspace_key, disk, spec):
                 made.remove(disk)
     except (asyncio.CancelledError, Exception) as failed:
         await finish_after_failure(

@@ -197,7 +197,7 @@ class InMemorySandbox(ManagedSandbox):
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         return workspace_key in self._disk_maps(disk)
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         self._disk_maps(disk)[workspace_key] = {}
         return True
 

@@ -393,7 +393,7 @@ class FakeSandbox(ManagedSandbox):
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         return os.path.isdir(self._disk_path(workspace_key, disk))
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         make_dir(self._disk_path(workspace_key, disk))
         return True
 

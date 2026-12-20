@@ -247,10 +247,11 @@ async def test_a_disk_make_reports_whether_this_call_made_the_volume(fake_docker
     sandbox = docker_sandbox(fake_docker)
     stood = FakeVolume(workspace_volume_name("wsM"), labels={MARKER_WORKSPACE: "wsM"})
     fake_docker.store_volumes[stood.name] = stood
+    spec = session_spec(workspace_key="wsM", durability="persistent")
 
-    assert await sandbox._make_disk("wsM", "workspace") is False
-    assert await sandbox._make_disk("wsM", "home") is True
-    assert await sandbox._make_disk("wsM", "home") is False
+    assert await sandbox._make_disk("wsM", "workspace", spec) is False
+    assert await sandbox._make_disk("wsM", "home", spec) is True
+    assert await sandbox._make_disk("wsM", "home", spec) is False
     assert stood.labels == {MARKER_WORKSPACE: "wsM"}
 
 

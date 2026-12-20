@@ -161,7 +161,7 @@ class LocalSandbox(ManagedSandbox):
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         return os.path.lexists(_durable_disk(self._root(), workspace_key, disk))
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         root = self._root()
         path = _durable_disk(root, workspace_key, disk)
         try:

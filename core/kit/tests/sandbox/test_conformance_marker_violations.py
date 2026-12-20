@@ -101,8 +101,8 @@ class _DiskMakingSandbox(FakeSandbox):
 class _EarlyMarkingSandbox(FakeSandbox):
     """A provider that marks the disks as it makes them, before any compute came up over them."""
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
-        made = await super()._make_disk(workspace_key, disk)
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
+        made = await super()._make_disk(workspace_key, disk, spec)
         marker = f"/ws/{workspace_key}/{SESSION_MARKER_NAME}" if disk == "workspace" else SESSION_MARKER_NAME
         self._disk_maps(disk)[workspace_key][marker] = f"{workspace_key}\n".encode()
         return made

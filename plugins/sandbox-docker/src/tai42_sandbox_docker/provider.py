@@ -192,7 +192,7 @@ class DockerSandbox(ManagedSandbox):
         async with self._engine.typed_errors():
             return await self._volume_stands(docker, volume_name(workspace_key, disk))
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         docker = await self._engine.client()
         async with self._engine.typed_errors():
             return await self._create_volume(docker, volume_name(workspace_key, disk), workspace_key)

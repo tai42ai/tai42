@@ -107,8 +107,11 @@ class ProviderPrimitives(ABC):
         """
         raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
-        """Make the durable ``disk`` of ``workspace_key``; ``False`` where it found another create made it first."""
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
+        """Make the durable ``disk`` of ``workspace_key``; ``False`` where it found another create made it first.
+
+        ``spec`` is the persistent spec of the create the disk is made for.
+        """
         raise SandboxVerbNotSupportedError("the disks of a persistent session", type(self).__name__)
 
     @abstractmethod

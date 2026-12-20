@@ -23,6 +23,7 @@ class _DiskSandbox(BareSandbox):
         self.raced: set[SandboxDisk] = set()
         self.failing_removals: dict[SandboxDisk, Exception] = {}
         self.being_removed: set[SandboxDisk] = set()
+        self.make_calls: list[tuple[str, SandboxDisk, SandboxSessionSpec]] = []
 
     async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
         if self.refusing:
@@ -34,7 +35,8 @@ class _DiskSandbox(BareSandbox):
             raise SandboxDiskGoneError(disk)
         return disk in self.standing
 
-    async def _make_disk(self, workspace_key: str, disk: SandboxDisk) -> bool:
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
+        self.make_calls.append((workspace_key, disk, spec))
         self.acts.append(("make disk", disk))
         self.standing.add(disk)
         if disk in self.failing_makes:
@@ -55,6 +57,16 @@ async def test_the_disks_that_do_not_stand_are_made_and_those_that_stand_are_lef
 
     assert sandbox.standing == {"workspace", "home"}
     assert sandbox.acts == [("read disk", "workspace"), ("read disk", "home"), ("make disk", "home")]
+
+
+async def test_each_disk_is_made_from_the_spec_of_the_create() -> None:
+    sandbox = _DiskSandbox()
+    spec = seam_spec()
+
+    await sandbox._ensure_disks("ws-1", spec)
+
+    assert [(key, disk) for key, disk, _ in sandbox.make_calls] == [("ws-1", "workspace"), ("ws-1", "home")]
+    assert all(handed is spec for _, _, handed in sandbox.make_calls)
 
 
 async def test_a_refusal_before_the_disks_reads_and_makes_none() -> None:
