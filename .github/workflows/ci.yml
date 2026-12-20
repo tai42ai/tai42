@@ -1476,7 +1476,7 @@ jobs:
         # counts, each idle wait's series, the baseline, warm-up, peak and end totals, the
         # largest child, the elapsed time).
         working-directory: e2e
-        run: uv run --no-sync pytest -q --basetemp=stacks-tmp -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
+        run: uv run --no-sync pytest -q --basetemp=stacks-tmp-memory -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1497,8 +1497,8 @@ jobs:
         with:
           name: e2e-memory-diagnostics
           path: |
-            e2e/stacks-tmp/**/logs/
-            !e2e/stacks-tmp/*current/**
+            e2e/stacks-tmp-memory/**/logs/
+            !e2e/stacks-tmp-memory/*current/**
           if-no-files-found: ignore
 
   # Behavioural gate for the release train: boot the PREVIOUSLY PUBLISHED consumer
