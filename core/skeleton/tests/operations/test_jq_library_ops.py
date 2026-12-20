@@ -13,9 +13,6 @@ from contextlib import nullcontext
 from typing import Any
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.tools import ReferenceHolder

@@ -9,9 +9,6 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_kit.utils.data.jq_library import current_library
 
 from tai42_skeleton.app import instance

@@ -13,9 +13,6 @@ from collections.abc import Awaitable, Iterator
 from typing import Any
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.app import tai42_app
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 
