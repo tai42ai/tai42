@@ -15,73 +15,75 @@ import { expect } from '@playwright/test';
 import { awaitMutation, createMemberSession, seedCredential } from './helpers';
 import { needs, test } from './needs';
 
-needs('kind:identity', 'kind:accounts', 'mutable', 'topology:multiworker');
+const declared = needs('kind:identity', 'kind:accounts', 'mutable', 'topology:multiworker');
 
-test('system (admin): worker census + enabled fleet-reload → reload-framed convergence', async ({
-  page,
-}) => {
-  await seedCredential(page);
-  await page.goto('/system');
-
-  await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible();
-
-  // The worker census renders from the bus presence read, with or without a backend.
-  // The heading carries the live origin count and each row is a `{kind}-{uuid}` origin.
-  await expect(page.getByRole('heading', { name: /^Workers \(\d+\)$/ })).toBeVisible();
-  await expect(
-    page.getByRole('checkbox', { name: /^Select (serve|backend)-[0-9a-f]+$/ }).first(),
-  ).toBeVisible();
-
-  // An admin reaches the enabled fleet-reload control; no read-only note is shown.
-  await expect(page.getByRole('note', { name: /admin action/ })).toHaveCount(0);
-  const reload = page.getByRole('button', { name: 'Reload config (all)' });
-  await expect(reload).toBeEnabled();
-
-  // Drive the fleet soft-restart through the reload-framed dialog.
-  await reload.click();
-  const dialog = page.getByRole('dialog', { name: 'Reload worker config' });
-
-  // The request stays PENDING (the dialog's Reload button spins) until the fan-out converges:
-  // the publisher awaits every sibling's terminal reload reply up to the bus apply_timeout
-  // (TAI_BUS_APPLY_TIMEOUT, 90s by default). The banner is driven by that response, so observe the
-  // response rather than polling the repaint against a fixed budget the fan-out can outrun.
-  // Armed before the click so a fast reload cannot land first.
-  const reloaded = awaitMutation(
+test.describe('', { tag: declared }, () => {
+  test('system (admin): worker census + enabled fleet-reload → reload-framed convergence', async ({
     page,
-    (r) =>
-      new URL(r.url()).pathname === '/api/fleet/reload-config' && r.request().method() === 'POST',
-  );
-  await dialog.getByRole('button', { name: 'Reload config' }).click();
-  const response = await reloaded;
-  expect(response.status(), await response.text()).toBe(200);
+  }) => {
+    await seedCredential(page);
+    await page.goto('/system');
 
-  // A healthy fleet converges: the System page shows the reload-framed success status
-  // ("reload" framing, NOT the config-save "Change saved" framing). A non-converged fleet
-  // would instead render the shared <FleetReport> alert; a real degraded state is not forcible
-  // through this harness, so convergence is the honest observable here.
-  await expect(page.getByText('Reload converged across the fleet.')).toBeVisible();
-});
+    await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible();
 
-test('system (non-admin viewer): census visible, fleet-reload button gated out', async ({
-  page,
-  request,
-}) => {
-  const viewerToken = await createMemberSession(request, 'viewer');
-  await seedCredential(page, viewerToken);
-  await page.goto('/system');
+    // The worker census renders from the bus presence read, with or without a backend.
+    // The heading carries the live origin count and each row is a `{kind}-{uuid}` origin.
+    await expect(page.getByRole('heading', { name: /^Workers \(\d+\)$/ })).toBeVisible();
+    await expect(
+      page.getByRole('checkbox', { name: /^Select (serve|backend)-[0-9a-f]+$/ }).first(),
+    ).toBeVisible();
 
-  await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible();
+    // An admin reaches the enabled fleet-reload control; no read-only note is shown.
+    await expect(page.getByRole('note', { name: /admin action/ })).toHaveCount(0);
+    const reload = page.getByRole('button', { name: 'Reload config (all)' });
+    await expect(reload).toBeEnabled();
 
-  // The census is an unfenced read — a viewer still sees the WorkersCard populated.
-  await expect(page.getByRole('heading', { name: /^Workers \(\d+\)$/ })).toBeVisible();
-  await expect(
-    page.getByRole('checkbox', { name: /^Select (serve|backend)-[0-9a-f]+$/ }).first(),
-  ).toBeVisible();
+    // Drive the fleet soft-restart through the reload-framed dialog.
+    await reload.click();
+    const dialog = page.getByRole('dialog', { name: 'Reload worker config' });
 
-  // The capability gate hides the reload control: no reload button at all, and the
-  // read-only note stands in its place (proving the projection ⊆ gate, not a 403).
-  await expect(page.getByRole('button', { name: /^Reload config/ })).toHaveCount(0);
-  await expect(page.getByTestId('reload-read-only-note')).toHaveText(
-    'Reloading worker config is an admin action.',
-  );
+    // The request stays PENDING (the dialog's Reload button spins) until the fan-out converges:
+    // the publisher awaits every sibling's terminal reload reply up to the bus apply_timeout
+    // (TAI_BUS_APPLY_TIMEOUT, 90s by default). The banner is driven by that response, so observe the
+    // response rather than polling the repaint against a fixed budget the fan-out can outrun.
+    // Armed before the click so a fast reload cannot land first.
+    const reloaded = awaitMutation(
+      page,
+      (r) =>
+        new URL(r.url()).pathname === '/api/fleet/reload-config' && r.request().method() === 'POST',
+    );
+    await dialog.getByRole('button', { name: 'Reload config' }).click();
+    const response = await reloaded;
+    expect(response.status(), await response.text()).toBe(200);
+
+    // A healthy fleet converges: the System page shows the reload-framed success status
+    // ("reload" framing, NOT the config-save "Change saved" framing). A non-converged fleet
+    // would instead render the shared <FleetReport> alert; a real degraded state is not forcible
+    // through this harness, so convergence is the honest observable here.
+    await expect(page.getByText('Reload converged across the fleet.')).toBeVisible();
+  });
+
+  test('system (non-admin viewer): census visible, fleet-reload button gated out', async ({
+    page,
+    request,
+  }) => {
+    const viewerToken = await createMemberSession(request, 'viewer');
+    await seedCredential(page, viewerToken);
+    await page.goto('/system');
+
+    await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible();
+
+    // The census is an unfenced read — a viewer still sees the WorkersCard populated.
+    await expect(page.getByRole('heading', { name: /^Workers \(\d+\)$/ })).toBeVisible();
+    await expect(
+      page.getByRole('checkbox', { name: /^Select (serve|backend)-[0-9a-f]+$/ }).first(),
+    ).toBeVisible();
+
+    // The capability gate hides the reload control: no reload button at all, and the
+    // read-only note stands in its place (proving the projection ⊆ gate, not a 403).
+    await expect(page.getByRole('button', { name: /^Reload config/ })).toHaveCount(0);
+    await expect(page.getByTestId('reload-read-only-note')).toHaveText(
+      'Reloading worker config is an admin action.',
+    );
+  });
 });

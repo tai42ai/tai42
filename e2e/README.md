@@ -81,27 +81,37 @@ async def test_restart_keeps_the_record(...): ...
 ```ts
 import { needs, test } from './needs';
 
-needs('kind:identity');   // the file, or a test.describe group
+// the file, in an untitled group that leaves the test titles as written
+test.describe('', { tag: needs('kind:identity') }, () => {
+  // a group that needs more adds its own
+  test.describe('an owned key', { tag: needs('mutable') }, () => { /* ... */ });
+});
 ```
 
 When the run builds its own stack, declarations change nothing. Against a target each
-test either fits the target's facts and runs, or is skipped with the unmet need as the
-reason — `target reports kind sandbox off`, `needs process (...): only a stack this run
-builds has it`. A test that declares nothing is built-stack only and is skipped too
-(a spec file that declares nothing is left out of the browser run). A test that needs
-nothing beyond the API and the key declares no facts: a bare `@pytest.mark.needs`, or
-`needs()` in a spec. An unknown need word fails collection.
+test either fits the target's facts and runs, or is left out of the run: pytest deselects
+it, and the browser run's `grep`/`grepInvert` filter it out. A test that declares nothing
+is built-stack only and is left out too. A test that needs nothing beyond the API and the
+key declares no facts: a bare `@pytest.mark.needs`, or `needs()` in a spec. An unknown
+need word fails collection.
+
+The run states why it left tests out. pytest ends with a `left out against the e2e
+target` section, one line per reason with its count of tests — `3 tests: target reports
+kind sandbox off`, `12 tests: needs process (...): only a stack this run builds has it`.
+The browser run prints each unmet reason once as it loads the specs.
 
 In CI the e2e jobs read the target from the `e2e_target` input of a manual run, else from
 the `TAI_E2E_TARGET` repository variable, and the key from the `TAI_E2E_KEY` secret; with
-a target set they skip their service containers and every stack-building step.
+a target set they skip their service containers and every stack-building step, and the
+pytest suite runs once, unsharded and on one backend leg. A run whose whole selection the
+target leaves out fails: pytest exits 5 and Playwright finds no tests.
 
 ### The JUnit report
 
 Every run writes a JUnit XML report: pytest writes `junit.xml` where it is invoked
 (`addopts` in `pyproject.toml`; a second invocation in the same directory passes its
-own `--junitxml`), and Playwright writes `ui/junit.xml`. A skipped test carries its
-reason. CI uploads the reports of each e2e job as an artifact and renders them into the
+own `--junitxml`), and Playwright writes `ui/junit.xml`. The report holds the tests that
+ran; a test left out against a target is in neither. CI uploads the reports of each e2e job as an artifact and renders them into the
 job summary.
 
 ### Variant legs

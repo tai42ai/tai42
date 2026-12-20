@@ -17,36 +17,36 @@
 import { expect } from '@playwright/test';
 import { needs, test } from './needs';
 
-needs('kind:identity');
+test.describe('', { tag: needs('kind:identity') }, () => {
+  test('deep-link /agents with no session serves the 200 SPA shell; /health + /api/* stay gated', async ({
+    page,
+    request,
+  }) => {
+    // -- API level: the unauthenticated deep link serves the SPA shell (200 HTML) --------
+    const shell = await request.get('/agents');
+    expect(shell.status(), await shell.text()).toBe(200);
+    expect(shell.headers()['content-type'] ?? '').toContain('html');
+    expect((await shell.text()).toLowerCase()).toContain('<html');
 
-test('deep-link /agents with no session serves the 200 SPA shell; /health + /api/* stay gated', async ({
-  page,
-  request,
-}) => {
-  // -- API level: the unauthenticated deep link serves the SPA shell (200 HTML) --------
-  const shell = await request.get('/agents');
-  expect(shell.status(), await shell.text()).toBe(200);
-  expect(shell.headers()['content-type'] ?? '').toContain('html');
-  expect((await shell.text()).toLowerCase()).toContain('<html');
+    // `/health` keeps its own public handler (200), it is not the SPA shell.
+    const health = await request.get('/health');
+    expect(health.status(), await health.text()).toBe(200);
 
-  // `/health` keeps its own public handler (200), it is not the SPA shell.
-  const health = await request.get('/health');
-  expect(health.status(), await health.text()).toBe(200);
+    // The API stays gated for an unauthenticated caller — the shell fix opened neither the
+    // data API nor the agents feature route it fronts.
+    const apiTools = await request.get('/api/tools');
+    expect([401, 403], `GET /api/tools should stay gated, got ${apiTools.status()}`).toContain(apiTools.status());
+    const apiAgents = await request.get('/api/agents');
+    expect([401, 403], `GET /api/agents should stay gated, got ${apiAgents.status()}`).toContain(apiAgents.status());
 
-  // The API stays gated for an unauthenticated caller — the shell fix opened neither the
-  // data API nor the agents feature route it fronts.
-  const apiTools = await request.get('/api/tools');
-  expect([401, 403], `GET /api/tools should stay gated, got ${apiTools.status()}`).toContain(apiTools.status());
-  const apiAgents = await request.get('/api/agents');
-  expect([401, 403], `GET /api/agents should stay gated, got ${apiAgents.status()}`).toContain(apiAgents.status());
-
-  // -- Browser level: a cold bookmark to /agents loads the shell (200) and the app shows
-  // its login gate client-side (no seeded session) ------------------------------------
-  const response = await page.goto('/agents');
-  expect(response?.status()).toBe(200);
-  // The client-side gate renders: the login screen's key-paste affordance (a toggle when
-  // an accounts provider is present, else the key field directly) becomes visible.
-  const toggle = page.getByRole('button', { name: 'Use an API key instead' });
-  const keyField = page.getByLabel('API key');
-  await expect(toggle.or(keyField).first()).toBeVisible();
+    // -- Browser level: a cold bookmark to /agents loads the shell (200) and the app shows
+    // its login gate client-side (no seeded session) ------------------------------------
+    const response = await page.goto('/agents');
+    expect(response?.status()).toBe(200);
+    // The client-side gate renders: the login screen's key-paste affordance (a toggle when
+    // an accounts provider is present, else the key field directly) becomes visible.
+    const toggle = page.getByRole('button', { name: 'Use an API key instead' });
+    const keyField = page.getByLabel('API key');
+    await expect(toggle.or(keyField).first()).toBeVisible();
+  });
 });

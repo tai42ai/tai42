@@ -301,16 +301,23 @@ jobs:
           else
             backends='[]'
           fi
-          # The e2e job's entries: each backend leg's suite in its shards and, where the job
-          # builds its stacks, the sets that run on the default (arq) leg alone, each in an
+          # The e2e job's entries. Where the job builds its stacks: each backend leg's suite
+          # in its shards, and the sets that run on the default (arq) leg alone, each in an
           # entry of its own so that no suite shard carries them: the variant
-          # identity/storage axes, and the sets on the sandbox engine.
+          # identity/storage axes, and the sets on the sandbox engine. Against a target the
+          # stack's backend is the target's own, and the target leaves out every test it
+          # cannot serve: the suite runs once, unsharded, so no shard's selection is emptied
+          # by the target alone.
           e2e_matrix=$(jq -c --argjson shards "$E2E_SHARDS" --arg target "$E2E_TARGET" '
-            [.[] as $backend | range(1; $shards + 1) | {backend: $backend, sets: "suite", shard: ., part: "shard-\(.)"}]
-            + if $target == "" and any(.[]; . == "arq") then
-                [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
-                 {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
-              else [] end
+            if $target == "" then
+              [.[] as $backend | range(1; $shards + 1)
+                | {backend: $backend, sets: "suite", shard: ., splits: $shards, part: "shard-\(.)"}]
+              + if any(.[]; . == "arq") then
+                  [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
+                   {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
+                else [] end
+            elif length > 0 then [{backend: "arq", sets: "suite", shard: 1, splits: 1, part: "target"}]
+            else [] end
             | {include: .}' <<<"$backends")
           # Members carrying a self-contained pnpm toolchain, gated on the same
           # per-member booleans as the python matrix.
@@ -1058,7 +1065,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
-          --splits ${{ env.E2E_SHARDS }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
+          --splits ${{ matrix.splits }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
         # switch itself is exercised rather than pinned to one provider. Only the

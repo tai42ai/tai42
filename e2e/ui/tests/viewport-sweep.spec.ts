@@ -21,100 +21,100 @@ import { expect, type Page } from '@playwright/test';
 import { MP_WEB_URL } from './helpers';
 import { needs, test } from './needs';
 
-needs('helper:marketplace-site');
+test.describe('', { tag: needs('helper:marketplace-site') }, () => {
+  const ALPHA_REF = 'tai42/e2e-alpha';
+  /** Alpha's plugin-detail path (`/$namespace/$name`); `vite preview`'s SPA
+   * fallback hands the client router any unmatched path. */
+  const ALPHA_DETAIL_PATH = '/tai42/e2e-alpha';
 
-const ALPHA_REF = 'tai42/e2e-alpha';
-/** Alpha's plugin-detail path (`/$namespace/$name`); `vite preview`'s SPA
- * fallback hands the client router any unmatched path. */
-const ALPHA_DETAIL_PATH = '/tai42/e2e-alpha';
+  /** The document's horizontal overflow in CSS px (<= 0 means it does not scroll
+   * sideways). `clientWidth` already excludes the vertical scrollbar. */
+  async function horizontalOverflow(page: Page): Promise<number> {
+    return page.evaluate(() => {
+      const root = document.documentElement;
+      return root.scrollWidth - root.clientWidth;
+    });
+  }
 
-/** The document's horizontal overflow in CSS px (<= 0 means it does not scroll
- * sideways). `clientWidth` already excludes the vertical scrollbar. */
-async function horizontalOverflow(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const root = document.documentElement;
-    return root.scrollWidth - root.clientWidth;
-  });
-}
+  const LADDER = [320, 390, 640, 768, 1024, 1920] as const;
 
-const LADDER = [320, 390, 640, 768, 1024, 1920] as const;
+  for (const width of LADDER) {
+    test.describe(`the marketplace ladder at ${String(width)} px`, () => {
+      // Every surface is a marketplace web page, served only under the opt-in gate.
+      test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
+      test.use({ viewport: { width, height: 900 } });
 
-for (const width of LADDER) {
-  test.describe(`the marketplace ladder at ${String(width)} px`, () => {
-    // Every surface is a marketplace web page, served only under the opt-in gate.
+      test('browse never scrolls sideways', async ({ page }) => {
+        await page.goto(MP_WEB_URL);
+        await expect(page.getByText(ALPHA_REF).first()).toBeVisible();
+        expect(
+          await horizontalOverflow(page),
+          `browse overflows horizontally at ${String(width)} px`,
+        ).toBeLessThanOrEqual(0);
+      });
+
+      test('the plugin detail never scrolls sideways', async ({ page }) => {
+        await page.goto(`${MP_WEB_URL}${ALPHA_DETAIL_PATH}`);
+        // The install command confirms the detail header rendered.
+        await expect(page.getByText(`tai marketplace install ${ALPHA_REF}`)).toBeVisible();
+        expect(
+          await horizontalOverflow(page),
+          `plugin detail overflows horizontally at ${String(width)} px`,
+        ).toBeLessThanOrEqual(0);
+      });
+
+      test('a wide README table is contained by its own scroll region', async ({ page }) => {
+        await page.goto(`${MP_WEB_URL}${ALPHA_DETAIL_PATH}`);
+        // The Readme tab is the default; the ingested GFM renders a real table that
+        // is wrapped in a `.mp-scroll-region` while it overflows.
+        const region = page
+          .locator('.mp-scroll-region')
+          .filter({ has: page.getByRole('columnheader', { name: 'Option', exact: true }) });
+        await expect(region.getByRole('table')).toBeVisible();
+
+        // Containment proof: the table lives inside the region (asserted above) and the
+        // document does not scroll sideways (asserted below) — so the region, not the
+        // page, absorbs any overflow. If the region stopped containing it, the wide
+        // table would push the document wide and this assertion would fail.
+        expect(
+          await horizontalOverflow(page),
+          `the README table pushed the document sideways at ${String(width)} px`,
+        ).toBeLessThanOrEqual(0);
+      });
+
+      test('the categories index never scrolls sideways', async ({ page }) => {
+        await page.goto(`${MP_WEB_URL}/categories`);
+        await expect(page.getByRole('heading', { level: 1, name: 'Categories' })).toBeVisible();
+        expect(
+          await horizontalOverflow(page),
+          `categories overflows horizontally at ${String(width)} px`,
+        ).toBeLessThanOrEqual(0);
+      });
+
+      test('the not-found page never scrolls sideways', async ({ page }) => {
+        await page.goto(`${MP_WEB_URL}/this-route-does-not-exist`);
+        await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
+        expect(
+          await horizontalOverflow(page),
+          `not-found overflows horizontally at ${String(width)} px`,
+        ).toBeLessThanOrEqual(0);
+      });
+    });
+  }
+
+  test.describe('marketplace accessibility smoke at 1280', () => {
+    // browse is a marketplace web page, served only under the opt-in gate.
     test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
-    test.use({ viewport: { width, height: 900 } });
+    test.use({ viewport: { width: 1280, height: 900 } });
 
-    test('browse never scrolls sideways', async ({ page }) => {
+    test('browse has no critical or serious axe violations', async ({ page }) => {
       await page.goto(MP_WEB_URL);
       await expect(page.getByText(ALPHA_REF).first()).toBeVisible();
-      expect(
-        await horizontalOverflow(page),
-        `browse overflows horizontally at ${String(width)} px`,
-      ).toBeLessThanOrEqual(0);
+      const results = await new AxeBuilder({ page }).analyze();
+      const blocking = results.violations.filter(
+        (v) => v.impact === 'critical' || v.impact === 'serious',
+      );
+      expect(blocking.map((v) => v.id)).toEqual([]);
     });
-
-    test('the plugin detail never scrolls sideways', async ({ page }) => {
-      await page.goto(`${MP_WEB_URL}${ALPHA_DETAIL_PATH}`);
-      // The install command confirms the detail header rendered.
-      await expect(page.getByText(`tai marketplace install ${ALPHA_REF}`)).toBeVisible();
-      expect(
-        await horizontalOverflow(page),
-        `plugin detail overflows horizontally at ${String(width)} px`,
-      ).toBeLessThanOrEqual(0);
-    });
-
-    test('a wide README table is contained by its own scroll region', async ({ page }) => {
-      await page.goto(`${MP_WEB_URL}${ALPHA_DETAIL_PATH}`);
-      // The Readme tab is the default; the ingested GFM renders a real table that
-      // is wrapped in a `.mp-scroll-region` while it overflows.
-      const region = page
-        .locator('.mp-scroll-region')
-        .filter({ has: page.getByRole('columnheader', { name: 'Option', exact: true }) });
-      await expect(region.getByRole('table')).toBeVisible();
-
-      // Containment proof: the table lives inside the region (asserted above) and the
-      // document does not scroll sideways (asserted below) — so the region, not the
-      // page, absorbs any overflow. If the region stopped containing it, the wide
-      // table would push the document wide and this assertion would fail.
-      expect(
-        await horizontalOverflow(page),
-        `the README table pushed the document sideways at ${String(width)} px`,
-      ).toBeLessThanOrEqual(0);
-    });
-
-    test('the categories index never scrolls sideways', async ({ page }) => {
-      await page.goto(`${MP_WEB_URL}/categories`);
-      await expect(page.getByRole('heading', { level: 1, name: 'Categories' })).toBeVisible();
-      expect(
-        await horizontalOverflow(page),
-        `categories overflows horizontally at ${String(width)} px`,
-      ).toBeLessThanOrEqual(0);
-    });
-
-    test('the not-found page never scrolls sideways', async ({ page }) => {
-      await page.goto(`${MP_WEB_URL}/this-route-does-not-exist`);
-      await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible();
-      expect(
-        await horizontalOverflow(page),
-        `not-found overflows horizontally at ${String(width)} px`,
-      ).toBeLessThanOrEqual(0);
-    });
-  });
-}
-
-test.describe('marketplace accessibility smoke at 1280', () => {
-  // browse is a marketplace web page, served only under the opt-in gate.
-  test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
-  test.use({ viewport: { width: 1280, height: 900 } });
-
-  test('browse has no critical or serious axe violations', async ({ page }) => {
-    await page.goto(MP_WEB_URL);
-    await expect(page.getByText(ALPHA_REF).first()).toBeVisible();
-    const results = await new AxeBuilder({ page }).analyze();
-    const blocking = results.violations.filter(
-      (v) => v.impact === 'critical' || v.impact === 'serious',
-    );
-    expect(blocking.map((v) => v.id)).toEqual([]);
   });
 });

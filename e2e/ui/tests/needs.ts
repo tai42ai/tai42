@@ -1,12 +1,14 @@
 /**
  * What a spec needs from the stack it drives.
  *
- * Every spec imports `test` from here and declares its needs once at the top of the
- * file — `needs('kind:storage', 'mutable')` — or inside a `test.describe` for a group
- * that needs more. A spec with nothing beyond the page and the login key declares
- * `needs()`. Against a target (`TAI_E2E_TARGET`) a declaration the target does not meet
- * skips its tests with the unmet need as the reason, before any hook runs; a test with
- * no declaration is skipped too, as built-stack only.
+ * Every spec imports `test` from here and declares its needs as the tags of a
+ * `test.describe`: the whole file in an untitled one, which leaves the test titles as
+ * written — `test.describe('', { tag: needs('kind:storage', 'mutable') }, () => { … })` —
+ * and a group that needs more declares what it adds in its own: a test needs what every
+ * declaration around it names. A spec with nothing beyond the page and the login key
+ * declares `needs()`. Against a target (`TAI_E2E_TARGET`) the config's `grep`/`grepInvert`
+ * leave out of the run each test under a declaration the target does not meet, and each
+ * test under none, as built-stack only; the main process states each unmet reason once.
  *
  * The vocabulary has three classes, decided by the word before the first `:`:
  * - reported — `kind:<kind>` (that kind is on) and `kind:<kind>:<name>` (and `<name>`
@@ -21,7 +23,20 @@
 import { test as base } from '@playwright/test';
 
 import { repeatableReads } from './helpers';
-import { BUILT_NEEDS, DECLARED_NEEDS, TARGET, type Target } from './target';
+import {
+  BUILT_NEEDS,
+  DECLARED_NEEDS,
+  inWorker,
+  TARGET,
+  targetKinds,
+  type Kinds,
+  type Target,
+} from './target';
+
+/** The tag of every test that declares its needs. */
+export const DECLARED_TAG = '@needs';
+/** The tag of a test the target cannot serve. */
+export const LEFT_OUT_TAG = '@left-out';
 
 function checkNeeds(list: readonly string[]): void {
   const unknown = list.filter((need) => {
@@ -37,8 +52,7 @@ function checkNeeds(list: readonly string[]): void {
 }
 
 /** Why a test with these needs cannot run against `target`, or `undefined` when it can. */
-export function unmet(target: Target, list: readonly string[] | undefined): string | undefined {
-  if (list === undefined) return 'no needs declared: built-stack only';
+function unmet(target: Target, kinds: Kinds, list: readonly string[]): string | undefined {
   for (const need of list) {
     const [head, kind = '', ...rest] = need.split(':');
     const name = rest.join(':');
@@ -51,40 +65,37 @@ export function unmet(target: Target, list: readonly string[] | undefined): stri
       }
       continue;
     }
-    // The kinds arrive from the global setup; the runner's own load of a spec file
-    // happens before it, and decides nothing.
-    if (target.kinds === undefined) continue;
-    if (!(kind in target.kinds)) return `target reports kind ${kind} off`;
-    if (name && !target.kinds[kind].includes(name.toLowerCase())) {
+    if (!(kind in kinds)) return `target reports kind ${kind} off`;
+    if (name && !kinds[kind].includes(name.toLowerCase())) {
       return `target's ${kind} does not name ${name}`;
     }
   }
   return undefined;
 }
 
-export const test = base.extend<{ needs: readonly string[] | undefined; needsGate: void }>({
-  // Every spec's `request` sends its reads through the stale-connection resend seam.
+const stated = new Set<string>();
+
+/** States a left-out reason once per run: in the main process, the first time it is met. */
+function stateLeftOut(target: Target, reason: string): void {
+  if (inWorker() || stated.has(reason)) return;
+  stated.add(reason);
+  console.log(`left out against the e2e target ${target.url}: ${reason}`);
+}
+
+/** The tags declaring what the tests of a `test.describe` need from the stack. */
+export function needs(...list: string[]): string[] {
+  checkNeeds(list);
+  const tags = [DECLARED_TAG, ...list.map((need) => `@need:${need}`)];
+  if (TARGET === undefined) return tags;
+  const reason = unmet(TARGET, targetKinds(TARGET), list);
+  if (reason === undefined) return tags;
+  stateLeftOut(TARGET, reason);
+  return [...tags, LEFT_OUT_TAG];
+}
+
+/** Every spec's `request` sends its reads through the stale-connection resend seam. */
+export const test = base.extend({
   request: async ({ request }, use) => {
     await use(repeatableReads(request));
   },
-  needs: [undefined, { option: true }],
-  needsGate: [
-    async ({ needs: declared }, use, testInfo) => {
-      if (declared !== undefined) {
-        testInfo.annotations.push({ type: 'needs', description: declared.join(', ') || 'none' });
-      }
-      const reason = TARGET ? unmet(TARGET, declared) : undefined;
-      testInfo.skip(reason !== undefined, reason);
-      await use();
-    },
-    { auto: true },
-  ],
 });
-
-/** Declare what the tests of the enclosing file or `describe` need from the stack. */
-export function needs(...list: string[]): void {
-  checkNeeds(list);
-  test.use({ needs: list });
-  const reason = TARGET ? unmet(TARGET, list) : undefined;
-  test.skip(reason !== undefined, reason ?? '');
-}

@@ -11,7 +11,8 @@ import {
   SETUP_PORT,
   UI_PORT,
 } from "./tests/helpers";
-import { TARGET, undeclaredSpecs } from "./tests/target";
+import { DECLARED_TAG, LEFT_OUT_TAG } from "./tests/needs";
+import { resolveKinds, TARGET } from "./tests/target";
 
 /**
  * The live browser-e2e harness. The Studio is SERVED BY THE SKELETON (never
@@ -22,8 +23,9 @@ import { TARGET, undeclaredSpecs } from "./tests/target";
  * profile (multi-worker skeleton + backend + metrics, access control ON, the
  * built dist served) on a KNOWN port; Playwright polls it, then owns its
  * lifecycle. With `TAI_E2E_TARGET` set there is no `webServer`: the run builds no
- * stack and drives that running stack instead, and the global setup reads which
- * kinds it has on so each spec's declared needs are matched against it.
+ * stack and drives that running stack instead. The config reads which kinds it has
+ * on as it loads, so each spec's declared needs are matched against them, and its
+ * `grep`/`grepInvert` leave out of the run the tests the target cannot serve.
  *
  * The stack boot needs loopback Redis + Postgres from `docker compose up -d`
  * (repo root) and the built Studio dist. The port/key/llm-port defaults here
@@ -35,12 +37,16 @@ import { TARGET, undeclaredSpecs } from "./tests/target";
 // The target (TAI_E2E_TARGET) when the run drives one — no stack is built — else the
 // stack this run boots.
 const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
-// A spec that declares no needs is built-stack only: a run against a target leaves it out.
-const undeclared = TARGET ? undeclaredSpecs() : [];
+if (TARGET) await resolveKinds(TARGET);
+// A tag stands alone in the title Playwright greps, between spaces or at its end.
+const tagPattern = (tag: string): RegExp => new RegExp(`(?:^|\\s)${tag}(?:\\s|$)`);
 
 export default defineConfig({
   testDir: "./tests",
-  testIgnore: undeclared,
+  // Against a target a test runs only when it declares its needs and the target meets
+  // them; a test with no declaration is built-stack only.
+  grep: TARGET ? tagPattern(DECLARED_TAG) : undefined,
+  grepInvert: TARGET ? tagPattern(LEFT_OUT_TAG) : undefined,
   // CI stamps the resolved tai-studio commit into the HTML report as provenance;
   // a local run without the env var records an empty string, never `undefined`.
   metadata: { "tai-studio-sha": process.env.TAI_STUDIO_SHA ?? "" },
@@ -96,7 +102,7 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      testIgnore: [/(viewport-sweep|a11y-audit)\.spec\.ts$/, ...undeclared],
+      testIgnore: /(viewport-sweep|a11y-audit)\.spec\.ts$/,
       use: {
         ...devices["Desktop Firefox"],
         viewport: { width: 1280, height: 1600 },
@@ -104,7 +110,7 @@ export default defineConfig({
     },
     {
       name: "webkit",
-      testIgnore: [/(viewport-sweep|a11y-audit)\.spec\.ts$/, ...undeclared],
+      testIgnore: /(viewport-sweep|a11y-audit)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width: 1280, height: 1600 },
@@ -119,7 +125,6 @@ export default defineConfig({
   // process: the harness's Redis-DB allocator tracks its in-use set in memory, so two runner
   // processes would collide on the shared server. The runner brings the setup stack up before
   // the seeded one, so both are ready by the time Playwright sees this `url` respond.
-  globalSetup: TARGET ? "./tests/global-setup.ts" : undefined,
   webServer: TARGET
     ? undefined
     : {

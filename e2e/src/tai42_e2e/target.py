@@ -7,8 +7,9 @@ the environment variable carrying the login key, and the facts the stack cannot 
 about itself; what it can report is read once from its ``GET /api/system/kinds``.
 
 Every test declares what it needs from a stack (the ``needs`` marker). Against a target
-each test either fits the target's facts and runs, or is skipped with the missing fact as
-the reason. The vocabulary has three classes, decided by the word before the first ``:``:
+each test either fits the target's facts and runs, or is left out of the run, its missing
+fact counted in the run's summary. The vocabulary has three classes, decided by the word
+before the first ``:``:
 
 * reported — ``kind:<kind>`` (that kind is on) and ``kind:<kind>:<name>`` (and ``<name>``
   appears in its plugin or detail), read from the kinds endpoint;

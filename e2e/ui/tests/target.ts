@@ -5,10 +5,10 @@
  * file (`staging` resolves to `e2e/targets/staging.yml`; a value ending in `.yml` is a
  * path). A target file holds the origin, the NAME of the environment variable carrying
  * the login key, and the facts the stack cannot report about itself; which kinds it has
- * on is read from its `GET /api/system/kinds` by the global setup. Unset or empty, the
- * suite builds its own stack and `TARGET` is `undefined`.
+ * on is read from its `GET /api/system/kinds` once per run, when the config loads. Unset
+ * or empty, the suite builds its own stack and `TARGET` is `undefined`.
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { parse } from 'yaml';
@@ -44,13 +44,14 @@ export interface Target {
   keyEnv: string;
   /** The declared facts (`provides`). */
   provides: readonly string[];
-  /** The kinds the stack reports as on, each mapped to its plugin + detail text. */
-  kinds: Readonly<Record<string, string>> | undefined;
 }
 
+/** The kinds a target reports as on, each mapped to its lowercased plugin + detail text. */
+export type Kinds = Readonly<Record<string, string>>;
+
 const DEFAULT_KEY_ENV = 'TAI_E2E_KEY';
-/** Where the global setup hands the fetched kinds to the workers. */
-export const KINDS_ENV = 'TAI_E2E_TARGET_KINDS';
+/** Where the main process hands the target's kinds to the workers it starts. */
+const KINDS_ENV = 'TAI_E2E_TARGET_KINDS';
 const TARGETS_DIR = fileURLToPath(new URL('../../targets/', import.meta.url));
 
 function origin(value: string, source: string): string {
@@ -73,15 +74,12 @@ function origin(value: string, source: string): string {
 function resolveTarget(): Target | undefined {
   const value = process.env.TAI_E2E_TARGET?.trim();
   if (!value) return undefined;
-  const kindsJson = process.env[KINDS_ENV];
-  const kinds = kindsJson ? (JSON.parse(kindsJson) as Record<string, string>) : undefined;
   if (/^https?:\/\//.test(value)) {
     return {
       url: origin(value, 'TAI_E2E_TARGET'),
       key: process.env[DEFAULT_KEY_ENV] || undefined,
       keyEnv: DEFAULT_KEY_ENV,
       provides: [],
-      kinds,
     };
   }
   const path = value.endsWith('.yml') ? value : `${TARGETS_DIR}${value}.yml`;
@@ -115,21 +113,62 @@ function resolveTarget(): Target | undefined {
     key: process.env[keyEnv] || undefined,
     keyEnv,
     provides: provides.map(String),
-    kinds,
   };
 }
 
 /** The target this run drives, or `undefined` when the suite builds its own stack. */
 export const TARGET = resolveTarget();
 
+interface KindRow {
+  kind: string;
+  state: string;
+  plugin: string | null;
+  detail: string | null;
+}
+
+async function fetchKinds(target: Target): Promise<Kinds> {
+  const url = `${target.url}/api/system/kinds`;
+  const response = await fetch(url, {
+    headers: target.key ? { authorization: `Bearer ${target.key}` } : {},
+  });
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      `the e2e target refused ${url} (${String(response.status)}): set the login key in $${target.keyEnv}`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`the e2e target answered ${url} with ${String(response.status)}`);
+  }
+  const body = (await response.json()) as { data: KindRow[] };
+  const kinds: Record<string, string> = {};
+  for (const row of body.data) {
+    if (row.state !== 'off')
+      kinds[row.kind] = `${row.plugin ?? ''} ${row.detail ?? ''}`.toLowerCase();
+  }
+  return kinds;
+}
+
+/** Whether this process is a test worker, not the run's main process. */
+export function inWorker(): boolean {
+  return process.env.TEST_WORKER_INDEX !== undefined;
+}
+
 /**
- * The spec files that declare no needs. They are built-stack only, so a run against a
- * target leaves them out.
+ * Asks the target which kinds it has on. The config awaits it at load: the main process
+ * asks the target, and the workers it starts inherit the answer through the environment.
  */
-export function undeclaredSpecs(): string[] {
-  const dir = fileURLToPath(new URL('./', import.meta.url));
-  return readdirSync(dir)
-    .filter((name) => name.endsWith('.spec.ts'))
-    .filter((name) => !/^\s*needs\(/m.test(readFileSync(`${dir}${name}`, 'utf8')))
-    .map((name) => `**/${name}`);
+export async function resolveKinds(target: Target): Promise<void> {
+  if (inWorker()) return;
+  process.env[KINDS_ENV] = JSON.stringify(await fetchKinds(target));
+}
+
+/** The kinds the config resolved for `target` at load. */
+export function targetKinds(target: Target): Kinds {
+  const kinds = process.env[KINDS_ENV];
+  if (kinds === undefined) {
+    throw new Error(
+      `the kinds of the e2e target ${target.url} were not resolved when the config loaded`,
+    );
+  }
+  return JSON.parse(kinds) as Kinds;
 }
