@@ -64,10 +64,6 @@ class OperationMetadata:
     route_template: str | None = None
     http_method: str | None = None
 
-    # Filled from the adapter's ``path_params`` so authz knows which call
-    # arguments name path segments in ``route_template``.
-    path_params: tuple[str, ...] = field(default_factory=tuple)
-
     # The required-when-``response_model``-is-``None`` justification for an operation that
     # serves no ``{"data": <model>}`` JSON body. Mutually exclusive with ``response_model``.
     no_body_reason: str | None = None

@@ -19,10 +19,6 @@ from tai42_skeleton.operations import ConflictError, OperationRegistry, operatio
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.projection import project_operations
 
-# Importing the router registers the routes, which forces ``destructive`` on the
-# DELETE op (the adapter's DELETE rule) so the projection oracle sees it.
-from tai42_skeleton.routers import presets as _presets_router  # noqa: F401
-
 from .conftest import _create, _manifest, preset_stored
 
 # -- destructive projection --------------------------------------------------
@@ -30,8 +26,7 @@ from .conftest import _create, _manifest, preset_stored
 
 def test_destructive_preset_ops_project_with_destructive_hint() -> None:
     """The mutating preset ops carry ``destructiveHint`` when projected; the reads
-    and the dry-run validate do not. ``delete_preset`` gets its destructive flag from
-    the adapter's DELETE rule (the router import above forced it)."""
+    and the dry-run validate do not."""
     all_ops = (
         "list_presets",
         "create_preset",

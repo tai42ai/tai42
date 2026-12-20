@@ -139,7 +139,7 @@ def _restore_global_app_surface():
     app._manifest = None
     surface_before = {(m.path, m.methods) for m in load_all_routes()}  # offline full import
     routes_before = dict(route_registry._routes)
-    routing_before = [(m, m.route_template, m.http_method, m.path_params) for m in operation_registry.all()]
+    routing_before = [(m, m.route_template, m.http_method) for m in operation_registry.all()]
     try:
         with operation_registry.registrations_kept():
             yield
@@ -147,8 +147,8 @@ def _restore_global_app_surface():
         app._manifest = manifest_before
         route_registry._routes.clear()
         route_registry._routes.update(routes_before)
-        for metadata, template, method, path_params in routing_before:
-            metadata.route_template, metadata.http_method, metadata.path_params = template, method, path_params
+        for metadata, template, method in routing_before:
+            metadata.route_template, metadata.http_method = template, method
         # The restored table must read back the complete offline surface — a partial
         # restore would leave the started/curated boot state leaking to the next reader.
         assert {(m.path, m.methods) for m in load_all_routes()} == surface_before

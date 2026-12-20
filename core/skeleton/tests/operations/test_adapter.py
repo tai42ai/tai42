@@ -318,7 +318,6 @@ def test_path_params_passed_through():
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )
-    assert meta.path_params == ("title",)
     resp = _run(handler(json_request("POST", "/api/mcp-status/srv/deregister", body={}, title="srv")))
     assert response_json(resp) == {"data": {"detached": "srv"}}
 

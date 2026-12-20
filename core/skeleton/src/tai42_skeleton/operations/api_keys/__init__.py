@@ -3,7 +3,7 @@
 The authed doors the Studio's API-keys settings tab consumes, projected from one
 declaration.
 
-Nineteen operations for the access-control keys/scopes surface: the scope
+The operations of the access-control keys/scopes surface: the scope
 catalog + CRUD, the route catalog, the public-route pins, the key CRUD (create /
 edit / revoke), one-time claim-link creation, the mint-capability + role reads, the
 caller's own capability projection (``get_me``), the fail-closed condition validator,
@@ -11,7 +11,7 @@ and the admin-only policy version-history + rollback. Most route their core work
 through the access-control ``management`` module; ``create_claim_link`` delegates to
 :mod:`~tai42_skeleton.access_control.claim_links` and ``get_me`` to
 :mod:`~tai42_skeleton.access_control.projection`. Every one declares the
-``access-control`` tag, so the eighteen non-``get_me`` ops are tier-2 (default-excluded from the
+``access-control`` tag, so each one but ``get_me`` is tier-2 (default-excluded from the
 MCP surface, includable by an explicit ``api_tools.include``) by the projection module's
 feature-tag predicate — no ``authority_changing`` flag needed. ``get_me`` is
 tier-1 (``caller_context=True``, NEVER projectable): its params are the caller's own

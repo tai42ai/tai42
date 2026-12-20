@@ -414,14 +414,12 @@ def _wire_result(result: object) -> object:
 def attach_operation_route(op: OperationMetadata, *, path: str, method: str) -> tuple[str, ...]:
     """Attach the route ``op`` is served at to its record and return the route's path parameter names.
 
-    The tool-edge authorization synthesizes a dispatch's concrete path from the template, method and path parameters
-    attached here, so every route serving an operation attaches them, as it registers, on each (re)load.
+    The tool-edge authorization synthesizes a dispatch's concrete path from the template attached here and resolves it
+    under the method, so every route serving an operation attaches both, as it registers, on each (re)load.
     """
-    path_params = _path_param_names(path)
     op.route_template = path
     op.http_method = method.upper()
-    op.path_params = path_params
-    return path_params
+    return _path_param_names(path)
 
 
 def register_operation_route(
@@ -450,8 +448,7 @@ def register_operation_route(
     (``read``/``write`` derived from the method, or the admin-only ``fenced``/``secret``
     fence declared explicitly) — it never touches the ``destructive`` bool, so a
     ``secret`` GET never trips the GET-destructive guard. The operation's route template
-    + method + path params are attached to its metadata so the tool-edge authorization
-    can synthesize the concrete resource path.
+    + method are attached to its metadata so the tool-edge authorization can synthesize the concrete resource path.
 
     ``context_extractor`` derives the operation's non-path kwargs from the raw
     request when they are not a plain request-model parse (header credentials, or a
