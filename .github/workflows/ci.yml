@@ -884,6 +884,7 @@ jobs:
         working-directory: scripts/release-please
         run: npm ci
       - name: release-please projection and minting tests
+        id: release_please_tests
         working-directory: scripts/release-please
         run: node --test
       - name: Ruff
@@ -899,6 +900,8 @@ jobs:
         # version bumps move.
         run: uv run --no-sync python scripts/range_sync.py --check
       - name: Fleet consistency
+        # Runs after red release-please tests, as its tests are independent of theirs.
+        if: ${{ !cancelled() && (success() || steps.release_please_tests.outcome == 'failure') }}
         run: uv run pytest tests scripts/tests
       - name: Plugin docs gate
         # Every packaged plugin's in-package docs/ tree validated against the
