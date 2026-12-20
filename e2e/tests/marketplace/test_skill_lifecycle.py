@@ -206,7 +206,8 @@ async def test_an_install_of_a_skill_whose_folder_ships_no_file_is_refused_and_u
     body = {"ref": SIGMA_REF, "version": SIGMA_VERSION}
     assert await refusal_of(stack.api(), "POST", "/api/marketplace/install", json=body) == (
         409,
-        f"plugin item {SIGMA_SKILL}: skill path skill holds no file in the installed package",
+        f"plugin item {SIGMA_SKILL}: skill path skill holds no file in the installed package\n"
+        "the previous plugin environment was restored",
     )
     assert SIGMA_REF not in await installed_refs(stack.api())
     assert plugin_absent(stack, SIGMA_PACKAGE)

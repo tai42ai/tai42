@@ -453,7 +453,7 @@ async def seed_iota_monorepo_listing(mp: MarketplaceService, index: FixturePacka
 
     The subdir listing's seed confirms the ``tai-plugin.yml`` exists under the repo path
     (a ref-less contents fetch), so the rendered yml is staged as the default-branch
-    content too. Its provider id stays ``iota`` — only the top-level plugin name differs
+    content too. Its connector id stays ``iota`` — only the top-level plugin name differs
     (the routing key)."""
     yml = render_iota_descriptor(idp_base_url, IOTA_MONOREPO_SEED_VERSION, name=IOTA_MONOREPO_NAME)
     await _seed_descriptor_version(

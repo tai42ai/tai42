@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tai42_e2e.binaries import tai_bin
 from tai42_e2e.catalog_seed import seed_epsilon_listing, seed_theta_listing
 from tai42_e2e.fixture_catalog import (
     ALPHA_PACKAGE,
@@ -37,7 +38,6 @@ from ._market_support import (
     ok_json,
     plugin_absent,
     run_cli,
-    tai_bin,
     uninstall_complete,
     wait_tool_absent,
     wait_tool_live,

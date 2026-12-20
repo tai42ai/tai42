@@ -330,7 +330,7 @@ def marketplace_connectors_stack(
 
     Wired at the harness-run registry + fixture index like ``marketplace_stack`` so its
     install door resolves a descriptor listing, PLUS a live connector store (random
-    per-stack crypto keys) so the installed provider is listed and a no-auth connect
+    per-stack crypto keys) so the installed connector is listed and a ``form`` connect
     launches its managed stdio MCP server. The OAuth/MCP stub base
     (``idp_base_url``) is the value the seeded iota descriptor is rendered against, so the
     installed manifest's connector endpoints match this stack's IdP."""

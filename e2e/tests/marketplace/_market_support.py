@@ -43,6 +43,7 @@ import yaml
 from fastmcp.client.client import CallToolResult
 from packaging.utils import canonicalize_name
 
+from tai42_e2e.binaries import tai_bin
 from tai42_e2e.child_env import child_env
 from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL, LAMBDA_TOOL
 from tai42_e2e.marketplace_installed import installed_refs
@@ -347,14 +348,6 @@ async def uninstall_and_assert_clean(
 
 
 # ---- tai marketplace CLI drivers ----------------------------------------
-
-
-def tai_bin() -> str:
-    """The real venv ``tai`` console script, next to the interpreter."""
-    candidate = Path(sys.executable).parent / "tai"
-    if not candidate.exists():
-        raise RuntimeError(f"tai console script not found next to interpreter at {candidate}")
-    return str(candidate)
 
 
 def cli_env(stack: TaiStack, home: Path) -> dict[str, str]:

@@ -24,17 +24,10 @@ variant is a coroutine tool and builds its document on the worker's event loop; 
 is sync, and that door runs it on an executor thread of the uvicorn worker, so the load also
 allocates documents on those threads. The path:
 
-- ``POST /api/run-tool`` is the operation route ``run_tool`` (``tai42_skeleton/routers/tools.py:83``,
-  ``RUN_TOOL_PATH`` at ``routers/paths.py:18``) over ``tai42_skeleton/operations/tools.py:237``;
-- that operation starts the run with ``tai42_app.tools.run_tool(..., offload_sync=True)``
-  (``operations/tools.py:289``), the facet that forwards to the tool binding
-  (``tai42_skeleton/app/facets/tools.py:80``);
-- the binding's ``run_tool`` dispatches through ``_dispatch_tool``
-  (``tai42_skeleton/tools/binding/dispatch.py:104``), which sets
-  ``offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)`` (``dispatch.py:165``),
-  true for the sync probe, and builds ``_validation_wrapper(resolved_fn, offload)`` (``dispatch.py:171``);
-- that wrapper calls ``asyncio.to_thread(resolved_fn, **kwargs)``
-  (``tai42_skeleton/tools/binding/arguments.py:30``), the loop's default executor.
+- ``POST /api/run-tool`` runs its tool with ``offload_sync=True``;
+- the tool binding offloads a tool under that flag when its function is no coroutine function,
+  true for the sync probe alone;
+- an offloaded function runs through ``asyncio.to_thread``, on the loop's default executor.
 
 Before the load, once the document's size is checked, the test brings the serve's tree to its
 full shape: a compute pool starts in a uvicorn worker on that worker's first job, and the shared

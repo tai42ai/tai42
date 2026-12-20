@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from tai42_skeleton.marketplace.environments.layout import BuildInput
 
+from tai42_e2e.binaries import tai_bin
 from tai42_e2e.catalog_seed import forge_zeta_wheel
 from tai42_e2e.fixture_catalog import (
     ZETA_COMPAT_VERSION,
@@ -52,7 +53,6 @@ from ._market_support import (
     run_cli,
     run_rebuild,
     stack_plugins_dir,
-    tai_bin,
     wait_tool_absent,
 )
 
