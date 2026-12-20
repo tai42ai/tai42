@@ -241,15 +241,21 @@ def test_a_refused_kind_aborts_the_boot_naming_its_module_and_the_reason(
 
 
 def _two_kinds_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str) -> str:
-    """A packaged module registering the kinds ``kept`` and ``dropped`` at its import; its module path."""
+    """A packaged module registering the kinds ``kept`` and ``dropped`` at its import; its module path.
+
+    The kinds' class lives in the sibling module ``engine``, which no ``agents:`` entry names.
+    """
     _packaged_plugin(tmp_path, monkeypatch, package, "kept", "dropped")
+    (tmp_path / package / "engine.py").write_text(
+        "from tests.operations.sessions._kinds import NeutralKind\n\nclass PackagedKind(NeutralKind):\n    pass\n"
+    )
     (tmp_path / package / "kind.py").write_text(
         "from tai42_contract.app import tai42_app\n"
-        "from tests.operations.sessions._kinds import NeutralKind\n\n"
-        "class PackagedKind(NeutralKind):\n    pass\n\n"
+        f"from {package}.engine import PackagedKind\n\n"
         "tai42_app.agent_kinds.register(PackagedKind('kept'))\n"
         "tai42_app.agent_kinds.register(PackagedKind('dropped'))\n"
     )
+    monkeypatch.delitem(sys.modules, f"{package}.engine", raising=False)
     monkeypatch.delitem(sys.modules, f"{package}.kind", raising=False)
     return f"{package}.kind"
 

@@ -44,12 +44,15 @@ class AgentKindsFacet(_Facet):
     def register(self, kind: AgentKind) -> None:
         """Register ``kind`` with the item packaged beside its class; a refused declaration raises.
 
-        A kind its manifest ``agents:`` entry's include/exclude does not admit is not registered.
+        A kind its item's manifest ``agents:`` entry's include/exclude does not admit is not registered.
         """
+        item = kind_item(kind)
+        if item.module is None:
+            raise AssertionError
         manifest = self._app._manifest
-        if manifest and not manifest.should_include_agent(kind.name, type(kind).__module__):
+        if manifest and not manifest.should_include_agent(kind.name, item.module):
             return
-        register_agent_kind(kind, kind_item(kind))
+        register_agent_kind(kind, item)
 
     def get(self, name: str) -> AgentKind | None:
         """The installed kind ``name``, or ``None``."""
