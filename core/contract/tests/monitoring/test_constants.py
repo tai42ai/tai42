@@ -66,6 +66,12 @@ def test_token_usage_defaults_and_frozen():
         usage.input_tokens = 3  # type: ignore[misc]
 
 
+@pytest.mark.parametrize("cost", [float("nan"), float("inf"), float("-inf")])
+def test_token_usage_refuses_a_cost_that_is_not_finite(cost: float):
+    with pytest.raises(ValidationError, match="Input should be a finite number"):
+        TokenUsage(cost_usd=cost)
+
+
 def test_export_health_starts_at_zero():
     health = MonitoringExportHealth()
     assert health.model_dump() == {
