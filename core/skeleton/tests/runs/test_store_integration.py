@@ -15,6 +15,7 @@ live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,8 +23,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from mcp.types import CallToolResult, JSONRPCMessage, JSONRPCResponse
 from psycopg import DataError
 from psycopg.errors import CheckViolation, UniqueViolation
+from tai42_contract.agent_kinds import BridgeCallResult
 from tai42_contract.monitoring import TokenUsage
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
@@ -32,12 +35,16 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.operations import runs as run_operations
+from tai42_skeleton.operations.adapter import _render_envelope
 from tai42_skeleton.runs.models import RunIndexCursor, RunIndexFilter, RunScope
 from tai42_skeleton.runs.nested_calls import recorded_result
 from tai42_skeleton.runs.recorded_values import RowJson, error_text
 from tai42_skeleton.runs.store import PostgresRunIndexStore
+from tai42_skeleton.sessions.actor.bridge import BridgeCallMade, end_bridge_call
 
 from .._env_gated_tiers import require_real_pg
+from .._nested_values import nested_dict, nested_list
 from .._refused_characters import refused_characters
 
 pytestmark = pytest.mark.integration
@@ -479,6 +486,55 @@ async def test_a_call_whose_result_no_reader_takes_leaves_the_row_s_terminal_wri
     assert row is not None
     assert (row.outcome, row.calls) == ("success", [{"ok": True}])
     assert [listed.calls for listed in await _rows(s, RunIndexFilter(preset=token))] == [[{"ok": True}]]
+
+
+async def _nested_call_s_entry(result: Any) -> dict[str, Any]:
+    return recorded_result("echo", result, lambda given: given)
+
+
+async def _session_call_s_entry(result: Any) -> dict[str, Any]:
+    written: list[dict[str, Any]] = []
+
+    async def write_end(_data: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+        written.extend(entries)
+
+    made = BridgeCallMade(call_id="c-1", name="echo", arguments_digest=None)
+    await end_bridge_call(write_end, made, BridgeCallResult(ok=True, result=result))
+    [entry] = written
+    return entry
+
+
+@pytest.fixture
+def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scope() -> RunScope:
+        return _EVERY
+
+    monkeypatch.setattr(run_operations, "_list_scope", scope)
+
+
+@pytest.mark.usefixtures("every_row_read")
+@pytest.mark.parametrize("entry_of", [_nested_call_s_entry, _session_call_s_entry], ids=["nested", "session"])
+@pytest.mark.parametrize("nested", [nested_list, nested_dict])
+@pytest.mark.parametrize(("levels", "kept"), [(180, True), (249, False)])
+async def test_a_call_s_result_is_kept_to_the_depth_its_list_s_page_carries_on_every_door(
+    store: tuple[PostgresRunIndexStore, str], entry_of: Any, nested: Any, levels: int, kept: bool
+) -> None:
+    s, token = store
+    run = f"{token}-r1"
+    await _start(s, token, run)
+    result = nested(levels)
+    await s.update_outcome(run, "success", _iso(1), calls=[await entry_of(result)])
+
+    page = await run_operations.list_runs(token, None, None, None, None, None, None, None, None)
+    [listed] = json.loads(_render_envelope(page))["data"]["items"]
+    [call] = listed["calls"]
+    assert (listed["outcome"], call["ok"]) == ("success", True)
+    assert call.get("result", "left out") == (result if kept else "left out")
+    answered = CallToolResult(content=[], structuredContent=page).model_dump(by_alias=True, mode="json")
+    message = JSONRPCMessage(JSONRPCResponse(jsonrpc="2.0", id=1, result=answered)).model_dump_json(by_alias=True)
+    parsed = JSONRPCMessage.model_validate_json(message).root
+    assert isinstance(parsed, JSONRPCResponse)
+    assert parsed.result == answered
 
 
 async def test_a_usage_is_added_to_the_figures_before_and_after_the_terminal_write(

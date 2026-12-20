@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 # A text and a ``jsonb`` string of Postgres refuse these characters.
 _REFUSED_CHARACTER = re.compile("[\x00\ud800-\udfff]")
 
+# A JSON reader on the wire parses 200 levels, and the envelope of the door that lists the value takes some of them.
+_DEEPEST_RECORDED = 180
+
 
 def json_value(value: Any) -> Any:
     """``value`` as JSON: a secret as its placeholder, an object JSON does not render as its text."""
@@ -37,8 +40,27 @@ class RowJson:
     encoded: bytes
 
 
+def _nested_past(value: Any, levels: int) -> bool:
+    """Whether a dict, list or tuple of ``value``, itself counted, lies deeper than ``levels``."""
+    level = [value] if isinstance(value, (dict, list, tuple)) else []
+    for _ in range(levels):
+        if not level:
+            return False
+        level = [
+            item
+            for holder in level
+            for item in (holder.values() if isinstance(holder, dict) else holder)
+            if isinstance(item, (dict, list, tuple))
+        ]
+    return bool(level)
+
+
 def _encoded(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+    encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+    # Counted once the encode has refused a value that holds itself, whose levels have no end.
+    if _nested_past(value, _DEEPEST_RECORDED):
+        raise ValueError(f"a value nested more than {_DEEPEST_RECORDED} levels deep is not recorded")
+    return encoded
 
 
 def _row_json(held: Any) -> bytes:
@@ -56,7 +78,8 @@ def row_json(value: Any) -> RowJson:
     """A run's ``value`` as the JSON a ``json`` column takes, a secret or an object in it as :func:`json_value` has it.
 
     Raises ``ValueError`` for what the column, its reader or the wire cannot carry: a number that is not finite, an
-    integer of more digits than the interpreter reads back, and a lone surrogate.
+    integer of more digits than the interpreter reads back, a lone surrogate, and a value nested more than 180 levels
+    deep.
     """
     try:
         return RowJson(_encoded(value))
@@ -65,7 +88,11 @@ def row_json(value: Any) -> RowJson:
 
 
 def row_value(value: Any) -> Any:
-    """``value`` as a ``jsonb`` column holds it; raises ``ValueError`` for a value it refuses."""
+    """``value`` as a ``jsonb`` column holds it.
+
+    Raises ``ValueError`` for what :func:`row_json` refuses, a value nested more than 180 levels deep among it, and for
+    a NUL character.
+    """
     held = json_value(value)
     _row_json(held)
     return held

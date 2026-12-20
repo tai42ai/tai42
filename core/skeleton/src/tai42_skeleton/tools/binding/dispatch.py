@@ -22,7 +22,7 @@ from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
 from tai42_skeleton.tools.binding.door_call import DoorCall
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
+from tai42_skeleton.tools.binding.transformed_run import TransformedRun, run_transformed_tool_with_result
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
 from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
@@ -196,8 +196,10 @@ class _DispatchMixin(_ResolutionMixin):
         the resolution in :meth:`run_tool`, which runs ONCE per dispatch: every attempt
         re-fires the same resolved target.
 
-        Returns the run's value: a callable's return reduced and checked by :func:`tool_return_value`,
-        a transformed tool's value (reduced by its own run) checked by :func:`refuse_unencodable`.
+        Returns the run's value, made of the answer once the attempts are over, so its refusal fails no
+        attempt: a callable's return, and a transformed tool's value its run left unreduced, reduced
+        and checked by :func:`tool_return_value`; a value its run reduced, checked by
+        :func:`refuse_unencodable`.
         """
         retry_policy = self._retry_policy_for(key, mcp_tool)
         if isinstance(mcp_tool, TransformedTool):
@@ -206,12 +208,14 @@ class _DispatchMixin(_ResolutionMixin):
             # through its own schema-validating ``run``.
             fastmcp = self._app.fastmcp
 
-            async def run_transformed_attempt() -> Any:
-                return await run_transformed_tool(fastmcp, mcp_tool, arguments)
+            async def run_transformed_attempt() -> TransformedRun:
+                return await run_transformed_tool_with_result(fastmcp, mcp_tool, arguments)
 
-            value = await dispatch_with_retry(key, retry_policy, run_transformed_attempt, on_attempt=scope.note_attempt)
-            refuse_unencodable(key, value)
-            return value
+            run = await dispatch_with_retry(key, retry_policy, run_transformed_attempt, on_attempt=scope.note_attempt)
+            if not run.reduced:
+                return tool_return_value(key, run.value)
+            refuse_unencodable(key, run.value)
+            return run.value
         if not isinstance(mcp_tool, FunctionTool):
             raise RuntimeError(f"Tool {key!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
 

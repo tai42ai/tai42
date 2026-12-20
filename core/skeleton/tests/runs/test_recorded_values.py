@@ -12,6 +12,7 @@ from tai42_contract.secrets import SecretValue
 from tai42_skeleton.runs import recorded_values
 from tai42_skeleton.runs.recorded_values import error_text, named_error_text, row_json, row_value
 
+from .._nested_values import nested_dict, nested_list
 from .._textless_errors import RaisingTextError, textless_errors
 
 
@@ -76,6 +77,24 @@ def test_a_nul_is_encoded_for_a_json_column_and_refused_for_a_jsonb_one(value: A
     assert json.loads(row_json(value).encoded) == value
     with pytest.raises(ValueError, match=r"^a NUL character is not stored$"):
         row_value(value)
+
+
+@pytest.mark.parametrize("encode", [row_json, row_value])
+@pytest.mark.parametrize("nested", [nested_list, nested_dict])
+@pytest.mark.parametrize("innermost", [1, [], SecretValue("s3cr3t")], ids=["a number", "an empty list", "a secret"])
+def test_a_value_is_recorded_to_180_levels_and_refused_past_them(encode: Any, nested: Any, innermost: Any) -> None:
+    within = 179 if innermost == [] else 180
+    encode(nested(within, innermost))
+    with pytest.raises(ValueError, match=r"^a value nested more than 180 levels deep is not recorded$"):
+        encode(nested(within + 1, innermost))
+
+
+@pytest.mark.parametrize("encode", [row_json, row_value])
+def test_the_deepest_of_a_value_s_parts_decides_its_depth(encode: Any) -> None:
+    beside = {"first": nested_list(3), "secret": SecretValue("s3cr3t")}
+    encode({**beside, "deep": nested_dict(179), "last": 1})
+    with pytest.raises(ValueError, match="180 levels deep"):
+        encode({**beside, "deep": nested_dict(180), "last": 1})
 
 
 def test_a_json_value_is_encoded_in_one_pass_with_no_copy_of_it(monkeypatch: pytest.MonkeyPatch) -> None:

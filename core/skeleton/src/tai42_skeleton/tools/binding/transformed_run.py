@@ -22,7 +22,7 @@ from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
 from tai42_skeleton.tools.context_bridge import bridge_context
 from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
-from tai42_skeleton.tools.run_value import _tool_result_value, tool_return_value
+from tai42_skeleton.tools.run_value import _tool_result_value
 
 
 class SchemaInputTool(TransformedTool):
@@ -34,10 +34,15 @@ class SchemaInputTool(TransformedTool):
 
 @dataclass(frozen=True)
 class TransformedRun:
-    """One in-process run of a transformed tool: the ``ToolResult`` it made and the value its caller receives."""
+    """One in-process run of a transformed tool: the ``ToolResult`` it made and the value it answered.
+
+    ``reduced`` is whether ``value`` is the run's value already; a ``value`` not reduced is the return of a tool's body
+    as the body gave it, whose run value :func:`~tai42_skeleton.tools.run_value.tool_return_value` makes.
+    """
 
     result: ToolResult
     value: Any
+    reduced: bool
 
 
 def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]) -> None:
@@ -59,7 +64,7 @@ def refuse_unpresented_arguments(tool: Tool | None, arguments: Mapping[str, Any]
 async def run_transformed_tool_with_result(
     fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]
 ) -> TransformedRun:
-    """Run ``tool`` through its own ``run`` in process; the ``ToolResult`` it made beside the value a caller receives.
+    """Run ``tool`` through its own ``run`` in process; the ``ToolResult`` it made beside the value it answered.
 
     The transform validates the arguments, applies its hidden constants and refuses a caller that
     passes one. The in-process reveal gate is armed for the run, so the value of a secret-bearing
@@ -77,16 +82,16 @@ async def run_transformed_tool_with_result(
     finally:
         inprocess_reveal_gate.reset(token)
     if gate.has_typed_return:
-        return TransformedRun(result, gate.typed_return)
+        return TransformedRun(result, gate.typed_return, reduced=False)
     if gate.has_payload:
-        return TransformedRun(result, tool_return_value(tool.name, gate.payload))
-    return TransformedRun(result, _tool_result_value(result))
+        return TransformedRun(result, gate.payload, reduced=False)
+    return TransformedRun(result, _tool_result_value(result), reduced=True)
 
 
 async def run_transformed_tool(fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]) -> Any:
-    """Run ``tool`` through its own ``run`` in process and return the value an in-process caller receives.
+    """Run ``tool`` through its own ``run`` in process and return the value it answered.
 
-    The value :func:`run_transformed_tool_with_result` gives.
+    The value of :func:`run_transformed_tool_with_result`: a secret-bearing return is not reduced.
     """
     return (await run_transformed_tool_with_result(fastmcp, tool, arguments)).value
 
@@ -119,7 +124,8 @@ def _transformed_tool_runner(tool: TransformedTool, fastmcp: Callable[[], FastMC
     """An async function presenting ``tool``'s arguments whose body runs ``tool`` in process.
 
     The supplied arguments, bound through the presented signature and with every omitted-value
-    marker dropped, go to :func:`run_transformed_tool`; the transform does the rest.
+    marker dropped, go to :func:`run_transformed_tool`; the transform does the rest. The branch over
+    it is a function tool, whose dispatch reduces what it returns.
     """
     signature, doc = _runner_signature(tool)
 
