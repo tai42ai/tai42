@@ -15,10 +15,12 @@ uv sync --locked
 
 One clone, one `uv sync`. Workspace members install editable into a single
 `.venv`; sibling `tai42-*` requirements resolve to the in-tree packages, never
-from the index. To iterate on a single package:
+from the index. To iterate on a single package, sync it with the extras its
+row of the member table in `.github/workflows/ci.yml` names (its tests import
+them), then run its checks:
 
 ```bash
-uv sync --locked --package tai42-<name>
+uv sync --locked --package tai42-<name> --extra dev <the row's other --extra flags>
 uv run --package tai42-<name> ruff check .
 uv run --package tai42-<name> ruff format --check .
 uv run --package tai42-<name> pyright
