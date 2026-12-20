@@ -150,7 +150,7 @@ def test_init_rejects_an_unknown_connector_way(tmp_path: Path) -> None:
     assert "with-connector" in result.output
 
 
-@pytest.mark.parametrize("kind", ["connector", "agent"])
+@pytest.mark.parametrize("kind", ["connector", "agent-kind"])
 def test_init_rejects_a_kind_it_does_not_scaffold(tmp_path: Path, kind: str) -> None:
     result = _run(["marketplace", "init", "iota", "--kind", kind, "--dir", str(tmp_path / "iota")])
     assert result.exit_code != 0
