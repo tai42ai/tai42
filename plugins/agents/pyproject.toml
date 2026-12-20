@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-agents"
-version = "18.0.11"
+version = "18.0.12"
 description = "The long-running agent kinds of the platform, each the engine of a session."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,7 +28,7 @@ dependencies = [
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
-    "tai42-kit>=35.0,<36",
+    "tai42-kit>=35.1,<36",
     # The model layer the kinds describe their declarations and settings with. Declared
     # directly rather than relied on as a transitive.
     "pydantic>=2",
@@ -65,7 +65,7 @@ dev = [
     # dependency, NEVER a runtime one — the shipped wheel stays contract-facing and
     # never imports tai42-skeleton (the ruff banned-api guard enforces that for src;
     # those two test files are the only, per-file-exempted importers).
-    "tai42-skeleton>=60.0,<61",
+    "tai42-skeleton>=61.0,<62",
 ]
 
 [tool.setuptools]
