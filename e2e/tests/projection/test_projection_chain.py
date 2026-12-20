@@ -72,12 +72,11 @@ async def test_destructive_op_projects_with_hint_read_op_without(projection_stac
 
 async def test_tier2_auth_op_default_excluded(projection_stack: TaiStack) -> None:
     """A tier-2 ``/api/auth/*`` op is off the default projected surface even though
-    its router is mounted (so the op IS registered)."""
+    its router is mounted."""
     async with projection_stack.mcp() as mcp:
         names = await mcp.tool_names()
     assert _TIER2_OP not in names, f"tier-2 op {_TIER2_OP!r} must be default-excluded from projection, got: {names}"
-    # Guard the test itself: the op's router is mounted, so its sibling reads DID
-    # project — otherwise "absent" would be vacuously true.
+    # Guard the test itself: a read op DID project — otherwise "absent" would be vacuously true.
     assert _READ_OP in names, f"projection surface is unexpectedly empty (no {_READ_OP!r}): {names}"
 
 

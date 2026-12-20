@@ -1,9 +1,9 @@
 """The checkpoint sweep is natively schedulable.
 
-Scheduling any tool means branching it with the backend's ``schedule_task`` extension; a
-projected operation-tool (``sweep_checkpoints``) has no manifest extension hook of its own, so
-it schedules on the ``run_tool`` base tool, whose ``run_tool_schedule_task`` vehicle — the
-scheduling analog of the universal ``run_tool_sync_task`` door — the schedule stack mints. This is the mechanism a
+Scheduling any tool means branching it with the backend's ``schedule_task`` extension. The
+schedule stack branches no projected operation-tool, so ``sweep_checkpoints`` schedules on the
+``run_tool`` base tool, whose ``run_tool_schedule_task`` vehicle — the scheduling analog of the
+universal ``run_tool_sync_task`` door — that stack mints. This is the mechanism a
 deployment uses for native recurrence; external cron of ``tai checkpoints sweep`` is the
 busless alternative. Firing mechanics are proven per-backend by ``test_schedule_task``; the
 sweep's own execution semantics by the operation tests + the bridge API leg, so this asserts
@@ -22,7 +22,6 @@ pytestmark = pytest.mark.needs(
     "kind:backend",
     "probe-tools",
     "setting:extension:schedule_task",
-    "setting:router:checkpoints",
 )
 
 

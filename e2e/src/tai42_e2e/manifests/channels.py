@@ -277,9 +277,8 @@ def build_channel_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.interactions",
             "tai42_skeleton.routers.notifications",
         ],
-        # reload_config + notify_user project via ``api_tools`` (the notifications router
-        # registers the notify_user op); ask loads as a builtin module. So tools[]
-        # carries only the interactions entry.
+        # reload_config + notify_user project via ``api_tools``; ask loads as a builtin
+        # module. So tools[] carries only the interactions entry.
         "tools": [_INTERACTIONS_ENTRY],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "notify_user", "reload_config"],

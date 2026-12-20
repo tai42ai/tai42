@@ -31,9 +31,7 @@ def build_schedule_stack(res: StackResources, variants: Variants) -> StackConfig
     boot engine spawns the scheduler process (``extra_backend_processes``) here."""
     manifest = {
         "default_routers": "none",
-        # The checkpoints router projects sweep_checkpoints as a tool so the
-        # schedulable-sweep leg has a real tool to schedule through run_tool's vehicle.
-        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.checkpoints"],
+        "routers_modules": _CORE_ROUTERS,
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,

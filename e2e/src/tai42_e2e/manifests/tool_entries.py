@@ -160,7 +160,7 @@ _OWNED_KINDS_ENTRY = {"title": "e2e-owned-kinds", "module": "tai42_e2e_fixtures.
 
 # Projects the management operations onto the MCP tool surface with the default curation:
 # destructive ops exposed, the tier-1 ``run_tool`` blocked, tier-2 ``/api/auth/*`` ops
-# default-excluded. Which ops project is scoped by the profile's mounted routers.
+# default-excluded. An op projects whether or not the profile mounts its router.
 _PROJECTED_API_TOOLS = {"enabled": True}
 
 

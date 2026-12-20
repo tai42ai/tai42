@@ -82,9 +82,8 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             # The reference plugin's demo tools: studio_demo_echo (the custom tool
             # panel's subject) plus studio_demo_form/fail (auto-form fallbacks).
             {"title": "reference-plugin-tools", "module": "reference_plugin.tools"},
-            # notify_user projects via ``api_tools`` (the notifications router registers
-            # the op); notify_user(channel=None) records to the internal sink the
-            # notifications screen renders.
+            # notify_user projects via ``api_tools``; notify_user(channel=None) records to
+            # the internal sink the notifications screen renders.
             *_builtin_entries(),
         ],
         # Installed studio plugins whose built ``studio/`` dists the skeleton serves via

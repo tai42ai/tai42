@@ -18,15 +18,21 @@ if TYPE_CHECKING:
 #: thread are each tried for.
 MODEL_CALL_HORIZON_SECONDS = 12
 
-_MODEL_CALL_ROUTER = "tai42_skeleton.routers.model_call"
+#: The model call's own route, the door table that lists its door, and the checkpoint sweep a paused call outlives.
+_MODEL_CALL_ROUTERS = [
+    "tai42_skeleton.routers.model_call",
+    "tai42_skeleton.routers.doors",
+    "tai42_skeleton.routers.checkpoints",
+]
 
 #: The tools entry of the hundred-tool reach and the tool named as a loop's own search.
 _REACH_TOOLS_ENTRY = {"title": "e2e-reach", "module": "tai42_e2e_fixtures.reach_tools"}
 
 
 def build_model_call_memory_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The ownership stack with the model call's route mounted, its model the scripted stub and its threads on the
-    in-process ``memory`` checkpoint store, which survives no restart, so an async ask inside a model call is refused.
+    """The ownership stack with the routes of the model call, the door table and the checkpoint sweep mounted, its
+    model the scripted stub and its threads on the in-process ``memory`` checkpoint store, which survives no restart,
+    so an async ask inside a model call is refused.
 
     Two replicas, access control on (a thread and a pending media are their principal's), the conversation routes
     and the recording channels; the projected ``model_call`` carries a ``schedule_task`` branch beside
@@ -36,7 +42,7 @@ def build_model_call_memory_stack(res: StackResources, variants: Variants) -> St
     api_tools = base.manifest["api_tools"]
     manifest = {
         **base.manifest,
-        "routers_modules": [*base.manifest["routers_modules"], _MODEL_CALL_ROUTER],
+        "routers_modules": [*base.manifest["routers_modules"], *_MODEL_CALL_ROUTERS],
         "tools": [*base.manifest["tools"], _REACH_TOOLS_ENTRY],
         "api_tools": {
             **api_tools,

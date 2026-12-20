@@ -297,8 +297,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},
         ],
         "api_tools": _PROJECTED_API_TOOLS,
-        # notify_user rides the mounted notifications router (projected via api_tools): the
-        # bridge suite drives it for the whatsapp media/template and recipient-policy legs.
+        # notify_user projects via ``api_tools``: the bridge suite drives it for the whatsapp
+        # media/template and recipient-policy legs.
         "user_tools": ["ask", "notify_user", "reload_config"],
     }
     env = _base_env(res, variants)

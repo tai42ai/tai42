@@ -55,9 +55,9 @@ def build_checkpoint_stack(
     res: StackResources, variants: Variants, *, provider: str, shared_values: bool | None = None
 ) -> StackConfig:
     """MULTIWORKER(1), no backend — the ``_CORE_ROUTERS`` surface plus the checkpoints
-    router (so ``sweep_checkpoints`` projects as a tool and ``POST /api/checkpoints/sweep``
-    is mounted), pinned to a checkpoint provider, the two retention horizons and the
-    shared-value size; ``shared_values`` sets the switch, ``None`` leaves the store's default."""
+    router (so ``POST /api/checkpoints/sweep`` is mounted), pinned to a checkpoint provider,
+    the two retention horizons and the shared-value size; ``shared_values`` sets the switch,
+    ``None`` leaves the store's default."""
     manifest = {
         "default_routers": "none",
         "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.checkpoints"],
