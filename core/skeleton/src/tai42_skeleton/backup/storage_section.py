@@ -99,7 +99,7 @@ def _storage_row_content(path: str, raw_entry: Any) -> tuple[bytes, _StoredObjec
 
     A row the restore refuses raises :class:`_StorageRowRefusedError`.
     """
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
     try:
         # An untrusted backup can carry a traversal key writing outside the store

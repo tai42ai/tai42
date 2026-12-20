@@ -17,11 +17,11 @@ from typing import Any
 
 from tai42_contract.ownership import RecordDisabledError
 from tai42_contract.tools import TemplateRef
+from tai42_kit.template.concurrent_faults import faults_as_themselves
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_file_ownership
 from tai42_skeleton.storage.stored_files import check_stored_file_use
-from tai42_skeleton.template.concurrent_faults import faults_as_themselves
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 _NOT_STORED = " is not a stored template"
 
@@ -68,7 +68,7 @@ async def _fault_lines(
     De-duplicated by (id, site); a non-canonical id answers the path guard's line unasked; each
     distinct canonical id is asked once, every ask in flight at once in one task group. A store
     failure cancels the asks still in flight and propagates as
-    :func:`~tai42_skeleton.template.concurrent_faults.faults_as_themselves` raises it.
+    :func:`~tai42_kit.template.concurrent_faults.faults_as_themselves` raises it.
     """
     refs = list(refs)
     asked = canonical_stored_ids(refs)

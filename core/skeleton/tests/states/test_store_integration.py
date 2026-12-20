@@ -15,12 +15,12 @@ import pytest
 from tai42_contract.states.models import CompletedOrigin, StateSubject
 from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.states.templates import compose_effective_schema, validate_template
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
-from tai42_skeleton.states.templates import compose_effective_schema, validate_template
 
 from .._env_gated_tiers import require_real_pg
 from .guarded_writes import guarded

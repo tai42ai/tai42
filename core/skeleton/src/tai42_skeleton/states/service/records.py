@@ -39,6 +39,7 @@ from tai42_contract.states.pending import HeldPendingSave, PruneResult, RecordCh
 from tai42_contract.states.validation import RecordCheckItem, RecordValidation
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.states.apply import guard_skip_rows
+from tai42_kit.states.record_validation import document_reasons
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import (
@@ -50,7 +51,6 @@ from tai42_skeleton.states.outbox.drain import (
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.schema import document_reasons
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit

@@ -43,8 +43,8 @@ from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.service.program_compile import judged_at_use
 from tai42_skeleton.storage.ownership import StoredFileOwnership
+from tai42_skeleton.template.out_of_reach import judged_at_use
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file

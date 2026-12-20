@@ -12,8 +12,8 @@ from tai42_contract.states.errors import (
     ValueValidationError,
 )
 from tai42_contract.states.models import AttachBody, StateBatchWrite, StateDeclaration, WriteOrigin
+from tai42_kit.states.record_validation import RecordValidator
 
-from tai42_skeleton.states import RecordValidator
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 

@@ -16,10 +16,10 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
+from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.operations.states_door import states_door
-from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service import StatesService
 
 from .fake_service_store import _STATE, FakeStatesStore, _template_doc

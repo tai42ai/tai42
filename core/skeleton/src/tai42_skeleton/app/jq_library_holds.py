@@ -53,7 +53,7 @@ async def library_write_verdict(template_id: str, text: str | None, standing_in:
     """
     from tai42_skeleton.app import instance
     from tai42_skeleton.backup.jq_library_section import restored_library
-    from tai42_skeleton.states.service.program_compile import judged_at_use
+    from tai42_skeleton.template.out_of_reach import judged_at_use
 
     restored = await restored_library()
     restore = None if restored is None or restored.library is None else restored

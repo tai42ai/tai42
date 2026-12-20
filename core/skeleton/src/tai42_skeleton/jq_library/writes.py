@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from tai42_contract.app import tai42_app
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, pinned
 
@@ -32,7 +33,6 @@ from tai42_skeleton.jq_library.holder import library_candidate, library_texts
 from tai42_skeleton.jq_library.places import JQ_FILE_SUFFIX, LIBRARY_DIR_ID, template_file_id
 from tai42_skeleton.jq_library.reads import stored_ids, stored_text
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.resource_manager import ResourceManager
 
 __all__ = [

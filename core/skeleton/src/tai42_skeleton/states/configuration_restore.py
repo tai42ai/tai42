@@ -44,28 +44,27 @@ from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_kit.model_refusals import refusals_text
+from tai42_kit.states.schema_change_rules import SchemaChange
+from tai42_kit.states.schema_rules import validate_schema
+from tai42_kit.states.template_refs import declaration_template_refs, state_template_template_refs
+from tai42_kit.states.templates.attach_rules import (
+    effective_parameters,
+    evaluate_declarations_check,
+    validate_attach_declarations_schema,
+    validate_attach_path,
+    validate_effective_parameters,
+)
+from tai42_kit.states.templates.programs import ProgramRender, compile_programs_reading_no_stored_text
+from tai42_kit.states.templates.validate import validate_template_document, validate_template_fragment
 from tai42_kit.template.stored_names import reads_stored_text, stored_ids_named
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
-from tai42_skeleton.states.schema import validate_schema
-from tai42_skeleton.states.service.attachments import (
-    attach_parameters,
-    evaluate_declarations_check,
-    validate_attach_declarations_schema,
-    validate_attach_parameters,
-)
 from tai42_skeleton.states.service.declarations import removed_kinds_check
-from tai42_skeleton.states.service.program_compile import (
-    ProgramRender,
-    compile_programs_reading_no_stored_text,
-    judged_at_use,
-)
-from tai42_skeleton.states.service.schema_change import SchemaChange, change_decision
+from tai42_skeleton.states.service.schema_change import change_decision
 from tai42_skeleton.states.store.schema_change import HeldUnderLock
-from tai42_skeleton.states.template_refs import declaration_template_refs, state_template_template_refs
-from tai42_skeleton.states.templates import validate_template_document, validate_template_fragment
 from tai42_skeleton.storage.references import assert_templates_recorded
+from tai42_skeleton.template.out_of_reach import judged_at_use
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service import StatesService
@@ -286,6 +285,7 @@ def _effective_schema(decision: _Decision, state: str) -> dict[str, Any] | None:
 
 
 async def _check_attachments(service: StatesService, payload: dict[str, Any], decision: _Decision) -> None:
+    render = tai42_app.storage.resource_manager.render_templated_text
     for entry in payload.get("attachments") or []:
         key = (str(entry.get("state")), str(entry.get("template"))) if isinstance(entry, dict) else ("?", "?")
         try:
@@ -298,16 +298,16 @@ async def _check_attachments(service: StatesService, payload: dict[str, Any], de
             doc = _template_document(decision, template)
             if doc is None:
                 raise ValueError(f"its template {template!r} is not restored with it")
-            service._validate_attach_path(entry.get("path") or [])
-            parameters = dict(entry.get("parameters") or {})
+            validate_attach_path(entry.get("path") or [])
             declarations = dict(entry.get("declarations") or {})
-            effective_parameters = validate_attach_parameters(doc, parameters)
+            parameters = effective_parameters(doc, dict(entry.get("parameters") or {}))
+            validate_effective_parameters(doc, parameters)
             validate_attach_declarations_schema(doc, declarations)
             check = doc.declarations.check if doc.declarations is not None else None
             if check is not None and reads_stored_text(check):
                 await assert_templates_recorded(_check_refs(check), TemplateValidationError)
             else:
-                await evaluate_declarations_check(doc, declarations, effective_parameters)
+                await evaluate_declarations_check(doc, declarations, parameters, render)
             await service._run_attach_validators(state, list(entry.get("path") or []), doc, declarations, effective)
         except _ROW_ERRORS as exc:
             decision.refused.attachments[key] = str(exc)
@@ -457,7 +457,7 @@ async def _write_state_rows(
             state,
             template,
             list(entry.get("path") or []),
-            attach_parameters(doc, dict(entry.get("parameters") or {})),
+            effective_parameters(doc, dict(entry.get("parameters") or {})),
             dict(entry.get("declarations") or {}),
             conn=conn,
         )

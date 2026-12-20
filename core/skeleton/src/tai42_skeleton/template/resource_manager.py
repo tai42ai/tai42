@@ -33,13 +33,13 @@ from tai42_contract.template import (
 )
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.media import MediaBlock
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.errors import NoStorageProviderError
 from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching_each
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read, template_reads
 from tai42_skeleton.template.render_cache import (
     CompiledCacheInfo,

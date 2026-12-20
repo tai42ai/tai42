@@ -95,7 +95,7 @@ async def test_load_rejects_traversal_id() -> None:
     """The empty-scheme branch guards the bare storage id against a root escape
     BEFORE it reaches the provider — the single seam every unguarded read funnels
     through."""
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
     registry.register_storage(InMemoryTextStorage)
@@ -134,7 +134,7 @@ async def test_load_accepts_clean_id() -> None:
 
 @pytest.mark.parametrize("key", ["./a", "a/../b", "a//b", "a/", "/a", ".", "a/.."])
 async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(key: str) -> None:
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
 
@@ -163,7 +163,7 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
 
 
 async def test_resolve_image_rejects_traversal_id() -> None:
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
     registry.register_storage(InMemoryTextStorage)
@@ -188,7 +188,7 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
     ``_load_by_id``, which runs the id through ``safe_template_path`` BEFORE the
     provider. A ``../x`` id names no stored template: it is refused with the contract
     ``TemplateNotFoundError`` carrying the guard's reason, never passed into storage."""
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
 

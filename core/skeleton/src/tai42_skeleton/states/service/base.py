@@ -33,11 +33,12 @@ if TYPE_CHECKING:
     from tai42_contract.states.pending import HeldPendingSave, RecordCheckPage
     from tai42_contract.states.validation import RecordValidation
     from tai42_contract.template import TemplatedText
+    from tai42_kit.states.schema_change_rules import SchemaChange
+    from tai42_kit.states.templates import StateTemplate
 
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
     from tai42_skeleton.states.store import PostgresStatesStore
     from tai42_skeleton.states.store.schema_change import ChangedDeclaration, WriteRow
-    from tai42_skeleton.states.templates import StateTemplate
 
     from .catalog import CatalogSnapshot, StateEntry, TemplateEntry
     from .migration import ProgramBinding
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
     )
     from .rendered import RenderedEntry, RenderedTemplates
-    from .schema_change import DoorCheck, SchemaChange
+    from .schema_change import DoorCheck
     from .staging import StagedItemRecord, StagedReplace
     from .template_jq import ResolvedProgram
     from .unit import _StateUnit
@@ -134,9 +135,6 @@ class _StatesServiceBase:
     ) -> list[tuple[StateTemplate, list[str], dict[str, Any], dict[str, Any]]]: ...
 
     async def _compose_effective(self, state: str, base_schema: TemplatedText | dict[str, Any]) -> dict[str, Any]: ...
-
-    @staticmethod
-    def _effective_parameters(template: StateTemplate, parameters: dict[str, Any]) -> dict[str, Any]: ...
 
     async def _validate_attach_values(
         self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any]

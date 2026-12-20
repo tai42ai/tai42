@@ -10,6 +10,7 @@ installed skill's folder is named by its ``item``: the save resolves its ``versi
 from __future__ import annotations
 
 from tai42_contract.sessions import AgentTemplateBody, StoredFolder
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 from tai42_skeleton.marketplace.installed_skills import installed_skill
 from tai42_skeleton.marketplace.skill_files import installed_skill_version_folder
@@ -17,7 +18,6 @@ from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.sessions.template_folders import STORED_FOLDER_FIELDS, TemplateFolder, template_folders
 from tai42_skeleton.storage.ownership import FILE_FEATURE, stored_file_ownership
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 
 def _no_file_refusal(placed: TemplateFolder, source: object) -> BadRequestError:

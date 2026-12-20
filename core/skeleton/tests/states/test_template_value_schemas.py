@@ -2,15 +2,14 @@
 
 Each parameter value and each attachment's declarations are validated against a schema the
 template author writes. Every template write door (the save, the render preview, the seed
-applier) refuses such a schema that breaks the record schema's document rules (one whose ``$ref``
-does not resolve inside it among them), and the attach validators resolve references with no
-schema fetched. Driven against the in-memory ``FakeStatesStore`` and a local HTTP server that
-counts every request.
+applier) holds such a schema to the kit's template rules, so it refuses one whose ``$ref`` names
+a schema outside it, and the attach validators resolve references with no schema fetched.
+Driven against the in-memory ``FakeStatesStore`` and a local HTTP server that counts every
+request.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import re
 import threading
@@ -19,17 +18,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
-import referencing.exceptions
 from tai42_contract.states.errors import TemplateValidationError
-from tai42_contract.states.models import AttachBody, StateTemplateDeclarations, StateTemplateParameter
+from tai42_contract.states.models import AttachBody
 from tai42_kit.time_testing import poll_until_blocking
 
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.service.attachments import (
-    _validate_effective_parameters,
-    validate_attach_declarations_schema,
-)
-from tai42_skeleton.states.templates.validate import validate_template
 
 from .fake_service_store import _STATE, _template_doc
 
@@ -70,7 +63,8 @@ def _declarations_doc(schema: dict[str, Any]) -> Any:
     return _template_doc("d", declarations={"schema": schema})
 
 
-_REFUSED: list[tuple[str, dict[str, Any], str]] = [
+# A value schema naming one outside it, per kind: every write door refuses it, and fetches nothing.
+_REMOTE_REFS: list[tuple[str, dict[str, Any], str]] = [
     (
         "parameter",
         {"$ref": "{url}/param.json"},
@@ -83,38 +77,6 @@ _REFUSED: list[tuple[str, dict[str, Any], str]] = [
         "declarations schema breaks the JSON Schema rules at $ref: $ref '{url}/decl.json' does not resolve: "
         "it names a schema outside this one, and no schema is fetched",
     ),
-    (
-        "parameter",
-        {"type": "object", "properties": {"n": {"$ref": "#/$defs/missing"}}},
-        "parameter 'cap' schema property 'n' breaks the JSON Schema rules: $ref '#/$defs/missing' does not resolve",
-    ),
-    ("parameter", {"type": 5}, "parameter 'cap' schema breaks the JSON Schema rules at type: 5 is not valid"),
-    ("declarations", {"minLength": -1}, "declarations schema breaks the JSON Schema rules at minLength: -1 is less"),
-    (
-        "parameter",
-        {
-            "type": "object",
-            "properties": {
-                "a": {"type": "object", "patternProperties": {"x": {}, "(?i)y": {}}, "additionalProperties": False}
-            },
-        },
-        "parameter 'cap' schema property 'a' breaks the JSON Schema rules: the keys joined with '|'",
-    ),
-    (
-        "declarations",
-        {"type": "object", "properties": {"a": {"type": "number", "maximum": float("nan")}}},
-        "declarations schema property 'a' has a value at maximum that is not a finite number (nan)",
-    ),
-    (
-        "parameter",
-        {"$id": "https://e.com/s", "$ref": "https://e.com/s#/x", "x": {"$dynamicRef": "#/$defs/d"}, "$defs": {"d": {}}},
-        "parameter 'cap' schema: $dynamicRef is not supported",
-    ),
-    (
-        "declarations",
-        {"$id": "https://e.com/s", "$ref": "s#/x", "x": {"$schema": "http://json-schema.org/draft-07/schema#"}},
-        "declarations schema: $schema 'http://json-schema.org/draft-07/schema#' is not supported",
-    ),
 ]
 
 
@@ -126,9 +88,9 @@ def _filled(value: Any, url: str) -> Any:
     return json.loads(json.dumps(value).replace("{url}", url))
 
 
-@pytest.mark.parametrize(("kind", "schema", "message"), _REFUSED)
+@pytest.mark.parametrize(("kind", "schema", "message"), _REMOTE_REFS)
 @pytest.mark.parametrize("door", ["put", "render", "seed"])
-async def test_every_template_write_door_refuses_a_value_schema_it_cannot_check(
+async def test_every_template_write_door_refuses_a_value_schema_naming_one_outside_it(
     svc: StatesService, hits: tuple[str, list[str]], door: str, kind: str, schema: dict[str, Any], message: str
 ) -> None:
     url, asked = hits
@@ -170,34 +132,3 @@ async def test_attach_checks_values_against_value_schemas_with_local_references(
     with pytest.raises(TemplateValidationError, match="attach declarations are invalid"):
         await svc.attach("alerts", "p", AttachBody(path=["sub"], parameters={"cap": {}}, declarations={"n": "x"}))
     await svc.attach("alerts", "p", AttachBody(path=["sub"], parameters={"cap": {}, "size": 2}, declarations={"n": 3}))
-
-
-async def _unchecked_template(
-    *, parameter: dict[str, Any] | None = None, declarations: dict[str, Any] | None = None
-) -> Any:
-    # A template as the attach validators receive it, holding value schemas no write door saw:
-    # the validators themselves must fetch nothing.
-    template = validate_template(_parameter_doc({}).model_dump(by_alias=True))
-    return dataclasses.replace(
-        template,
-        parameters={"cap": StateTemplateParameter.model_validate({"schema": parameter or {}})},
-        declarations=None
-        if declarations is None
-        else StateTemplateDeclarations.model_validate({"schema": declarations}),
-    )
-
-
-async def test_the_attach_parameter_validator_fetches_no_schema(hits: tuple[str, list[str]]) -> None:
-    url, asked = hits
-    template = await _unchecked_template(parameter={"$ref": f"{url}/param.json"})
-    with pytest.raises(referencing.exceptions.Unresolvable):
-        _validate_effective_parameters(template, {"cap": 1})
-    assert asked == []
-
-
-async def test_the_attach_declarations_validator_fetches_no_schema(hits: tuple[str, list[str]]) -> None:
-    url, asked = hits
-    template = await _unchecked_template(declarations={"$ref": f"{url}/decl.json"})
-    with pytest.raises(referencing.exceptions.Unresolvable):
-        validate_attach_declarations_schema(template, {"n": 1})
-    assert asked == []

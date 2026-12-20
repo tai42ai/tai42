@@ -15,8 +15,7 @@ from tai42_contract.template import ImageReference
 from tai42_kit.data_uri import data_uri, data_uri_type, read_data_uri
 from tai42_kit.media import MediaBlock
 from tai42_kit.net import fetch_url
-
-from tai42_skeleton.template.path_guard import safe_template_path
+from tai42_kit.template.path_guard import safe_template_path
 
 
 def _names_storage_id(source: str) -> bool:

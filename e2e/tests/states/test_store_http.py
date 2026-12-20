@@ -8,7 +8,7 @@ governed by a ``composing`` regime), then drive the record doors — a whole-pat
 accepted, the write ledger records the ``api:states`` door with the touched paths, a
 content search finds the subject, a fold aliases one subject onto another, and an
 additive migration re-validates every record. A validate leg pins that the record
-validate door answers exactly what the skeleton's store-free ``RecordValidator`` answers
+validate door answers exactly what the kit's store-free ``RecordValidator`` answers
 over the served ``effective_schema``. A second leg pins the OFF contract:
 with no states database bound (``off_stack``), every door — a read and a write
 alike — refuses ``501`` with the stable ``states-not-configured`` code rather than
@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
-from tai42_skeleton.states import RecordValidator
+from tai42_kit.states.record_validation import RecordValidator
 
 from tai42_e2e import Infra
 from tai42_e2e.httpapi import ApiClient

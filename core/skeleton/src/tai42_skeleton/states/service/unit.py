@@ -45,12 +45,12 @@ from tai42_contract.states.ops import validate_op
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded
+from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxPending, OutboxSubject
-from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.outcome_hold import OutcomeHold
 from tai42_skeleton.states.service.staging import StagedItemRecord, StagedReplace, outbox_item

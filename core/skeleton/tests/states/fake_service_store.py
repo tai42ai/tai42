@@ -22,8 +22,8 @@ from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
+from tai42_kit.states.record_validation import validate_document
 
-from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
 

@@ -1,6 +1,6 @@
-"""The states service's attachment doors (list / attach / update-declarations / detach), the
-declarations-check evaluation over effective parameters, and the attach-value validators —
-driven against the in-memory ``FakeStatesStore`` with a fake resource manager bound."""
+"""The states service's attachment doors (list / attach / update-declarations / detach) and the
+declarations-check evaluation over effective parameters — driven against the in-memory
+``FakeStatesStore`` with a fake resource manager bound."""
 
 from __future__ import annotations
 
@@ -14,12 +14,8 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
 )
 from tai42_contract.states.models import AttachBody, StateDeclaration
-from tai42_kit.compute import ComputeWorkerLostError
-from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.service import attachments as attachments_mod
-from tai42_skeleton.states.templates import validate_template
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from ..tools._binding_save_fixtures import TEMPLATE, Stored, binding, guarded_service, template
@@ -197,136 +193,6 @@ async def test_a_root_programs_attach_on_a_state_with_no_own_property_keeps_the_
         stored.bindings = [(preset_holder("echo-run"), binding())]
         await service.attach("alerts", TEMPLATE, AttachBody(path=[]))
         assert sorted((await service.effective_schema_for("alerts"))["properties"]) == ["rows"]
-
-
-async def test_validate_attach_values_parameter_branches(svc: StatesService) -> None:
-    param_template = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"cap": {"$parameter": "cap"}}},
-            "parameters": {"cap": {"schema": {"type": "integer"}}},
-        }
-    )
-    with pytest.raises(TemplateValidationError, match="unknown parameter"):
-        await svc._validate_attach_values(param_template, {"nope": 1}, {})
-    with pytest.raises(TemplateValidationError, match="is invalid"):
-        await svc._validate_attach_values(param_template, {"cap": "not-an-int"}, {})
-    with pytest.raises(TemplateValidationError, match="must supply parameter"):
-        await svc._validate_attach_values(param_template, {}, {})
-
-
-async def test_validate_attach_values_declaration_branches(svc: StatesService) -> None:
-    plain = validate_template(
-        {"kind": "state-template", "name": "m", "schema": {"type": "object", "properties": {"x": {"type": "string"}}}}
-    )
-    with pytest.raises(TemplateValidationError, match="declares no declarations section"):
-        await svc._validate_attach_values(plain, {}, {"x": 1})
-
-    checked = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"x": {"type": "string"}}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
-                "check": {"content": ".n > 0"},
-            },
-        }
-    )
-    with pytest.raises(TemplateValidationError, match="invalid under template"):
-        await svc._validate_attach_values(checked, {}, {"n": "bad"})
-    with pytest.raises(TemplateValidationError, match="rejected by template"):
-        await svc._validate_attach_values(checked, {}, {"n": -1})
-    # a passing declaration set clears every gate (the happy path through the check)
-    await svc._validate_attach_values(checked, {}, {"n": 3})
-
-
-async def test_validate_attach_values_check_string_message_and_eval_error(svc: StatesService) -> None:
-    stringy = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"x": {"type": "string"}}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
-                "check": {"content": 'if .n > 0 then true else "n must be positive" end'},
-            },
-        }
-    )
-    with pytest.raises(TemplateValidationError, match="n must be positive"):
-        await svc._validate_attach_values(stringy, {}, {"n": -1})
-
-    erroring = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"x": {"type": "string"}}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
-                "check": {"content": '.n | error("boom")'},
-            },
-        }
-    )
-    with pytest.raises(TemplateValidationError, match="failed to evaluate"):
-        await svc._validate_attach_values(erroring, {}, {"n": 1})
-
-
-async def test_a_pool_fault_in_the_declarations_check_is_not_the_author_s_error(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _worker_lost(*_args: object, **_kwargs: object) -> object:
-        raise ComputeWorkerLostError("the compute worker ended before it returned a result")
-
-    checked = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"x": {"type": "string"}}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
-                "check": {"content": ".n > 0"},
-            },
-        }
-    )
-    monkeypatch.setattr(attachments_mod, "run_jq_first", _worker_lost)
-    with pytest.raises(ComputeWorkerLostError):
-        await svc._validate_attach_values(checked, {}, {"n": 1})
-
-
-async def test_a_declarations_check_past_its_budget_is_the_author_s_refusal(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _budget_exceeded(*_args: object, **_kwargs: object) -> object:
-        raise JqBudgetExceededError("jq evaluation exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed")
-
-    checked = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"x": {"type": "string"}}},
-            "declarations": {
-                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
-                "check": {"content": ".n > 0"},
-            },
-        }
-    )
-    monkeypatch.setattr(attachments_mod, "run_jq_first", _budget_exceeded)
-    with pytest.raises(TemplateValidationError) as excinfo:
-        await svc._validate_attach_values(checked, {}, {"n": 1})
-    assert str(excinfo.value) == (
-        "template 'm' declarations check failed to evaluate: "
-        "jq evaluation exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed"
-    )
-
-
-def test_validate_attach_path_refusals(svc: StatesService) -> None:
-    with pytest.raises(AttachConflictError, match="must be a list"):
-        svc._validate_attach_path("not-a-list")
-    with pytest.raises(AttachConflictError, match="non-empty object key"):
-        svc._validate_attach_path([""])
-    with pytest.raises(AttachConflictError, match="non-empty object key"):
-        svc._validate_attach_path([123])
 
 
 # A fragment carrying ``$id`` at its root: valid alone, refused once placed below a state's root.

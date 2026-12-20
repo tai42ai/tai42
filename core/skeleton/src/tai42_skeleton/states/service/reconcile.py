@@ -16,6 +16,7 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import StateSubject, StateTemplateReconcile
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.states.template_jq import rebase_op, record_subtree
+from tai42_kit.states.templates import RECONCILE_JQ_VARIABLES, validate_template
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import run_jq_first
 
@@ -26,7 +27,6 @@ from tai42_skeleton.states.service.reconcile_support import (
     _reconcile_orphans_extra,
     _reconcile_refusal,
 )
-from tai42_skeleton.states.templates import validate_template
 
 
 class _ReconcileMixin(_StatesServiceBase):
@@ -128,7 +128,7 @@ class _ReconcileMixin(_StatesServiceBase):
                 "close",
                 reconcile.close,
                 subtree,
-                variables={"id": item["id"], "resolution": resolution},
+                values=(item["id"], resolution),
                 template_name=context.template.name,
             )
             if not isinstance(ops, list):
@@ -148,7 +148,7 @@ class _ReconcileMixin(_StatesServiceBase):
             "orphans",
             reconcile.orphans,
             subtree,
-            variables={"previous": previous, "new": new},
+            values=(previous, new),
             template_name=template_name,
         )
         if not isinstance(result, list):
@@ -182,10 +182,13 @@ class _ReconcileMixin(_StatesServiceBase):
         text: TemplatedText,
         data: Any,
         *,
-        variables: dict[str, Any] | None = None,
+        values: tuple[Any, ...] = (),
         template_name: str,
     ) -> Any:
-        """One reconcile jq program over its ``.`` (``data``) with the per-label ``variables`` bound as ``$name``.
+        """One reconcile jq program over its ``.`` (``data``) with ``values`` bound to the label's variables.
+
+        ``values`` line up with the label's names in :data:`RECONCILE_JQ_VARIABLES`, the names its
+        program was compiled with; each is bound as ``$name``.
 
         Its body is a templated text rendered to jq text IMMEDIATELY before it runs — a body whose stored
         resource cannot be fetched, or that cannot be rendered, is a LOUD refusal naming the program. The
@@ -196,6 +199,7 @@ class _ReconcileMixin(_StatesServiceBase):
             expr = await tai42_app.storage.resource_manager.render_templated_text(text)
         except TemplateRenderError as exc:
             raise TemplateValidationError(f"template {template_name!r} reconcile {label} {exc}") from exc
+        variables = dict(zip(RECONCILE_JQ_VARIABLES[label], values, strict=True))
         try:
             return await run_jq_first(expr, data, variables=variables)
         except JqProgramError as exc:
