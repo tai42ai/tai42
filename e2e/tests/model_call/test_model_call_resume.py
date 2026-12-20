@@ -105,8 +105,8 @@ async def test_a_resume_runs_as_the_account_that_paused_whoever_answered(
     await answer(stack.api(), first, "from another administrator")
     second = (await pending_with(asker, two))["interaction_id"]
 
-    (asked,) = decoded_records(stack, f"agent_async_ask:{first}")
-    (asked_again,) = decoded_records(stack, f"agent_async_ask:{second}")
+    (asked,) = decoded_records(stack, f"model_call_async_ask:{first}")
+    (asked_again,) = decoded_records(stack, f"model_call_async_ask:{second}")
     assert asked_again["stored_identity"] == asked["stored_identity"]
     await asker.post(f"/api/interactions/{second}/cancel")
 

@@ -158,12 +158,17 @@ async def test_a_client_that_leaves_once_the_run_has_paused_leaves_it_parked_and
     llm_stub.reset()
     llm_stub.script(
         [
-            {"tool_call": {"name": "e2e_agent_async_ask", "arguments": {"question": question, "expiry_seconds": 3600}}},
+            {
+                "tool_call": {
+                    "name": "e2e_model_call_async_ask",
+                    "arguments": {"question": question, "expiry_seconds": 3600},
+                }
+            },
             {"content": "answered later"},
         ]
     )
 
-    await left_at(api, {"input": text_input(uniq("ask")), "tools": ["e2e_agent_async_ask"]}, "result")
+    await left_at(api, {"input": text_input(uniq("ask")), "tools": ["e2e_model_call_async_ask"]}, "result")
 
     row = await new_ended_row(api, seen, "api:model-call")
     assert row["outcome"] == "parked", row

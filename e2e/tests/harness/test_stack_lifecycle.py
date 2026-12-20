@@ -94,7 +94,7 @@ async def test_a_multi_worker_serve_gets_the_worker_healthcheck_window(
 def test_harness_never_sets_multiproc_env() -> None:
     # A sentinel carrying EVERY coordinate any profile needs — including the ones
     # only some backends/profiles read (a broker URL for celery, the checkpoint
-    # Redis for the agents-redis profile, the Studio dist) — so the sweep renders
+    # Redis for the checkpoint-redis profile, the Studio dist) — so the sweep renders
     # all thirteen profiles on every backend leg rather than erroring on one.
     sentinel = never_booted_resources(
         llm_base_url=f"{UNSERVED_URL}/v1",

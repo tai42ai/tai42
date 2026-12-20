@@ -39,7 +39,7 @@ from tai42_contract.states.models import ConsumerLink, ConsumerRow
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.model_call.composed_tools import composed_tools
-from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
 from tai42_skeleton.operations.reference_graph import settled_target
 
 #: Consumer ``kind`` labels the Consumers view badges by.
@@ -178,14 +178,8 @@ async def presets_lister(state: str) -> Sequence[ConsumerRow]:
     if await _declared_subject_kinds(state) is None:
         return []
     bodies = await instance.app.presets.list_active_bodies()
-    saved_calls = {name: body for name, body in bodies.items() if await _reads_as_saved_model_call(body)}
+    saved_calls = {name: body for name, body in bodies.items() if settled_target(body.base_tool) == MODEL_CALL_TOOL}
     return preset_consumer_rows(saved_calls)
-
-
-async def _reads_as_saved_model_call(body: PresetBody) -> bool:
-    """Whether ``body``'s ``fixed_kwargs`` reach a model call as given: its base settles on one."""
-    target = settled_target(body.base_tool)
-    return target is not None and await instance.app.tools.run_kind(target) == MODEL_CALL_RUN_KIND
 
 
 def register_platform_consumer_listers() -> None:

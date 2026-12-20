@@ -34,7 +34,6 @@ from tai42_e2e.manifests import (
     build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
-    build_agent_route_park_stack,
     build_agents_stack,
     build_api_router_stack,
     build_async_park_authz_stack,
@@ -73,6 +72,7 @@ from tai42_e2e.manifests import (
     build_projection_stack,
     build_recycle_stack,
     build_replicas_stack,
+    build_route_park_stack,
     build_runs_scope_stack,
     build_sandbox_local_claude_stack,
     build_sandbox_local_stack,
@@ -790,26 +790,19 @@ def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 
 @pytest.fixture(scope="module")
-def agent_route_park_stack(
+def route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile on DURABLE agent state with no model access, yielding ``(stack, root_token)``:
-    its web route doors park caller asks in-process.
+    """The bridge profile with no model access, yielding ``(stack, root_token)``: its web route doors
+    park caller asks in-process.
 
-    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too), and gated
-    on the module-capable checkpoint Redis."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
+    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too)."""
     with boot_seeded_stack(
         infra,
-        tmp_path_factory.mktemp("agent-route-park"),
-        build_agent_route_park_stack,
+        tmp_path_factory.mktemp("route-park"),
+        build_route_park_stack,
         functools.partial(seed_bridge_authz, infra),
-        allocate_checkpoint_db=True,
     ) as booted:
         yield booted
 

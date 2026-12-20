@@ -262,18 +262,18 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
 
 # The model call's async-park leg. Unlike the consumer-driver probes above, the MODEL CALL is the
 # consumer: a model call that can pause binds the ``model_call_resume`` continuation around its
-# drive, so this tool binds NO continuation. ``e2e_agent_async_ask`` asks under the identity the
+# drive, so this tool binds NO continuation. ``e2e_model_call_async_ask`` asks under the identity the
 # turn's door bound, then returns the ``SuspendedInteraction`` the in-process tool seam stamps into
 # the park marker the model call's pause hook stops on.
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
-async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: str = "kill") -> object:
+async def e2e_model_call_async_ask(question: str, expiry_seconds: float, on_expiry: str = "kill") -> object:
     """Async ``ask`` a model call's tool call reaches, parking the model call's run.
 
     ``ask`` stores the execution identity the turn's door bound as the parked interaction's
     ``continuation_identity``, and the resolution door rebinds exactly that identity to fire
     the resume.
 
-    RPUSHes ``{pid, stored_identity}`` onto ``e2e:rec:agent_async_ask:{interaction_id}`` so a
+    RPUSHes ``{pid, stored_identity}`` onto ``e2e:rec:model_call_async_ask:{interaction_id}`` so a
     spec reads that the ask ran EXACTLY ONCE (a resume substitutes the answer, never re-runs
     this tool) and which identity the park stored. Returns the ``SuspendedInteraction`` so the
     tool seam converts it to the reserved park marker."""
@@ -287,7 +287,7 @@ async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: s
     suspended = parked(await ask(question, mode="async", expiry_at=expiry_at, on_expiry=_on_expiry_policy(on_expiry)))
     assert bound is not None  # the async park refuses a run with no bound identity
     await push_probe_record(
-        f"agent_async_ask:{suspended.interaction_id}", {"pid": os.getpid(), "stored_identity": bound.user_id}
+        f"model_call_async_ask:{suspended.interaction_id}", {"pid": os.getpid(), "stored_identity": bound.user_id}
     )
     return suspended
 

@@ -1,7 +1,7 @@
 """An async ``ask`` inside a model call pauses the run, which goes on when the question is answered.
 
 Over ``model_call_stack`` (two replicas on the redis checkpoint store, the pause index on the stack's Redis), the
-scripted model calls ``e2e_agent_async_ask``: the call answers its ``pause`` in the answer's place, its row
+scripted model calls ``e2e_model_call_async_ask``: the call answers its ``pause`` in the answer's place, its row
 ``parked``; the answer through the other worker's answer door resumes the run on the ``continuation`` door, a second
 row of kind ``model-call`` under the same ``interaction_id``, the answer reaching the model as the tool's result; the
 stream's ``result`` carries the pause with no ``message.final`` before it; an expiry at ``on_expiry="resume"``

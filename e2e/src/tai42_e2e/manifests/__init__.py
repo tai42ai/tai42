@@ -12,10 +12,7 @@ from tai42_e2e.manifests.agent_templates import (
     build_hand_listed_skill_stack,
     with_fake_kinds,
 )
-from tai42_e2e.manifests.agents import (
-    build_agent_route_park_stack,
-    build_agents_stack,
-)
+from tai42_e2e.manifests.agents import build_agents_stack
 from tai42_e2e.manifests.auth import (
     _SETUP_TOKEN,
     MCP_DOOR_AUTHORIZATION_SERVER,
@@ -56,6 +53,7 @@ from tai42_e2e.manifests.bridge import (
     build_bridge_stack,
     build_media_bridge_no_store_stack,
     build_media_bridge_stack,
+    build_route_park_stack,
     build_web_media_expiry_stack,
     build_web_media_no_store_stack,
     build_web_media_stack,
@@ -331,7 +329,6 @@ __all__ = [
     "build_access_controlled_doors_stack",
     "build_accounts_fresh_stack",
     "build_accounts_stack",
-    "build_agent_route_park_stack",
     "build_agent_templates_stack",
     "build_agents_stack",
     "build_api_router_stack",
@@ -397,6 +394,7 @@ __all__ = [
     "build_replicas_mcp_stack",
     "build_replicas_stack",
     "build_resilience_mcp_stack",
+    "build_route_park_stack",
     "build_router_merge_stack",
     "build_runs_scope_stack",
     "build_sandbox_local_claude_stack",

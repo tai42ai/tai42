@@ -319,9 +319,9 @@ async def _assert_no_door_notice(web: WebChatClient) -> None:
     "setting:CHANNEL_WEB_SESSION_COOKIE_SECURE=false",
 )
 async def test_thread_delete_tears_down_a_route_parked_caller_ask(
-    agent_route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+    route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
-    stack, token = agent_route_park_stack
+    stack, token = route_park_stack
     web, route_name, park = await _open_held_route_and_park(stack, token, uniq, tag="ktd")
     subj = park["subject"]
     thread_id = subj["by_kind"]["thread"]
@@ -344,9 +344,9 @@ async def test_thread_delete_tears_down_a_route_parked_caller_ask(
     "setting:CHANNEL_WEB_SESSION_COOKIE_SECURE=false",
 )
 async def test_route_delete_tears_down_a_route_parked_caller_ask(
-    agent_route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+    route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
-    stack, token = agent_route_park_stack
+    stack, token = route_park_stack
     web, route_name, park = await _open_held_route_and_park(stack, token, uniq, tag="krd")
     subj = park["subject"]
 
@@ -369,9 +369,9 @@ async def test_route_delete_tears_down_a_route_parked_caller_ask(
     "setting:CHANNEL_WEB_SESSION_COOKIE_SECURE=false",
 )
 async def test_person_erase_tears_down_a_route_parked_caller_ask(
-    agent_route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+    route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
-    stack, token = agent_route_park_stack
+    stack, token = route_park_stack
     web, _route_name, park = await _open_held_route_and_park(stack, token, uniq, tag="kpe", multichannel=True)
     subj = park["subject"]
     person_id = subj["by_kind"]["person"]
@@ -396,9 +396,9 @@ async def test_person_erase_tears_down_a_route_parked_caller_ask(
     "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1",
 )
 async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_failed(
-    agent_route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
+    route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
-    stack, token = agent_route_park_stack
+    stack, token = route_park_stack
     api = _api(stack, token)
     identity = uniq("ua-site").replace("_", "-")
     route_name = uniq("ua-route").replace("_", "-")
@@ -447,9 +447,9 @@ async def test_a_route_started_user_ask_killed_by_expiry_delivers_one_door_faile
     "setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1",
 )
 async def test_a_route_started_user_ask_lapsed_past_its_horizon_is_surfaced_once(
-    agent_route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str], on_expiry: str
+    route_park_stack: tuple[TaiStack, str], uniq: Callable[[str], str], on_expiry: str
 ) -> None:
-    stack, token = agent_route_park_stack
+    stack, token = route_park_stack
     api = _api(stack, token)
     identity = uniq("lp-site").replace("_", "-")
     route_name = uniq("lp-route").replace("_", "-")

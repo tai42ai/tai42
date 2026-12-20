@@ -52,7 +52,14 @@ async def test_a_run_that_pauses_prints_its_pause_and_exits_zero(
     question = uniq("pause here")
     llm_stub.reset()
     llm_stub.script(
-        [{"tool_call": {"name": "e2e_agent_async_ask", "arguments": {"question": question, "expiry_seconds": 3600}}}]
+        [
+            {
+                "tool_call": {
+                    "name": "e2e_model_call_async_ask",
+                    "arguments": {"question": question, "expiry_seconds": 3600},
+                }
+            }
+        ]
     )
 
     result = await asyncio.to_thread(
@@ -64,7 +71,7 @@ async def test_a_run_that_pauses_prints_its_pause_and_exits_zero(
         "call",
         uniq("ask"),
         "--tool",
-        "e2e_agent_async_ask",
+        "e2e_model_call_async_ask",
     )
 
     pause = cli_json(result)["pause"]

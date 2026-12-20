@@ -303,8 +303,9 @@ class HarnessSettings(BaseSettings):
 
     # The module-capable Redis (RediSearch + RedisJSON) the langgraph redis
     # checkpoint/store provider requires (the plain shared ``redis_url`` lacks the
-    # modules). Unset by default: the agents-redis checkpoint suite skips with a compose
-    # hint when absent. Each stack that needs it is pinned to its own logical DB here.
+    # modules). Unset by default: the ``checkpoint_providers`` redis stack skips with a
+    # compose hint and the ``model_call`` stacks error when absent. Each stack that needs
+    # it is pinned to its own logical DB here.
     checkpoint_redis_url: str | None = None
 
     # The shared Postgres admin connection. The harness connects here to create

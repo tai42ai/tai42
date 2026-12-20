@@ -58,7 +58,8 @@ def connect_infra(settings: HarnessSettings, target: Target | None = None) -> In
             checkpoint_redis.check_reachable()
         except Exception as exc:
             raise InfraUnavailableError(
-                f"Checkpoint Redis not reachable ({exc}). Start it with `docker compose --profile agents-redis up -d`."
+                f"Checkpoint Redis not reachable ({exc}). "
+                "Start it with `docker compose --profile checkpoint-redis up -d`."
             ) from exc
         try:
             # The checkpoint Redis exists only for its modules; a module-free image
@@ -67,7 +68,7 @@ def connect_infra(settings: HarnessSettings, target: Target | None = None) -> In
         except Exception as exc:
             raise InfraUnavailableError(
                 f"Checkpoint Redis lacks the RediSearch/RedisJSON modules the langgraph redis provider needs "
-                f"({exc}). Use a module-capable image (redis:8); `docker compose --profile agents-redis up -d`."
+                f"({exc}). Use a module-capable image (redis:8); `docker compose --profile checkpoint-redis up -d`."
             ) from exc
     pg_admin.ensure_template()
     return Infra(
@@ -128,7 +129,7 @@ def allocate_resources(
     if allocate_checkpoint_db and infra.checkpoint_redis is None:
         raise RuntimeError(
             "allocate_checkpoint_db=True but the checkpoint Redis is not configured "
-            "(set TAI_E2E_CHECKPOINT_REDIS_URL and start `docker compose --profile agents-redis up -d`)"
+            "(set TAI_E2E_CHECKPOINT_REDIS_URL and start `docker compose --profile checkpoint-redis up -d`)"
         )
     idx = infra.redis.allocate_db()
     checkpoint_idx: int | None = None

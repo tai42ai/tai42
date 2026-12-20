@@ -25,7 +25,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 #: The probe tool that asks asynchronously.
-ASK = "e2e_agent_async_ask"
+ASK = "e2e_model_call_async_ask"
 
 #: The probe tool that holds its call until the harness releases it.
 HOLD = "e2e_hold_until_released"

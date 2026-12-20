@@ -214,21 +214,15 @@ def test_schedules_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyP
 
 
 def _stored_presets_app(monkeypatch: pytest.MonkeyPatch, bodies: dict[str, PresetBody]) -> SimpleNamespace:
-    """A fake app storing ``bodies`` as the active and registered presets; a run kind walks a preset's base chain."""
+    """A fake app storing ``bodies`` as the active and registered presets."""
 
     async def _bodies():
         return bodies
-
-    async def _run_kind(name: str) -> str:
-        while name in bodies:
-            name = bodies[name].base_tool
-        return "model-call" if name == "model_call" else "tool"
 
     return _fake_app(
         monkeypatch,
         kinds={"thread"},
         presets=SimpleNamespace(list_active_bodies=_bodies),
-        tools=SimpleNamespace(run_kind=_run_kind),
         preset_manager=SimpleNamespace(is_registered=bodies.__contains__, get_spec=bodies.__getitem__),
     )
 
@@ -255,6 +249,16 @@ def test_presets_lister_reads_no_body_over_a_preset_with_an_authored_input(monke
         "routed": authored,
         "bad-shape": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": "abc"}),
         "other-meaning": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": ["state_merge"]}),
+    }
+    _stored_presets_app(monkeypatch, bodies)
+    assert _run(consumers_mod.presets_lister("alerts")) == []
+
+
+def test_presets_lister_reads_no_body_over_an_extension_branch_of_the_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies = {
+        "branched": PresetBody(base_tool="model_call_exta", description="d", fixed_kwargs={"tools": ["state_merge"]})
     }
     _stored_presets_app(monkeypatch, bodies)
     assert _run(consumers_mod.presets_lister("alerts")) == []

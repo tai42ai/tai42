@@ -934,7 +934,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
-      redis-agents:
+      redis-checkpoint:
         image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:8' || '' }}
         ports: ["6380:6379"]
         options: >-

@@ -134,13 +134,14 @@ backend seam, so the non-default backend legs deselect it with
 
 The langgraph `redis` checkpoint/store provider needs the RediSearch + RedisJSON
 modules, which `redis:7-alpine` does not carry. A second, module-capable Redis is
-compose-gated behind the `agents-redis` profile and pointed at by
-`TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`); the specs that drive it skip
-loudly with the compose hint when it is unset, and session start fails loudly if
+compose-gated behind the `checkpoint-redis` profile and pointed at by
+`TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`). When it is unset the
+`checkpoint_providers` redis stack skips loudly with the compose hint and the
+`model_call` stacks error at resource allocation; session start fails loudly if
 the URL points at an image without the modules.
 
 ```bash
-docker compose --profile agents-redis up -d
+docker compose --profile checkpoint-redis up -d
 ```
 
 ## Bug classes
