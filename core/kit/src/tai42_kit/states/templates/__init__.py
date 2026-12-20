@@ -17,10 +17,25 @@ set is refused.
   ``{"$parameter": "<name>"}`` markers in a fragment with supplied values.
 - :func:`~tai42_kit.states.templates.regimes.regime_for` names the writer regime governing a
   record path.
+- :func:`~tai42_kit.states.templates.attach_rules.validate_attach_path` checks an attach's path
+  and :func:`~tai42_kit.states.templates.attach_rules.validate_attach_values` its parameter
+  values and declarations against the template;
+  :func:`~tai42_kit.states.templates.attach_rules.effective_parameters` is the parameter map an
+  attach stores.
+- :func:`~tai42_kit.states.templates.compose.compose_effective_schema` places each attachment's
+  substituted (and, when the template traces, ``_trace``-stamped by
+  :func:`~tai42_kit.states.templates.trace.inject_trace`) fragment into a base schema: the state's
+  effective schema.
 """
 
 from __future__ import annotations
 
+from tai42_kit.states.templates.attach_rules import (
+    effective_parameters,
+    validate_attach_path,
+    validate_attach_values,
+)
+from tai42_kit.states.templates.compose import compose_effective_schema
 from tai42_kit.states.templates.model import TEMPLATE_KIND, StateTemplate
 from tai42_kit.states.templates.parameters import substitute_parameters
 from tai42_kit.states.templates.programs import (
@@ -42,8 +57,12 @@ __all__ = [
     "TEMPLATE_KIND",
     "StateTemplate",
     "compile_programs",
+    "compose_effective_schema",
+    "effective_parameters",
     "regime_for",
     "substitute_parameters",
+    "validate_attach_path",
+    "validate_attach_values",
     "validate_template",
     "validate_template_document",
     "validate_template_fragment",
