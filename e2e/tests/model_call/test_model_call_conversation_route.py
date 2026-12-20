@@ -59,7 +59,7 @@ async def test_an_address_s_messages_are_answered_with_memory_and_another_addres
     second = await route_message(api, route, user, uniq("second"), wait_seconds=_WAIT_SECONDS)
     await route_message(api, route, other, uniq("other"), wait_seconds=_WAIT_SECONDS)
 
-    assert (answered["answer"], second["answer"]) == (first_answer, "remembered")
+    assert (answered["answer"]["answer"], second["answer"]["answer"]) == (first_answer, "remembered")
     assert holds(sent_messages(llm_stub, 1), first)
     assert holds(sent_messages(llm_stub, 1), first_answer)
     assert not holds(sent_messages(llm_stub, 2), first)
@@ -88,7 +88,7 @@ async def test_a_message_s_image_reaches_the_model(
         attachments=[served_attachment("image", media_id)],
     )
 
-    assert answered["answer"] == "a pixel"
+    assert answered["answer"]["answer"] == "a pixel"
     users = [message for message in sent_messages(llm_stub) if message["role"] == "user"]
     assert len(image_urls(users[-1])) == 1
 
@@ -132,5 +132,5 @@ async def test_a_start_expr_that_sets_thread_is_refused(
     record = await route_outcome(api, route, sent["message_id"])
 
     assert record["answer_status"] == "error", record
-    assert _THREAD_OWNED in str(record["answer"]), record
+    assert record["error"] == _THREAD_OWNED, record
     assert llm_stub.requests == []

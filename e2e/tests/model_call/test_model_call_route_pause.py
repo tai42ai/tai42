@@ -16,18 +16,23 @@ from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CA
 
 from tai42_e2e.api_routes import api_route, route_message, route_outcome
 from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route, wait_channel_acts
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.pending_asks import left_the_inbox, pending_ids
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_route_targets import operator_sends
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 
 from ._model_call_pause_support import ASK, HOLD, answer, asking, held, holding, pending_with, row_with
 from ._model_call_support import (
     MODEL_CALL_TOOL,
     message_text,
+    model_call_rows,
     registered_preset,
+    seen_runs,
     sent_messages,
     slug,
     tool_messages,
@@ -39,6 +44,18 @@ pytestmark = pytest.mark.needs(
 
 _WAIT_SECONDS = 20
 _CALL = f'{{input: {{text: .message, unseen: .turn.lines}}, tools: ["{ASK}", "{HOLD}"]}}'
+
+
+async def _turn_s_call_started(api: ApiClient, seen: set[str]) -> None:
+    """Return once a route turn's model call whose run is not in ``seen`` has started."""
+
+    async def started() -> bool:
+        return any(
+            row["door"] == "api:conversations-messages" and row["runId"] not in seen
+            for row in await model_call_rows(api)
+        )
+
+    await wait_for_async(started, deadline=SESSION_DEADLINE, message="the turn's model call never started")
 
 
 async def test_a_paused_turn_s_end_is_delivered_to_its_address(
@@ -84,7 +101,7 @@ async def test_a_message_while_a_question_to_a_person_is_open_withdraws_it_and_i
     interaction_id = (await pending_with(api, question))["interaction_id"]
     second = await route_message(api, route, user, uniq("second"), wait_seconds=_WAIT_SECONDS)
 
-    assert second["answer"] == "answered anyway"
+    assert second["answer"]["answer"] == "answered anyway"
     await left_the_inbox(api, interaction_id)
     assert tool_messages(sent_messages(llm_stub)) == [f"withdrawn: {LATER_CALL_CAUSE}"]
 
@@ -111,7 +128,7 @@ async def test_a_message_a_program_holds_while_a_question_is_open_is_handed_at_t
     await row_with(api, interaction_id, "continuation")
     answered = await route_message(api, route, user, third, wait_seconds=_WAIT_SECONDS)
 
-    assert answered["answer"] == "caught up"
+    assert answered["answer"]["answer"] == "caught up"
     users = [message_text(message) for message in sent_messages(llm_stub) if message["role"] == "user"]
     assert users == [first, kept, third]
 
@@ -141,8 +158,11 @@ async def test_a_turn_stopped_while_its_call_waits_on_a_resuming_run_hands_its_m
     await answer(api, (await pending_with(api, question))["interaction_id"], "go on")
     await held(stack, hold)
     await operator_sends(api, route, thread_id, sent)
-    await route_message(api, route, user, waiting, wait_seconds=0)
+    seen = await seen_runs(api)
+    stopped = await route_message(api, route, user, waiting, wait_seconds=0)
+    await _turn_s_call_started(api, seen)
     last = await route_message(api, route, user, newer, wait_seconds=0)
+    assert (await route_outcome(api, route, stopped["message_id"]))["answer_status"] == "superseded"
     stack.infra.redis.release(hold)
 
     assert (await route_outcome(api, route, last["message_id"]))["answer"] == "caught up"

@@ -68,7 +68,7 @@ async def test_a_model_call_in_a_session_s_bridge_call_asks_as_the_session(
 ) -> None:
     api = person(model_call_stack, uniq)
     question, answer, final = uniq("nested question"), uniq("nested answer"), uniq("nested final")
-    arguments = {"input": {"text": uniq("ask inside")}, "tools": ["e2e_model_call_async_ask"]}
+    arguments = {"input": {"text": uniq("ask inside")}, "tools": ["ask"]}
     agent = await template(
         api, uniq, tools=[MODEL_CALL_TOOL], kind_settings={"call_tool": MODEL_CALL_TOOL, "call_arguments": arguments}
     )
@@ -76,12 +76,7 @@ async def test_a_model_call_in_a_session_s_bridge_call_asks_as_the_session(
     llm_stub.reset()
     llm_stub.script(
         [
-            {
-                "tool_call": {
-                    "name": "e2e_model_call_async_ask",
-                    "arguments": {"question": question, "expiry_seconds": 3600},
-                }
-            },
+            {"tool_call": {"name": "ask", "arguments": {"question": question, "mode": "async"}}},
             {"content": final},
         ]
     )

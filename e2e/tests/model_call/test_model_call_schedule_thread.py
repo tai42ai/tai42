@@ -1,7 +1,8 @@
 """A schedule's model call on a ``thread``: remembered from one fire to the next.
 
-Over ``model_call_stack``, a schedule of a person's: its second fire's request holds the first fire's answer; and where
-the first fire paused on a question, the second withdraws it and is answered over the withdrawn result.
+Over ``model_call_stack``, a schedule that runs as a named key: its second fire's request holds the first fire's
+answer; and where the first fire paused on a question, the second withdraws it and is answered over the withdrawn
+result.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CA
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
@@ -46,6 +48,7 @@ async def _scheduled(api: ApiClient, name: str, arguments: dict[str, Any]) -> As
             "tool_kwargs": arguments,
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": name,
+            "runs_as": ROOT_KEY_ID,
         },
     )
     try:

@@ -22,6 +22,7 @@ from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.media_uploads import uploaded_media
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.session_route_targets import served_attachment
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
@@ -118,14 +119,14 @@ async def test_through_the_recording_channel_s_door_the_answer_reaches_the_addre
 ) -> None:
     stack = model_call_stack
     key = person_key(stack, uniq)
-    api = stack.api()
+    api = key.api(stack.base_url())
     identity, sender, text, answer = uniq("line"), uniq("sender"), uniq("channel-door"), uniq("answer")
     seen = await seen_runs(api)
     llm_stub.reset()
     llm_stub.script([{"content": answer}])
 
     async with recording_route(
-        key.api(stack.base_url()),
+        api,
         slug(uniq, "mc-channel-route"),
         channel=RECORDING_CHANNEL,
         our_identity=identity,
@@ -149,7 +150,7 @@ async def test_a_channel_message_s_image_reaches_the_model_and_is_then_read_by_i
     api = key.api(stack.base_url())
     identity, sender, text, answer = uniq("line"), uniq("sender"), uniq("channel-image"), uniq("answer")
     image = served_attachment("image", await uploaded_media(api, "photo.png", "image/png", TINY_PNG))
-    seen = await seen_runs(stack.api())
+    seen = await seen_runs(api)
     llm_stub.reset()
     llm_stub.script([{"content": answer}, {"content": "the same image"}])
 
@@ -174,7 +175,7 @@ async def test_a_channel_message_s_image_reaches_the_model_and_is_then_read_by_i
         (answered,) = await wait_channel_acts(stack, sender, "notify")
 
     assert answered["message"] == answer
-    await _assert_a_model_call_on(stack.api(), llm_stub, seen, f"channel:{RECORDING_CHANNEL}", text)
+    await _assert_a_model_call_on(api, llm_stub, seen, f"channel:{RECORDING_CHANNEL}", text)
     again = await called(person(stack, uniq), {"input": {"text": "again", "attachments": [image["url"]]}})
     assert again["answer"] == "the same image"
     for index in range(2):
@@ -203,6 +204,7 @@ async def test_through_a_schedule_fire(
             "tool_kwargs": {"input": {"text": text, "attachments": [{"file": resource_id}]}},
             "cadence": {"kind": "interval", "every": _SCHEDULE_INTERVAL_SECONDS},
             "schedule_name": name,
+            "runs_as": ROOT_KEY_ID,
         },
     )
     try:
@@ -222,6 +224,7 @@ async def _hook(api: ApiClient, topic: str, text: str) -> None:
             "target_kind": "tool",
             "target_name": MODEL_CALL_TOOL,
             "tool_kwargs": {"input": text_input(text)},
+            "runs_as": ROOT_KEY_ID,
         },
     )
 
@@ -249,7 +252,9 @@ async def test_through_a_trigger_link_fire(
     llm_stub.reset()
     llm_stub.script([{"content": "linked"}])
     await _hook(api, topic, text)
-    link = await api.post("/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": None})
+    link = await api.post(
+        "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": None, "runs_as": ROOT_KEY_ID}
+    )
 
     fired = await ApiClient(model_call_stack.origin()).request_raw("GET", f"/trigger/{link['token']}")
 

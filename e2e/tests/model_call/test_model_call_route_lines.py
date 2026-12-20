@@ -189,7 +189,7 @@ async def test_a_turn_stopped_after_its_write_hands_neither_its_lines_nor_its_me
     answered = await route_message(api, route, user, newer, wait_seconds=_WAIT_SECONDS)
     stack.infra.redis.release(hold)
 
-    assert answered["answer"] == "after the stop"
+    assert answered["answer"]["answer"] == "after the stop"
     assert _spoken(llm_stub) == [
         ("user", "zero"),
         ("assistant", "zeroth"),

@@ -22,6 +22,7 @@ from tai42_e2e.api_routes import api_route, route_message
 from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.probe_records import record_values
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay
@@ -68,6 +69,7 @@ async def _events_recorded(stack: TaiStack, uniq: Callable[[str], str], topic: s
             "target_kind": "tool",
             "target_name": "e2e_record",
             "start_expr": {"content": f'{{key: "{key}", value: .interaction_id}}'},
+            "runs_as": ROOT_KEY_ID,
         },
     )
     return key

@@ -21,6 +21,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, run_tai, running_tai
 from tai42_e2e.waiting import wait_for_async
 
+from ._model_call_pause_support import paused_on, pending_with
 from ._model_call_support import image_urls, new_ended_row, seen_runs, sent_messages
 
 pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "cli", "setting:checkpoint:redis")
@@ -74,9 +75,8 @@ async def test_a_run_that_pauses_prints_its_pause_and_exits_zero(
         "e2e_model_call_async_ask",
     )
 
-    pause = cli_json(result)["pause"]
-    assert pause["suspended"]["interaction_id"], pause
-    assert question in str(pause), pause
+    pending = await pending_with(key.api(model_call_stack.base_url()), question)
+    assert paused_on(cli_json(result)) == pending["interaction_id"]
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["stream", "json"])
