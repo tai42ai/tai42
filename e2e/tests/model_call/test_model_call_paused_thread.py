@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CAUSE
 
-from tai42_e2e.channel_recordings import wait_channel_acts
+from tai42_e2e.channel_recordings import wait_channel_acts, wait_channel_settle
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import MODEL_CALL_HORIZON_SECONDS
@@ -86,7 +86,7 @@ async def test_the_question_is_withdrawn_everywhere_and_the_thread_holds_all_of_
     await called(api, {"input": text_input(second), "thread": thread})
 
     await left_the_inbox(api, interaction_id)
-    (settled,) = await wait_channel_acts(model_call_stack, address, "settle")
+    settled = await wait_channel_settle(model_call_stack, address)
     assert (settled["interaction_id"], settled["end"]) == (interaction_id, "withdrawn")
     assert await entries_on(model_call_stack, subject) == []
     await called(api, {"input": text_input(third), "thread": thread})

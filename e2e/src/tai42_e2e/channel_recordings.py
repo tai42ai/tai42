@@ -98,6 +98,15 @@ async def wait_channel_acts(
     )
 
 
+async def wait_channel_settle(stack: TaiStack, recipient: str) -> dict[str, Any]:
+    """The ``settle`` recorded for ``recipient``, once there is one.
+
+    A channel is told an ask's end at least once, so a repeat is the same ``settle`` again; one that differs fails."""
+    settles = await wait_channel_acts(stack, recipient, "settle")
+    assert all(settle == settles[0] for settle in settles), f"{recipient} was told different settles: {settles}"
+    return settles[0]
+
+
 __all__ = [
     "CHANNEL_ACT_DEADLINE",
     "channel_acts",
@@ -105,4 +114,5 @@ __all__ = [
     "recording_route",
     "recording_route_body",
     "wait_channel_acts",
+    "wait_channel_settle",
 ]

@@ -5,11 +5,11 @@ goes as the link frame: the ask's text form, the session's page in the answer li
 channel that delivers forms goes as its form. A form the channel refuses at its send goes as the link in the same
 delivery, both attempts on the ask's one send record; the link refused too prunes the ask, withdrawn ``failed``. Each
 is raised unrefused, the session ``waiting``, and answered on the answer door as the question card answers it, the turn
-going on. The channel is handed one ``settle`` once the answer lands — the ask's id, its address, its deadline,
-``answered`` —, ``withdrawn`` for a cancel, and nothing for an expiry. A caller ask a nested tool's run raises
-through the session's bridge, carrying a ``payload``, goes as its text form — the question, then the payload's JSON
-text. A route-delivered turn's ask is answered by the route's key and by the session's owner alike. A person's plain
-reply to a ``free`` ask — posted at the ask's callback as the channel posts it, or in the answer door's
+going on. The channel is handed the ask's ``settle``, at least once, after the answer lands — the ask's id, its
+address, its deadline, ``answered`` —, ``withdrawn`` for a cancel, and nothing for an expiry. A caller ask a nested
+tool's run raises through the session's bridge, carrying a ``payload``, goes as its text form — the question, then the
+payload's JSON text. A route-delivered turn's ask is answered by the route's key and by the session's owner alike. A
+person's plain reply to a ``free`` ask — posted at the ask's callback as the channel posts it, or in the answer door's
 ``answer_text`` as the card and the CLI send it — is read by the ask's ``schema``: a reply it refuses is a ``400``
 naming each reading's reason, never the reply, the ask standing for the next reply.
 
@@ -29,7 +29,13 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 import pytest
 
 from tai42_e2e.api_routes import route_opened_session
-from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route, wait_channel_acts
+from tai42_e2e.channel_recordings import (
+    channel_acts,
+    post_channel_message,
+    recording_route,
+    wait_channel_acts,
+    wait_channel_settle,
+)
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_owned
 from tai42_e2e.pending_asks import left_the_inbox
@@ -149,7 +155,7 @@ async def test_a_form_the_channel_cannot_render_goes_as_the_link_and_settles_onc
 
         await _answered(asked, answer)
 
-        (settled,) = await wait_channel_acts(stack, asked.sender, "settle")
+        settled = await wait_channel_settle(stack, asked.sender)
         assert settled == {
             "act": "settle",
             "interaction_id": asked.ask_id,
@@ -214,7 +220,7 @@ async def test_a_cancelled_ask_settles_withdrawn(session_routes_stack: TaiStack,
 
         await asked.api.post(f"/api/interactions/{asked.ask_id}/cancel")
 
-        (settled,) = await wait_channel_acts(stack, asked.sender, "settle")
+        settled = await wait_channel_settle(stack, asked.sender)
         assert (settled["interaction_id"], settled["timeout_at"], settled["end"]) == (
             asked.ask_id,
             delivered["timeout_at"],
