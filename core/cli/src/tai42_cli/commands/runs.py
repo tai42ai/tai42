@@ -46,7 +46,9 @@ def list_runs(
         str | None,
         typer.Option(
             "--interaction",
-            help="Filter your own runs to one park lifecycle by interaction id (the parked run and every resume of it).",
+            help=(
+                "Filter your own runs to one park lifecycle by interaction id (the parked run and every resume of it)."
+            ),
         ),
     ] = None,
     outcome: Annotated[
