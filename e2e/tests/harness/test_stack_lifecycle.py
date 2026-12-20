@@ -37,7 +37,7 @@ from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_
 
 # The profiles the multiproc-env sweep below renders on its one sentinel, each asserted
 # free of ``PROMETHEUS_MULTIPROC_DIR``.
-_ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
+_SWEPT_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_minimal_stack,
     build_bare_stack,
     build_core_stack,
@@ -113,6 +113,6 @@ def test_harness_never_sets_multiproc_env() -> None:
         oauth_mcp_base_url=UNSERVED_URL,
     )
     variants = resolve_variants(HarnessSettings())
-    for builder in _ALL_BUILDERS:
+    for builder in _SWEPT_BUILDERS:
         config = builder(sentinel, variants)
         assert "PROMETHEUS_MULTIPROC_DIR" not in config.env, f"{config.name} env leaks PROMETHEUS_MULTIPROC_DIR"

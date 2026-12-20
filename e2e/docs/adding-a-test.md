@@ -46,9 +46,9 @@ count is the speed budget. The profiles:
   stack is torn down at test end.
 
 Only add a `build_*_stack` in `manifests/` when the feature needs a manifest /
-env shape no profile has — and add it to `_ALL_BUILDERS` in
-`tests/harness/test_stack_lifecycle.py`, which sweeps EVERY profile for the metrics-dir
-rule.
+env shape no profile has — and add it to `_SWEPT_BUILDERS` in
+`tests/harness/test_stack_lifecycle.py`, the profiles swept for the metrics-dir rule
+(one that renders on its shared sentinel).
 
 A profile's env is split as a shipped deployment's is. `StackConfig.env` (and
 `fresh_stack(env_overrides=...)`) is the deployment env: it reaches every process

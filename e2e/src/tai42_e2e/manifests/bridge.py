@@ -343,17 +343,11 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
 def build_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The bridge profile with its web route doors parking caller asks in-process.
 
-    Its differences from ``build_bridge_stack``:
-
     - only the ``web`` channel: its public chat page + SSE stream ARE the medium a route's notice is
       read back on;
-    - the expiry reaper pinned to 1s;
-    - NO backend worker, NO metrics process and no backend or storage module: the turn engine, the
-      delivery machine and the expiry reaper are plain ``asyncio`` tasks and the probe tools are
-      entered with no backend branches, so the module that drives it is ``backendless``;
-    - none of the bridge profile's agent kind and sandbox, its pairing and door builtins,
-      ``notify_user``, its cost caps, sync-door and outbox-drain bounds or limiter pins, nor its
-      channels, checkpoints, principals, notifications, backup, sessions and media routers.
+    - NO backend worker and NO metrics process: the turn engine, the delivery machine and the expiry
+      reaper are plain ``asyncio`` tasks and the probe tools are entered with no backend branches, so
+      the module that drives it is ``backendless``.
 
     Access control stays ON, as on the bridge profile, so the turn runs AS the route's runs_as key."""
     manifest = {
