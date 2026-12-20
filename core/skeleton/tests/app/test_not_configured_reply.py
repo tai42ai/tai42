@@ -11,6 +11,7 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.storage import ObjectStat
 from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import NotConfiguredError, require, require_secret
+from tai42_kit.template.references import assert_templates_stored
 
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
@@ -24,7 +25,6 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, FleetResult
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.presets import authoring
-from tai42_skeleton.template.references import assert_templates_stored
 
 from .._fakes.recording_storage import RecordingStorage
 from .lifecycle._doubles import _Mixin

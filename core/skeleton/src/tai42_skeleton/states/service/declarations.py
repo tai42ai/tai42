@@ -17,18 +17,19 @@ from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import StateDeclaration, WriteOrigin
 from tai42_contract.states.pending import HeldPendingSave, StateDeclarationSaved
 from tai42_contract.template import TemplatedText
+from tai42_kit.states.schema_change_rules import SchemaChange
+from tai42_kit.states.schema_rules import validate_schema
+from tai42_kit.states.template_refs import declaration_template_refs
+from tai42_kit.template.references import assert_templates_stored
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
-from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.migration import check_migration_program, nothing_to_migrate
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
-from tai42_skeleton.states.service.schema_change import DoorCheck, SchemaChange, held_extra, subject_text
+from tai42_skeleton.states.service.schema_change import DoorCheck, held_extra, subject_text
 from tai42_skeleton.states.store.schema_change import HeldUnderLock
-from tai42_skeleton.states.template_refs import declaration_template_refs
-from tai42_skeleton.template.references import assert_templates_stored
 
 
 class _DeclarationMixin(_StatesServiceBase):
@@ -55,7 +56,7 @@ class _DeclarationMixin(_StatesServiceBase):
 
         With records present, a re-declare is refused (:class:`SchemaNarrowsError`) when its
         effective schema narrows the stored one
-        (:func:`~tai42_skeleton.states.compatibility.narrowing_reasons`) or when a record does not
+        (:func:`~tai42_kit.states.schema_narrowing.narrowing_reasons`) or when a record does not
         fit it, and removing a subject kind still present in records raises
         :class:`DeclarationInUseError`. ``retention_days`` is metadata, not schema, so changing it
         alone is never gated. The state's pending saves are applied first; a save held by a failed

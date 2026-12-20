@@ -10,11 +10,10 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import CompletedOrigin, StateSubject
+from tai42_kit.states.templates import compose_effective_schema, validate_template
 
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
-from tai42_skeleton.states.templates import compose_effective_schema, validate_template
-from tai42_skeleton.states.templates.trace import inject_trace
 
 from .conftest import FakeStatesPg
 
@@ -107,25 +106,3 @@ async def test_nullable_record_still_refuses_an_undeclared_property_and_admits_n
         await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": {"x": 1, "y": 2}}])
     data = await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": None}])
     assert data["a"]["record"] is None
-
-
-@pytest.mark.parametrize(
-    "schema",
-    [
-        {"type": "string"},
-        {"type": ["string", "null"]},
-        {"enum": [1, 2]},
-        {"type": "array", "items": {"type": "integer"}},
-    ],
-)
-def test_inject_trace_leaves_schemas_that_validate_no_object_untouched(schema: dict) -> None:
-    assert inject_trace(schema) == schema
-
-
-def test_inject_trace_widens_an_object_type_list_and_an_untyped_property_constraint() -> None:
-    widened = inject_trace(
-        {"type": ["object", "null"], "properties": {"inner": {"additionalProperties": False}}},
-    )
-    assert "_trace" in widened["properties"]
-    assert "_trace" in widened["properties"]["inner"]["properties"]
-    assert "_trace" not in widened["properties"]["_trace"]["properties"]

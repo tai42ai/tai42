@@ -98,7 +98,7 @@ class _RowRefusedError(Exception):
 
 def _row_content(path: str, raw_entry: Any, not_backed_up: frozenset[str]) -> tuple[bytes, str | None]:
     """The bytes and content type a backup row restores; a row the restore refuses raises :class:`_RowRefusedError`."""
-    from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
+    from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
     try:
         # An untrusted backup can carry a traversal key writing outside the store

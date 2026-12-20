@@ -37,6 +37,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.settings import NotConfiguredError
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -51,7 +52,6 @@ from tai42_skeleton.operations.storage import stat_resource as _stat_resource_op
 from tai42_skeleton.operations.storage import upload_resource as _upload_resource_op
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 
 def _error(message: str, status_code: int) -> JSONResponse:

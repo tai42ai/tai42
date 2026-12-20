@@ -6,8 +6,8 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.interactions import ParkableDoorMixin
 from tai42_contract.states import StateBinding
+from tai42_kit.template.references import assert_templates_stored
 
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import door_contract_template_refs
 
 if TYPE_CHECKING:

@@ -23,8 +23,9 @@ from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 from tai42_skeleton.states.store.trace import _abs_regime_paths, _traced_paths
 
 if TYPE_CHECKING:
+    from tai42_kit.states.templates import StateTemplate
+
     from tai42_skeleton.states.store import PostgresStatesStore
-    from tai42_skeleton.states.templates import StateTemplate
 
 
 @dataclass(frozen=True, slots=True)

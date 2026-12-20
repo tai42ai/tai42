@@ -21,6 +21,7 @@ from tai42_contract.access_control import UNIVERSAL_SCOPE
 from tai42_contract.access_control.models import RoleDefinition
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
+from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.role_audit import role_audit
@@ -39,7 +40,6 @@ from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVersionsView
 from tai42_skeleton.operations.storage_provider import storage_provider
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import condition_template_refs
 
 # The base-tier jq a NEW role inherits from its ``base_tier`` — resolved SERVER-SIDE from

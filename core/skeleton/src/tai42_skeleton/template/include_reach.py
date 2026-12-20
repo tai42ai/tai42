@@ -5,7 +5,7 @@ walks go forward from the texts a caller holds, reading each text's references t
 ``references_of``, which answers ``None`` for an id that holds no template: one not stored, not
 UTF-8 text, or not parsing. Such an id is reached but reaches nothing further, as a render that
 reaches it stops there. Each level's reads are in flight together; a read that fails propagates
-as :func:`~tai42_skeleton.template.concurrent_faults.faults_as_themselves` raises it.
+as :func:`~tai42_kit.template.concurrent_faults.faults_as_themselves` raises it.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ import asyncio
 from collections.abc import Callable, Coroutine, Iterable
 from typing import Any
 
-from tai42_skeleton.template.concurrent_faults import faults_as_themselves
+from tai42_kit.template.concurrent_faults import faults_as_themselves
+
 from tai42_skeleton.template.render_cache import TemplateReferences
 
 #: The references of the template stored at a store key, or ``None`` when the key holds no template.

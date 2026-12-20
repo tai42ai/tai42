@@ -1,35 +1,34 @@
 """Admit and apply a change of a declaration's effective schema over the records stored under it.
 
 Every door that recomposes a state's effective schema comes here with the schema, what it calls its change and the
-row it writes: :meth:`_SchemaChangeMixin.apply_schema_change` judges the change under the declaration's lock and
-the store writes it. While records exist a changed schema may narrow nothing and every record must fit it; a
-change that carries a migration rewrites the records instead of refusing for them. An attachment taken back by the
-save that made it (:class:`AttachmentTakenBack`) may remove its fields while no record holds a value in them.
+row it writes: :meth:`_SchemaChangeMixin.apply_schema_change` judges the change under the declaration's lock by the
+kit's rules (:mod:`tai42_kit.states.schema_change_rules`) and the store writes it. While records exist a changed
+schema may narrow nothing and every record must fit it; a change that carries a migration rewrites the records
+instead of refusing for them.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
 from typing import Any
 
 from jsonschema import Draft202012Validator
 from psycopg import AsyncConnection
 from tai42_contract.states.errors import (
     DeclarationInUseError,
-    SchemaNarrowsError,
     StateNotFoundError,
     ValueValidationError,
 )
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import StateSubject, WriteOrigin
 from tai42_contract.states.pending import HeldPendingSave
+from tai42_kit.states.record_validation import validate_document
+from tai42_kit.states.schema_change_rules import SchemaChange, record_place, refuse_for_record
+from tai42_kit.states.schema_narrowing import canonical
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 
-from tai42_skeleton.states.compatibility import canonical, narrowing_reasons
 from tai42_skeleton.states.outbox.drain import held_subjects
-from tai42_skeleton.states.schema import validate_document
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.migration import (
     WHOLE_DOCUMENT,
@@ -44,68 +43,6 @@ logger = logging.getLogger(__name__)
 
 # A door's own refusal over the stored row, its record counts per subject kind and the held saves.
 type DoorCheck = Callable[[dict[str, Any], dict[str, int], HeldUnderLock], None]
-
-
-@dataclass(frozen=True, slots=True)
-class SchemaChange:
-    """One change of ``state``'s effective schema, as its door names it.
-
-    ``act`` is what a refusal calls the change ("re-declare", "attach of template 'notes'"). ``template`` and
-    ``path`` are the attachment it is of, both ``None`` for a re-declare.
-    """
-
-    state: str
-    effective_schema: dict[str, Any]
-    act: str
-    template: str | None = None
-    path: list[str] | None = None
-
-    @property
-    def extra(self) -> dict[str, Any]:
-        """What every refusal of the change carries: the state, and the attachment when it is of one."""
-        place = {} if self.template is None else {"template": self.template, "path": self.path}
-        return {"state": self.state, **place}
-
-    def refuse_lost_fields(self, stored_schema: dict[str, Any]) -> None:
-        """Refuse the change when its schema narrows ``stored_schema``, the one the state's records were stored under.
-
-        Reads the two schemas alone; whether each record fits is judged over the records.
-        """
-        if reasons := narrowing_reasons(stored_schema, self.effective_schema):
-            raise SchemaNarrowsError(
-                f"state {self.state!r} has records and the {self.act} narrows its schema ({'; '.join(reasons)}) — "
-                f"give a migration that rewrites them, or erase the records first",
-                extra={**self.extra, "reasons": reasons},
-            )
-
-    def refuse_lost_value(self, record: str, document: dict[str, Any]) -> None:
-        """Refuse the change when ``document``, stored as ``record``, holds a value the change abandons.
-
-        No value is abandoned by a change :meth:`refuse_lost_fields` admitted.
-        """
-
-
-@dataclass(frozen=True, slots=True)
-class AttachmentTakenBack(SchemaChange):
-    """The removal of an attachment by the save that made it, which did not complete.
-
-    The fields it removes were declared for that save alone, so they are lost only where a record holds a value at
-    the attachment's path: the loss is judged over the records, never over the two schemas.
-    """
-
-    def refuse_lost_fields(self, stored_schema: dict[str, Any]) -> None:
-        """Admit the removed fields; :meth:`refuse_lost_value` judges what the records hold in them."""
-
-    def refuse_lost_value(self, record: str, document: dict[str, Any]) -> None:
-        """Refuse when ``document`` holds a value at the attachment's path."""
-        if not holds_value(document, self.path or []):
-            return
-        reason = f"{record} holds a value at {self.path}"
-        raise SchemaNarrowsError(
-            f"state {self.state!r} has a record the {self.act} would lose data of: {reason} — detach the template "
-            f"with a migration that says what becomes of it",
-            extra={**self.extra, "reasons": [reason]},
-        )
 
 
 class _SchemaChangeMixin(_StatesServiceBase):
@@ -226,16 +163,8 @@ async def _refuse_for_records(change: SchemaChange, records: AsyncIterator[dict[
     """Refuse a change that loses a value of a stored record or whose schema it does not fit, naming the first such."""
     validator = Draft202012Validator(change.effective_schema, registry=SCHEMA_REFS)
     async for row in records:
-        record = f"{row['target_kind']}/{row['target_name']} {row['subject_kind']}/{row['subject_key']}"
-        change.refuse_lost_value(record, row["data"])
-        try:
-            validate_document(validator, row["data"], where=record)
-        except ValueValidationError as exc:
-            raise SchemaNarrowsError(
-                f"state {change.state!r} has a record the schema of the {change.act} refuses ({exc}) — give a "
-                f"migration that rewrites the records, or erase or correct the record first",
-                extra={**change.extra, "reasons": [str(exc)]},
-            ) from exc
+        place = record_place(row["target_kind"], row["target_name"], row["subject_kind"], row["subject_key"])
+        refuse_for_record(change, validator, place, row["data"])
 
 
 def _refuse_for_held(change: SchemaChange, held: HeldUnderLock, held_saves: list[HeldPendingSave]) -> None:
@@ -258,16 +187,6 @@ def held_extra(held_saves: list[HeldPendingSave], save_ids: list[str]) -> list[d
     """The held saves named by ``save_ids``, as a refusal carries them."""
     by_id = {h.save_id: h for h in held_saves}
     return [by_id[i].model_dump(mode="json") for i in save_ids if i in by_id]
-
-
-def holds_value(document: dict[str, Any], path: list[str]) -> bool:
-    """Whether ``document`` holds anything, ``null`` included, at ``path``."""
-    node: Any = document
-    for segment in path:
-        if not isinstance(node, dict) or segment not in node:
-            return False
-        node = node[segment]
-    return True
 
 
 def subject_text(subject: StateSubject) -> str:

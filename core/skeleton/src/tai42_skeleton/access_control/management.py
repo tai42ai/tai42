@@ -36,11 +36,11 @@ from typing import Any, Literal
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, IdentityProvider
 from tai42_kit.access_control.registry import get_identity_provider_factory
+from tai42_kit.template.references import assert_templates_stored
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import condition_template_refs
 
 # Identities that are infrastructure, not provisioned end-user keys, and so are

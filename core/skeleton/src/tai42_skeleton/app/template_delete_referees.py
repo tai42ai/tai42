@@ -165,9 +165,10 @@ async def _conversation_config_referee() -> _Held:
 
 
 async def _state_declaration_referee() -> _Held:
+    from tai42_kit.states.template_refs import declaration_template_refs
+
     from tai42_skeleton.app import instance
     from tai42_skeleton.states.db import states_store_configured
-    from tai42_skeleton.states.template_refs import declaration_template_refs
 
     if not states_store_configured():
         return {}
@@ -178,9 +179,10 @@ async def _state_declaration_referee() -> _Held:
 
 
 async def _state_template_referee() -> _Held:
+    from tai42_kit.states.template_refs import state_template_template_refs
+
     from tai42_skeleton.app import instance
     from tai42_skeleton.states.db import states_store_configured
-    from tai42_skeleton.states.template_refs import state_template_template_refs
 
     if not states_store_configured():
         return {}

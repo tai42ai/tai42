@@ -8,8 +8,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import PERSON_KIND, CompletedOrigin, StateSubject
-
-from tai42_skeleton.states.schema import validate_document
+from tai42_kit.states.record_validation import validate_document
 
 from .base import ApplyEntrySource, _StoreBase
 from .connection import _pool, _settings

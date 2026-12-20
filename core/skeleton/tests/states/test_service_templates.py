@@ -15,11 +15,11 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
+from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.schema import validate_schema
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.recording_storage import MappedStorage

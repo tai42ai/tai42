@@ -9,10 +9,10 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import RegimeViolationError, TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
+from tai42_kit.states.templates import validate_template
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.templates import validate_template
 
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _FakeApp, _subject, _template_doc
 

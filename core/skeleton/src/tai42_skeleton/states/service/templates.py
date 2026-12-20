@@ -39,7 +39,17 @@ from tai42_contract.states.rendered import (
     RenderedTemplateJq,
 )
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.states.schema_change_rules import SchemaChange
 from tai42_kit.states.template_jq import input_order, template_jq_prelude
+from tai42_kit.states.template_refs import state_template_program_bodies, state_template_template_refs
+from tai42_kit.states.templates import (
+    StateTemplate,
+    compile_programs,
+    compose_effective_schema,
+    effective_parameters,
+    validate_template,
+)
+from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.render import resolve_schema_body
 
@@ -48,13 +58,8 @@ from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import TemplateEntry
 from tai42_skeleton.states.service.migration import ProgramBinding, check_migration_program
-from tai42_skeleton.states.service.program_compile import compile_programs
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
 from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
-from tai42_skeleton.states.service.schema_change import SchemaChange
-from tai42_skeleton.states.template_refs import state_template_program_bodies, state_template_template_refs
-from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, validate_template
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
@@ -473,7 +478,7 @@ class _TemplateMixin(_StatesServiceBase):
         rewrites: list[_AttachmentRewrite] = []
         for row in await self._store.list_attachments_of_template(template.name):
             attachment_declarations = dict(row["declarations"] or {})
-            resolved = self._effective_parameters(template, dict(row["parameters"] or {}))
+            resolved = effective_parameters(template, dict(row["parameters"] or {}))
             try:
                 await self._validate_attach_values(template, resolved, attachment_declarations)
                 effective = compose_effective_schema(

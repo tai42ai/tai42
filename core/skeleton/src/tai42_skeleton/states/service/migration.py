@@ -14,13 +14,16 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from tai42_contract.states import StateMigration, StateMigrationEntry
 from tai42_contract.states.errors import MigrationFailedError, MigrationProgramError
+from tai42_kit.states.record_validation import document_reasons
 from tai42_kit.states.template_jq import record_subtree
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_bounded
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
 
-from tai42_skeleton.states.schema import document_reasons
 from tai42_skeleton.states.service.base import _StatesServiceBase
+
+# The jq variable a migration program reads the record's subject from, beside its binding's variables.
+_SUBJECT_VARIABLE = "subject"
 
 
 def nothing_to_migrate(state: str) -> MigrationProgramError:
@@ -79,7 +82,9 @@ WHOLE_DOCUMENT = ProgramBinding()
 async def check_migration_program(of: str, migration: StateMigration, binding: ProgramBinding = WHOLE_DOCUMENT) -> None:
     """Refuse a migration of ``of`` (a state or a template, as a message names it) whose program does not compile."""
     try:
-        await compile_check(migration.program, prelude=binding.prelude, variables=("subject", *binding.variables))
+        await compile_check(
+            migration.program, prelude=binding.prelude, variables=(_SUBJECT_VARIABLE, *binding.variables)
+        )
     except JqProgramError as exc:
         raise MigrationProgramError(f"the migration program of {of} does not compile: {exc}") from exc
 
@@ -121,7 +126,7 @@ def record_migrator(
                 binding.read(row["data"]),
                 1,
                 prelude=binding.prelude,
-                variables={"subject": subject, **binding.variables},
+                variables={_SUBJECT_VARIABLE: subject, **binding.variables},
             )
         except JqProgramError as exc:
             raise failed(str(exc)) from exc

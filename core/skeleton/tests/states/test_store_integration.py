@@ -20,11 +20,11 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.states.templates import compose_effective_schema, validate_template
 
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore, make_cursor
-from tai42_skeleton.states.templates import compose_effective_schema, validate_template
 
 from .guarded_writes import guarded
 

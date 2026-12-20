@@ -12,15 +12,12 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-import jsonschema
-from jsonschema import Draft202012Validator
 from psycopg import AsyncConnection
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     AttachConflictError,
     StateNotFoundError,
     SubjectRefusedError,
-    TemplateValidationError,
 )
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import (
@@ -32,10 +29,15 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 from tai42_contract.states.pending import HeldPendingSave, StateAttached, StateDetached
-from tai42_contract.template import TemplateRenderError
-from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_util import run_jq_first
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+from tai42_kit.states.schema_change_rules import AttachmentTakenBack, SchemaChange
+from tai42_kit.states.templates import (
+    StateTemplate,
+    compose_effective_schema,
+    effective_parameters,
+    regime_for,
+    validate_attach_path,
+    validate_attach_values,
+)
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
@@ -43,8 +45,6 @@ from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.migration import check_migration_program
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
-from tai42_skeleton.states.service.schema_change import AttachmentTakenBack, SchemaChange
-from tai42_skeleton.states.templates import StateTemplate, compose_effective_schema, regime_for
 
 
 @dataclass(frozen=True)
@@ -282,14 +282,14 @@ class _AttachmentMixin(_StatesServiceBase):
         parameters = dict(body.parameters or {})
         declarations = dict(body.declarations or {})
         template = await self._get_template_or_raise(template_name)
-        self._validate_attach_path(path)
+        validate_attach_path(path)
         if await self._store.get_attachment(state, template_name) is not None:
             raise AttachConflictError(
                 f"template {template_name!r} is already attached on state {state!r} — detach it to change "
                 f"path/parameters"
             )
         await self._validate_attach_values(template, parameters, declarations)
-        resolved = self._effective_parameters(template, parameters)
+        resolved = effective_parameters(template, parameters)
         existing = await self._load_state_attachments(state)
         effective = compose_effective_schema(
             await _resolve_state_schema(f"state {state!r} schema", decl["schema"]),
@@ -537,88 +537,13 @@ class _AttachmentMixin(_StatesServiceBase):
         attachments = await self._load_state_attachments(state)
         return compose_effective_schema(resolved_base, [(m, p, pa) for m, p, pa, _d in attachments])
 
-    def _validate_attach_path(self, path: Any) -> None:
-        if not isinstance(path, list):
-            raise AttachConflictError("attach path must be a list of object keys")
-        for seg in path:
-            if not isinstance(seg, str) or not seg:
-                raise AttachConflictError(
-                    f"attach path segment {seg!r} must be a non-empty object key (an attach never sits on a list index)"
-                )
-
-    @staticmethod
-    def _effective_parameters(template: StateTemplate, parameters: dict[str, Any]) -> dict[str, Any]:
-        """The parameter map an attach PERSISTS: the template's defaults overlaid by the client's supplied values."""
-        return {**template.defaults(), **dict(parameters or {})}
-
     async def _validate_attach_values(
         self, template: StateTemplate, parameters: dict[str, Any], declarations: dict[str, Any]
     ) -> None:
-        """Validate an attach's effective parameter values and declarations, loud on the first failure.
+        """Validate an attach's parameter values and declarations by the kit's attach rules, loud on the first failure.
 
-        Each parameter value is checked against its parameter's schema (every no-default parameter
-        supplied) and the declarations against the template's declarations schema and optional
-        ``check`` predicate.
-
-        The ``check`` runs over the declarations with the attach's EFFECTIVE parameters
-        (template defaults overlaid by supplied values — the map the runtime sees) bound as
-        the named jq variable ``$parameters``, so a check may constrain a declaration
-        against a parameter (e.g. against a parameter-declared enum) at the earliest point
-        both are known.
+        The declarations ``check`` renders through the storage resource manager, as every stored program does.
         """
-        effective = self._effective_parameters(template, parameters)
-        _validate_effective_parameters(template, effective)
-        await _validate_attach_declarations(template, declarations, effective)
-
-
-def _validate_effective_parameters(template: StateTemplate, effective: dict[str, Any]) -> None:
-    """Each effective parameter value against its parameter schema, and every no-default parameter supplied.
-
-    Loud on the first failure.
-    """
-    for name, value in effective.items():
-        param = template.parameters.get(name)
-        if param is None:
-            raise TemplateValidationError(f"attach supplies unknown parameter {name!r} for template {template.name!r}")
-        try:
-            Draft202012Validator(param.schema_, registry=SCHEMA_REFS).validate(value)
-        except jsonschema.ValidationError as exc:
-            raise TemplateValidationError(f"attach parameter {name!r} is invalid: {exc.message}") from exc
-    for name, param in template.parameters.items():
-        if not param.has_default and name not in effective:
-            raise TemplateValidationError(
-                f"attach of template {template.name!r} must supply parameter {name!r} (it has no default)"
-            )
-
-
-async def _validate_attach_declarations(
-    template: StateTemplate, declarations: dict[str, Any], effective: dict[str, Any]
-) -> None:
-    """The attach's declarations against the template's declarations schema and its optional ``check`` predicate.
-
-    The ``check`` binds the effective parameters as ``$parameters``. Loud on the first failure.
-    """
-    if template.declarations is None:
-        if declarations:
-            raise TemplateValidationError(
-                f"template {template.name!r} declares no declarations section, so none may be supplied"
-            )
-        return
-    try:
-        Draft202012Validator(template.declarations.schema_, registry=SCHEMA_REFS).validate(declarations)
-    except jsonschema.ValidationError as exc:
-        raise TemplateValidationError(
-            f"attach declarations are invalid under template {template.name!r}: {exc.message}"
-        ) from exc
-    if template.declarations.check is not None:
-        try:
-            # The program's failure is the check's refusal; a pool fault is not and propagates.
-            rendered = await tai42_app.storage.resource_manager.render_templated_text(template.declarations.check)
-            result = await run_jq_first(rendered, declarations, variables={"parameters": effective})
-        except (JqProgramError, TemplateRenderError) as exc:
-            raise TemplateValidationError(
-                f"template {template.name!r} declarations check failed to evaluate: {exc}"
-            ) from exc
-        if result is not True:
-            message = result if isinstance(result, str) else "the declarations violate the template's check rule"
-            raise TemplateValidationError(f"attach declarations rejected by template {template.name!r}: {message}")
+        await validate_attach_values(
+            template, parameters, declarations, tai42_app.storage.resource_manager.render_templated_text
+        )

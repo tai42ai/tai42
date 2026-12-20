@@ -7,7 +7,7 @@ plain ``startswith`` is exact.
 
 from __future__ import annotations
 
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 
 class PrefixSet:

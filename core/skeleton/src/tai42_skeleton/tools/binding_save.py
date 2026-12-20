@@ -48,9 +48,9 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
     ValueValidationError,
 )
+from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.tools.programs_attach_guard import (
     BindingHolder,
     custom_slots,
