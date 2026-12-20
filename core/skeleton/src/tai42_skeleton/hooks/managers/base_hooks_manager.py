@@ -27,6 +27,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.interactions import evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
@@ -54,7 +55,6 @@ from tai42_skeleton.ownership import check_act
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
 #: The door every hook fire enters through.

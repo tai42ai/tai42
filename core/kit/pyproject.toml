@@ -68,6 +68,8 @@ dependencies = [
     "pebble>=5.2.3,<6",
     # Imported directly by utils/async_cache.py (the bounded ttl/LRU store of awaited loads).
     "cachetools>=7.2.8",
+    # Imported directly by template/stored_names.py (the names an inline body loads).
+    "jinja2>=3.1",
 ]
 
 [project.urls]

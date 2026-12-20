@@ -44,6 +44,7 @@ from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_kit.model_refusals import refusals_text
+from tai42_kit.template.stored_names import reads_stored_text, stored_ids_named
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
@@ -65,7 +66,6 @@ from tai42_skeleton.states.store.schema_change import HeldUnderLock
 from tai42_skeleton.states.template_refs import declaration_template_refs, state_template_template_refs
 from tai42_skeleton.states.templates import validate_template_document, validate_template_fragment
 from tai42_skeleton.storage.references import assert_templates_recorded
-from tai42_skeleton.template.stored_names import reads_stored_text, stored_ids_named
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.service import StatesService

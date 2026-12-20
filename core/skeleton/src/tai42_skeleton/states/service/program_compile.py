@@ -18,13 +18,13 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.template import TemplatedText, TemplateNotFoundError, TemplateRenderError
 from tai42_kit.states.template_jq import TemplateJqCompileError, compile_template_jq
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.states.templates import DECLARATIONS_CHECK_VARIABLES, RECONCILE_JQ_VARIABLES, StateTemplate
 from tai42_skeleton.states.templates.jq import template_jq_refusal
-from tai42_skeleton.template.stored_names import reads_stored_text
 
 #: Renders one program body to its jq text, raising :class:`TemplateRenderError` for a body that cannot be rendered.
 ProgramRender = Callable[[TemplatedText], Awaitable[str]]

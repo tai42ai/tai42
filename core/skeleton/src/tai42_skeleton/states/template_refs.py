@@ -12,8 +12,7 @@ from typing import Any
 from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
-
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_kit.template.stored_names import stored_ids_named
 
 
 def _ref(text: Any, site: str) -> list[TemplateRef]:

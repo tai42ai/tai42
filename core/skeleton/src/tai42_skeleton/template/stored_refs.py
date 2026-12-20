@@ -20,8 +20,7 @@ from tai42_contract.states import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import registered_settings, settings_field_env_value
-
-from tai42_skeleton.template.stored_names import stored_ids_named
+from tai42_kit.template.stored_names import stored_ids_named
 
 
 def _ref(text: TemplatedText | None, site: str) -> list[TemplateRef]:

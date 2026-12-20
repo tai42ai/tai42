@@ -51,10 +51,10 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
     ValueValidationError,
 )
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import binding_template_refs
 from tai42_skeleton.tools.programs_attach_guard import (
     BindingHolder,

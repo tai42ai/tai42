@@ -8,11 +8,11 @@ from typing import Any
 import pytest
 from fastmcp.tools.tool_transform import TransformedTool
 from pydantic import TypeAdapter, ValidationError
+from tai42_kit.template.stored_names import stored_ids_named
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.reference_graph import kwargs_references
-from tai42_skeleton.template.stored_names import stored_ids_named
 from tai42_skeleton.tools.binding.surface import add_surface_tool, remove_surface_tool
 from tai42_skeleton.tools.template_slots import annotated_stored_refs, tool_input_annotations
 

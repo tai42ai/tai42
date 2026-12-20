@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationRoute, conversation_door_kind, door_channel
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
 
@@ -28,7 +29,6 @@ from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
-from tai42_skeleton.template.stored_names import reads_stored_text
 from tai42_skeleton.template.stored_refs import route_template_refs
 
 # The named jq variables each expression may read, declared at compilation so an author
