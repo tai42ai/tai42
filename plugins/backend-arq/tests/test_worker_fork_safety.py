@@ -24,8 +24,6 @@ from tai42_kit.fork_guard import ForkGuard
 from tai42_backend_arq import worker
 from tai42_backend_arq.worker import ArqWorkerRuntime
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
-
 
 class _BuiltWorker:
     """Stands in for arq's worker: the build constructs it and nothing runs it."""

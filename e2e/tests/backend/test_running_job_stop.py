@@ -11,6 +11,7 @@ while it runs a job, so the stop is not confirmed and the job runs to its end.
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -25,6 +26,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_tool, enveloped_text
 from tai42_e2e.topology import StackConfig, StackResources
 from tai42_e2e.variants import Variants
+from tai42_e2e.variants.backends import BackendVariant
 
 from ._backend_support import queue_async_task
 
@@ -32,7 +34,7 @@ pytestmark = pytest.mark.needs("kind:backend", "probe-tools", "process", "topolo
 
 # The worker a lane's job is sent to: ``None`` is the backend worker on the settings queue; any
 # other is the worker serving only the queue of that name.
-_LANES = (None, "solo", "gevent", "eventlet")
+_NAMED_LANES = ("solo", "gevent", "eventlet")
 # The slow job sleeps this long; a stopped job reads as ended well within it.
 _JOB_SECONDS = 25
 _STOPPED_WITHIN = 15.0
@@ -63,12 +65,27 @@ def stop_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterat
     yield from boot_stack(infra, tmp_path_factory.mktemp("running_job_stop"), _build)
 
 
-def _runs_lane(stack: TaiStack, lane: str | None) -> bool:
-    backend = stack.infra.variants.backend
-    return lane is None or lane in backend.liveness_processes(stack.resources) or lane in backend.green_pool_workers()
+def _runs_lane(backend: BackendVariant, lane: str) -> bool:
+    return lane in backend.liveness_processes() or lane in backend.green_pool_workers()
 
 
-@pytest.mark.parametrize("lane", _LANES, ids=lambda lane: lane or "settings-queue")
+@pytest.mark.parametrize(
+    "lane",
+    [
+        pytest.param(None, id="settings-queue"),
+        *(
+            pytest.param(
+                lane,
+                id=lane,
+                marks=pytest.mark.variants(
+                    backend=functools.partial(_runs_lane, lane=lane),
+                    reason=f"the backend runs no {lane} worker",
+                ),
+            )
+            for lane in _NAMED_LANES
+        ),
+    ],
+)
 # The stack boot inside the first case's timer (180) + the job's start (30) + the stop and its
 # reply (60) + the job's end (60).
 @pytest.mark.timeout(345)
@@ -77,8 +94,6 @@ async def test_a_stop_of_a_running_job_replies_what_its_worker_did(
 ) -> None:
     stack = stop_stack
     engine = stack.infra.variants.backend.name
-    if not _runs_lane(stack, lane):
-        pytest.skip(f"the {engine} backend runs no {lane} worker")
     key = uniq(f"stop-{lane or 'settings-queue'}")
     arguments: dict[str, Any] = {"key": key, "seconds": _JOB_SECONDS, **({"queue": lane} if lane else {})}
     task_id = await queue_async_task(stack, "e2e_slow_task", arguments)

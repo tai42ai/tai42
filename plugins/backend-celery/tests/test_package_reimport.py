@@ -11,7 +11,6 @@ celery takes only by import path, which keep no state of their own.
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -223,7 +222,6 @@ async def test_the_worker_s_shutdown_after_a_reload_closes_the_loops_its_jobs_ra
     stub_app.monitoring.active.writer.flush.assert_called_once_with()
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 async def test_a_fork_waiting_on_the_hub_after_a_reload_reports_through_the_built_reporter(
     monkeypatch: pytest.MonkeyPatch, reimport_package: Callable[[], ModuleType]
 ) -> None:

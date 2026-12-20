@@ -35,6 +35,10 @@ hundreds of false positives. Always run it per package so that member's
 `[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member the way CI
 does.
 
+A package whose tests carry the `integration` marker needs the live services or
+accounts they name, and a test selected without its variable fails naming it;
+add `-m "not integration"` where they are not at hand.
+
 The kit's sandbox tests run the exec wrapper and the directory listing under
 busybox as well as the host's own commands, and the exec wrapper under each
 `sh` an image may carry, so they need `busybox`, `dash` and `bash` on the host;

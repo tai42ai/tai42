@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import abc
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import httpx
@@ -25,14 +25,18 @@ _DEFAULT_TASK_TIMEOUT_SECONDS = BackendDispatchSettings.model_fields["task_timeo
 _DEFAULT_ARQ_JOB_COMPLETION_WAIT_SECONDS = 300
 
 
+def _no_env(res: StackResources) -> dict[str, str]:
+    return {}
+
+
 @dataclass(frozen=True)
 class LivenessProcess:
     """One more ``tai backend <args>`` process a liveness stack runs: a process shape whose
     liveness reporting differs from the plain worker's, with the env it needs beside the
-    stack's own."""
+    stack's own, built from the stack's resources."""
 
     args: list[str]
-    env: dict[str, str] = field(default_factory=dict)
+    env: Callable[[StackResources], dict[str, str]] = _no_env
 
 
 @dataclass(frozen=True)
@@ -85,7 +89,7 @@ class BackendVariant(abc.ABC):
         each need their own long-lived process before a ``schedule_task`` schedule
         can ever fire."""
 
-    def liveness_processes(self, res: StackResources) -> dict[str, LivenessProcess]:
+    def liveness_processes(self) -> dict[str, LivenessProcess]:
         """The process shapes, by name, that report their liveness in a way the plain worker
         does not: a stack with ``liveness_processes`` on runs each as ``backend-<name>``. The
         default is none: the plain worker and the extras cover every shape of this backend."""
@@ -200,7 +204,7 @@ class RqVariant(BackendVariant):
         # a second so a short-interval schedule fires promptly.
         return [["beat", "-i", "1"]]
 
-    def liveness_processes(self, res: StackResources) -> dict[str, LivenessProcess]:
+    def liveness_processes(self) -> dict[str, LivenessProcess]:
         # ``solo`` runs each job in the worker process itself: a monitor thread reports the
         # worker's progress while the job runs, up to the job budget. It serves its own queue.
         return {"solo": LivenessProcess(["worker", "--pool", "solo", "--queue", "solo"])}
@@ -293,7 +297,7 @@ class CeleryVariant(BackendVariant):
         # beat starts is picked up within ~2s rather than the 60s conf default.
         return [["beat", "--max-interval", "2"]]
 
-    def liveness_processes(self, res: StackResources) -> dict[str, LivenessProcess]:
+    def liveness_processes(self) -> dict[str, LivenessProcess]:
         # ``solo`` runs each job on the worker's own loop thread, so the job reports the
         # worker's progress itself. ``embedded-beat`` embeds a beat (``-B``) that reports
         # into its own file, read by the worker's tick. Each serves its own queue under its
@@ -304,10 +308,7 @@ class CeleryVariant(BackendVariant):
             "solo": LivenessProcess(["worker", "-P", "solo", "--queue", "solo", "-n", "solo@%h"]),
             "embedded-beat": LivenessProcess(
                 ["worker", "-B", "--queue", "embedded", "-n", "embedded@%h"],
-                env={
-                    "CELERY_REDBEAT_KEY_PREFIX": f"{res.bus_namespace}:redbeat-embedded:",
-                    "CELERY_BEAT_MAX_LOOP_INTERVAL": "2",
-                },
+                env=self._embedded_beat_env,
             ),
         }
 
@@ -332,6 +333,13 @@ class CeleryVariant(BackendVariant):
 
     def drain_seconds(self, env: Mapping[str, str]) -> float:
         return float(env.get("CELERY_TASK_TIMEOUT", _DEFAULT_TASK_TIMEOUT_SECONDS)) + DRAIN_MARGIN_SECONDS
+
+    @staticmethod
+    def _embedded_beat_env(res: StackResources) -> dict[str, str]:
+        return {
+            "CELERY_REDBEAT_KEY_PREFIX": f"{res.bus_namespace}:redbeat-embedded:",
+            "CELERY_BEAT_MAX_LOOP_INTERVAL": "2",
+        }
 
     @staticmethod
     def _require_broker(res: StackResources) -> str:

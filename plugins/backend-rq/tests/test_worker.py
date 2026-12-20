@@ -62,9 +62,6 @@ _POOL_CLASSES = [
 ]
 
 
-@pytest.mark.skipif(
-    threading.current_thread() is not threading.main_thread(), reason="signals install on the main thread"
-)
 @pytest.mark.parametrize("cls", _POOL_CLASSES)
 def test_no_pool_replaces_the_host_s_signal_handlers_even_on_the_main_thread(cls: type):
     """The host owns the process's signals: rq's install is skipped where ``signal.signal`` would succeed."""
@@ -149,7 +146,6 @@ def test_mixin_bounds_the_dequeue_poll():
 # --- fork safety -------------------------------------------------------------
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 @pytest.mark.parametrize("cls", _POOL_CLASSES)
 def test_every_child_the_process_forks_evicts_its_inherited_monitoring(app, cls: type):
     """A built worker's fork safety reaches every child of the process, whoever forks it."""
@@ -236,7 +232,6 @@ def _fork_the_work_horse(
     return lambda: os.waitpid(worker.horse_pid, 0)
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 def test_the_work_horse_s_fork_waits_out_a_running_reimport_reporting_the_worker_s_progress(app, monkeypatch):
     """The fork guard holds the fork of a work-horse until a running re-import ends, and the worker
     reports its progress each tick meanwhile: rq makes it in its work loop, on the loop's own thread."""

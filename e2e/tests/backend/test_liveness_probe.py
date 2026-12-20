@@ -82,27 +82,25 @@ _EMBEDDED_BEAT = "embedded-beat"
 _SOLO_BUDGET_SECONDS = 3
 
 
-def _loop_processes(variants: Variants, res: StackResources) -> list[str]:
+def _loop_processes(variants: Variants) -> list[str]:
     """The stack's backend processes that write a liveness file."""
     extras = [f"backend-{args[0]}" for args in variants.backend.extra_backend_processes()]
-    shapes = [f"backend-{name}" for name in variants.backend.liveness_processes(res)]
+    shapes = [f"backend-{name}" for name in variants.backend.liveness_processes()]
     return ["backend", _QUEUE_WORKER, *extras, *shapes]
 
 
 def _build(res: StackResources, variants: Variants) -> StackConfig:
     config = replace(build_queue_choice_stack(res, variants), liveness_processes=True)
     process_env = dict(config.process_env)
-    for name in _loop_processes(variants, res):
+    for name in _loop_processes(variants):
         process_env[name] = {**process_env.get(name, {}), **_LIVENESS_ENV}
     return replace(config, process_env=process_env)
 
 
 def _build_solo_budget(res: StackResources, variants: Variants) -> StackConfig:
-    """The liveness stack with the solo worker, where the variant has one, held to a short job budget."""
+    """The liveness stack with the solo worker held to a short job budget."""
     config = _build(res, variants)
     solo = f"backend-{_SOLO}"
-    if solo not in config.process_env:
-        return config
     budget_env = variants.backend.task_timeout_env(_SOLO_BUDGET_SECONDS)
     return replace(config, process_env={**config.process_env, solo: {**config.process_env[solo], **budget_env}})
 
@@ -156,15 +154,15 @@ def _horizon(stack: TaiStack, process: str) -> float:
 
 
 def _processes(stack: TaiStack) -> list[str]:
-    return _loop_processes(stack.infra.variants, stack.resources)
+    return _loop_processes(stack.infra.variants)
 
 
-def _shape(stack: TaiStack, name: str) -> str:
-    """The process running the variant's liveness shape ``name``; skips where the variant has none."""
-    backend = stack.infra.variants.backend
-    if name not in backend.liveness_processes(stack.resources):
-        pytest.skip(f"{backend.name}: runs no {name} worker shape")
-    return f"backend-{name}"
+def _drives_shape(name: str) -> pytest.MarkDecorator:
+    """The test runs on the backends with the liveness shape ``name``."""
+    return pytest.mark.variants(
+        backend=lambda backend: name in backend.liveness_processes(),
+        reason=f"the backend runs no {name} worker",
+    )
 
 
 def _beat_file(stack: TaiStack, process: str) -> Path:
@@ -175,7 +173,7 @@ def _beat_file(stack: TaiStack, process: str) -> Path:
 def _files(stack: TaiStack) -> list[Path]:
     """Every liveness file the stack's processes write, the embedded beat's included."""
     files = [stack.liveness_dir / process for process in _processes(stack)]
-    if _EMBEDDED_BEAT in stack.infra.variants.backend.liveness_processes(stack.resources):
+    if _EMBEDDED_BEAT in stack.infra.variants.backend.liveness_processes():
         files.append(_beat_file(stack, f"backend-{_EMBEDDED_BEAT}"))
     return files
 
@@ -200,12 +198,12 @@ async def test_a_worker_running_a_job_longer_than_its_horizon_reads_alive_throug
     await _assert_alive_through_long_jobs(liveness_stack, {"backend": {}, _QUEUE_WORKER: {"queue": _LABEL}}, uniq)
 
 
+@_drives_shape(_SOLO)
 @pytest.mark.timeout(300)
 async def test_a_solo_worker_running_a_job_longer_than_its_horizon_reads_alive_throughout(
     liveness_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    stack = liveness_stack
-    await _assert_alive_through_long_jobs(stack, {_shape(stack, _SOLO): {"queue": _SOLO}}, uniq)
+    await _assert_alive_through_long_jobs(liveness_stack, {f"backend-{_SOLO}": {"queue": _SOLO}}, uniq)
 
 
 async def _start_long_jobs(
@@ -242,12 +240,13 @@ async def _assert_alive_through_long_jobs(
     )
 
 
+@_drives_shape(_SOLO)
 @pytest.mark.timeout(300)
 async def test_a_solo_worker_whose_job_runs_past_its_budget_reads_not_alive_until_the_job_ends(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     stack = fresh_stack(_build_solo_budget)
-    solo = _shape(stack, _SOLO)
+    solo = f"backend-{_SOLO}"
     started = time.monotonic()
     await _start_long_jobs(stack, {solo: {"queue": _SOLO}}, uniq, tool=_BLOCKING_TOOL)
 
@@ -266,10 +265,11 @@ async def test_a_solo_worker_whose_job_runs_past_its_budget_reads_not_alive_unti
     await _until_alive(stack, solo, deadline=_LONG_JOB_SECONDS + 30.0)
 
 
+@_drives_shape(_EMBEDDED_BEAT)
 @pytest.mark.timeout(300)
 async def test_a_worker_reads_alive_only_while_its_embedded_beat_does(liveness_stack: TaiStack) -> None:
     stack = liveness_stack
-    worker = _shape(stack, _EMBEDDED_BEAT)
+    worker = f"backend-{_EMBEDDED_BEAT}"
     await _until_alive(stack, worker)
     beat_file = _beat_file(stack, worker)
     beat_pid = int(beat_file.read_text().splitlines()[0])
@@ -361,7 +361,7 @@ def _withdrawing_workers(variants: Variants) -> dict[str, dict[str, str]]:
 
 def _serving_workers(stack: TaiStack) -> dict[str, dict[str, str]]:
     """The liveness stack's workers, each with the dispatch arguments of a job it runs on the queue it serves."""
-    shapes = stack.infra.variants.backend.liveness_processes(stack.resources)
+    shapes = stack.infra.variants.backend.liveness_processes()
     return {
         "backend": {},
         _QUEUE_WORKER: {"queue": _LABEL},
@@ -472,7 +472,7 @@ async def test_after_a_fleet_reload_every_process_runs_whole_and_the_stop_reaps_
     for process in _processes(stack):
         await _until_alive(stack, process, deadline=30.0)
     beat_pid: int | None = None
-    if _EMBEDDED_BEAT in stack.infra.variants.backend.liveness_processes(stack.resources):
+    if _EMBEDDED_BEAT in stack.infra.variants.backend.liveness_processes():
         worker = f"backend-{_EMBEDDED_BEAT}"
         beat_pid = int(_beat_file(stack, worker).read_text().splitlines()[0])
         assert process_exists(beat_pid)

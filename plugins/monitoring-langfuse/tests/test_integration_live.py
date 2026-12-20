@@ -2,9 +2,9 @@
 
 Run with ``pytest -m integration``. The reader's key pair comes from ``LANGFUSE_PUBLIC_KEY`` /
 ``LANGFUSE_SECRET_KEY`` / ``LANGFUSE_HOST``, and the writer exports to ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT``, a
-collector in front of that Langfuse; the suite skips when any is unset. Every run here is written under a fresh
-source, so the reads see only what this module wrote. Ingestion is asynchronous: each read polls until the written
-runs are visible.
+collector in front of that Langfuse; a selected test fails, naming each one that is unset. Every run here is
+written under a fresh source, so the reads see only what this module wrote. Ingestion is asynchronous: each read polls
+until the written runs are visible.
 """
 
 from __future__ import annotations
@@ -49,8 +49,13 @@ _LONG_TIMING = {"started": "2026-01-01T10:00:00Z", "spans": ["t" * 40 for _ in r
 
 def _backend(source: str) -> LangfuseMonitoring:
     creds = {key: os.environ.get(key, "") for key in _ENV_KEYS}
-    if not all(creds.values()):
-        pytest.skip(f"set {', '.join(_ENV_KEYS)} to run the live Langfuse tests")
+    unset = [key for key, value in creds.items() if not value]
+    if unset:
+        pytest.fail(
+            f"{', '.join(unset)} not set: this integration test uses the Langfuse server and collector they name; "
+            "deselect it with -m 'not integration'",
+            pytrace=False,
+        )
     project = LangfuseProject(
         public_key=creds["LANGFUSE_PUBLIC_KEY"],
         secret_key=creds["LANGFUSE_SECRET_KEY"],

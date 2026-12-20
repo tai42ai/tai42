@@ -19,7 +19,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -102,7 +102,7 @@ filterwarnings = ["error"]
 # Each marker gates tests that need more than a bare venv on the host: the
 # member's own scoped install, or a process namespace of their own.
 markers = [
-    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
+    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, leaves it out",
     "process_namespace: runs the sandbox exec scripts under a real shell, whose /proc scan must see only the test's own processes, so the tests run in a process namespace of their own (a container) with SANDBOX_DOCKER_PROCESS_NAMESPACE=1; deselected with -m 'not process_namespace', and fails, naming the variable, when selected without it",
 ]
 

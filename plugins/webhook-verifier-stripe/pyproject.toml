@@ -99,7 +99,7 @@ timeout = 120
 timeout_method = "thread"
 filterwarnings = ["error"]
 markers = [
-    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
+    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, leaves it out",
 ]
 
 [tool.coverage.run]

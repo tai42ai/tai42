@@ -291,7 +291,6 @@ async def test_starts_run_again_after_aclose() -> None:
     assert hook.outcomes == []
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 @pytest.mark.parametrize("parent_start_in_flight", [False, True], ids=["parent idle", "parent start in flight"])
 def test_a_forked_child_launches_its_own_start_and_never_joins_the_parents(
     parent_start_in_flight: bool, monkeypatch: pytest.MonkeyPatch
@@ -351,7 +350,6 @@ def test_a_forked_child_launches_its_own_start_and_never_joins_the_parents(
     assert asyncio.run(parent()) == "tools"
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 def test_a_forked_child_with_no_serving_loop_waits_its_start_out_on_its_jobs_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -621,7 +619,6 @@ def test_a_start_a_job_loop_asks_for_inside_a_rebuild_runs_on_the_serving_loop_a
     assert seen == {"loop": serving, "own_work": True}
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 @pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_stdio_start_a_reimporting_reload_asks_for_forks_as_the_reloads_own(
     caplog: pytest.LogCaptureFixture,

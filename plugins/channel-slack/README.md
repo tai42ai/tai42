@@ -318,15 +318,15 @@ unanswered question through its own timeout.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
 ```
 
 The live integration suite (`pytest -m integration`) posts a real message to
-the configured workspace; it skips cleanly when the `CHANNEL_SLACK_*`
-credentials are absent.
+the configured workspace; without a `CHANNEL_SLACK_*` credential it needs, a
+test fails naming the variable.
 
 Deferred by design: Socket Mode inbound (needs a managed background task —
 platform scope; webhook mode needs exactly the public URL the external

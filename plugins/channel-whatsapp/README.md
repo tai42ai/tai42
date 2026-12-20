@@ -507,15 +507,15 @@ status is acknowledged, never retried.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
 ```
 
 The live integration suite (`pytest -m integration`) sends real messages via the
-WhatsApp API and runs only when the `CHANNEL_WHATSAPP_*` credentials
-are present in the environment; it skips cleanly otherwise.
+WhatsApp API with the `CHANNEL_WHATSAPP_*` credentials of the environment; without
+one it needs, a test fails naming the variable.
 
 ## License
 

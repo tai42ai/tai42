@@ -184,7 +184,7 @@ govern. Two operator responsibilities:
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
@@ -192,8 +192,8 @@ uv run --no-sync pyright
 
 Live integration tests (`pytest -m integration`) hit a real Langfuse server;
 they read `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` and the
-collector endpoint `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` from the environment and
-skip cleanly when unset.
+collector endpoint `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` from the environment, and
+fail, naming the variable, when one is unset.
 
 ## License
 

@@ -19,7 +19,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -103,7 +103,7 @@ timeout_method = "thread"
 # instead of passing green.
 filterwarnings = ["error"]
 markers = [
-    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
+    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, leaves it out",
     "integration: runs a real rq worker against the live Redis TAI_TEST_RQ_REDIS names; deselected with -m 'not integration', and fails, naming the variable, when selected without it",
 ]
 

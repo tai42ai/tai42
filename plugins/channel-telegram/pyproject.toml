@@ -91,8 +91,8 @@ timeout_method = "thread"
 # instead of passing green.
 filterwarnings = ["error"]
 markers = [
-    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
-    "integration: live tests that hit the real Telegram Bot API (skip cleanly without CHANNEL_TELEGRAM_* credentials)",
+    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, leaves it out",
+    "integration: runs against the real Telegram Bot API with the CHANNEL_TELEGRAM_* credentials; deselected with -m 'not integration', and fails, naming the missing variable, when selected without it",
 ]
 
 [tool.coverage.run]

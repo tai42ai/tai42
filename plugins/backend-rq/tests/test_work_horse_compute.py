@@ -44,7 +44,6 @@ def _no_report(*, next_within: float) -> None:
     """A progress reporter that drops every report."""
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 def test_a_forked_work_horse_of_a_fork_guarded_worker_evaluates_jq_in_the_workers_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

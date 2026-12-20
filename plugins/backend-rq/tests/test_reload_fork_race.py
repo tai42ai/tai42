@@ -36,8 +36,6 @@ import pytest
 from tai42_kit.backend.fork_safety_testing import reimport_module, started_daemon_thread
 from tai42_kit.fork_gate import ForkGate
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="the race needs a real os.fork()")
-
 # Budget for something that MUST happen (generous: only a real hang exceeds it).
 _ARRIVES = 10.0
 # Budget after which a child that has not exited counts as wedged, and an event that

@@ -2,8 +2,8 @@
 
 Run with ``pytest -m integration``. Reads ``CHANNEL_SLACK_BOT_TOKEN`` /
 ``CHANNEL_SLACK_DEFAULT_RECIPIENT`` / ``CHANNEL_SLACK_REDIS_URL`` from the
-environment and skips cleanly when any is unset. Outbound only: the reply leg is
-human-by-definition (proven by the offline flow tests), and nothing polls
+environment; a selected test fails, naming each one that is unset. Outbound only:
+the reply leg is human-by-definition (proven by the offline flow tests), and nothing polls
 ``conversations.history``. The posted message stays visible in the channel.
 """
 
@@ -34,8 +34,13 @@ _CORR_PREFIX = "channel:slack:corr:"
 
 def _creds() -> dict[str, str]:
     creds = {key: os.environ.get(key, "") for key in _ENV_KEYS}
-    if not all(creds.values()):
-        pytest.skip("CHANNEL_SLACK_* credentials not available")
+    unset = [key for key, value in creds.items() if not value]
+    if unset:
+        pytest.fail(
+            f"{', '.join(unset)} not set: this integration test uses the Slack workspace and the Redis they name; "
+            "deselect it with -m 'not integration'",
+            pytrace=False,
+        )
     return creds
 
 

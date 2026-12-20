@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import os
 import threading
 import time
 from types import SimpleNamespace
@@ -190,7 +189,6 @@ async def test_the_worker_runs_its_hub_as_the_fork_gate_s_engine_loop(monkeypatc
     assert fork_gate._engine_loop.tick_here() is None
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 async def test_a_fork_waiting_off_the_hub_thread_reports_no_pass_of_the_hub_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

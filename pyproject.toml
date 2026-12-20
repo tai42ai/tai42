@@ -46,7 +46,7 @@ dev = [
 # each member's process-global state (its bound ``tai42_app``, its named loggers'
 # configuration) to that member and registers every member's markers. The e2e suite needs its Redis and Postgres up
 # (``docker compose up -d`` in e2e/) and stops the session loudly when they are
-# not. A test marked ``scoped_install`` is skipped here, and named with its reason
+# not. A test marked ``scoped_install`` is left out here, and named with its reason
 # in the session summary: it judges its member's own package-scoped install. Only
 # the options in this block apply here; a member's own ini options (warning
 # filters, timeouts, reports) apply in its scoped run. Scoped runs still resolve

@@ -112,7 +112,7 @@ timeout_method = "thread"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
-    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, skips it",
+    "scoped_install: needs this member's own package-scoped install (uv sync --package <member>); a whole-repo session, whose venv holds every member, leaves it out",
     "integration: runs against the live Postgres TAI42_ACCOUNTS_REAL_PG=1 and the TAI_DATABASE_DEFAULT_PG_* env name; deselected with -m 'not integration', and fails, naming the missing variable, when selected without it",
 ]
 

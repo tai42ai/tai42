@@ -24,10 +24,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
-
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals (SIGSEGV/SIGSTOP) drive the workers")
 
 _HEALTHCHECK_TIMEOUT = 5
 

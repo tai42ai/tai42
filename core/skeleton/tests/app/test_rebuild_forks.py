@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-import os
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
@@ -21,8 +20,6 @@ from tai42_skeleton.app import epoch_retire
 from tai42_skeleton.app.epoch import Epoch, _outside_any_request
 
 from .._fork_timing import fork_and_time, forks_guarded
-
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
 

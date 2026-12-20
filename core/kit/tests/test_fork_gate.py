@@ -855,9 +855,6 @@ def test_a_rebuild_blocked_by_another_rebuild_names_that_in_its_timeout(
     release.set()
 
 
-_needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
-
-
 def _fork_reporting(gate: ForkGate, report: Callable[[], bytes]) -> tuple[int, bytes]:
     """Fork; the child writes ``report()`` to a pipe and exits 0. Returns the child's exit code and report."""
     read_end, write_end = os.pipe()
@@ -878,7 +875,6 @@ def _fork_reporting(gate: ForkGate, report: Callable[[], bytes]) -> tuple[int, b
     return os.waitstatus_to_exitcode(status), payload
 
 
-@_needs_fork
 def test_guard_forks_defers_a_fork_while_a_rebuild_is_held(gate: ForkGate, joined: list[threading.Thread]):
     gate.guard_forks(timeout=WAIT_TIMEOUT_S)
     release = _hold_rebuild(gate, joined)
@@ -897,7 +893,6 @@ def test_guard_forks_defers_a_fork_while_a_rebuild_is_held(gate: ForkGate, joine
     assert outcome == [0]
 
 
-@_needs_fork
 def test_guard_forks_releases_its_span_after_the_fork(gate: ForkGate):
     gate.guard_forks(timeout=WAIT_TIMEOUT_S)
 
@@ -908,7 +903,6 @@ def test_guard_forks_releases_its_span_after_the_fork(gate: ForkGate):
     assert gate._fork_hooks.fork_spans == {}
 
 
-@_needs_fork
 def test_a_child_of_a_guarded_fork_starts_with_an_empty_gate(gate: ForkGate):
     gate.guard_forks(timeout=WAIT_TIMEOUT_S)
 
@@ -921,7 +915,6 @@ def test_a_child_of_a_guarded_fork_starts_with_an_empty_gate(gate: ForkGate):
     assert gate.live_spans == 0
 
 
-@_needs_fork
 def test_a_guarded_fork_runs_the_guard_s_child_hook_on_the_reset_gate(gate: ForkGate):
     seen: list[int] = []
     gate.guard_forks(timeout=WAIT_TIMEOUT_S, after_in_child=lambda: seen.append(gate.live_spans))
@@ -947,7 +940,6 @@ def test_a_guard_with_another_child_hook_is_refused(gate: ForkGate):
         gate.guard_forks(timeout=WAIT_TIMEOUT_S, after_in_child=lambda: None)
 
 
-@_needs_fork
 def test_a_guarded_fork_on_the_engine_loop_s_thread_reports_while_it_waits(
     gate: ForkGate, joined: list[threading.Thread]
 ):
@@ -962,7 +954,6 @@ def test_a_guarded_fork_on_the_engine_loop_s_thread_reports_while_it_waits(
     assert len(ticks) == 3
 
 
-@_needs_fork
 def test_a_guarded_fork_on_another_thread_waits_and_reports_no_pass_of_the_engine_loop(
     gate: ForkGate, joined: list[threading.Thread]
 ):
@@ -993,7 +984,6 @@ def _assert_forks_without_waiting(gate: ForkGate, caplog: pytest.LogCaptureFixtu
     assert "could not enter" not in caplog.text
 
 
-@_needs_fork
 def test_a_fork_made_by_the_rebuild_does_not_wait_on_that_rebuild(gate: ForkGate, caplog: pytest.LogCaptureFixture):
     gate.guard_forks(timeout=_SLOW_BUDGET)
 
@@ -1005,7 +995,6 @@ def test_a_fork_made_by_the_rebuild_does_not_wait_on_that_rebuild(gate: ForkGate
     assert gate._fork_hooks.fork_spans == {}
 
 
-@_needs_fork
 async def test_a_fork_from_a_rebuild_body_handed_to_the_loop_does_not_wait_on_that_rebuild(
     gate: ForkGate, caplog: pytest.LogCaptureFixture
 ):
@@ -1026,7 +1015,6 @@ async def test_a_fork_from_a_rebuild_body_handed_to_the_loop_does_not_wait_on_th
         await asyncio.to_thread(rebuild)
 
 
-@_needs_fork
 async def test_a_fork_from_an_async_rebuild_body_does_not_wait_on_that_rebuild(
     gate: ForkGate, caplog: pytest.LogCaptureFixture
 ):
@@ -1038,7 +1026,6 @@ async def test_a_fork_from_an_async_rebuild_body_does_not_wait_on_that_rebuild(
             await asyncio.to_thread(_assert_forks_without_waiting, gate, caplog)
 
 
-@_needs_fork
 async def test_a_fork_on_the_loop_outside_the_rebuild_still_waits_for_it(gate: ForkGate):
     """Another task on the loop a rebuild body runs on is not that rebuild."""
     gate.guard_forks(timeout=WAIT_TIMEOUT_S)
@@ -1065,7 +1052,6 @@ async def test_a_fork_on_the_loop_outside_the_rebuild_still_waits_for_it(gate: F
     await holding
 
 
-@_needs_fork
 async def test_a_fork_on_the_loop_thread_never_blocks_the_rebuild_body_running_on_that_loop(
     gate: ForkGate, caplog: pytest.LogCaptureFixture
 ):
@@ -1097,7 +1083,6 @@ async def test_a_fork_on_the_loop_thread_never_blocks_the_rebuild_body_running_o
     assert gate._fork_hooks.fork_spans == {}
 
 
-@_needs_fork
 async def test_a_fork_on_the_loop_thread_behind_a_pending_rebuild_enters_its_span_at_once(
     gate: ForkGate, joined: list[threading.Thread], caplog: pytest.LogCaptureFixture
 ):
@@ -1132,7 +1117,6 @@ async def test_a_fork_on_the_loop_thread_behind_a_pending_rebuild_enters_its_spa
     assert gate._fork_hooks.fork_spans == {}
 
 
-@_needs_fork
 def test_a_fork_from_a_finished_rebuilds_context_waits_for_a_later_rebuild(
     gate: ForkGate, joined: list[threading.Thread]
 ):
@@ -1146,7 +1130,6 @@ def test_a_fork_from_a_finished_rebuilds_context_waits_for_a_later_rebuild(
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
 
 
-@_needs_fork
 async def test_a_step_of_the_rebuild_run_in_a_fresh_context_forks_without_waiting(
     gate: ForkGate, caplog: pytest.LogCaptureFixture
 ):
@@ -1162,14 +1145,12 @@ async def test_a_step_of_the_rebuild_run_in_a_fresh_context_forks_without_waitin
             await asyncio.create_task(step(), context=gate.fresh_context())
 
 
-@_needs_fork
 def test_a_fresh_context_off_any_rebuild_forks_like_any_other(gate: ForkGate, joined: list[threading.Thread]):
     gate.guard_forks(timeout=WAIT_TIMEOUT_S)
     fresh = gate.fresh_context()
     _assert_a_fork_in_waits_for_a_held_rebuild(gate, joined, fresh)
 
 
-@_needs_fork
 def test_a_bare_fresh_context_under_a_held_rebuild_is_not_that_rebuild(gate: ForkGate):
     """Only :meth:`ForkGate.fresh_context` carries the rebuild across an emptied context."""
     gate.guard_forks(timeout=_TINY)
@@ -1250,7 +1231,6 @@ def test_a_fresh_context_taken_inside_a_closed_job_span_waits_like_any_other(
     assert "could not enter" in caplog.text
 
 
-@_needs_fork
 def test_a_fork_from_a_worker_thread_of_an_in_process_job_quiesces_cleanly(
     gate: ForkGate, joined: list[threading.Thread], caplog: pytest.LogCaptureFixture
 ):
@@ -1897,7 +1877,6 @@ async def test_a_coroutine_job_queued_behind_another_jobs_rebuild_does_not_hold_
 # --- the context of a task a rebuild's body starts ----------------------------------
 
 
-@_needs_fork
 def test_a_rebuild_context_belongs_to_the_rebuild_and_not_to_the_job_that_drove_it(
     gate: ForkGate, caplog: pytest.LogCaptureFixture
 ):
@@ -1916,7 +1895,6 @@ def test_a_rebuild_context_belongs_to_the_rebuild_and_not_to_the_job_that_drove_
         assert context.run(spans_inside_a_span) == 2
 
 
-@_needs_fork
 def test_a_fork_in_a_rebuild_context_waits_for_a_later_rebuild(gate: ForkGate, joined: list[threading.Thread]):
     """The rebuild mark counts only while its rebuild holds the gate: afterwards a fork in the
     context waits on a later rebuild like any other."""

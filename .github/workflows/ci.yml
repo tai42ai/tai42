@@ -230,7 +230,10 @@ jobs:
           # legs empty -> the member has no e2e trigger;
           # pytest_mode collect -> infra-bound suite; check runs collect-only
           # (imports + plugin registration, no live infra); the live pytest is
-          # the services-backed e2e job. Any other value -> full pytest with cov.
+          # the services-backed e2e job;
+          # pytest_mode offline -> the member's ``integration`` tests need an account
+          # this workflow does not hold; pytest with cov leaves them out;
+          # pytest_mode cov -> full pytest with cov.
           # process_namespace_variable non-empty -> the member carries
           # ``process_namespace``-marked tests, which run in the process-namespace
           # job with the variable set; empty -> it carries none.
@@ -244,13 +247,13 @@ jobs:
           backend-arq|plugins/backend-arq|tai42-backend-arq|tai42_backend_arq||arq|cov|
           backend-celery|plugins/backend-celery|tai42-backend-celery|tai42_backend_celery||celery|cov|
           backend-rq|plugins/backend-rq|tai42-backend-rq|tai42_backend_rq||rq|cov|
-          channel-slack|plugins/channel-slack|tai42-channel-slack|tai42_channel_slack||arq|cov|
-          channel-telegram|plugins/channel-telegram|tai42-channel-telegram|tai42_channel_telegram||arq|cov|
-          channel-twilio|plugins/channel-twilio|tai42-channel-twilio|tai42_channel_twilio||arq|cov|
+          channel-slack|plugins/channel-slack|tai42-channel-slack|tai42_channel_slack||arq|offline|
+          channel-telegram|plugins/channel-telegram|tai42-channel-telegram|tai42_channel_telegram||arq|offline|
+          channel-twilio|plugins/channel-twilio|tai42-channel-twilio|tai42_channel_twilio||arq|offline|
           channel-web|plugins/channel-web|tai42-channel-web|tai42_channel_web||arq|cov|
-          channel-whatsapp|plugins/channel-whatsapp|tai42-channel-whatsapp|tai42_channel_whatsapp||arq|cov|
+          channel-whatsapp|plugins/channel-whatsapp|tai42-channel-whatsapp|tai42_channel_whatsapp||arq|offline|
           identity-redis|plugins/identity-redis|tai42-identity-redis|tai42_identity_redis|--extra dev|arq|cov|
-          monitoring-langfuse|plugins/monitoring-langfuse|tai42-monitoring-langfuse|tai42_monitoring_langfuse||arq|cov|
+          monitoring-langfuse|plugins/monitoring-langfuse|tai42-monitoring-langfuse|tai42_monitoring_langfuse||arq|offline|
           sandbox-docker|plugins/sandbox-docker|tai42-sandbox-docker|tai42_sandbox_docker||arq|cov|SANDBOX_DOCKER_PROCESS_NAMESPACE
           sandbox-local|plugins/sandbox-local|tai42-sandbox-local|tai42_sandbox_local||arq|cov|
           storage-github|plugins/storage-github|tai42-storage-github|tai42_storage_github||arq|cov|
@@ -470,7 +473,9 @@ jobs:
       - name: Pytest
         # The e2e member's suite is infra-bound; here it is collect-only (imports +
         # plugin registration, no live Redis/Postgres). Its live pytest is the
-        # services-backed e2e job. Every other member runs the full suite with cov.
+        # services-backed e2e job. An ``offline`` member's ``integration`` tests need an
+        # account this workflow does not hold, so they are deselected; selected without
+        # it, they fail. Every other member runs the full suite with cov.
         # The skeleton's tests run in the skeleton jobs; the kit and accounts-postgres
         # members are handled by the two-pass steps below (each needs its real-Postgres
         # integration suite for its floor).
@@ -484,7 +489,7 @@ jobs:
           TAI_TEST_CELERY_BROKER: redis://localhost:6379/0
           TAI_TEST_RQ_REDIS: redis://localhost:6379/15
         run: >-
-          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && '--collect-only -q' || '-m "not process_namespace" --cov --cov-report=term-missing' }}
+          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && '--collect-only -q' || format('-m "{0}" --cov --cov-report=term-missing', matrix.pytest_mode == 'offline' && 'not integration and not process_namespace' || 'not process_namespace') }}
       - name: Served-document schema freshness
         # The committed served-document schema bundle must describe the contract's
         # models exactly; a shape change that forgets to regenerate it reds here.

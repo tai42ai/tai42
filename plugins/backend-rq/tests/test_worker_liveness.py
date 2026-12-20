@@ -435,7 +435,6 @@ def _work_loop_running(monkeypatch: pytest.MonkeyPatch, base: type[Any], one_pas
     monkeypatch.setattr(base, "work", work)
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 def test_a_job_waiting_on_the_fork_gate_reports_the_worker_s_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     """The work-horse fork waits on the work loop's thread, holding up its next pass: the wait reports it."""
     reports = _Reports()
@@ -451,7 +450,6 @@ def test_a_job_waiting_on_the_fork_gate_reports_the_worker_s_progress(monkeypatc
     assert reports.promises.count(worker_pools._REFRESH_TICK_SECONDS) >= 2
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 def test_a_fork_waiting_off_the_work_loop_thread_reports_no_pass_of_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """The work loop is blocked while a fork on another thread waits on the re-import: nothing reports a pass."""
     reports = _Reports()

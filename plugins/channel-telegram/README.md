@@ -292,7 +292,7 @@ formats it.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
@@ -300,10 +300,9 @@ uv run --no-sync pyright
 
 The offline suite is fully self-contained (fake transport, in-memory Redis).
 The live suite (`uv run pytest -m integration`) sends real messages through the
-Bot API when `CHANNEL_TELEGRAM_BOT_TOKEN` / `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`
-are set
-in the ambient environment, and skips cleanly otherwise; it never calls
-`setWebhook`.
+Bot API with the `CHANNEL_TELEGRAM_BOT_TOKEN` / `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`
+of the ambient environment; with either unset, a test fails naming it. It never
+calls `setWebhook`.
 
 ## License
 
