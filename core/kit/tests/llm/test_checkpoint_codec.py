@@ -539,6 +539,13 @@ _CORRUPT: dict[str, dict[str, Any]] = {
         "id": ["langchain", "schema", "messages", "TaggedMessage"],
         "kwargs": {"content": "x", "type": "ai"},
     },
+    "lc:1 core id the checkpoint reader does not revive": {
+        "lc": 1,
+        "type": "constructor",
+        "id": ["langchain", "prompts", "base", "StringPromptValue"],
+        "kwargs": {"text": "x", "type": "StringPromptValue"},
+    },
+    "lc:1 id that is not a list of names": {"lc": 1, "type": "constructor", "id": [["langchain"], "x"], "kwargs": {}},
 }
 
 
@@ -957,6 +964,18 @@ def test_a_langchain_serializable_the_reviver_does_not_allow_is_refused_at_write
         serde.dumps_typed(message)
 
 
+def test_a_core_langchain_value_the_checkpoint_reader_does_not_revive_is_refused_at_write():
+    from langchain_core.prompt_values import StringPromptValue
+
+    with pytest.raises(CheckpointSerializationError) as refused:
+        _serde().dumps_typed({"prompt": StringPromptValue(text="hi")})
+    assert str(refused.value) == (
+        "checkpoint value at $.prompt of type StringPromptValue cannot be stored faithfully on the redis "
+        "checkpointer: LangChain will not revive ('langchain', 'prompts', 'base', 'StringPromptValue') "
+        "from a checkpoint"
+    )
+
+
 def test_a_core_langchain_message_is_stored_and_revived():
     message = AIMessage(content="hi", additional_kwargs={"amount": Decimal("1.5")})
     got_document, got_write, _ = _both_paths(message)
@@ -965,16 +984,19 @@ def test_a_core_langchain_message_is_stored_and_revived():
         assert got == message
 
 
-def test_a_langchain_value_the_reviver_validator_refuses_is_refused_at_write():
-    from langchain_core.prompts import PromptTemplate
+def test_a_langchain_value_the_reviver_validator_refuses_is_refused_at_write(monkeypatch):
+    from langgraph.checkpoint.serde.jsonplus import LC_REVIVER
 
-    # ``model_construct`` skips the template check, which would import jinja2; the value serializes the same.
-    prompt = PromptTemplate.model_construct(template="{{ a }}", input_variables=["a"], template_format="jinja2")
+    def refuse(class_path: tuple[str, ...], kwargs: dict[str, Any]) -> None:
+        raise ValueError(f"{class_path[-1]} refused")
+
+    monkeypatch.setattr(LC_REVIVER, "init_validator", refuse)
     with pytest.raises(CheckpointSerializationError) as refused:
-        _serde().dumps_typed({"prompt": prompt})
-    assert str(refused.value).startswith(
-        "checkpoint value at $.prompt of type PromptTemplate cannot be stored faithfully on the redis checkpointer: "
-        "LangChain will not revive ('langchain', 'prompts', 'prompt', 'PromptTemplate') from a checkpoint: "
+        _serde().dumps_typed({"message": AIMessage(content="hi")})
+    assert str(refused.value) == (
+        "checkpoint value at $.message of type AIMessage cannot be stored faithfully on the redis checkpointer: "
+        "LangChain will not revive ('langchain', 'schema', 'messages', 'AIMessage') from a checkpoint: "
+        "AIMessage refused"
     )
 
 
