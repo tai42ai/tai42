@@ -219,6 +219,14 @@ class _RecordWriteStore(_StoreBase):
             await cur.execute("SELECT 1 AS present FROM state_applied_ops WHERE op_id = %s", (op_id,))
             return await cur.fetchone() is not None
 
+    async def record_write_set(self, set_key: str, *, conn: AsyncConnection[Any]) -> bool:
+        """Record the write set ``set_key`` names in the ledger on ``conn``; ``False`` where it is recorded already.
+
+        Where another transaction is recording the same key, this waits for that one to end.
+        """
+        async with conn.cursor(row_factory=dict_row) as cur:
+            return await self._insert_ledger(cur, [set_key])
+
     async def apply_ops(
         self,
         state: str,

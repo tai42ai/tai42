@@ -729,9 +729,7 @@ async def test_updates_apply_over_the_turn_s_value_on_the_address_s_thread(conve
     assert ops == [{"op": "set", "path": ["last"], "value": {"out": {"status": "open"}, "said": "hi"}}]
 
 
-async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_the_binding(
-    conversations_env, monkeypatch, target_kind
-):
+async def test_an_input_s_updates_applied_twice_are_written_once(conversations_env, monkeypatch, target_kind):
     conversations_env.seed_route("line")
     states = wire_session_route(monkeypatch, session_route(target_kind), binding=state_binding(updates=[_LAST, _LAST]))
     await seed(client_message("m1", THREAD_BASE_EPOCH, status="pending", target=None))
@@ -740,8 +738,7 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
 
-    keys = [op_id for _, _, _, op_id, _ in states.apply_calls]
-    assert keys == [f"tai42:park-binding:session-input:in-1:{place}" for place in (0, 1)] * 2
+    assert len(states.apply_calls) == 2
 
 
 async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monkeypatch, target_kind):

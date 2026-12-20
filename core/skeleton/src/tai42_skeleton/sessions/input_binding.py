@@ -2,10 +2,9 @@
 
 The injections run, before the turn starts, through the door's outermost run over the shaped input, under the state
 context the input's door gives; the binding and that context are stored with the input, so whichever holder ends the
-turn applies the updates under the same context over the input as the injections left it. An update whose author gives
-it no ``op_id`` is keyed by the input and its place in the binding, so an apply made again changes nothing. An update
-held ``on: outcome`` waits for the turn's reply; a turn that answers no reply has none to wait for, and drops it
-unapplied.
+turn applies the updates under the same context over the input as the injections left it. They are recorded as one set
+under the input, so an apply made again writes none of them. An update held ``on: outcome`` waits for the turn's
+reply; a turn that answers no reply has none to wait for, and drops it unapplied.
 """
 
 from __future__ import annotations

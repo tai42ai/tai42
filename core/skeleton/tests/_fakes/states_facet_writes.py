@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from typing import Any
 
 import pytest
@@ -14,6 +15,8 @@ from tai42_contract.states import (
     UnitCommitResult,
 )
 
+from .states_set_unit import FakeSetUnit
+
 
 class RecordingStatesFacet:
     """Reads answer ``record``; every write is recorded in ``applies``. With ``evaluates``, each
@@ -24,6 +27,7 @@ class RecordingStatesFacet:
         self._evaluates = evaluates
         self.evals: list[str] = []
         self.applies: list[tuple[str, Any]] = []
+        self._recorded_sets: set[str] = set()
 
     def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
@@ -37,6 +41,8 @@ class RecordingStatesFacet:
         monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
         monkeypatch.setattr(facet, "apply", self.apply)
         monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
+        monkeypatch.setattr(facet, "write_set_recorded", self.write_set_recorded)
+        monkeypatch.setattr(facet, "open_unit", self.open_unit)
 
     def context(self):
         return None
@@ -60,9 +66,17 @@ class RecordingStatesFacet:
         self.applies.append(("__custom__", ops))
         return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
 
-    async def enqueue_batch(self, writes) -> UnitCommitResult:
+    async def write_set_recorded(self, set_key: str) -> bool:
+        return set_key in self._recorded_sets
+
+    def open_unit(self) -> AbstractAsyncContextManager[FakeSetUnit]:
+        return FakeSetUnit.opened(self._recorded_sets, self.enqueue_batch)
+
+    async def enqueue_batch(self, writes, *, on_outcome=()) -> UnitCommitResult:
         # The ONE seam the door enqueues its write set through — dispatch each item to
         # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
+        if on_outcome:
+            raise NotImplementedError("this facet holds nothing for a reply")
         results: list[ApplyResult] = []
         for item in writes:
             if item.ops is not None:

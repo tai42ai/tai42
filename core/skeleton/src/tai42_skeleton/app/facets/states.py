@@ -41,7 +41,6 @@ if TYPE_CHECKING:
         StateSubject,
         StateTemplateDocument,
         StateTemplateSaved,
-        StateUnit,
         TemplateJqApplyResult,
         TemplateJqCall,
         TemplateJqReference,
@@ -54,6 +53,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
+    from tai42_skeleton.states.service.unit import _StateUnit
 
 
 class StatesFacet(_Facet):
@@ -423,14 +423,24 @@ class StatesFacet(_Facet):
             state, subject, name, input_, op_id=op_id, origin=origin
         )
 
-    async def enqueue_batch(self, items: Sequence[StateBatchWrite]) -> UnitCommitResult:
+    async def enqueue_batch(
+        self, items: Sequence[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> UnitCommitResult:
         """Stage ``items`` into a fresh bound unit and enqueue them as one pending save.
 
-        The door binding's write set outside any unit. Skeleton-only, off the ``AppStates`` protocol.
+        ``on_outcome`` is held for the turn's reply. The door binding's write set outside any unit.
+        Skeleton-only, off the ``AppStates`` protocol.
         """
-        return await self._app._states_service.enqueue_batch(items)
+        return await self._app._states_service.enqueue_batch(items, on_outcome=on_outcome)
 
-    def open_unit(self) -> AbstractAsyncContextManager[StateUnit]:
+    async def write_set_recorded(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is recorded as written.
+
+        Skeleton-only, off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.write_set_recorded(set_key)
+
+    def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]:
         """Open a unit of work over the states facet, bound to the caller's scope for the ``async with`` block.
 
         The caller stages writes (and deferred calls) against the yielded unit and reads its own

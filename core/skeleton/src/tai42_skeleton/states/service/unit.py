@@ -21,7 +21,8 @@ announced delivery status (:mod:`tai42_skeleton.states.service.outcome_hold`).
 ``commit`` writes every staged write and deferred call durably as ONE pending save
 (:mod:`tai42_skeleton.states.outbox`) and returns the provisional results; the save is applied
 after the caller returns through :meth:`StatesService._commit_writes`; what is held for the
-outcome is written in the same transaction, as a row awaiting it. Per subject, the already
+outcome is written in the same transaction, as a row awaiting it. A commit under a ``set_key``
+records the key in that transaction, and writes nothing where the key is recorded. Per subject, the already
 validated projected document is written under a compare-and-set on the base ``seq`` and the
 declaration ``version`` it was staged under; a moved base, a moved version or a ledger conflict
 replays that subject's writes through the store's apply path instead, validated once per staged
@@ -363,7 +364,12 @@ class _StateUnit:
             )
         return items, list(subjects.values()), list(self._calls), [r.provisional for r in self._records]
 
-    async def commit(self) -> UnitCommitResult:
+    async def commit(self, *, set_key: str | None = None) -> UnitCommitResult:
+        """Write the staging as one pending save and what is held for the reply's outcome, in one transaction.
+
+        ``set_key`` names the whole as one write set: recorded with it, and where it is recorded already nothing is
+        written and every staged write answers unapplied.
+        """
         self._ensure_open()
         # The outbox imports the unit's staging shapes; the unit reaches it at commit.
         from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_pending_save
@@ -372,9 +378,15 @@ class _StateUnit:
         held = self._outcome.sets
         outcome_writes = self._outcome.write_count()
         outcome_calls = self._outcome.call_count()
-        row_id = await insert_pending_save(self._service, items, subjects, calls, held=held)
+        inserted = await insert_pending_save(self._service, items, subjects, calls, held=held, set_key=set_key)
         self._closed = True
         self._clear()
+        if not inserted.written:
+            logger.info("states unit of work: write set %s is already written; nothing of this commit is", set_key)
+            return UnitCommitResult(
+                results=[ApplyResult(applied=False, data=None, seq=None, skipped=[]) for _ in provisional]
+            )
+        row_id = inserted.row_id
         if row_id is None:
             return UnitCommitResult(results=provisional, outcome_writes=outcome_writes, outcome_calls=outcome_calls)
         await dispatch_pending_save(self._service, row_id, has_records=bool(items), has_calls=bool(calls))
@@ -474,16 +486,25 @@ class _UnitMixin(_StatesServiceBase):
         self._ensure_available()
         return _open_unit(self)
 
-    async def enqueue_batch(self, items: Sequence[StateBatchWrite]) -> UnitCommitResult:
-        """Stage ``items`` into a fresh unit and enqueue it as one pending save; nothing for no items.
+    async def write_set_recorded(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is recorded in the ledger."""
+        self._ensure_available()
+        return await self._store.op_applied(set_key)
+
+    async def enqueue_batch(
+        self, items: Sequence[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> UnitCommitResult:
+        """Stage ``items`` into a fresh unit and enqueue it as one pending save.
+
+        ``on_outcome`` is held for the turn's reply. Nothing is enqueued for no items.
 
         The unit is BOUND as the ambient unit while it stages, so an item's update program reads
         the projection the earlier items of the batch leave, exactly as a bound caller's unit does.
         """
-        if not items:
+        if not items and not on_outcome:
             return UnitCommitResult(results=[])
         async with self.open_unit() as unit:
-            await unit.stage(list(items))
+            await unit.stage(list(items), on_outcome=on_outcome)
             return await unit.commit()
 
     async def _commit_writes(
