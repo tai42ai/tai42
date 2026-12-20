@@ -128,11 +128,21 @@ async def test_a_resumed_run_that_is_cancelled_after_it_asked_leaves_no_question
     held = HeldTool()
     rig.tools.add(held.tool)
     minted = await _paused_on_a_minted_thread(rig, "slow")
-    rig.tools.add(asking_tool("q2"))
+    asked = asyncio.Event()
+    second = asking_tool("q2")
+
+    def ask(**arguments: Any) -> SuspendedInteraction:
+        try:
+            return second.run(**arguments)
+        finally:
+            asked.set()
+
+    rig.tools.add(replace(second, run=ask))
     asking = {"id": "c2", "name": "ask", "args": {}}
     rig.script(answer(tool_calls=[asking, {"id": "c3", "name": "slow", "args": {}}]))
     resumed = asyncio.create_task(resume_model_call("q1", "blue"))
     await wait_reached(held.running, "the resumed run's slow tool")
+    await wait_reached(asked, "the resumed run's question")
     resumed.cancel()
     with pytest.raises(asyncio.CancelledError):
         await resumed
