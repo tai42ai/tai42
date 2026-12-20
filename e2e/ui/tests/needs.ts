@@ -6,9 +6,9 @@
  * written — `test.describe('', { tag: needs('kind:storage', 'mutable') }, () => { … })` —
  * and a group that needs more declares what it adds in its own: a test needs what every
  * declaration around it names. A spec with nothing beyond the page and the login key
- * declares `needs()`. Against a target (`TAI_E2E_TARGET`) the config's `grep`/`grepInvert`
- * leave out of the run each test under a declaration the target does not meet, and each
- * test under none, as built-stack only; the main process states each unmet reason once.
+ * declares `needs()`. Against a target (`TAI_E2E_TARGET`) the left-out reporter in the
+ * config's reporter list reads these tags back and leaves out of the run each test the
+ * target cannot serve.
  *
  * The vocabulary has three classes, decided by the word before the first `:`:
  * - reported — `kind:<kind>` (that kind is on) and `kind:<kind>:<name>` (and `<name>`
@@ -23,20 +23,12 @@
 import { test as base } from '@playwright/test';
 
 import { repeatableReads } from './helpers';
-import {
-  BUILT_NEEDS,
-  DECLARED_NEEDS,
-  inWorker,
-  TARGET,
-  targetKinds,
-  type Kinds,
-  type Target,
-} from './target';
+import { BUILT_NEEDS, DECLARED_NEEDS } from './target';
 
 /** The tag of every test that declares its needs. */
-export const DECLARED_TAG = '@needs';
-/** The tag of a test the target cannot serve. */
-export const LEFT_OUT_TAG = '@left-out';
+const DECLARED_TAG = '@needs';
+/** The prefix of the tag naming one need. */
+const NEED_TAG_PREFIX = '@need:';
 
 function checkNeeds(list: readonly string[]): void {
   const unknown = list.filter((need) => {
@@ -51,46 +43,18 @@ function checkNeeds(list: readonly string[]): void {
   }
 }
 
-/** Why a test with these needs cannot run against `target`, or `undefined` when it can. */
-function unmet(target: Target, kinds: Kinds, list: readonly string[]): string | undefined {
-  for (const need of list) {
-    const [head, kind = '', ...rest] = need.split(':');
-    const name = rest.join(':');
-    if (head in BUILT_NEEDS) {
-      return `needs ${need} (${BUILT_NEEDS[head]}): only a stack this run builds has it`;
-    }
-    if (need in DECLARED_NEEDS) {
-      if (!target.provides.includes(need)) {
-        return `target does not provide ${need} (${DECLARED_NEEDS[need]})`;
-      }
-      continue;
-    }
-    if (!(kind in kinds)) return `target reports kind ${kind} off`;
-    if (name && !kinds[kind].includes(name.toLowerCase())) {
-      return `target's ${kind} does not name ${name}`;
-    }
-  }
-  return undefined;
-}
-
-const stated = new Set<string>();
-
-/** States a left-out reason once per run: in the main process, the first time it is met. */
-function stateLeftOut(target: Target, reason: string): void {
-  if (inWorker() || stated.has(reason)) return;
-  stated.add(reason);
-  console.log(`left out against the e2e target ${target.url}: ${reason}`);
-}
-
 /** The tags declaring what the tests of a `test.describe` need from the stack. */
 export function needs(...list: string[]): string[] {
   checkNeeds(list);
-  const tags = [DECLARED_TAG, ...list.map((need) => `@need:${need}`)];
-  if (TARGET === undefined) return tags;
-  const reason = unmet(TARGET, targetKinds(TARGET), list);
-  if (reason === undefined) return tags;
-  stateLeftOut(TARGET, reason);
-  return [...tags, LEFT_OUT_TAG];
+  return [DECLARED_TAG, ...list.map((need) => `${NEED_TAG_PREFIX}${need}`)];
+}
+
+/** The needs a test's tags declare, or `undefined` when it declares none. */
+export function declaredNeeds(tags: readonly string[]): string[] | undefined {
+  if (!tags.includes(DECLARED_TAG)) return undefined;
+  return tags
+    .filter((tag) => tag.startsWith(NEED_TAG_PREFIX))
+    .map((tag) => tag.slice(NEED_TAG_PREFIX.length));
 }
 
 /** Every spec's `request` sends its reads through the stale-connection resend seam. */

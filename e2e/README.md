@@ -90,15 +90,18 @@ test.describe('', { tag: needs('kind:identity') }, () => {
 
 When the run builds its own stack, declarations change nothing. Against a target each
 test either fits the target's facts and runs, or is left out of the run: pytest deselects
-it, and the browser run's `grep`/`grepInvert` filter it out. A test that declares nothing
-is built-stack only and is left out too. A test that needs nothing beyond the API and the
-key declares no facts: a bare `@pytest.mark.needs`, or `needs()` in a spec. An unknown
-need word fails collection.
+it, and the browser run's left-out reporter (`ui/left-out-reporter.ts`) excludes it before
+any test runs. A test that declares nothing is built-stack only and is left out too. A
+test that needs nothing beyond the API and the key declares no facts: a bare
+`@pytest.mark.needs`, or `needs()` in a spec. An unknown need word fails collection.
 
 The run states why it left tests out. pytest ends with a `left out against the e2e
 target` section, one line per reason with its count of tests — `3 tests: target reports
 kind sandbox off`, `12 tests: needs process (...): only a stack this run builds has it`.
-The browser run prints each unmet reason once as it loads the specs.
+The browser run prints the same heading and lines, undeclared tests included, counting a
+test once per browser project. Its selection rides on the reporter list in
+`ui/playwright.config.ts`: a run that passes `--reporter` replaces that list, leaves nothing
+out, and the tests the target cannot serve run and fail.
 
 In CI the e2e jobs read the target from the `e2e_target` input of a manual run, else from
 the `TAI_E2E_TARGET` repository variable, and the key from the `TAI_E2E_KEY` secret; with

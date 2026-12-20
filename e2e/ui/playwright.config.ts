@@ -11,8 +11,7 @@ import {
   SETUP_PORT,
   UI_PORT,
 } from "./tests/helpers";
-import { DECLARED_TAG, LEFT_OUT_TAG } from "./tests/needs";
-import { resolveKinds, TARGET } from "./tests/target";
+import { TARGET } from "./tests/target";
 
 /**
  * The live browser-e2e harness. The Studio is SERVED BY THE SKELETON (never
@@ -23,9 +22,8 @@ import { resolveKinds, TARGET } from "./tests/target";
  * profile (multi-worker skeleton + backend + metrics, access control ON, the
  * built dist served) on a KNOWN port; Playwright polls it, then owns its
  * lifecycle. With `TAI_E2E_TARGET` set there is no `webServer`: the run builds no
- * stack and drives that running stack instead. The config reads which kinds it has
- * on as it loads, so each spec's declared needs are matched against them, and its
- * `grep`/`grepInvert` leave out of the run the tests the target cannot serve.
+ * stack and drives that running stack instead, and the left-out reporter in both
+ * reporter lists leaves out of the run the tests the target cannot serve.
  *
  * The stack boot needs loopback Redis + Postgres from `docker compose up -d`
  * (repo root) and the built Studio dist. The port/key/llm-port defaults here
@@ -37,16 +35,9 @@ import { resolveKinds, TARGET } from "./tests/target";
 // The target (TAI_E2E_TARGET) when the run drives one — no stack is built — else the
 // stack this run boots.
 const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
-if (TARGET) await resolveKinds(TARGET);
-// A tag stands alone in the title Playwright greps, between spaces or at its end.
-const tagPattern = (tag: string): RegExp => new RegExp(`(?:^|\\s)${tag}(?:\\s|$)`);
 
 export default defineConfig({
   testDir: "./tests",
-  // Against a target a test runs only when it declares its needs and the target meets
-  // them; a test with no declaration is built-stack only.
-  grep: TARGET ? tagPattern(DECLARED_TAG) : undefined,
-  grepInvert: TARGET ? tagPattern(LEFT_OUT_TAG) : undefined,
   // CI stamps the resolved tai-studio commit into the HTML report as provenance;
   // a local run without the env var records an empty string, never `undefined`.
   metadata: { "tai-studio-sha": process.env.TAI_STUDIO_SHA ?? "" },
@@ -66,8 +57,13 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 10_000 },
   reporter: process.env.CI
-    ? [["github"], ["html", { open: "never" }], ["junit", { outputFile: "junit.xml" }]]
-    : [["list"], ["junit", { outputFile: "junit.xml" }]],
+    ? [
+        ["github"],
+        ["./left-out-reporter.ts"],
+        ["html", { open: "never" }],
+        ["junit", { outputFile: "junit.xml" }],
+      ]
+    : [["list"], ["./left-out-reporter.ts"], ["junit", { outputFile: "junit.xml" }]],
   use: {
     baseURL,
     trace: "retain-on-failure",
@@ -80,7 +76,8 @@ export default defineConfig({
   // `viewport-sweep.spec.ts` and the accessibility audit in `a11y-audit.spec.ts`:
   // each sets its own per-test viewport/theme and runs chromium-only, so the two
   // widening browsers `testIgnore` them rather than laying out the whole 320-1920
-  // ladder — and re-running the axe pass — three times over.
+  // ladder — and re-running the axe pass — three times over. `left-out-reporter.spec.ts`
+  // drives no browser, so it too runs on chromium alone.
   // `login.spec.ts` drives its OWN stack (the unseeded setup stack on SETUP_URL, via a
   // file-level `test.use({ baseURL })`) and pins itself to chromium (its setup flow mutates
   // that stack once, so a second engine would find the deployment already initialized). It is
@@ -102,7 +99,7 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      testIgnore: /(viewport-sweep|a11y-audit)\.spec\.ts$/,
+      testIgnore: /(viewport-sweep|a11y-audit|left-out-reporter)\.spec\.ts$/,
       use: {
         ...devices["Desktop Firefox"],
         viewport: { width: 1280, height: 1600 },
@@ -110,7 +107,7 @@ export default defineConfig({
     },
     {
       name: "webkit",
-      testIgnore: /(viewport-sweep|a11y-audit)\.spec\.ts$/,
+      testIgnore: /(viewport-sweep|a11y-audit|left-out-reporter)\.spec\.ts$/,
       use: {
         ...devices["Desktop Safari"],
         viewport: { width: 1280, height: 1600 },

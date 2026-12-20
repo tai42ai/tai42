@@ -5,8 +5,8 @@
  * file (`staging` resolves to `e2e/targets/staging.yml`; a value ending in `.yml` is a
  * path). A target file holds the origin, the NAME of the environment variable carrying
  * the login key, and the facts the stack cannot report about itself; which kinds it has
- * on is read from its `GET /api/system/kinds` once per run, when the config loads. Unset
- * or empty, the suite builds its own stack and `TARGET` is `undefined`.
+ * on is read from its `GET /api/system/kinds`. Unset or empty, the suite builds its own
+ * stack and `TARGET` is `undefined`.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -50,8 +50,6 @@ export interface Target {
 export type Kinds = Readonly<Record<string, string>>;
 
 const DEFAULT_KEY_ENV = 'TAI_E2E_KEY';
-/** Where the main process hands the target's kinds to the workers it starts. */
-const KINDS_ENV = 'TAI_E2E_TARGET_KINDS';
 const TARGETS_DIR = fileURLToPath(new URL('../../targets/', import.meta.url));
 
 function origin(value: string, source: string): string {
@@ -126,7 +124,8 @@ interface KindRow {
   detail: string | null;
 }
 
-async function fetchKinds(target: Target): Promise<Kinds> {
+/** Asks `target` which kinds it has on. */
+export async function fetchKinds(target: Target): Promise<Kinds> {
   const url = `${target.url}/api/system/kinds`;
   const response = await fetch(url, {
     headers: target.key ? { authorization: `Bearer ${target.key}` } : {},
@@ -146,29 +145,4 @@ async function fetchKinds(target: Target): Promise<Kinds> {
       kinds[row.kind] = `${row.plugin ?? ''} ${row.detail ?? ''}`.toLowerCase();
   }
   return kinds;
-}
-
-/** Whether this process is a test worker, not the run's main process. */
-export function inWorker(): boolean {
-  return process.env.TEST_WORKER_INDEX !== undefined;
-}
-
-/**
- * Asks the target which kinds it has on. The config awaits it at load: the main process
- * asks the target, and the workers it starts inherit the answer through the environment.
- */
-export async function resolveKinds(target: Target): Promise<void> {
-  if (inWorker()) return;
-  process.env[KINDS_ENV] = JSON.stringify(await fetchKinds(target));
-}
-
-/** The kinds the config resolved for `target` at load. */
-export function targetKinds(target: Target): Kinds {
-  const kinds = process.env[KINDS_ENV];
-  if (kinds === undefined) {
-    throw new Error(
-      `the kinds of the e2e target ${target.url} were not resolved when the config loaded`,
-    );
-  }
-  return JSON.parse(kinds) as Kinds;
 }
