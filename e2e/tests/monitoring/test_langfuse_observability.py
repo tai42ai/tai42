@@ -1,6 +1,6 @@
 """The real ``tai42-monitoring-langfuse`` plugin against the compose-provided
 self-hosted Langfuse. Opt-in: collects only with ``TAI_E2E_MONITORING=1`` (the
-compose ``monitoring`` profile up); skipped at collection otherwise."""
+compose ``monitoring`` profile up); left out at collection otherwise."""
 
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_result
 
-# The monitoring stack runs no backend worker; skip this module on non-default
-# backend legs (they exercise no backend seam).
+# The monitoring stack runs no backend worker, so it exercises no backend seam:
+# the non-default backend legs deselect this module.
 pytestmark = [
     pytest.mark.backendless,
     pytest.mark.needs(

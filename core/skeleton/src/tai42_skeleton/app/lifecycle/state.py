@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import sys
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
@@ -394,8 +393,7 @@ def _unbind_serving_loops_after_fork() -> None:
         state.unbind_serving_loop()
 
 
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_unbind_serving_loops_after_fork)
+os.register_at_fork(after_in_child=_unbind_serving_loops_after_fork)
 
 
 class _ServingLoopTask[R]:

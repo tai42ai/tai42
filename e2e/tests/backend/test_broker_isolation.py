@@ -2,7 +2,7 @@
 lease their own live AMQP vhost, and every vhost dies with its own stack (a
 leaked vhost is a teardown RuntimeError, symmetric to a leaked Postgres db).
 
-Skips on the Redis-broker backends (arq/rq): they ride the shared Redis and
+Left out of the run on the Redis-broker backends (arq/rq): they ride the shared Redis and
 lease no broker, so there is no per-stack broker resource to isolate."""
 
 from __future__ import annotations

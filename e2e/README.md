@@ -96,13 +96,21 @@ it, and the browser run's left-out reporter excludes it before any test runs. A 
 declares nothing is built-stack only and is left out too. A test that needs nothing beyond
 the API and the key declares no facts: a bare `@pytest.mark.needs`, or `needs()` in a spec. An unknown need word fails collection.
 
-The run states why it left tests out. pytest ends with a `left out against the e2e
-target` section, one line per reason with its count of tests — `3 tests: target reports
-kind sandbox off`, `12 tests: needs process (...): only a stack this run builds has it`.
-The browser run prints the same heading and lines, undeclared tests included, counting a
-test once per browser project. Its selection rides on the reporter list in
-`ui/playwright.config.ts`: a run that passes `--reporter` replaces that list, leaves nothing
-out, and the tests the target cannot serve run and fail.
+The run states why it left tests out, one line per reason with its count of tests —
+`3 tests: target reports kind sandbox off`, `12 tests: needs process (...): only a stack
+this run builds has it` — undeclared tests included:
+
+- pytest prints the lines at its end, in a `left out of the run` section. Against a target
+  the heading is `left out of the run against the e2e target <url>`. The section needs no
+  target: a test whose leg, variant or opt-in declaration the run does not select is left
+  out too.
+- The browser run prints them before any test runs, under
+  `left out against the e2e target <url>`, and only against a target. It counts a test once
+  per browser project.
+
+The browser run's selection rides on the reporter list in `ui/playwright.config.ts`: a run
+that passes `--reporter` replaces that list, leaves nothing out, and the tests the target
+cannot serve run and fail.
 
 In CI the e2e jobs read the target from the `e2e_target` input of a manual run, else from
 the `TAI_E2E_TARGET` repository variable, and the key from the `TAI_E2E_KEY` secret; with
@@ -122,7 +130,7 @@ and `pnpm test` there rebuilds and tests it.
 Every run writes a JUnit XML report: pytest writes `junit.xml` where it is invoked
 (`addopts` in `pyproject.toml`; a second invocation in the same directory passes its
 own `--junitxml`), and Playwright writes `ui/junit.xml`. The report holds the tests that
-ran; a test left out against a target is in neither. CI uploads the reports of each e2e job as an artifact and renders them into the
+ran; a test left out of the run is in neither. CI uploads the reports of each e2e job as an artifact and renders them into the
 job summary.
 
 ### Variant legs

@@ -30,8 +30,8 @@ from ._bridge_support import (
 )
 
 # One test drives FakeTwilio, the other FakeWhatsApp, so this module is the mock leg for the
-# 'twilio' and 'whatsapp' seams; either selection real steps it aside, the real legs running under
-# TAI_E2E_REAL, not in CI.
+# 'twilio' and 'whatsapp' seams; either selection real leaves it out of the run, the real legs
+# running under TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs(
         "kind:identity",

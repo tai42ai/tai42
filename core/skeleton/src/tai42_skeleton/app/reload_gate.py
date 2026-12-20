@@ -99,7 +99,6 @@ import asyncio
 import contextvars
 import logging
 import os
-import sys
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import (
@@ -473,5 +472,4 @@ class ReloadGate:
 # The one process-wide gate. Routers import this singleton and check
 # ``reload_gate.reloading`` at entry; reload callers await ``reload_gate.run(...)``.
 reload_gate = ReloadGate()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=reload_gate.reset_after_fork)
+os.register_at_fork(after_in_child=reload_gate.reset_after_fork)

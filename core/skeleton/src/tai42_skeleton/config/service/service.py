@@ -93,7 +93,6 @@ from __future__ import annotations
 import copy
 import logging
 import os
-import sys
 from typing import TYPE_CHECKING, Any, cast
 
 from tai42_kit.process_lock import ProcessLock
@@ -148,8 +147,7 @@ def _unchanged(_document: dict[str, Any]) -> None:
 # every other entry releases both before ``_reload_and_broadcast`` acquires the reload gate, and
 # nothing that holds the reload gate writes config — no deadlock.
 _config_write_lock = ProcessLock()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
+os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
 
 
 class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):

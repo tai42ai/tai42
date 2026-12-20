@@ -29,7 +29,7 @@ from tai42_e2e.stack import TaiStack
 
 from ._market_support import FIXTURE_INDEX_LEG
 
-# The marketplace stack runs no backend worker; skip on non-default backend legs.
+# The marketplace stack runs no backend worker; non-default backend legs deselect this module.
 pytestmark = [
     FIXTURE_INDEX_LEG,
     pytest.mark.backendless,

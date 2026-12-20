@@ -232,9 +232,9 @@ def _validate_serve_args(
 ) -> None:
     """Refuse an unserveable argument set with a :class:`click.BadParameter`, and run the worker-bus boot rules.
 
-    Guards: workers ≥ 1; uds not on Windows; uds not with stdio; host/port not set
-    with stdio or uds; ``--stateless-http`` only on an http transport; more than one
-    worker refused for stdio and for a stateful transport without ``--stateless-http``.
+    Guards: workers ≥ 1; uds not with stdio; host/port not set with stdio or uds;
+    ``--stateless-http`` only on an http transport; more than one worker refused for
+    stdio and for a stateful transport without ``--stateless-http``.
     Then the shared-config bus rule (fail loud, naming TAI_BUS_REDIS_URL) runs BEFORE any
     config-manager construction, so a busless shared-config boot refuses on the bus var
     rather than on the provider connection. The workers-need-bus and
@@ -244,9 +244,6 @@ def _validate_serve_args(
     """
     if workers < 1:
         raise click.BadParameter("Number of workers must be at least 1.", param_hint="'-w'/'--workers'")
-
-    if uds and sys.platform == "win32":
-        raise click.BadParameter("Unix Domain Sockets are not supported on Windows.")
 
     if uds and transport == "stdio":
         raise click.BadParameter("'--uds' cannot be used with '--transport stdio'.")

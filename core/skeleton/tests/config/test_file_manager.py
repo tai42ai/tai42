@@ -1007,35 +1007,6 @@ def test_write_env_locks_the_sidecar_not_the_target(tmp_path) -> None:
         os.close(fd)
 
 
-def test_windows_lock_path_refuses_the_write(monkeypatch, tmp_path) -> None:
-    """On Windows ``fcntl`` is unavailable, so a serialized write cannot be
-    guaranteed and the write is REFUSED with a clear error (not a warn-and-proceed
-    no-op). Simulated by faking the module's ``sys.platform`` (the real lock path is
-    POSIX-only and untestable on Linux)."""
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.write_env({"A": "1"})
-    # The write is refused before anything lands: no file is created.
-    assert not (tmp_path / ".env").exists()
-
-
-def test_windows_lock_path_refuses_manifest_seams(monkeypatch, tmp_path) -> None:
-    """The Windows refusal covers every manifest writer — ``mutate_manifest`` and
-    ``replace_manifest`` both raise before writing."""
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.mutate_manifest(lambda doc: doc.__setitem__("a", 1))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.replace_manifest({"a": 1})
-    assert not (tmp_path / "manifest.yml").exists()
-
-
 # --- the store-wide write span ----------------------------------------------
 
 
@@ -1169,15 +1140,6 @@ def test_the_write_span_raises_when_its_lock_file_cannot_be_opened(tmp_path) -> 
     mgr = FileConfigManager(config_dir_path=str(tmp_path / "absent"))
     with pytest.raises(FileNotFoundError), mgr.exclusive_write():
         pytest.fail("the span was entered without its lock file")
-
-
-def test_windows_lock_path_refuses_the_write_span(monkeypatch, tmp_path) -> None:
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"), mgr.exclusive_write():
-        pytest.fail("the span was entered on Windows")
 
 
 def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) -> None:

@@ -3,8 +3,8 @@ proves the identity-axis switch actually switched: identity records land in
 Postgres, NOT in the redis provider's ``ac:key:*`` hashes, and core's ``/ready``
 health-checks the provider's Postgres store through the generic readiness seam.
 
-Fixture-identity only: on the redis-identity leg these skip loudly (the axis is
-not the one under test). They ride the fixture leg's
+Fixture-identity only: the run leaves these out on the redis-identity leg (the
+axis is not the one under test). They ride the fixture leg's
 ``tests/redis_semantics tests/storage tests/harness`` selection."""
 
 from __future__ import annotations

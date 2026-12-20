@@ -451,9 +451,9 @@ class ManagedBackend(Backend):
                 subscriptions.append(
                     signal_chain.add(sig, partial(_on_signal, sig), name=f"{self.label}-{runtime.name}-drain")
                 )
-            except (RuntimeError, ValueError, NotImplementedError) as exc:
-                # Signal handlers need the main thread (and POSIX); without them
-                # shutdown comes via task cancellation, which still drains.
+            except (RuntimeError, ValueError) as exc:
+                # Signal handlers need the main thread; without them shutdown
+                # comes via task cancellation, which still drains.
                 logger.warning("cannot install %s handler for %s shutdown: %s", sig.name, self.label, exc)
         try:
             yield

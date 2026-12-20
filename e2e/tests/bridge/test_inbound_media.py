@@ -45,8 +45,8 @@ from ._bridge_support import (
 )
 
 # The four channels mock over their in-process stubs; a real selection sends outbound to the live
-# vendor (never the stub) and breaks the deterministic scripted round-trip, so the module steps
-# aside — the real legs run under TAI_E2E_REAL. Inert on the all-mock default.
+# vendor (never the stub) and breaks the deterministic scripted round-trip, so the run
+# leaves the module out — the real legs run under TAI_E2E_REAL.
 pytestmark = [
     pytest.mark.needs(
         "kind:identity",

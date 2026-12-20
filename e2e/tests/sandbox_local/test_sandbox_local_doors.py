@@ -15,7 +15,7 @@ import pytest
 from tai42_e2e.stack import TaiStack
 
 # The sandbox-local stack runs no backend worker: the sandbox surface is
-# backend-invariant, so skip this module on non-default backend legs.
+# backend-invariant, so non-default backend legs deselect this module.
 pytestmark = pytest.mark.backendless
 
 

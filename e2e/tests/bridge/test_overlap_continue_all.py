@@ -19,7 +19,7 @@ from tai42_e2e.probe_records import wait_decoded_records
 from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries
 from ._overlap_support import entry_texts, joined, probe_start_expr, reply_matching, send_web
 
-# The web channel has no vendor, so it is always real — no mock-leg skip.
+# The web channel has no vendor, so it is always real — the module declares no leg.
 
 _HOLD_SECONDS = 3.0
 

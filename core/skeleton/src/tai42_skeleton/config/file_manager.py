@@ -6,11 +6,11 @@ local filesystem.
 """
 
 import copy
+import fcntl
 import io
 import logging
 import os
 import re
-import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
@@ -33,26 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def _acquire_exclusive_lock(fd: int) -> None:
-    """Take a blocking exclusive advisory lock on *fd*.
-
-    POSIX uses ``fcntl.flock(LOCK_EX)`` — a genuine, blocking, cross-process
-    mutex. ``fcntl`` is POSIX-only and this module is reachable from the
-    always-imported ``config`` package, so the import is done here (never at module
-    top level) to keep the package importable on Windows.
-
-    On Windows ``fcntl`` is unavailable, so a config write cannot be serialized
-    against a concurrent writer. Rather than proceed unlocked and risk a lost
-    update, the write is refused with a :class:`RuntimeError` naming the platform
-    limitation — a missing lock is a fail-loud condition, not a warning.
-    """
-    if sys.platform == "win32":
-        raise RuntimeError(
-            "config file locking requires fcntl, which is POSIX-only and "
-            "unavailable on Windows; a serialized config write cannot be "
-            "guaranteed here, so the write is refused (run on a POSIX host)."
-        )
-    import fcntl
-
+    """Take a blocking exclusive ``flock`` on the file *fd* refers to."""
     fcntl.flock(fd, fcntl.LOCK_EX)
 
 
@@ -60,17 +41,8 @@ def _acquire_exclusive_record_lock(fd: int) -> None:
     """Take a blocking exclusive POSIX record lock (``F_SETLKW``) on the whole file *fd* refers to.
 
     The kernel releases a record lock when the holding process terminates, and a child
-    created by ``fork`` does not inherit it. Refused on Windows as
-    :func:`_acquire_exclusive_lock` is.
+    created by ``fork`` does not inherit it.
     """
-    if sys.platform == "win32":
-        raise RuntimeError(
-            "config file locking requires fcntl, which is POSIX-only and "
-            "unavailable on Windows; a serialized config write cannot be "
-            "guaranteed here, so the write is refused (run on a POSIX host)."
-        )
-    import fcntl
-
     fcntl.lockf(fd, fcntl.LOCK_EX)
 
 
@@ -105,8 +77,7 @@ class _ProcessSpanLocks:
 
 
 _span_locks = _ProcessSpanLocks()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_span_locks.reset_after_fork)
+os.register_at_fork(after_in_child=_span_locks.reset_after_fork)
 
 
 # An env key is a shell-identifier: a letter/underscore then letters/digits/
@@ -227,10 +198,9 @@ class FileConfigManager(ConfigManager):
         file of its own: closing any descriptor of a file releases every record lock the
         process holds on it, so the span's file is one no per-file lock ever opens.
 
-        On Windows ``fcntl`` is unavailable, so acquiring the lock raises rather
-        than proceeding unserialized. An ``OSError`` from opening the lock file or
-        acquiring the lock propagates loudly; there is no timeout or retry loop (the
-        critical section is a sub-millisecond atomic write).
+        An ``OSError`` from opening the lock file or acquiring the lock propagates
+        loudly; there is no timeout or retry loop (the critical section is a
+        sub-millisecond atomic write).
         """
         fd = os.open(f"{path}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:

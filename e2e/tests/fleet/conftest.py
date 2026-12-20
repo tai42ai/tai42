@@ -2,8 +2,8 @@
 every mutation path, that the boot rules refuse the unbootable configurations, and
 that the historic fleet gaps stay closed under the app-owned worker bus.
 
-Opt-in via ``TAI_E2E_FLEET`` (``collect_ignore_glob`` in the root conftest skips
-``fleet/*`` when it is off) — the multi-worker / REPLICAS stacks this suite boots
+Opt-in via ``TAI_E2E_FLEET`` (``collect_ignore_glob`` in the root conftest leaves
+``fleet/*`` out when it is off) — the multi-worker / REPLICAS stacks this suite boots
 carry a heavier CI cost.
 """
 

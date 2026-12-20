@@ -284,11 +284,11 @@ through the app as `tai42_app.compute.run(fn, *args, timeout=...)`.
 
 ```bash
 uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres]"
+uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres,langgraph-checkpoint-postgres,langgraph-checkpoint-sqlite,typesafe,monitoring,anthropic,mistral,google,xai,ollama,huggingface]"
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright       # 0 errors; missing optional ML backends report as warnings
-uv run --no-sync pytest --cov --cov-report=term-missing        # optional-extra tests skip if their extra is absent
+uv run --no-sync pytest --cov --cov-report=term-missing        # needs every extra installed above
 ```
 
 See `CONTRIBUTING.md` for the rules.

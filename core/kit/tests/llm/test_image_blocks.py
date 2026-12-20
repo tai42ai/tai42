@@ -2,7 +2,7 @@
 
 Each provider's chat model is built through the kit against a local stand-in of its API, and the request it received
 is read. Any name looked up but the stand-in's fails the test. Each provider's package is an optional extra; its cases
-skip visibly without it.
+need it installed.
 """
 
 from __future__ import annotations

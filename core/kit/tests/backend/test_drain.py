@@ -237,7 +237,7 @@ async def test_the_wiring_leaves_the_chain_when_the_body_is_out(app: FakeApp) ->
 async def test_wiring_survives_an_environment_that_refuses_signal_handlers(
     app: FakeApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # Off the main thread (or off POSIX) there is no handler to install; shutdown
+    # Off the main thread there is no handler to install; shutdown
     # then arrives as a cancellation, which still drains.
     loop = asyncio.get_running_loop()
 

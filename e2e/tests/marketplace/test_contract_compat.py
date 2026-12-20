@@ -33,7 +33,7 @@ from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from ._market_support import FIXTURE_INDEX_LEG, resolve_path
 
 # The marketplace registry specs boot no skeleton stack and no backend worker;
-# skip on non-default backend legs.
+# non-default backend legs deselect this module.
 pytestmark = [
     FIXTURE_INDEX_LEG,
     pytest.mark.backendless,

@@ -37,7 +37,6 @@ import contextvars
 import functools
 import logging
 import os
-import sys
 import threading
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, final
@@ -137,8 +136,7 @@ class _Flights:
 
 
 _flights = _Flights()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_flights.reset_after_fork)
+os.register_at_fork(after_in_child=_flights.reset_after_fork)
 
 
 def outcome_text(outcome: object) -> str:

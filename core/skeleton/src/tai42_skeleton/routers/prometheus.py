@@ -22,10 +22,10 @@ found, so it stays. This is the standard prometheus multiproc operating model â€
 dir is cleared once at fresh deploy/boot, not per process.
 """
 
+import fcntl
 import logging
 import os
 import shutil
-import sys
 
 from prometheus_client import REGISTRY, CollectorRegistry, generate_latest, values
 from prometheus_client.multiprocess import MultiProcessCollector
@@ -38,35 +38,16 @@ logger = logging.getLogger(__name__)
 # announced exactly once (on the first scrape) rather than on every scrape.
 _mode_logged = False
 
-# Cross-platform exclusive file locking for the master's wipe-once protocol and the
-# health watch's alerted-totals file. Both branches provide REAL, genuinely-blocking
-# mutual exclusion (no silent no-op): Windows locks the 1-byte region via
-# ``msvcrt.locking`` and POSIX via ``fcntl.flock``, so only one process at a time
-# holds the lock and the wipe below runs under exclusive access.
-if sys.platform == "win32":
-    import msvcrt
 
-    def _lock_exclusive(fd: int) -> None:
-        # ``LK_LOCK`` blocks ~10 retries then raises; loop until the 1-byte region
-        # is held so acquisition is genuinely blocking, matching POSIX ``LOCK_EX``.
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-            except OSError:
-                continue
-            else:
-                return
+# The exclusive file lock of the master's wipe-once protocol and the health watch's
+# alerted-totals file: the acquire blocks until no other process holds the lock, so the
+# wipe below runs under exclusive access.
+def _lock_exclusive(fd: int) -> None:
+    fcntl.flock(fd, fcntl.LOCK_EX)
 
-    def _unlock(fd: int) -> None:
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-else:
-    import fcntl
 
-    def _lock_exclusive(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-
-    def _unlock(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+def _unlock(fd: int) -> None:
+    fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def _multiproc_lock_path(metrics_dir: str) -> str:

@@ -4,7 +4,7 @@ A keep-alive connection outlives the request that opened it, and the loop callba
 arms for it copy the context they are created in. Each case sends a request from a caller
 whose context holds a marker object and checks the marker is collected once the caller is
 gone while the session, and its keep-alive connection, stay pooled. The server is an
-in-process keep-alive HTTP stub. Every case runs on asyncio and, where it exists, uvloop.
+in-process keep-alive HTTP stub. Every case runs on asyncio and uvloop.
 """
 
 from __future__ import annotations
