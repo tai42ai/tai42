@@ -117,9 +117,10 @@ def test_a_legacy_anchor_resolves_where_the_registry_finds_it(cls, place):
 
 @pytest.mark.parametrize(("cls", "place"), _FROM_2019_09)
 def test_a_legacy_anchor_is_refused_by_the_meta_schema_at_each_place(cls, place):
-    # The class's meta-schema allows no fragment in a ``$id``.
+    # The class's meta-schema allows no non-empty fragment in a ``$id``.
     schema, _ = _legacy_anchored(cls, place)
-    with pytest.raises(ValueError, match=r"breaks the JSON Schema rules.*'#inner'"):
+    refused = r"('#inner' does not match '\^\[\^#\]\*#\?\$'|is not valid under any of the given schemas)"
+    with pytest.raises(ValueError, match=r"breaks the JSON Schema rules.*" + refused):
         _check(schema)
 
 
