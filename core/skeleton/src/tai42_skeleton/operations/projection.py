@@ -18,8 +18,11 @@ Two exclusion tiers guard the surface:
   an identity spoof if a caller supplied those params itself. Both are skipped
   unconditionally, even when named in ``include``, with a loud log.
 * **Tier 2 — configurable default-exclude.** An authority-changing operation
-  (an ``/api/auth/*`` route, the backup-import op, ``update_manifest``, …) is off
-  the default surface but projectable via an explicit ``api_tools.include``.
+  (one of the access-control feature, the backup-import op, ``update_manifest``, …) is
+  off the default surface but projectable via an explicit ``api_tools.include``.
+
+Both tiers are read from the operation's own declaration, so they hold whichever routers
+the deployment mounts.
 """
 
 from __future__ import annotations
@@ -34,7 +37,6 @@ from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
-from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -51,11 +53,10 @@ logger = logging.getLogger(__name__)
 # whose author forgets the flag.
 TIER1_META_EXECUTORS: frozenset[str] = frozenset({"run_tool"})
 
-# Tier 2: an operation served under the access-control administration surface
-# (``AUTH_API_PREFIX``) is an authority-changing family. The backup-import
-# op and ``update_manifest`` carry the ``authority_changing`` metadata flag instead (they own
-# no shared prefix); an authority-changing op that shares no route prefix is marked by
-# setting that same flag.
+# Tier 2: the access-control administration feature, its reads included, is tier 2 as a whole, by
+# the feature tag its operations declare. An authority-changing operation of any other feature
+# declares the ``authority_changing`` metadata flag.
+TIER2_FEATURE_TAG = "access-control"
 
 
 def _tier1_reason(op: OperationMetadata) -> str | None:
@@ -79,9 +80,7 @@ def is_tier1(op: OperationMetadata) -> bool:
 
 def is_tier2(op: OperationMetadata) -> bool:
     """Whether ``op`` is default-excluded (authority-changing; includable)."""
-    if op.authority_changing:
-        return True
-    return op.route_template is not None and op.route_template.startswith(f"{AUTH_API_PREFIX}/")
+    return op.authority_changing or TIER2_FEATURE_TAG in op.tags
 
 
 async def _settle_writer_exit(exits: WriterExitScope) -> None:

@@ -11,7 +11,7 @@ asserts the projected surface end-to-end:
    and absent on reads (a GET);
 3. a manifest that BOTH hand-binds a tool named after a projected op AND
    projects that op fails boot loudly (the duplicate-bind collision guard);
-4. a tier-2 op (``/api/auth/*`` / ``update_manifest``) is absent by default but
+4. a tier-2 op (access-control / ``update_manifest``) is absent by default but
    projects when named in ``api_tools.include``;
 5. a tier-1 meta-executor (``run_tool`` + ``submit_run`` + ``create_schedule``) stays
    hardcode-absent even when explicitly listed in ``api_tools.include`` (loud startup
@@ -19,9 +19,8 @@ asserts the projected surface end-to-end:
 6. ``user_tools`` curation still works alongside ``api_tools``.
 
 These boot the FULL product router set so every operation carries its route
-template + method (the tier-2 ``/api/auth/*`` prefix classification and the
-DELETE-forces-destructive rule both need the route attached), matching a
-realistic production manifest shape.
+template + method (the DELETE-forces-destructive rule needs the route attached),
+matching a realistic production manifest shape.
 """
 
 from __future__ import annotations
@@ -64,11 +63,69 @@ _INFRA_ROUTERS = frozenset(
 )
 
 
+# The operations off the default surface, includable by name.
+_TIER2_OPS = frozenset(
+    {
+        "add_scope_url",
+        "apply_profile",
+        "create_api_key",
+        "create_claim_link",
+        "create_conversation_route",
+        "create_principal",
+        "create_role",
+        "create_trigger_link",
+        "delete_principal",
+        "delete_role",
+        "delete_scope",
+        "delete_topic_verifier",
+        "delete_trigger_link",
+        "edit_api_key",
+        "exchange_claim_token",
+        "get_capabilities",
+        "import_backup",
+        "invoke_member_action",
+        "list_member_actions",
+        "list_members",
+        "list_policy_versions",
+        "list_principals",
+        "list_public_routes",
+        "list_role_versions",
+        "list_roles",
+        "list_routes",
+        "list_scopes",
+        "list_tokens_payload",
+        "logout",
+        "marketplace_install",
+        "marketplace_uninstall",
+        "marketplace_update",
+        "marketplace_upgrade_all",
+        "modify_api_key_scopes",
+        "modify_role_grants",
+        "pin_public_route",
+        "put_vendor_app",
+        "reencrypt_connector_tokens",
+        "register_hook",
+        "remove_scope_url",
+        "revoke_api_key",
+        "rollback_policy",
+        "rollback_role",
+        "set_topic_verifier",
+        "setup_deployment",
+        "unpin_public_route",
+        "update_api_tools",
+        "update_manifest",
+        "update_principal",
+        "update_role",
+        "validate_condition",
+    }
+)
+
+
 def _all_router_modules() -> list[str]:
     """Every OPERATION-bearing module in the product ``routers`` package — the HTTP
     surface a realistic deployment mounts, so each op's route template + method
-    attach before projection (the tier-2 ``/api/auth/*`` prefix classification and
-    the DELETE-forces-destructive rule both need the route attached)."""
+    attach before projection (the DELETE-forces-destructive rule needs the route
+    attached)."""
     return [
         info.name
         for info in pkgutil.iter_modules(_routers_pkg.__path__, _routers_pkg.__name__ + ".")
@@ -129,7 +186,7 @@ def test_projected_surface_is_the_expected_op_count():
             # or purge (``delete_*``, ``erase_*``, ``prune_runs``, ``prune_state_retention``)
             # is destructive but not authority_changing, so it stays tier-0 like
             # ``delete_conversation_config``; authority_changing writes (roles, api keys,
-            # api_tools) and the ``/api/auth/`` family are the tier-2 set. The 31 states-surface
+            # api_tools) and the ``access-control`` feature are the tier-2 set. The 31 states-surface
             # doors (module + state ``list``/``get``/``put``/``delete``, the record CRUD plus
             # ``search``/``fold``/``apply`` doors, the schema ``validate``/``check`` doors, the
             # mount/subjects/consumers/stats reads, ``prune_state_retention``, the pending-save
@@ -151,7 +208,7 @@ def test_projected_surface_is_the_expected_op_count():
             # create_conversation_route and apply_profile (the env-replace + fleet-recycle
             # door), plus the granular-config authority ops update_api_tools and
             # modify_role_grants (authority_changing) and modify_api_key_scopes (tier-2 by the
-            # ``/api/auth/`` route prefix, like the sibling api-key ops) plus setup_deployment
+            # ``access-control`` tag, like the sibling api-key ops) plus setup_deployment
             # (authority_changing — the public deployment-initialize door, off /api/auth, that
             # must never project) — plus ``reencrypt_connector_tokens`` (the connector-token
             # KEK-rotation convergence sweep, authority_changing) plus ``put_vendor_app`` (stores a
@@ -160,59 +217,7 @@ def test_projected_surface_is_the_expected_op_count():
             # two member-actions doors (list_member_actions under /api/auth/member-actions and
             # invoke_member_action, authority_changing, under /api/auth/member-actions/invoke) — 51 in
             # all. ``get_me`` is tier-1 hardcode-blocked, not tier-2.
-            assert set(tier2) == {
-                "add_scope_url",
-                "apply_profile",
-                "create_api_key",
-                "create_claim_link",
-                "create_conversation_route",
-                "create_principal",
-                "create_role",
-                "create_trigger_link",
-                "delete_principal",
-                "delete_role",
-                "delete_scope",
-                "delete_topic_verifier",
-                "delete_trigger_link",
-                "edit_api_key",
-                "exchange_claim_token",
-                "get_capabilities",
-                "import_backup",
-                "invoke_member_action",
-                "list_member_actions",
-                "list_members",
-                "list_policy_versions",
-                "list_principals",
-                "list_public_routes",
-                "list_role_versions",
-                "list_roles",
-                "list_routes",
-                "list_scopes",
-                "list_tokens_payload",
-                "logout",
-                "marketplace_install",
-                "marketplace_uninstall",
-                "marketplace_update",
-                "marketplace_upgrade_all",
-                "modify_api_key_scopes",
-                "modify_role_grants",
-                "pin_public_route",
-                "reencrypt_connector_tokens",
-                "register_hook",
-                "remove_scope_url",
-                "revoke_api_key",
-                "put_vendor_app",
-                "set_topic_verifier",
-                "rollback_policy",
-                "setup_deployment",
-                "rollback_role",
-                "unpin_public_route",
-                "update_api_tools",
-                "update_manifest",
-                "update_principal",
-                "update_role",
-                "validate_condition",
-            }, tier2
+            assert set(tier2) == _TIER2_OPS, tier2
 
             # The default-projected surface = 235 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
@@ -255,7 +260,7 @@ def test_projected_surface_is_the_expected_op_count():
                 "discard_state_pending_save",
             } <= set(live)
             assert "update_manifest" not in live  # tier-2, not included
-            assert "delete_scope" not in live  # tier-2 by /api/auth prefix
+            assert "delete_scope" not in live  # tier-2 by the access-control tag
 
     asyncio.run(run())
 
@@ -395,13 +400,38 @@ def test_tier2_absent_by_default_but_projects_when_included():
         async with app.app_context(_manifest()):
             live = await app.tools.get_tools()
             assert "update_manifest" not in live  # authority_changing flag
-            assert "add_scope_url" not in live  # /api/auth/* prefix
+            assert "add_scope_url" not in live  # access-control tag
 
         # Explicitly included: they project as real live tools.
         async with app.app_context(_manifest(include=["update_manifest", "add_scope_url"])):
             live = await app.tools.get_tools()
             assert "update_manifest" in live
             assert "add_scope_url" in live
+
+    asyncio.run(run())
+
+
+def test_tier2_holds_with_the_operations_routers_unmounted(monkeypatch):
+    """The tier is the operation's own: a deployment mounting none of their routers still keeps every tier-2
+    operation off the default surface, and an ``include`` still projects one."""
+    for op in operation_registry.all():
+        monkeypatch.setattr(op, "route_template", None)
+
+    def manifest(**api_tools: object) -> Manifest:
+        return Manifest.model_validate({"api_tools": {"enabled": True, **api_tools}, "default_routers": "none"})
+
+    async def run():
+        async with app.app_context(manifest()):
+            registered = {op.face_name: op for op in operation_registry.all()}
+            assert registered.keys() >= _TIER2_OPS
+            assert registered["create_api_key"].route_template is None
+            live = await app.tools.get_tools()
+            assert "list_system_kinds" in live
+            assert sorted(_TIER2_OPS & live.keys()) == []
+
+        async with app.app_context(manifest(include=["create_api_key"])):
+            live = await app.tools.get_tools()
+            assert sorted(_TIER2_OPS & live.keys()) == ["create_api_key"]
 
     asyncio.run(run())
 

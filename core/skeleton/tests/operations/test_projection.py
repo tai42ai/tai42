@@ -121,18 +121,20 @@ def test_tier2_default_excluded_but_includable():
     assert names == ["update_manifest"]
 
 
-def test_tier2_by_auth_route_prefix():
+def test_tier2_by_the_access_control_tag_with_no_route():
     reg = OperationRegistry()
 
-    @operation(name="mint_key", summary="s", tags=["t"], registry=reg)
+    @operation(name="mint_key", summary="s", tags=["access-control"], registry=reg)
     async def mint_key():
         return {}
 
     meta = operation_metadata_of(mint_key)
-    meta.route_template = "/api/auth/keys"
+    assert meta.route_template is None
     assert is_tier2(meta)
     _, names = _project(reg, ApiToolsConfig())
     assert names == []
+    _, names = _project(reg, ApiToolsConfig(include=["mint_key"]))
+    assert names == ["mint_key"]
 
 
 def test_destructive_hint_annotation_and_expose_gate():

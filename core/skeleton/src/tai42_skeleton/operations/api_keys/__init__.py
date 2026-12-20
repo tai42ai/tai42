@@ -10,10 +10,10 @@ caller's own capability projection (``get_me``), the fail-closed condition valid
 and the admin-only policy version-history + rollback. Most route their core work
 through the access-control ``management`` module; ``create_claim_link`` delegates to
 :mod:`~tai42_skeleton.access_control.claim_links` and ``get_me`` to
-:mod:`~tai42_skeleton.access_control.projection`. Every one is a route under
-``/api/auth/*``, so the eighteen non-``get_me`` ops are tier-2 (default-excluded from the MCP surface,
-includable by an explicit ``api_tools.include``) by the projection module's
-route-prefix predicate — no ``authority_changing`` flag needed. ``get_me`` is
+:mod:`~tai42_skeleton.access_control.projection`. Every one declares the
+``access-control`` tag, so the eighteen non-``get_me`` ops are tier-2 (default-excluded from the
+MCP surface, includable by an explicit ``api_tools.include``) by the projection module's
+feature-tag predicate — no ``authority_changing`` flag needed. ``get_me`` is
 tier-1 (``caller_context=True``, NEVER projectable): its params are the caller's own
 edge-derived identity, which an MCP caller could supply to spoof another principal.
 

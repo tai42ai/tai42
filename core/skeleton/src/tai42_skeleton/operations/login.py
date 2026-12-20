@@ -105,8 +105,8 @@ async def exchange_claim_token(token: str) -> dict:
     ``{"data": {"token": <raw key>, "user_id": ...}}``.
 
     ``authority_changing=True`` keeps this OFF the default MCP tool surface: a
-    credential-exchange login door is not an agent tool (it sits outside the
-    ``/api/auth/*`` prefix, so the flag is what excludes it, not the prefix).
+    credential-exchange login door is not an agent tool (it carries the ``login`` tag,
+    so the flag is what excludes it, not its feature).
     """
     try:
         return await _exchange_claim_token(token)
