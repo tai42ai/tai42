@@ -154,7 +154,7 @@ docker compose --profile agents-redis up -d
 | Cross-process lost-update on shared config files | `tests/crossworker/` |
 | Cross-worker config-write exclusion (a marker on a key a concurrent profile drops) | `tests/crossworker/` |
 | Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors) | `tests/redis_semantics/`, `tests/interactions/`, `tests/connectors/` |
-| Cross-repo running-service contract (agents, webhooks, tool-runs, storage, monitoring) | `tests/agents/`, `tests/webhooks/`, ... |
+| Cross-repo running-service contract (model calls, webhooks, tool-runs, storage, monitoring) | `tests/model_call/`, `tests/webhooks/`, ... |
 | Process-global socket-state bleed (proxy extension) | `tests/proxy/` |
 | Reload / control-plane fan-out divergence | `tests/reload/` |
 | Plugin-switch (backend / identity / storage variants, broker isolation) | `tests/backend/`, `tests/storage/` |

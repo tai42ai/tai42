@@ -912,9 +912,9 @@ def memory_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 
 @pytest.fixture(scope="module")
-def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    # The compose monitoring profile's coordinates.
-    resource_kwargs = compose_monitoring_resources(os.environ)
+def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
+    # The compose monitoring profile's coordinates, and the scripted model a model call asks.
+    resource_kwargs = {**compose_monitoring_resources(os.environ), "llm_base_url": llm_stub.base_url}
     yield from _boot(
         infra, tmp_path_factory.mktemp("monitoring"), build_monitoring_stack, resource_kwargs=resource_kwargs
     )

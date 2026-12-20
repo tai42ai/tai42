@@ -164,13 +164,13 @@ def _asks_record(route):
 
 
 async def test_a_tool_caller_ask_with_no_reply_or_resume_parks_nowhere(conversations_env, monkeypatch):
-    # A non-agent tool (a composed tool) that caller-asks under a tool route
+    # A composed tool that caller-asks under a tool route
     # with NO reply/resume. What the tool turn does with that caller-ask: the
     # ask surfaces as an ``asks`` outcome and, with no ``reply_expr``, is dropped SILENTLY — the
     # question never reaches the user. With no ``resume_expr`` the door has no path to resume the
     # parked run either, and the completion-delivery path carries the run's TERMINAL (which never
     # arrives while the caller-ask is unanswered), not the caller-ask's answer. So the caller-ask
-    # parks NOWHERE — the SAME defect the asking-agent create rule addresses, reached at run time.
+    # parks NOWHERE — the SAME defect the asking-model-call create rule addresses, reached at run time.
     from tai42_contract.interactions import ParkedEntry, VisitOutcome
 
     route = _tool_channel_route()  # no reply_expr, no resume_expr

@@ -222,7 +222,7 @@ filterwarnings = [
     # langchain-community loaders, not our code — matched narrowly so it can't mask
     # our own warnings.
     "ignore:`langchain-community` is being sunset:DeprecationWarning",
-    # A synthesized signature (an agent run tool's, a branch runner's over an
+    # A synthesized signature (a mounted MCP tool's, a branch runner's over an
     # authored-schema preset) defaults its optional parameters to the kit ``UNSET``
     # marker, so a wrapper/transformer extension composes over a real signature.
     # Deriving a JSON schema from it deliberately excludes the non-serializable

@@ -474,7 +474,7 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(vers
         def __init__(self) -> None:
             self.funcs: dict[str, Any] = {}
 
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any) -> Any:
+        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any, meta: Any, tool_refs: Any) -> Any:
             def decorator(func: Any) -> Any:
                 self.funcs[name] = func
                 return func

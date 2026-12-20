@@ -441,7 +441,7 @@ def test_a_tool_resolved_mid_call_is_governed_by_the_seam(ac) -> None:
     async def run() -> None:
         async with app.app_context(_manifest()):
             nested = {"tool_name": _FENCED_OP, "arguments": _FENCED_ARGS}
-            # The agent's handle answers the seam's refusal as the model-visible error of its words.
+            # The tool's handle answers the seam's refusal as the model-visible error of its words.
             with pytest.raises(ClientToolError, match=f"POST {_FENCED_PATH} is not permitted") as caught:
                 await _run_as("k-scoped", "nested_tools", nested)
             assert isinstance(caught.value.__cause__, PermissionDeniedError)

@@ -1198,7 +1198,7 @@ async def test_delete_route_cancels_parks_before_removing_the_routing_row(
     await _assert_park_cancelled(store, fake, interaction_id="ia", thread_id=thread)
 
 
-# -- the owner-keyed target bind validator + the platform asking-agent rule ----
+# -- the owner-keyed target bind validator + the platform asking-model-call rule ----
 
 
 async def test_create_consults_the_owner_validator_and_refuses_on_messages(wired):

@@ -31,6 +31,7 @@ from tai42_kit.llm.platform_tools import (
 )
 
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.model_call.composed_tools import literal_tool_names
 from tai42_skeleton.operations.model_call.input import ToolsReach
 from tai42_skeleton.operations.model_call.pause.drive import DriveQuestions
 from tai42_skeleton.operations.model_call.pause.nested_dispatch import chained_tool_call
@@ -115,8 +116,7 @@ def _client_call(clients: dict[str, ClientTool], questions: DriveQuestions) -> T
 async def _literal_names_known(tools: ToolsReach | None, presets: Sequence[PresetSpec]) -> None:
     """Refuse a literal name of ``tools`` or a preset's base tool that names no tool."""
     registered = await tai42_app.tools.get_tools()
-    literal = [] if tools is None or tools == "all-readable" else [name for name in tools if not name.endswith("*")]
-    for name in [*literal, *(preset.base_tool for preset in presets)]:
+    for name in [*(name for _, name in literal_tool_names(tools)), *(preset.base_tool for preset in presets)]:
         if name not in registered:
             raise BadRequestError(f"unknown tool {name}")
 

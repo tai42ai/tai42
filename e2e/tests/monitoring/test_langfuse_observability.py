@@ -13,6 +13,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
 from tai42_e2e.stack import TaiStack
 
@@ -98,6 +99,63 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     # The backend's declaration is its metrics measures and dimensions alone.
     capabilities = await api.get("/api/observability/capabilities")
     assert set(capabilities) == {"metrics"}
+
+
+@pytest.mark.needs("helper:llm")
+async def test_a_model_calls_model_request_is_an_observation_under_its_trace(
+    monitoring_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    # The one model request of a call on ``/api/model-call`` is one LLM span of the trace the
+    # call's runs-index row names, below the trace's root: its own input holds the question, its
+    # output the model's answer, its usage the figures the provider reported.
+    api = monitoring_stack.api()
+    question, answer = uniq("question"), uniq("answer")
+    llm_stub.reset()
+    llm_stub.script([{"content": answer, "usage": {"input_tokens": 11, "output_tokens": 7}}])
+
+    body = await api.post("/api/model-call", json={"input": {"text": question}}, timeout=60.0)
+    assert body["answer"] == answer
+
+    async def traced_row() -> dict[str, Any] | None:
+        rows = [row for row in await listed(api) if row.get("runId") == body["run_id"] and row.get("traceId")]
+        return rows[0] if rows else None
+
+    row = await wait_for_async(
+        traced_row,
+        deadline=30.0,
+        message=f"the model call {body['run_id']} never produced a runs-index row with a non-null traceId",
+    )
+    assert (row["kind"], row["door"]) == ("model-call", "api:model-call")
+    trace_id = row["traceId"]
+
+    def ancestors(spans: list[dict[str, Any]], span: dict[str, Any]) -> list[dict[str, Any]]:
+        by_id = {one["id"]: one for one in spans}
+        chain: list[dict[str, Any]] = []
+        parent = by_id.get(span["parentId"])
+        while parent is not None:
+            chain.append(parent)
+            parent = by_id.get(parent["parentId"])
+        return chain
+
+    async def model_requests_below_the_root() -> list[dict[str, Any]] | None:
+        """The trace's LLM spans, once each one's ancestors are served up to the root."""
+        try:
+            detail = await api.get(f"/api/observability/runs/{trace_id}/trace")
+        except Exception:
+            return None
+        requests = [span for span in detail["spans"] if span["kind"] == "LLM"]
+        chains = [ancestors(detail["spans"], request) for request in requests]
+        return requests if chains and all(chain and chain[-1]["parentId"] is None for chain in chains) else None
+
+    (request,) = await wait_for_async(
+        model_requests_below_the_root,
+        deadline=60.0,
+        message=f"the trace {trace_id} never served a model-request span below its root",
+    )
+    assert request["traceId"] == trace_id, request
+    assert question in json.dumps(request["input"]), request
+    assert answer in json.dumps(request["output"]), request
+    assert (request["inputTokens"], request["outputTokens"]) == (11, 7), request
 
 
 async def _create_preset(api, name: str, base_tool: str, fixed_kwargs: dict) -> None:

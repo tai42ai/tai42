@@ -9,11 +9,14 @@ import pytest
 
 from tai42_skeleton import conversations as conversations_package
 from tai42_skeleton.app import instance
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 
 from ...conversations.conftest import FakeManager, _api_route
-from .conftest import _create, _manifest
+from .conftest import _MANIFEST, _create
+
+_ASK_TOOL = {"title": "interactions", "module": "tai42_skeleton.tools.builtin.interactions", "include": ["ask"]}
 
 _LINE = (
     "preset 'p' runs model call 'model_call', which can ask its caller (its tools include 'ask') but the route "
@@ -40,7 +43,8 @@ async def _active() -> tuple[int, Any]:
 async def test_a_version_that_can_ask_is_refused_at_the_save_and_at_the_rollback(
     versioning_pg: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with instance.app.app_context(_manifest()):
+    manifest = Manifest.model_validate({**_MANIFEST, "tools": [*_MANIFEST["tools"], _ASK_TOOL]})
+    async with instance.app.app_context(manifest):
         await _create("p", base_tool="model_call", fixed_kwargs={"tools": ["ask"]})
         await _save(["weather"])
         route = _api_route("chat").model_copy(update={"target_kind": "tool", "target_name": "p"})

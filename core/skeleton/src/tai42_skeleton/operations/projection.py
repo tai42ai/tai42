@@ -274,6 +274,7 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
             tags=set(op.tags),
             annotations=annotations,
             meta=_face_meta(op),
+            tool_refs=op.tool_refs,
         )(_make_tool(op))
         projected_names.append(op.face_name)
 

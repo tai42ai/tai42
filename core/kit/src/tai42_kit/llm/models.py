@@ -464,9 +464,8 @@ def requires_leading_user_turn(provider: str) -> bool:
     """Whether ``provider`` needs an outgoing history whose first non-system message is a user turn.
 
     No installed provider package inserts a user turn or refuses an assistant-first history
-    before sending, so a hosted provider's answer is its server's: each hosted entry is the
-    value the real-LLM leg ``e2e/tests/agents/test_leading_user_turn_real_leg.py`` confirms
-    (a bare assistant-first call accepted or refused). ``ollama`` and ``huggingface`` serve
+    before sending, so a hosted provider's answer is its server's: each hosted entry is whether
+    that server refuses a bare assistant-first call. ``ollama`` and ``huggingface`` serve
     the model's own chat template, which decides per model, so they answer ``True``. The
     ``match`` mirrors :func:`_build_llm`'s and an unknown provider is refused loudly.
     """

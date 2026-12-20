@@ -34,6 +34,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.model_call.arguments import read_arguments
+from tai42_skeleton.operations.model_call.composed_tools import composed_tools
 from tai42_skeleton.operations.model_call.content import bind_uploads
 from tai42_skeleton.operations.model_call.input import ModelCallArguments, ModelCallInputBody, NonBlank, ToolsReach
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
@@ -154,6 +155,7 @@ async def run_model_call(arguments: ModelCallArguments) -> Any:
     ],
     run_kind=MODEL_CALL_RUN_KIND,
     pauses=True,
+    tool_refs=composed_tools,
 )
 async def model_call(
     input: ModelCallInputBody | None = None,  # noqa: A002 - the field's name in the model call's input

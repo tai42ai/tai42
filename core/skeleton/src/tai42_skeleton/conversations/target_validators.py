@@ -112,9 +112,9 @@ async def runs_model_call(target_name: str) -> bool:
 async def _resolve_base_tool_name(target_name: str) -> str:
     """Walk a tool target's ``parent_tool`` chain to its root base tool name.
 
-    A preset is a transform of its base tool, so a preset resolves to the base tool (or agent run
-    tool) it is built on. A name the live registry does not know resolves to itself — its existence
-    is asserted before the bind check runs, so a miss here is nothing to walk.
+    A preset is a transform of its base tool, so a preset resolves to the base tool it is built on.
+    A name the live registry does not know resolves to itself — its existence is asserted before the
+    bind check runs, so a miss here is nothing to walk.
     """
     from tai42_skeleton.app import instance
     from tai42_skeleton.tools.binding import UnknownToolError

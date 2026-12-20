@@ -18,7 +18,7 @@ rows:
   carry no fired-tool arguments, so the subject a schedule targets is
   legible ONLY on the export surface. With no scheduling backend installed the lister
   emits ONE muted ``unavailable`` row — surfaced, never swallowed.
-* **presets** — every preset whose baked ``fixed_kwargs.tool_names`` name a ``state_*``
+* **presets** — every saved model call whose baked ``tools`` or ``presets`` name a ``state_*``
   builtin. The state builtins address any state by argument, so the preset is a potential
   writer of every declared state.
 
@@ -38,6 +38,8 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.states.models import ConsumerLink, ConsumerRow
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations.model_call.composed_tools import composed_tools
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 
 #: Consumer ``kind`` labels the Consumers view badges by.
 _HOOK_KIND = "hook"
@@ -111,19 +113,16 @@ def schedule_consumer_rows(records: Iterable[ScheduleRecord], subject_kinds: set
 
 
 def _preset_state_tools(body: PresetBody) -> list[str]:
-    """The ``state_*`` builtins in a preset's baked ``fixed_kwargs.tool_names``, sorted.
+    """The ``state_*`` builtins a saved model call's baked ``tools`` and ``presets`` name, sorted.
 
-    A preset that bakes no ``tool_names`` list under ``fixed_kwargs`` names no state tool
-    here — the truthful answer, never a guess.
+    A pattern and ``"all-readable"`` name no tool, so they name no state tool here — the truthful
+    answer, never a guess.
     """
-    baked = body.fixed_kwargs.get("tool_names")
-    if not isinstance(baked, list):
-        return []
-    return sorted({name for name in baked if isinstance(name, str) and name.startswith(_STATE_TOOL_PREFIX)})
+    return sorted({ref.name for ref in composed_tools(body.fixed_kwargs) if ref.name.startswith(_STATE_TOOL_PREFIX)})
 
 
 def preset_consumer_rows(bodies: Mapping[str, PresetBody]) -> list[ConsumerRow]:
-    """The preset rows: one per preset whose baked ``tool_names`` name a ``state_*`` builtin.
+    """The preset rows: one per saved model call of ``bodies`` whose baked arguments name a ``state_*`` builtin.
 
     The state builtins address any state, so such a preset consumes every declared state.
     """
@@ -177,7 +176,13 @@ async def presets_lister(state: str) -> Sequence[ConsumerRow]:
     """The preset consumer rows for ``state``, or empty when it is undeclared or no preset is stored."""
     if await _declared_subject_kinds(state) is None:
         return []
-    return preset_consumer_rows(await instance.app.presets.list_active_bodies())
+    bodies = await instance.app.presets.list_active_bodies()
+    saved_calls = {
+        name: body
+        for name, body in bodies.items()
+        if await instance.app.tools.run_kind(body.base_tool) == MODEL_CALL_RUN_KIND
+    }
+    return preset_consumer_rows(saved_calls)
 
 
 def register_platform_consumer_listers() -> None:

@@ -65,7 +65,7 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, Any] = {}
 
-        def tool(self, *, force, name, tags, annotations, meta):
+        def tool(self, *, force, name, tags, annotations, meta, tool_refs):
             self.registered[name] = annotations
             return lambda fn: fn
 

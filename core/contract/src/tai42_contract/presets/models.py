@@ -67,9 +67,7 @@ class PresetBody(BaseModel):
     to the structured runtime-attach API at register (an empty outer list means
     no extensions; an empty INNER combo is rejected by the model).
     ``output_schema`` is an optional author-set OUTPUT JSON Schema (an object
-    schema): on an AGENT base it is baked into the run tool's ``response_format``
-    so the agent FORCES a structured output matching it; on a plain tool it is
-    advertised as the bound tool's output schema and every result is validated
+    schema): it is advertised as the bound tool's output schema and every result is validated
     against it at run time — a park is a suspend signal, not a result, and passes.
     ``input_schema`` is an optional author-set INPUT JSON
     Schema: it becomes the exposed named tool's input contract, and the caller's

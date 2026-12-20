@@ -1,4 +1,7 @@
-"""Plain tools holding ``TemplatedText`` at several depths and in a dataclass, tool calls and untyped values."""
+"""Plain tools holding ``TemplatedText`` at several depths and in a dataclass, tool calls and untyped values.
+
+``render_prompt`` renders its ``system_prompt`` through the template store, so a missing stored id fails the run.
+"""
 
 from __future__ import annotations
 
@@ -9,12 +12,32 @@ from pydantic import BaseModel, Field, JsonValue
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolKwargsOf
+from tai42_kit.utils.render import render_templated_text
 
 
 @tai42_app.tools.tool
 def render_items(items: list[TemplatedText], sep: str = "\n") -> str:
     """Render each item and join them."""
     return sep
+
+
+class PromptSection(BaseModel):
+    """A section of a prompt: its own text and the sections under it."""
+
+    system_prompt: TemplatedText | None = None
+    sections: list[PromptSection] = []
+
+
+@tai42_app.tools.tool
+async def render_prompt(
+    user_message: TemplatedText | None = None,
+    system_prompt: TemplatedText | None = None,
+    sections: list[PromptSection] | None = None,
+    max_steps: Annotated[int, Field(ge=1)] = 4,
+) -> str:
+    """Render the system prompt."""
+    system = await render_templated_text(system_prompt) if system_prompt is not None else ""
+    return f"system={system}"
 
 
 @tai42_app.tools.tool
