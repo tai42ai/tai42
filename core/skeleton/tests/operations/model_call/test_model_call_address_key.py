@@ -1,16 +1,16 @@
-"""A model call that names its own address is sent no key of the deployment's, through the loop's built model."""
+"""A model call that sets its own address or proxy is sent no key of the deployment's, through the loop's model."""
 
 from __future__ import annotations
 
 import json
-import threading
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from tai42_kit.llm import models
 from tai42_kit.llm.settings import LLMSettings
+from tai42_kit.net.testing import RoutedReplyServer, StubReply, routed_reply_server
 
 from tai42_skeleton.operations.model_call import prepare
 from tai42_skeleton.operations.model_call.prepare import LoopFields
@@ -29,40 +29,8 @@ _REPLY = {
 }
 
 
-class _KeylessServer:
-    """A local chat-completions server that needs no key and records each request's headers."""
-
-    def __init__(self) -> None:
-        self.headers: list[dict[str, str]] = []
-        seen = self.headers
-
-        class _Handler(BaseHTTPRequestHandler):
-            protocol_version = "HTTP/1.1"
-
-            def log_message(self, *args: object) -> None:
-                return
-
-            def do_POST(self) -> None:
-                self.rfile.read(int(self.headers.get("content-length", 0)))
-                seen.append({name.lower(): value for name, value in self.headers.items()})
-                data = json.dumps(_REPLY).encode()
-                self.send_response(200)
-                self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(data)))
-                self.send_header("connection", "close")
-                self.close_connection = True
-                self.end_headers()
-                self.wfile.write(data)
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/v1"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-
-    def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join()
+def _chat_completion(_request: dict[str, Any]) -> StubReply:
+    return 200, {"Content-Type": "application/json"}, json.dumps(_REPLY)
 
 
 @pytest.fixture
@@ -72,15 +40,15 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
 
 
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_KeylessServer]:
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[RoutedReplyServer]:
+    """A local chat-completions server that needs no key and records each request."""
     monkeypatch.setattr(prepare, "get_llm_async", models.get_llm_async)
     monkeypatch.setattr(prepare, "llm_settings", lambda: LLMSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY)))
     monkeypatch.setenv("OPENAI_API_KEY", _HOST_KEY)
-    running = _KeylessServer()
-    models._cached_llm.cache_clear()
-    yield running
-    models._cached_llm.cache_clear()
-    running.close()
+    with routed_reply_server(_chat_completion) as running:
+        models._cached_llm.cache_clear()
+        yield running
+        models._cached_llm.cache_clear()
 
 
 def _fields(llm_kwargs: dict[str, str]) -> LoopFields:
@@ -97,16 +65,28 @@ def _fields(llm_kwargs: dict[str, str]) -> LoopFields:
 
 
 @pytest.mark.usefixtures("rig")
-async def test_a_call_naming_an_address_and_no_key_sends_no_key_of_the_deployment(server: _KeylessServer) -> None:
-    parts = await prepare.build_loop_parts(_fields({"base_url": server.url}))
+async def test_a_call_naming_an_address_and_no_key_sends_no_key_of_the_deployment(server: RoutedReplyServer) -> None:
+    parts = await prepare.build_loop_parts(_fields({"base_url": f"{server.base_url}/v1"}))
     answer = await parts.llm.ainvoke("hello")
     assert answer.text == "hi"
-    sent = list(server.headers[0].values())
+    sent = list(server.requests[0]["headers"].values())
     assert [value for value in sent if _DEPLOYMENT_KEY in value or _HOST_KEY in value] == []
 
 
 @pytest.mark.usefixtures("rig")
-async def test_a_callers_own_key_reaches_its_address(server: _KeylessServer) -> None:
-    parts = await prepare.build_loop_parts(_fields({"base_url": server.url, "api_key": "caller-key"}))
+async def test_a_callers_own_key_reaches_its_address(server: RoutedReplyServer) -> None:
+    parts = await prepare.build_loop_parts(_fields({"base_url": f"{server.base_url}/v1", "api_key": "caller-key"}))
     await parts.llm.ainvoke("hello")
-    assert server.headers[0]["authorization"] == "Bearer caller-key"
+    assert server.requests[0]["headers"]["authorization"] == "Bearer caller-key"
+
+
+@pytest.mark.usefixtures("rig")
+async def test_a_call_through_its_own_proxy_sends_no_key_of_the_deployment(server: RoutedReplyServer) -> None:
+    # The server, as the call's proxy, receives the request for the caller's own address.
+    parts = await prepare.build_loop_parts(
+        _fields({"base_url": "http://caller.invalid/v1", "openai_proxy": server.base_url})
+    )
+    assert (await parts.llm.ainvoke("hello")).text == "hi"
+    assert server.requests[0]["headers"]["host"] == "caller.invalid"
+    sent = list(server.requests[0]["headers"].values())
+    assert [value for value in sent if _DEPLOYMENT_KEY in value or _HOST_KEY in value] == []

@@ -15,9 +15,16 @@ from typing import Any
 
 from langchain_core.embeddings import Embeddings
 
-from tai42_kit.llm._carry import ConnectionNames, carried, field_names, parameters, refuse_twice, set_client_option
+from tai42_kit.llm._carry import carried, parameters, refuse_twice, set_client_option
+from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
-from tai42_kit.llm.models import _ollama_client_options, _renamed, ollama_key_elsewhere
+from tai42_kit.llm.models import (
+    _ollama_client_options,
+    _renamed,
+    google_connection,
+    ollama_connection,
+    openai_connection,
+)
 from tai42_kit.llm.replay import replay_embeddings_class
 
 _MODEL = "embedding model"
@@ -44,94 +51,81 @@ def _cached_embedding(provider: str, kwargs_key: KwargsCacheKey) -> Embeddings:
 
 
 def _build_embedding(provider: str, **kwargs) -> Embeddings:
-    kwargs = dict(kwargs)
-    match provider:
-        case "openai":
-            return _build_openai_embedding(kwargs)
-
-        case "mistral":
-            from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
-
-            # ``max_concurrent_requests`` is declared but never read by the class.
-            kwargs = _renamed("mistral", kwargs, _MISTRAL_NAMES)
-            return replay_embeddings_class(MistralAIEmbeddings)(
-                **carried(
-                    "mistral",
-                    kwargs,
-                    MistralAIEmbeddings,
-                    frozenset(),
-                    unsent=frozenset({"max_concurrent_requests"}),
-                    model=_MODEL,
-                )
-            )
-
-        case "google":
-            from langchain_google_genai import GoogleGenerativeAIEmbeddings  # pyright: ignore[reportMissingImports]
-
-            # ``user_agent`` rides the client's additional headers; ``request_options`` is declared
-            # but never applied by the class.
-            _user_agent_header("google", kwargs, ("additional_headers", "user-agent"))
-            return replay_embeddings_class(
-                GoogleGenerativeAIEmbeddings, shaped_by=(("output_dimensionality",), ("task_type",))
-            )(
-                **carried(
-                    "google",
-                    kwargs,
-                    GoogleGenerativeAIEmbeddings,
-                    frozenset(),
-                    unsent=frozenset({"request_options"}),
-                    model=_MODEL,
-                )
-            )
-
-        case "huggingface":
-            return _build_huggingface_embedding(kwargs)
-
-        case "ollama":
-            from langchain_ollama import OllamaEmbeddings  # pyright: ignore[reportMissingImports]
-
-            # ``timeout`` and ``api_key`` (a bearer ``authorization`` header) configure its HTTP client
-            # through ``client_kwargs``; the client always sets its own user agent, so a flat
-            # ``user_agent`` is refused with the other undeclared names.
-            _ollama_client_options("ollama", kwargs)
-            return replay_embeddings_class(OllamaEmbeddings, shaped_by=(("dimensions",), ("num_ctx",)))(
-                **carried("ollama", kwargs, OllamaEmbeddings, frozenset(), model=_MODEL)
-            )
-
-    raise ValueError(f"Unsupported embedding model provider: '{provider}'")
+    return embedding_build(provider).build(kwargs)
 
 
-def embedding_connection_names(provider: str) -> ConnectionNames:
-    """The names ``provider``'s embedding build takes its address and its key under.
+def embedding_build(provider: str) -> ProviderBuild[Embeddings]:
+    """How ``provider``'s embedding model is built; an unknown provider raises ``ValueError``."""
+    return provider_build(_EMBEDDING_BUILDS, provider, "embedding model")
 
-    The ``match`` mirrors :func:`_build_embedding`'s and an unknown provider is refused loudly. Ollama's
-    embedding class declares no key: the build takes the flat ``api_key`` (or a key in another form,
-    :func:`~tai42_kit.llm.models.ollama_key_elsewhere`). Hugging Face's loads a local model, which takes
-    no address.
-    """
-    match provider:
-        case "openai":
-            from langchain_openai import OpenAIEmbeddings
 
-            return ConnectionNames.declared(OpenAIEmbeddings)
-        case "mistral":
-            from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
+def _openai_class() -> type[Any]:
+    from langchain_openai import OpenAIEmbeddings
 
-            address = field_names(MistralAIEmbeddings, _MISTRAL_NAMES["base_url"]) | {"base_url"}
-            return ConnectionNames(address, field_names(MistralAIEmbeddings, "api_key"))
-        case "google":
-            from langchain_google_genai import GoogleGenerativeAIEmbeddings  # pyright: ignore[reportMissingImports]
+    return OpenAIEmbeddings
 
-            return ConnectionNames.declared(GoogleGenerativeAIEmbeddings)
-        case "ollama":
-            from langchain_ollama import OllamaEmbeddings  # pyright: ignore[reportMissingImports]
 
-            return ConnectionNames(
-                field_names(OllamaEmbeddings, "base_url"), frozenset({"api_key"}), ollama_key_elsewhere
-            )
-        case "huggingface":
-            return ConnectionNames(frozenset(), frozenset({"api_key"}))
-    raise ValueError(f"Unsupported embedding model provider: '{provider}'")
+def _mistral_class() -> type[Any]:
+    from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
+
+    return MistralAIEmbeddings
+
+
+def _build_mistral_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
+    # ``max_concurrent_requests`` is declared but never read by the class.
+    kwargs = _renamed("mistral", kwargs, _MISTRAL_NAMES)
+    return replay_embeddings_class(cls)(
+        **carried("mistral", kwargs, cls, frozenset(), unsent=frozenset({"max_concurrent_requests"}), model=_MODEL)
+    )
+
+
+def _mistral_connection(cls: type[Any]) -> Connection:
+    """The class's address and HTTP clients, and the flat names the build renames to them."""
+    channel = declared(cls, "endpoint", "client", "async_client")
+    return Connection(
+        channel | {flat for flat, own in _MISTRAL_NAMES.items() if own in channel}, declared(cls, "api_key")
+    )
+
+
+def _google_class() -> type[Any]:
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings  # pyright: ignore[reportMissingImports]
+
+    return GoogleGenerativeAIEmbeddings
+
+
+def _build_google_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
+    # ``user_agent`` rides the client's additional headers; ``request_options`` is declared but never applied by
+    # the class.
+    _user_agent_header("google", kwargs, ("additional_headers", "user-agent"))
+    return replay_embeddings_class(cls, shaped_by=(("output_dimensionality",), ("task_type",)))(
+        **carried("google", kwargs, cls, frozenset(), unsent=frozenset({"request_options"}), model=_MODEL)
+    )
+
+
+def _ollama_class() -> type[Any]:
+    from langchain_ollama import OllamaEmbeddings  # pyright: ignore[reportMissingImports]
+
+    return OllamaEmbeddings
+
+
+def _build_ollama_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
+    # ``timeout`` and ``api_key`` (a bearer ``authorization`` header) configure its HTTP client through
+    # ``client_kwargs``; the client always sets its own user agent, so a flat ``user_agent`` is refused with the
+    # other undeclared names.
+    _ollama_client_options("ollama", kwargs)
+    return replay_embeddings_class(cls, shaped_by=(("dimensions",), ("num_ctx",)))(
+        **carried("ollama", kwargs, cls, frozenset(), model=_MODEL)
+    )
+
+
+def _huggingface_class() -> type[Any]:
+    from langchain_huggingface import HuggingFaceEmbeddings  # pyright: ignore[reportMissingImports]
+
+    return HuggingFaceEmbeddings
+
+
+# Hugging Face's class loads a local model: no address, the flat ``api_key`` its hub token.
+_HUGGINGFACE_CONNECTION = Connection(frozenset(), frozenset({"api_key"}))
 
 
 # The class itself splits a text into token runs and averages their vectors. ``model_kwargs`` also carries
@@ -147,7 +141,7 @@ _OPENAI_SHAPE = (
 )
 
 
-def _build_openai_embedding(kwargs: dict[str, Any]) -> Embeddings:
+def _build_openai_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
     """An ``OpenAIEmbeddings`` built from flat settings.
 
     ``user_agent`` rides the client's default headers under the SDK's own key, ``User-Agent``, which
@@ -157,7 +151,6 @@ def _build_openai_embedding(kwargs: dict[str, Any]) -> Embeddings:
     ``retry_min_seconds`` and ``retry_max_seconds`` are declared but never read by the class; it fills
     ``input`` and ``model`` in each call itself.
     """
-    from langchain_openai import OpenAIEmbeddings
     from openai.resources import Embeddings as EmbeddingsCall
 
     if "user_agent" in kwargs:
@@ -165,8 +158,8 @@ def _build_openai_embedding(kwargs: dict[str, Any]) -> Embeddings:
     _user_agent_header("openai", kwargs, ("default_headers", "User-Agent"))
     forwardable = parameters(EmbeddingsCall.create) - {"input", "model"}
     unsent = frozenset({"openai_api_version", "api_version", "headers", "retry_min_seconds", "retry_max_seconds"})
-    return replay_embeddings_class(OpenAIEmbeddings, shaped_by=_OPENAI_SHAPE)(
-        **carried("openai", kwargs, OpenAIEmbeddings, forwardable, unsent=unsent, model=_MODEL)
+    return replay_embeddings_class(cls, shaped_by=_OPENAI_SHAPE)(
+        **carried("openai", kwargs, cls, forwardable, unsent=unsent, model=_MODEL)
     )
 
 
@@ -190,21 +183,19 @@ _HUGGINGFACE_SHAPE = (
 )
 
 
-def _build_huggingface_embedding(kwargs: dict[str, Any]) -> Embeddings:
+def _build_huggingface_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embeddings:
     """A ``HuggingFaceEmbeddings`` built from flat settings.
 
     The class loads a local ``SentenceTransformer`` with its ``model_kwargs``, so a name it does not
     declare is carried when the loader takes it; ``api_key`` is the loader's hub ``token`` (for a
     private or gated model).
     """
-    from langchain_huggingface import HuggingFaceEmbeddings  # pyright: ignore[reportMissingImports]
-
     if "api_key" in kwargs:
         if "token" in kwargs:
             refuse_twice("huggingface", "api_key", "token")
         set_client_option("huggingface", kwargs, ("model_kwargs", "token"), kwargs.pop("api_key"), flat="api_key")
-    return replay_embeddings_class(HuggingFaceEmbeddings, shaped_by=_HUGGINGFACE_SHAPE)(
-        **carried("huggingface", kwargs, HuggingFaceEmbeddings, _sentence_transformer_parameters, model=_MODEL)
+    return replay_embeddings_class(cls, shaped_by=_HUGGINGFACE_SHAPE)(
+        **carried("huggingface", kwargs, cls, _sentence_transformer_parameters, model=_MODEL)
     )
 
 
@@ -231,3 +222,14 @@ def _user_agent_header(provider: str, kwargs: dict[str, Any], path: tuple[str, .
     """Move a flat ``user_agent`` to the header option at ``path`` of the provider's client."""
     if "user_agent" in kwargs:
         set_client_option(provider, kwargs, path, kwargs.pop("user_agent"), flat="user_agent", header=True)
+
+
+_EMBEDDING_BUILDS: dict[str, ProviderBuild[Embeddings]] = {
+    "openai": ProviderBuild(_openai_class, openai_connection, _build_openai_embedding),
+    "mistral": ProviderBuild(_mistral_class, _mistral_connection, _build_mistral_embedding),
+    "google": ProviderBuild(_google_class, google_connection, _build_google_embedding),
+    "ollama": ProviderBuild(_ollama_class, ollama_connection, _build_ollama_embedding),
+    "huggingface": ProviderBuild(
+        _huggingface_class, lambda _cls: _HUGGINGFACE_CONNECTION, _build_huggingface_embedding
+    ),
+}

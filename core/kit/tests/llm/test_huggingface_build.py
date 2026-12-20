@@ -1,18 +1,14 @@
 """The huggingface provider builds from the kit's flat chat-model settings, against the real classes.
 
 ``LLMSettings`` carries a hosted model's shape (model id, token, base URL, timeout, sampling), so the
-huggingface branch builds a hosted Inference endpoint wrapped in the chat model. These tests need the
-``huggingface`` extra (``langchain-huggingface``) and skip visibly without it.
+huggingface branch builds a hosted Inference endpoint wrapped in the chat model.
 """
 
 from typing import Any
 
+import langchain_huggingface  # pyright: ignore[reportMissingImports]
 import pytest
 from pydantic import SecretStr
-
-pytest.importorskip("langchain_huggingface")
-
-import langchain_huggingface  # pyright: ignore[reportMissingImports]
 
 from tai42_kit.llm import models
 from tai42_kit.llm.settings import LLMSettings

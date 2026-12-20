@@ -102,6 +102,20 @@ def test_an_address_and_no_key_carry_no_key_of_the_deployment(monkeypatch: pytes
     assert captured["kwargs"]["api_key"] == NO_KEY
 
 
+def test_an_http_client_and_no_key_carry_no_address_or_key_of_the_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _serve_classifier(monkeypatch)
+    client = object()
+
+    monkeypatch.setattr(
+        "tai42_toolbox.tools.classify.classifier_settings",
+        lambda: ClassifierSettings(api_key=SecretStr("deployment-key"), base_url="http://deployment.invalid"),
+    )
+    asyncio.run(classify(_STATE, _QUESTIONS, classifier_kwargs={"client": client}))
+    assert captured["kwargs"]["client"] is client
+    assert "base_url" not in captured["kwargs"]
+    assert captured["kwargs"]["api_key"] == NO_KEY
+
+
 def test_classify_returns_the_typed_response_from_the_runnable(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeClassifier()
     _serve_classifier(monkeypatch, fake)

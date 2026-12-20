@@ -3,8 +3,7 @@
 Each provider's chat model and embedding model is built through the kit against a local stub of its
 HTTP API, invoked once, and the request the stub received is read: a setting the provider sends shows in the request
 body, a connection setting shows on the request (the credential header) or on the client, and a
-setting the provider can carry neither way is refused at build. Each provider's package is an
-optional extra; its cases skip visibly without it.
+setting the provider can carry neither way is refused at build.
 """
 
 from typing import Any, ClassVar
@@ -166,7 +165,7 @@ def test_a_setting_reaches_the_request_or_is_refused_at_build(stub: ProviderStub
 def test_the_connection_settings_reach_the_request(stub: ProviderStub, provider: str) -> None:
     build_against(provider, stub).invoke("hello")
     assert len(stub.requests) == 1
-    header = PROVIDERS[provider][2]
+    header = PROVIDERS[provider][1]
     if header is not None:
         assert stub.requests[0].headers[header[0]] == header[1]
 
@@ -306,8 +305,7 @@ _EMBEDDING_SENT_AS: dict[tuple[str, str], Any] = {("openai", "model_kwargs"): "u
 
 
 def _build_embedding(provider: str, stub: ProviderStub, **settings: Any) -> Any:
-    package, target, _ = EMBEDDING_PROVIDERS[provider]
-    pytest.importorskip(package)
+    target, _ = EMBEDDING_PROVIDERS[provider]
     return embedding._build_embedding(provider, model="m", **{**target(stub.url), **settings})
 
 
@@ -349,11 +347,11 @@ def test_an_embedding_setting_reaches_the_request_or_is_refused_at_build(
     assert sent == _EMBEDDING_SENT_AS.get((provider, setting), value)
 
 
-@pytest.mark.parametrize("provider", [name for name, spec in EMBEDDING_PROVIDERS.items() if spec[2] is not None])
+@pytest.mark.parametrize("provider", [name for name, spec in EMBEDDING_PROVIDERS.items() if spec[1] is not None])
 def test_the_embedding_connection_settings_reach_the_request(stub: ProviderStub, provider: str) -> None:
     _build_embedding(provider, stub).embed_query("hello")
     assert len(stub.requests) == 1
-    header = EMBEDDING_PROVIDERS[provider][2]
+    header = EMBEDDING_PROVIDERS[provider][1]
     assert header is not None
     assert stub.requests[0].headers[header[0]] == header[1]
 
@@ -393,7 +391,6 @@ class _RecordingSentenceTransformer:
 
 
 def _install_sentence_transformers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    pytest.importorskip("langchain_huggingface")
     import sys
     import types
 

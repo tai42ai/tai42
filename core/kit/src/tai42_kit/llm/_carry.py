@@ -11,7 +11,6 @@ naming both, never collapsed to one value.
 
 import inspect
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
 from typing import Any
 
 from pydantic import AliasChoices, BaseModel
@@ -47,27 +46,6 @@ def field_names(model_cls: type[BaseModel], name: str) -> frozenset[str]:
         if name in names:
             return names
     return frozenset()
-
-
-def _no_key_elsewhere(_kwargs: Mapping[str, Any]) -> bool:
-    return False
-
-
-@dataclass(frozen=True)
-class ConnectionNames:
-    """The names a provider's build takes its address and its key under.
-
-    ``key_elsewhere`` answers whether settings give the build its key in another form it takes as the key.
-    """
-
-    address: frozenset[str]
-    key: frozenset[str]
-    key_elsewhere: Callable[[Mapping[str, Any]], bool] = _no_key_elsewhere
-
-    @classmethod
-    def declared(cls, model_cls: type[BaseModel]) -> "ConnectionNames":
-        """The names of ``model_cls``'s own fields that the flat ``base_url`` and ``api_key`` reach."""
-        return cls(field_names(model_cls, "base_url"), field_names(model_cls, "api_key"))
 
 
 def parameters(*calls: Callable[..., Any]) -> frozenset[str]:

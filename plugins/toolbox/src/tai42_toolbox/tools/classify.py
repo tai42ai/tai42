@@ -51,8 +51,8 @@ async def classify(
     legitimate multi-model routing options, but they are caller-supplied on an
     LLM-fillable tool: expose ``classify`` only to trusted callers, since a
     caller can redirect classification requests to an arbitrary endpoint through
-    them. A call that sets an address carries its own ``api_key`` or none, never
-    the deployment's.
+    them. A call that sets its own address, proxy or HTTP client sends its own
+    ``api_key``, or none; the deployment's key never goes to it.
 
     Args:
         state: The JSON-compatible state to judge.

@@ -65,6 +65,28 @@ def test_an_address_and_no_key_carry_no_key_of_the_deployment(monkeypatch: pytes
     assert captured["kwargs"]["api_key"] == NO_KEY
 
 
+def test_a_proxy_and_no_key_carry_no_address_or_key_of_the_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_get_embedding_async(provider: str, **kwargs: Any) -> _FakeEmbeddingModel:
+        captured["kwargs"] = kwargs
+        return _FakeEmbeddingModel()
+
+    monkeypatch.setattr("tai42_toolbox.tools.generate_embeddings.get_embedding_async", fake_get_embedding_async)
+    monkeypatch.setattr(
+        "tai42_toolbox.tools.generate_embeddings.embedding_settings",
+        lambda: EmbeddingSettings(api_key=SecretStr("deployment-key"), base_url="http://deployment.invalid"),
+    )
+    asyncio.run(
+        generate_embeddings(
+            "hello", embedding_provider="openai", embedding_kwargs={"openai_proxy": "http://127.0.0.1:1"}
+        )
+    )
+    assert captured["kwargs"]["openai_proxy"] == "http://127.0.0.1:1"
+    assert "base_url" not in captured["kwargs"]
+    assert captured["kwargs"]["api_key"] == NO_KEY
+
+
 def test_generate_embeddings_handles_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_get_embedding_async(provider: str, **kwargs: Any) -> _FakeEmbeddingModel:
         return _FakeEmbeddingModel()

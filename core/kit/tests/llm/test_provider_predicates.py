@@ -48,16 +48,8 @@ _CACHE_MARK_KEY = {
 }
 
 
-def _build_llm_providers() -> set[str]:
-    """The provider names ``_build_llm``'s ``match`` accepts, read from its source."""
-    import inspect
-
-    source = inspect.getsource(models._build_llm)
-    return {line.split('"')[1] for line in source.splitlines() if line.strip().startswith('case "')}
-
-
 def test_the_tables_cover_every_build_llm_provider() -> None:
-    assert _build_llm_providers() == set(_PROVIDERS) == set(_LEADING_USER) == set(_CACHE_MARK_KEY)
+    assert set(models._CHAT_BUILDS) == set(_PROVIDERS) == set(_LEADING_USER) == set(_CACHE_MARK_KEY)
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)

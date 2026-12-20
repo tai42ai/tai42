@@ -170,52 +170,46 @@ def running_provider_stub() -> Iterator[ProviderStub]:
     assert [(seen.path, seen.repeated_fields()) for seen in server.requests if seen.repeated_fields()] == []
 
 
-# provider -> (its package, the kwargs that point it at the stub, the credential header the stub sees)
-PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
+# provider -> (the kwargs that point it at the stub, the credential header the stub sees)
+PROVIDERS: dict[str, tuple[Any, tuple[str, str] | None]] = {
     "openai": (
-        "langchain_openai",
         lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
-    "xai": ("langchain_xai", lambda url: {"xai_api_base": f"{url}/v1", "api_key": "k"}, ("authorization", "Bearer k")),
+    "xai": (lambda url: {"xai_api_base": f"{url}/v1", "api_key": "k"}, ("authorization", "Bearer k")),
     "mistral": (
-        "langchain_mistralai",
         lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
-    "anthropic": ("langchain_anthropic", lambda url: {"base_url": url, "api_key": "k"}, ("x-api-key", "k")),
-    "google": ("langchain_google_genai", lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
-    "ollama": ("langchain_ollama", lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
+    "anthropic": (lambda url: {"base_url": url, "api_key": "k"}, ("x-api-key", "k")),
+    "google": (lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
+    "ollama": (lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
     "huggingface": (
-        "langchain_huggingface",
         lambda url: {"base_url": url, "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
 }
 
 
-# provider -> (its embedding package, the kwargs that point it at the stub, the credential header the stub sees)
-EMBEDDING_PROVIDERS: dict[str, tuple[str, Any, tuple[str, str] | None]] = {
+# provider -> (the kwargs that point it at the stub, the credential header the stub sees)
+EMBEDDING_PROVIDERS: dict[str, tuple[Any, tuple[str, str] | None]] = {
     "openai": (
-        "langchain_openai",
         lambda url: {"base_url": f"{url}/v1", "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
     "mistral": (
-        "langchain_mistralai",
         lambda url: {"base_url": f"{url}/v1/", "api_key": "k"},
         ("authorization", "Bearer k"),
     ),
-    "google": ("langchain_google_genai", lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
-    "ollama": ("langchain_ollama", lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
+    "google": (lambda url: {"base_url": url, "api_key": "k"}, ("x-goog-api-key", "k")),
+    "ollama": (lambda url: {"base_url": url, "api_key": "k"}, ("authorization", "Bearer k")),
     # A local sentence-transformers model: no HTTP client, so every connection setting but the hub token
     # (``api_key``, see the dedicated test) is refused.
-    "huggingface": ("langchain_huggingface", lambda url: {}, None),
+    "huggingface": (lambda url: {}, None),
 }
 
 
 def build_against(provider: str, stub: ProviderStub, **settings: Any) -> Any:
-    """The chat model of ``provider`` pointed at ``stub``; a missing extra skips the test."""
-    package, target, _ = PROVIDERS[provider]
-    pytest.importorskip(package)
+    """The chat model of ``provider`` pointed at ``stub``."""
+    target, _ = PROVIDERS[provider]
     return models._build_llm(provider, model="m", **target(stub.url), **settings)
