@@ -496,6 +496,7 @@ class _ClaimedCreate:
         raise AssertionError("the work was never cancelled")
 
 
+@in_virtual_time
 async def test_a_work_longer_than_its_claim_s_timeout_keeps_its_row() -> None:
     create = _ClaimedCreate(0.6)
     assert (await create.take()).outcome is CreateOutcome.FIRST
@@ -512,6 +513,7 @@ async def test_a_work_longer_than_its_claim_s_timeout_keeps_its_row() -> None:
     assert (row.state, row.claim) == ("running", None)
 
 
+@in_virtual_time
 async def test_a_claim_another_worker_took_cancels_the_work_and_leaves_the_row_to_its_taker() -> None:
     create = _ClaimedCreate(0.3)
     # The row's claim lapses at once; the frame renews only at a third of its own timeout.

@@ -518,6 +518,7 @@ async def test_another_worker_s_handle_reads_the_row_s_durability_and_workspace_
     assert (reader.durability, reader.workspace_path) == ("ephemeral", session.workspace_path)
 
 
+@in_virtual_time
 async def test_a_handle_on_a_creating_row_has_no_workspace_path() -> None:
     sandbox = with_permissive_policy(FakeSandbox())
     with wrapped_primitive(sandbox, "_create_compute", delayed(0.5)):

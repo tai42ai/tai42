@@ -48,6 +48,7 @@ from tai42_kit.sandbox.conformance_create import (
 from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, with_permissive_policy
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.session_create import creating_row
+from tai42_kit.time_testing import in_virtual_time
 
 from .broken_fakes import IdleRecoverySandbox, RowDroppingSandbox
 from .fakes import EphemeralOwnNameSandbox, FakeSandbox, fake_config
@@ -285,6 +286,7 @@ async def test_a_recovery_that_leaves_the_compute_of_a_failed_create_is_caught(
         await _drive(check, IdleRecoverySandbox())
 
 
+@in_virtual_time
 async def test_a_recovery_that_leaves_the_row_of_a_stopped_creator_is_caught() -> None:
     with pytest.raises(AssertionError, match="the recovery of a wake whose creator stopped did not leave workspace"):
         await _drive(check_a_wake_whose_creator_stops, IdleRecoverySandbox())

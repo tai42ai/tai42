@@ -271,6 +271,7 @@ async def test_a_stream_still_open_past_the_grace_raises_and_takes_stdin_with_it
         await handle.write_stdin(b"x")
 
 
+@in_virtual_time
 async def test_the_deadline_stops_the_exec_and_times_out_with_what_was_read() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))
@@ -556,6 +557,7 @@ async def test_a_stream_error_met_counting_the_timeout_is_noted_on_it_and_is_its
     assert str(raised.value.__cause__) == "stream broke"
 
 
+@in_virtual_time
 async def test_a_stream_read_failing_after_the_deadline_kill_is_noted_on_the_timeout_and_is_its_cause() -> None:
     handle = _QueueExecHandle(deadline=ExecDeadline.from_now(0.05))
     handle.messages.put_nowait(("stdout", b"abc"))

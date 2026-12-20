@@ -45,6 +45,7 @@ from tai42_kit.sandbox.conformance_harness import (
 )
 from tai42_kit.sandbox.session import ManagedSandboxSession, PathEntry
 from tai42_kit.sandbox.tar_stream import tar_members
+from tai42_kit.time_testing import in_virtual_time
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -386,6 +387,7 @@ class _UnheldPrimitiveSession(KitSandboxSession):
         return cast(ManagedSandboxSession, _UnheldRuntime(await super()._read_runtime()))
 
 
+@in_virtual_time
 async def test_a_put_whose_provider_primitive_runs_on_past_the_transfer_timeout_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -401,6 +403,7 @@ async def test_the_transfer_timeout_case_gives_each_runtime_session_its_own_prim
     assert not {"_get_file", "_put_file", "_get_directory", "_put_directory", "_list_dir"} & set(vars(runtime))
 
 
+@in_virtual_time
 async def test_the_transfer_timeout_case_makes_a_runtime_session_built_again_late_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

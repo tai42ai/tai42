@@ -38,7 +38,7 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.environment_ledger import EnvironmentRow, EnvironmentUse, EnvironmentUseOutcome
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
-from tai42_kit.time_testing import wait_reached
+from tai42_kit.time_testing import in_virtual_time, wait_reached
 
 from .fakes import FakeSandbox, session_spec
 from .replaced_method import replace_method
@@ -496,6 +496,7 @@ async def test_an_environment_used_since_the_retention_read_it_is_kept() -> None
     assert used.cache_key in sandbox.prepared
 
 
+@in_virtual_time
 async def test_the_retention_s_claim_is_renewed_while_a_slow_removal_runs() -> None:
     sandbox = _sandbox()
     slow = await sandbox.prepare_environment(_env("slow"))
@@ -505,7 +506,10 @@ async def test_the_retention_s_claim_is_renewed_while_a_slow_removal_runs() -> N
         overridden_settings(sandbox, create_timeout_seconds=0.15),
         wrapped_primitive(sandbox, "_remove_environment", delayed(0.5)),
     ):
-        assert await sandbox.remove_expired_prepared_environments() == [slow.cache_key]
+        removal = asyncio.create_task(sandbox.remove_expired_prepared_environments())
+        await asyncio.sleep(0.4)
+        assert not await sandbox.environment_ledger.take_free(slow.cache_key, Claim.new(60))
+        assert await removal == [slow.cache_key]
     assert await _rows(sandbox) == []
 
 

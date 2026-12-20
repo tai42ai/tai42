@@ -43,7 +43,7 @@ from tai42_kit.sandbox.conformance_harness import (
     wrapped_primitive,
 )
 from tai42_kit.sandbox.ledger import CreateOutcome, LapsedTakeOutcome, SessionRow
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_kit.time_testing import in_virtual_time, park_until, wait_reached
 
 from .fakes import FakeSandbox
 from .ledger_cases import a_creating_row, stored_entries
@@ -939,6 +939,7 @@ async def test_a_destroy_of_a_lapsed_create_tries_each_compute_and_keeps_the_dis
     assert (await row_of(sandbox), sandbox.orphans) == (None, [])
 
 
+@in_virtual_time
 async def test_a_destroy_of_a_lapsed_create_slower_than_its_claim_keeps_it() -> None:
     sandbox, row = await _creating(CreateOutcome.FIRST, lapsed=True)
     peer = _peer(sandbox)

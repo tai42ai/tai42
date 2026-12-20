@@ -48,6 +48,7 @@ from tai42_kit.sandbox.conformance_ledger import (
     check_recovery_sleeps_a_lost_persistent_session,
     end_listed_objects,
 )
+from tai42_kit.time_testing import in_virtual_time
 
 from .broken_fakes import (
     CreateEndingRecoverySandbox,
@@ -228,6 +229,7 @@ async def test_the_end_of_the_compute_of_a_gone_row_is_refused() -> None:
         await end_listed_objects(with_permissive_policy(FakeSandbox()), "sbx-gone")
 
 
+@in_virtual_time
 async def test_a_recovery_that_ends_a_slow_create_is_caught() -> None:
     with pytest.raises(AssertionError, match="a recovery acted on a create in flight"):
         await _drive(check_creating_claim_renewed_through_a_slow_create, CreateEndingRecoverySandbox())

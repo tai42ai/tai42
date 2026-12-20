@@ -40,6 +40,7 @@ from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentU
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.prepared import PreparedEnvironments
+from tai42_kit.time_testing import in_virtual_time
 
 from .fakes import (
     FAKE_CONFORMANCE_CONFIG,
@@ -168,6 +169,7 @@ async def test_a_retention_that_keeps_an_environment_no_row_names_is_caught() ->
         await check_prepared_environment(_with_environments(_RetainingEnvironments), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_a_retention_that_does_not_return_what_it_removed_is_caught() -> None:
     with pytest.raises(AssertionError, match="the retention did not return as removed an environment past it"):
         await check_prepared_environment(_with_environments(_UnreportingEnvironments), FAKE_CONFORMANCE_CONFIG)
@@ -194,6 +196,7 @@ class _SlowCreateSandbox(FakeSandbox):
         return await super().create_session(spec)
 
 
+@in_virtual_time
 async def test_a_provider_whose_create_outlasts_the_retention_passes_the_prepared_environment_item() -> None:
     sandbox = with_permissive_policy(_SlowCreateSandbox())
     with overridden_settings(sandbox, prepared_environment_retention_seconds=_SHORT_RETENTION_SECONDS):

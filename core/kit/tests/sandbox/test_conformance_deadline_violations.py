@@ -42,7 +42,7 @@ from tai42_kit.sandbox.conformance_output_holder import (
     check_signalled_exec_with_output_holder_times_out,
 )
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
-from tai42_kit.time_testing import park_until
+from tai42_kit.time_testing import in_virtual_time, park_until
 
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession
 
@@ -399,6 +399,7 @@ async def test_a_killed_exec_that_ends_in_its_deadline_timeout_is_caught() -> No
         await check_kill_after_deadline(with_permissive_policy(_KilledTimesOutSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_times_out_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -407,6 +408,7 @@ async def test_an_exec_ended_within_its_deadline_that_times_out_when_read_late_i
         await check_late_read_after_exit(with_permissive_policy(_LateReadTimesOutSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_loses_its_output_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -415,6 +417,7 @@ async def test_an_exec_ended_within_its_deadline_that_loses_its_output_when_read
         await check_late_read_after_exit(with_permissive_policy(_LateReadLosesOutputSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_loses_its_exit_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -618,6 +621,7 @@ def _fast_output_holder_exec(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_the_fake_passes_the_output_holder_checks(monkeypatch: pytest.MonkeyPatch, check: _Check) -> None:
     _fast_output_holder_exec(monkeypatch)
@@ -633,6 +637,7 @@ async def test_an_exec_read_on_while_a_process_holds_its_output_is_caught(
         await check(with_permissive_policy(_NoDeadlineSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_an_exec_ended_while_a_process_holds_its_output_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -642,6 +647,7 @@ async def test_an_exec_ended_while_a_process_holds_its_output_is_caught(
         await check(with_permissive_policy(_DeadlineEndsWithExitSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_held_output_timeout_that_does_not_note_the_holder_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -651,6 +657,7 @@ async def test_a_held_output_timeout_that_does_not_note_the_holder_is_caught(
         await check(with_permissive_policy(_HeldOutputUnnotedSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_held_output_timeout_that_counts_less_than_was_received_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -660,6 +667,7 @@ async def test_a_held_output_timeout_that_counts_less_than_was_received_is_caugh
         await check(with_permissive_policy(_HeldOutputUndercountedSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_kill_that_never_returns_after_a_held_output_timeout_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -669,6 +677,7 @@ async def test_a_kill_that_never_returns_after_a_held_output_timeout_is_caught(
         await check(with_permissive_policy(_KillAfterTimeoutHangsSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_an_output_holder_case_that_cannot_stop_its_writer_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check

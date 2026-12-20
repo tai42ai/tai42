@@ -30,6 +30,7 @@ from tai42_kit.sandbox.conformance_ledger import (
     check_recovery_leaves_an_environment_prepared_since_it_read_the_rows,
     check_recovery_removes_an_environment_no_prepare_holds,
 )
+from tai42_kit.time_testing import in_virtual_time
 
 from .fakes import (
     EphemeralOwnNameSandbox,
@@ -93,6 +94,7 @@ class _DirectoryFormSandbox(FakeSandbox):
         return super().facets.model_copy(update={"environment": SandboxEnvironmentCapability(form="directory")})
 
 
+@in_virtual_time
 @pytest.mark.parametrize(
     "check",
     [
@@ -109,6 +111,7 @@ async def test_the_prepared_environment_wake_and_recovery_items_pass_on_a_provid
     await check(with_permissive_policy(sandbox), fake_config(sandbox))
 
 
+@in_virtual_time
 async def test_a_provider_of_no_persistent_session_is_certified_on_the_refusal_and_names_what_is_left_out() -> None:
     sandbox = VerbLackingSandbox(supports_persistent=False)
     config = fake_config(

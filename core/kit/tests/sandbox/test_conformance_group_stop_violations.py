@@ -201,6 +201,7 @@ def _session_running(handle_cls: type[FakeExecHandle]) -> type[FakeSandboxSessio
     return type(f"{handle_cls.__name__}Session", (FakeSandboxSession,), {"handle_cls": handle_cls})
 
 
+@in_virtual_time
 async def test_the_fake_passes_the_group_stop_checks() -> None:
     for check in (
         check_one_shot_deadline_kills_what_the_command_left_in_its_group,
@@ -210,6 +211,7 @@ async def test_the_fake_passes_the_group_stop_checks() -> None:
         await check(with_permissive_policy(FakeSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @pytest.mark.parametrize(
     ("session_cls", "match"),
     [
@@ -229,6 +231,7 @@ async def test_a_one_shot_deadline_that_spares_what_the_command_left_is_caught(
         )
 
 
+@in_virtual_time
 @pytest.mark.parametrize(
     ("handle_cls", "match"),
     [

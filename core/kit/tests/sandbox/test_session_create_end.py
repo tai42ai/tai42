@@ -83,6 +83,7 @@ async def test_a_create_whose_step_raises_ends_its_compute_and_leaves_the_key_as
     await _assert_left_as_found(sandbox, way, found)
 
 
+@in_virtual_time
 @pytest.mark.parametrize("way", _EVERY_WAY)
 @pytest.mark.parametrize("step", list(_STEPS))
 async def test_a_create_cancelled_at_a_step_ends_its_compute_and_leaves_the_key_as_it_found_it(
@@ -367,6 +368,7 @@ async def test_a_create_whose_claim_is_lost_while_it_works_stops_ends_its_comput
 # -- a running write with no answer --------------------------------------------------------------
 
 
+@in_virtual_time
 @pytest.mark.parametrize("way", _EVERY_WAY)
 @pytest.mark.parametrize("ending", ["raises", "never-answers", "is-cancelled"])
 async def test_a_create_whose_landed_running_write_gives_no_answer_takes_the_session_down(
