@@ -14,6 +14,7 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.presets import PresetBody
+from tai42_contract.states.errors import DeclarationInUseError
 from tai42_contract.states.models import StateSubject
 from tai42_contract.template import TemplatedText
 
@@ -25,6 +26,9 @@ from tai42_skeleton.states.consumers import (
     schedule_consumer_rows,
     schedules_lister,
 )
+from tai42_skeleton.states.service import StatesService
+
+from .fake_service_store import _STATE
 
 
 def _hook(name: str, *, subject_kind: str | None) -> HookParams:
@@ -209,24 +213,68 @@ def test_schedules_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyP
     assert _run(consumers_mod.schedules_lister("alerts")) == []
 
 
-def test_presets_lister_reads_the_saved_model_calls_among_the_active_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+def _stored_presets_app(monkeypatch: pytest.MonkeyPatch, bodies: dict[str, PresetBody]) -> SimpleNamespace:
+    """A fake app storing ``bodies`` as the active and registered presets; a run kind walks a preset's base chain."""
+
     async def _bodies():
-        return {
-            "assistant": _saved_call(tools=["state_merge"]),
-            "bundle": PresetBody(base_tool="bundler", description="d", fixed_kwargs={"tools": ["state_merge"]}),
-        }
+        return bodies
 
     async def _run_kind(name: str) -> str:
+        while name in bodies:
+            name = bodies[name].base_tool
         return "model-call" if name == "model_call" else "tool"
 
-    _fake_app(
+    return _fake_app(
         monkeypatch,
         kinds={"thread"},
         presets=SimpleNamespace(list_active_bodies=_bodies),
         tools=SimpleNamespace(run_kind=_run_kind),
+        preset_manager=SimpleNamespace(is_registered=bodies.__contains__, get_spec=bodies.__getitem__),
     )
+
+
+def test_presets_lister_reads_the_saved_model_calls_among_the_active_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = {
+        "assistant": _saved_call(tools=["state_merge"]),
+        "bundle": PresetBody(base_tool="bundler", description="d", fixed_kwargs={"tools": ["state_merge"]}),
+        "baked": PresetBody(base_tool="assistant", description="d", fixed_kwargs={"tools": ["state_read"]}),
+    }
+    _stored_presets_app(monkeypatch, bodies)
     rows = _run(consumers_mod.presets_lister("alerts"))
-    assert [r.name for r in rows] == ["assistant"]
+    assert [(r.name, r.detail) for r in rows] == [("assistant", "binds state_merge"), ("baked", "binds state_read")]
+
+
+def test_presets_lister_reads_no_body_over_a_preset_with_an_authored_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    authored = PresetBody(
+        base_tool="model_call",
+        description="d",
+        input_schema={"type": "object", "properties": {"tools": {"type": "string"}}},
+        input_map="{prompt: .tools}",
+    )
+    bodies = {
+        "routed": authored,
+        "bad-shape": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": "abc"}),
+        "other-meaning": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": ["state_merge"]}),
+    }
+    _stored_presets_app(monkeypatch, bodies)
+    assert _run(consumers_mod.presets_lister("alerts")) == []
+
+
+def test_a_state_delete_is_refused_while_a_saved_model_call_names_a_state_builtin(
+    monkeypatch: pytest.MonkeyPatch, unbound_svc: StatesService
+) -> None:
+    bodies = {"assistant": _saved_call(tools=["state_merge"]), "matcher": _saved_call(tools=["state_*"])}
+    app = _stored_presets_app(monkeypatch, bodies)
+    app.states = unbound_svc
+    _run(unbound_svc.put_declaration(_STATE))
+    unbound_svc.register_consumer_lister("preset", consumers_mod.presets_lister)
+    with pytest.raises(DeclarationInUseError, match="preset:assistant") as caught:
+        _run(unbound_svc.delete_declaration("alerts"))
+    assert "matcher" not in str(caught.value)
+    del bodies["assistant"]
+    # A pattern names no one tool, so the saved model call holding only a pattern holds nothing.
+    _run(unbound_svc.delete_declaration("alerts"))
+    assert _run(unbound_svc.get_declaration("alerts")) is None
 
 
 def test_presets_lister_empty_when_no_preset_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:

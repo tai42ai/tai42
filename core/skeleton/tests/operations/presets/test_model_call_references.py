@@ -40,6 +40,31 @@ async def test_a_saved_model_call_naming_an_unregistered_tool_is_refused_at_each
         assert not await preset_stored("p")
 
 
+@pytest.mark.parametrize(
+    ("fixed_kwargs", "error"),
+    [
+        ({"tools": ["ghost"]}, "composed tool 'ghost' at tools[0] is not a registered tool"),
+        ({"presets": [_inline("absent")]}, "composed tool 'absent' at presets[0] is not a registered tool"),
+    ],
+)
+async def test_a_new_version_naming_an_unregistered_tool_is_refused(
+    versioning_pg: Any, fixed_kwargs: dict[str, Any], error: str
+) -> None:
+    async with instance.app.app_context(_manifest()):
+        await _create("p", base_tool="model_call", fixed_kwargs={"tools": ["weather"]})
+        with pytest.raises(BadRequestError) as caught:
+            await preset_ops.save_version(
+                name="p",
+                fixed_kwargs=fixed_kwargs,
+                extensions=None,
+                output_schema=None,
+                output_schema_provided=False,
+                description=None,
+            )
+        assert caught.value.message == error
+        assert [row["version"] for row in await preset_ops.list_versions(name="p")] == [1]
+
+
 async def test_a_pattern_and_all_readable_name_no_one_tool(versioning_pg: Any) -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", base_tool="model_call", fixed_kwargs={"tools": ["ghost_*"]})
@@ -73,3 +98,14 @@ async def test_a_preset_a_saved_model_call_names_is_held_against_a_rename(versio
             await preset_ops.rename_preset(name="leaf", new_name="leaf2")
         holders = cast("list[dict[str, Any]]", caught.value.extra["holders"])
         assert [holder["name"] for holder in holders] == ["by_preset", "by_tools"]
+
+
+@pytest.mark.usefixtures("admin_caller")
+async def test_a_preset_a_saved_model_call_matches_only_by_a_pattern_is_renamed(versioning_pg: Any) -> None:
+    async with instance.app.app_context(_manifest()):
+        instance.app._rename_referee_registry.reset()
+        await _create("leaf")
+        await _create("matcher", base_tool="model_call", fixed_kwargs={"tools": ["lea*"]})
+        await preset_ops.rename_preset(name="leaf", new_name="leaf2")
+        assert not await preset_stored("leaf")
+        assert await preset_stored("leaf2")
