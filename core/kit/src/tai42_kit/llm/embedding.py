@@ -51,7 +51,7 @@ def _cached_embedding(provider: str, kwargs_key: KwargsCacheKey) -> Embeddings:
 
 
 def _build_embedding(provider: str, **kwargs) -> Embeddings:
-    return embedding_build(provider).build(kwargs)
+    return embedding_build(provider).build(provider, kwargs)
 
 
 def embedding_build(provider: str) -> ProviderBuild[Embeddings]:

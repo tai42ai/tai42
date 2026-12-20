@@ -300,7 +300,7 @@ def _monitored_classifier(
 
 
 def _build_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    return classifier_build(provider).build(kwargs)
+    return classifier_build(provider).build(provider, kwargs)
 
 
 def classifier_build(provider: str) -> ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]:

@@ -6,12 +6,12 @@ body, a connection setting shows on the request (the credential header) or on th
 setting the provider can carry neither way is refused at build.
 """
 
+from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
-import httpx
 import pytest
 
-from tai42_kit.llm import embedding, models
+from tai42_kit.llm import classifier, embedding, models
 
 from ._provider_stub import EMBEDDING_PROVIDERS, PROVIDERS, VENDOR_IMPORT_WARNINGS, ProviderStub, build_against
 
@@ -48,6 +48,7 @@ _EXPECTED: dict[str, dict[str, Any]] = {
         "frobnicate": _REFUSED,
         "max_output_tokens": _REFUSED,
         "instructions": _REFUSED,
+        "openai_proxy": _REFUSED,
     },
     "mistral": {
         "temperature": ("temperature",),
@@ -123,6 +124,7 @@ _VALUES: dict[str, Any] = {
     "max_concurrent_requests": 1,
     "instructions": "be brief",
     "speed": "fast",
+    "openai_proxy": "http://127.0.0.1:1",
 }
 
 # What a sent value looks like where the provider encodes it differently.
@@ -196,19 +198,53 @@ def test_a_declared_setting_given_in_model_kwargs_is_sent(stub: ProviderStub, pr
     assert stub.requests[0].body["temperature"] == 0.3
 
 
-# The chat model moves a declared field given inside ``model_kwargs`` into that field and warns.
-@pytest.mark.filterwarnings("ignore:Parameters {'http_async_client'} should be specified explicitly:UserWarning")
-@pytest.mark.parametrize("model", ["openai", "xai", "embedding"])
-def test_a_declared_client_field_given_in_model_kwargs_is_refused_naming_it(stub: ProviderStub, model: str) -> None:
-    given: dict[str, Any] = {"model_kwargs": {"http_async_client": httpx.AsyncClient()}}
+# kind -> (its build table, its build, the kwargs that point a provider's model of that kind at the stub)
+_BUILDS: dict[str, tuple[Mapping[str, Any], Callable[..., Any], Callable[[str, ProviderStub], dict[str, Any]]]] = {
+    "chat": (models._CHAT_BUILDS, models._build_llm, lambda provider, stub: PROVIDERS[provider][0](stub.url)),
+    "embedding": (
+        embedding._EMBEDDING_BUILDS,
+        embedding._build_embedding,
+        lambda provider, stub: EMBEDDING_PROVIDERS[provider][0](stub.url),
+    ),
+    "classifier": (
+        classifier._CLASSIFIER_BUILDS,
+        classifier._build_classifier,
+        lambda _provider, stub: {"base_url": stub.url, "api_key": "k"},
+    ),
+}
 
-    def build() -> Any:
-        if model == "embedding":
-            return _build_embedding("openai", stub, **given)
-        return build_against(model, stub, **given)
 
-    with pytest.raises(ValueError, match=r"^(openai|xai): 'http_async_client' cannot reach the provider"):
-        build()
+def _connection_cases() -> list[Any]:
+    return [
+        pytest.param(kind, provider, id=f"{kind}-{provider}")
+        for kind, (table, _, _) in _BUILDS.items()
+        for provider in table
+    ]
+
+
+@pytest.mark.parametrize(("kind", "provider"), _connection_cases())
+def test_a_connection_setting_given_in_model_kwargs_is_refused_naming_it(
+    stub: ProviderStub, kind: str, provider: str
+) -> None:
+    table, build, target = _BUILDS[kind]
+    connection = table[provider].connection()
+
+    def outcome(name: str) -> str:
+        try:
+            build(provider, model="m", **target(provider, stub), model_kwargs={name: stub.url})
+        except ValueError as refused:
+            return str(refused)
+        return "built"
+
+    names = sorted(connection.channel | connection.key)
+    assert names
+    assert {name: outcome(name) for name in names} == {
+        name: (
+            f"{provider}: model_kwargs[{name!r}] cannot be given inside model_kwargs: "
+            "a connection setting is given under its own name"
+        )
+        for name in names
+    }
     assert stub.requests == []
 
 

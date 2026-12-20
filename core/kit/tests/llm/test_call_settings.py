@@ -179,6 +179,14 @@ def test_an_ollama_authorization_header_is_the_callers_own_key(stub: ProviderStu
     assert _keys_seen(stub.requests[0]) == set()
 
 
+def test_a_chat_address_given_inside_model_kwargs_is_refused_and_nothing_is_sent(stub: ProviderStub) -> None:
+    # The chat model would move ``endpoint`` out of ``model_kwargs`` into its address, with the deployment's key.
+    given = {"model_kwargs": {"endpoint": _flat_address(PROVIDERS, "mistral", stub)}}
+    with pytest.raises(ValueError, match=r"^mistral: model_kwargs\['endpoint'\] cannot be given inside model_kwargs"):
+        _chat("mistral", given).invoke("hello")
+    assert stub.requests == []
+
+
 # -- embedding models --------------------------------------------------------------------------------
 
 _EMBEDDING = EmbeddingSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY))

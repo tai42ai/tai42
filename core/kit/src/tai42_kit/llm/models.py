@@ -104,7 +104,7 @@ def _chat_model_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[
 
 
 def _build_llm(provider: str, **kwargs) -> BaseChatModel:
-    return chat_build(provider).build(kwargs)
+    return chat_build(provider).build(provider, kwargs)
 
 
 def chat_build(provider: str) -> ProviderBuild[BaseChatModel]:
@@ -186,7 +186,10 @@ def _xai_class() -> type[Any]:
 
 
 def _build_xai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
-    return _chat_model_class("xai", cls)(**carried("xai", kwargs, cls, _openai_call_parameters))
+    # ``openai_proxy`` is inherited from the OpenAI chat model; xAI's client build never reads it.
+    return _chat_model_class("xai", cls)(
+        **carried("xai", kwargs, cls, _openai_call_parameters, unsent=frozenset({"openai_proxy"}))
+    )
 
 
 def _ollama_class() -> type[Any]:
