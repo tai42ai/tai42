@@ -21,7 +21,8 @@ import pytest
 from tai42_e2e.api_routes import api_route, api_route_body, route_message, route_opened_row, route_outcome
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.session_cli import SessionCli, table_rows
-from tai42_e2e.session_log import SESSION_DEADLINE, event, events_named
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import event, events_named
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import person_key, template
 from tai42_e2e.stack import TaiStack

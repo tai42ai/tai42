@@ -22,8 +22,9 @@ from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_files import file_put
-from tai42_e2e.session_log import SESSION_DEADLINE, event_names, events, frames
+from tai42_e2e.session_log import event_names, events, frames
 from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.session_rows import state, turn_row
 from tai42_e2e.session_setup import close

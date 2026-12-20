@@ -54,7 +54,8 @@ from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
-from tai42_e2e.session_log import SESSION_DEADLINE, events_named
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import events_named
 from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (

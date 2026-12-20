@@ -24,7 +24,7 @@ from tai42_e2e.engine_code import (
     turns_ledger,
 )
 from tai42_e2e.engine_code import transcript as engine_transcript
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.waiting import wait_for
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, LiteralString
 
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.waiting import wait_for_async

@@ -40,8 +40,9 @@ from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, respawn_after_the_engin
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
-from tai42_e2e.session_log import SESSION_DEADLINE, event, events_named, input_reply, turn_reply
+from tai42_e2e.session_log import event, events_named, input_reply, turn_reply
 from tai42_e2e.session_route_targets import (
     route_owner,
     route_session,

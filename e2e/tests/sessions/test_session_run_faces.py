@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 
 from tai42_e2e.keys import mint_owned
-from tai42_e2e.session_log import SESSION_DEADLINE, event, turn_tool_call
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import event, turn_tool_call
 from tai42_e2e.session_setup import account, calling_session, close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_result, submit

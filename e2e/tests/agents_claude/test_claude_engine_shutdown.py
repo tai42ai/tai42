@@ -30,8 +30,9 @@ from tai42_e2e.manifests.sessions import (
 )
 from tai42_e2e.notifications_feed import messages_naming
 from tai42_e2e.restarts import deployment_settings
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_files import file_put
-from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events
+from tai42_e2e.session_log import event, event_names, events
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import account, close, opened, template
 from tai42_e2e.stack import TaiStack

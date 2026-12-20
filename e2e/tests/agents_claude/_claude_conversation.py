@@ -16,7 +16,8 @@ from tai42_e2e.engine_home_files import transcripts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests.sessions import SESSIONS_FAST_WALK_SECONDS, SESSIONS_SHORT_LEASE_SECONDS
-from tai42_e2e.session_log import SESSION_DEADLINE, event, event_names, events_named, input_reply
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import event, event_names, events_named, input_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async

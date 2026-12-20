@@ -17,7 +17,7 @@ import pytest
 
 from tai42_e2e.api_routes import api_route, route_message
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import template
 from tai42_e2e.state_records import declare_state, record_writes, thread_record_path, wait_record

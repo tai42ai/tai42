@@ -9,8 +9,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_files import engine_acts
-from tai42_e2e.session_log import SESSION_DEADLINE, event
+from tai42_e2e.session_log import event
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async

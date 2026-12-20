@@ -1,5 +1,6 @@
 """A session's log as its owner's attach sends it: its frames and events, an event waited for, the fake engine's
-refused turn, and a turn's reply and the bridge call it makes, read from it."""
+refused turn, and a turn's reply and the bridge call it makes, read from it; a turn driven here starts from an input
+sent through the session's input door."""
 
 from __future__ import annotations
 
@@ -9,11 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.waiting import wait_for, wait_for_async, wait_for_each_async
 from tai42_e2e_kinds.host_signals import read_opened
-
-#: How long a session's act is waited for on its log.
-SESSION_DEADLINE = 30.0
 
 
 def frames(body: str) -> list[dict[str, Any]]:
@@ -194,7 +193,6 @@ async def turn_tool_call(api: ApiClient, session_id: str, tool: str, /, **argume
 
 
 __all__ = [
-    "SESSION_DEADLINE",
     "engine_turn_final",
     "engine_turn_refused",
     "engine_turns",

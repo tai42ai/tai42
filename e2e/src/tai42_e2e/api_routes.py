@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_rows import record_opened_rows
 from tai42_e2e.waiting import wait_for_async
 

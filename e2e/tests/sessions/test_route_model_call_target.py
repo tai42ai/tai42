@@ -23,7 +23,7 @@ from tai42_e2e.api_routes import api_route, route_message, route_outcome
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.probe_records import decoded_records
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async

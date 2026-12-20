@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.session_log import SESSION_DEADLINE, event, events_named, turn_reply
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import event, events_named, turn_reply
 from tai42_e2e.session_rows import record_opened_rows, state
 from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.session_store import stored_events_named

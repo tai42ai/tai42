@@ -7,7 +7,7 @@ from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.runs_index import row_of
-from tai42_e2e.session_log import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.waiting import wait_for_async
 
 

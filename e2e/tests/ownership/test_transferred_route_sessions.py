@@ -20,7 +20,8 @@ from tai42_e2e import wait_for_async
 from tai42_e2e.api_routes import api_route, api_route_body, route_message, route_opened_session
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
-from tai42_e2e.session_log import SESSION_DEADLINE, events_named
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_log import events_named
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import opened, template
 from tai42_e2e.stack import TaiStack
