@@ -35,10 +35,10 @@ there, so that output is recorded as the secret placeholder.
 LIFECYCLE CORRELATION — the ``interaction_id`` column
 -----------------------------------------------------
 A dispatch that async-parks (returns a ``SuspendedInteraction``) terminates
-``parked``, and its answer later fires a SEPARATE resume dispatch — a second row.
-The two rows of that logical run are joined by the park's interaction id, the one
-identifier both sides carry: the parked row records it from the sentinel at the
-terminal write, and the resume row records it at START from the ambient
+``parked``, and its answer later fires a SEPARATE resume dispatch — a further row,
+one per attempt to deliver that answer. The rows of that logical run are joined by the
+park's interaction id, the one identifier both sides carry: the parked row records it from
+the sentinel at the terminal write, and a resume row records it at START from the ambient
 :func:`resume_origin` deposit the interactions continuation drive lays around its
 ``run_tool`` re-entry. First-set wins on the column (the store COALESCEs), so a
 resume that parks AGAIN keeps its origin id and the new park's id is not separately

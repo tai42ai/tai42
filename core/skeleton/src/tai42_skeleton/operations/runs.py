@@ -124,7 +124,7 @@ def _row_view(scoped: ScopedRunRow) -> dict[str, Any]:
     The whole row adds its id, a failed run's ``error`` text, its principal and key, the tool it
     dispatched, the preset version, the ``traceId`` a client deep-links to the observability trace
     view with (``None`` when the run has no trace), the session and turn of a turn row, the
-    ``interactionId`` lifecycle key joining a parked run's row with its resume dispatch's row, the
+    ``interactionId`` lifecycle key joining a parked run's row with every resume dispatch's row, the
     attempts, the nested calls, the connections the run used and the parked ids it resumed or took
     across its span.
     """

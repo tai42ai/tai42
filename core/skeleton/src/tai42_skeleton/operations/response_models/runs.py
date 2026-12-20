@@ -18,7 +18,7 @@ class RunView(BaseModel):
     from a facts-only row. ``error`` is the failure's text on a run whose ``outcome`` is ``error``
     (``null`` on every other), each character the index cannot hold replaced by U+FFFD. ``traceId``
     deep-links the observability trace (``null`` when the run opened none); ``interactionId`` joins a parked
-    run with its resume row; ``endedAt`` is ``null`` while the run is still running; ``calls`` is
+    run with every resume row of it; ``endedAt`` is ``null`` while the run is still running; ``calls`` is
     one entry per nested call the run made, flat at every depth, in the order they ended,
     ``call_id`` the engine's own id of the call (``null`` where no engine made it): an entry's cost
     holds the cost of the calls inside it, so the entries' costs are never summed;

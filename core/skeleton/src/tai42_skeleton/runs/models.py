@@ -44,7 +44,7 @@ class RunRow:
     of a registered preset. ``session_id`` and ``turn`` name a turn row's session and turn.
     ``trace_id`` is the monitoring trace for deep-linking — NULLABLE and best-effort.
     ``interaction_id`` is the lifecycle-correlation key: a row parked on a ``SuspendedInteraction``
-    carries the interaction id it parked on, and the later resume dispatch's row carries the SAME
+    carries the interaction id it parked on, and every later resume dispatch's row carries the SAME
     id, so one equality query joins a logical run's parked and resume rows. ``error`` is the
     failure's text on a run whose ``outcome`` is ``error`` (``None`` on every other), each character
     the row cannot hold replaced by U+FFFD. ``ended_at`` is ``None`` while the run is still ``running``.
