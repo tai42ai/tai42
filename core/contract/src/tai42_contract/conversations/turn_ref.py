@@ -30,7 +30,9 @@ class ConversationTurnRef(BaseModel):
     """The conversation turn currently in flight.
 
     ``message_id`` is the lead message the turn runs on, ``route_name`` the route it runs under;
-    the turn's thread is its door context's (:attr:`~tai42_contract.states.StateContext.thread`).
+    the turn's thread is its lead message's. The door context's thread
+    (:attr:`~tai42_contract.states.StateContext.thread`) is the run's, which in a resumed run is the
+    parked run's.
     Frozen — a deposited reference is a fact of the active turn, never mutated in place.
     """
 

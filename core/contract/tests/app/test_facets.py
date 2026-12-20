@@ -777,7 +777,7 @@ def test_app_conversations_is_runtime_checkable_and_shaped():
         async def send_recorded(self, **kwargs: object) -> object:
             return None
 
-        async def pending_messages(self, thread_id: str, *, after: str) -> list[object]:
+        async def pending_messages(self, *, after: str) -> list[object]:
             return []
 
         def register_target_validator(self, target_kind: object, target_name: object, validator: object) -> None:
@@ -858,7 +858,7 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     )
     assert inspect.iscoroutinefunction(AppConversations.pending_messages)
     pending_sig = inspect.signature(AppConversations.pending_messages)
-    assert list(pending_sig.parameters) == ["self", "thread_id", "after"]
+    assert list(pending_sig.parameters) == ["self", "after"]
     assert pending_sig.parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY
     assert inspect.iscoroutinefunction(AppConversations.notify_inbound_rejected)
     rejected_sig = inspect.signature(AppConversations.notify_inbound_rejected)

@@ -667,19 +667,19 @@ class AppConversations(Protocol):
         """
         ...
 
-    async def pending_messages(self, thread_id: str, *, after: str) -> list[PendingMessage]:
-        """The thread's participant messages accepted after ``after`` and not yet carried into a turn.
+    async def pending_messages(self, *, after: str) -> list[PendingMessage]:
+        """The participant messages accepted after ``after`` on its own thread and not yet carried into a turn.
 
-        The ``accepted`` records with ``origin="client"`` and ``inbound_kind="message"`` on
-        ``thread_id`` whose acceptance follows the ``after`` message, in acceptance order, each a
-        :class:`PendingMessage`. Read-only and in-process (it reads the same thread index the turn
-        engine batches over), bounded by the thread's FIFO depth.
+        ``after`` is a ``message_id``. The ``accepted`` records with ``origin="client"`` and
+        ``inbound_kind="message"`` on that message's thread whose acceptance follows it, in
+        acceptance order, each a :class:`PendingMessage`. Read-only and in-process (it reads the
+        same thread index the turn engine batches over), bounded by the thread's FIFO depth.
 
         A body running inside a turn asks this — with ``after`` the turn's own lead ``message_id`` —
         to learn whether a newer message is waiting, so it can yield (raise
         :class:`~tai42_contract.conversations.TurnSupersededError`) before an expensive or
-        irreversible step. Outside a turn there is nothing pending by definition. An unknown
-        ``thread_id`` reads as an empty list; a record already left ``accepted`` is not pending.
+        irreversible step. Outside a turn there is no lead message to ask by. An ``after``
+        naming no record reads as an empty list; a record already left ``accepted`` is not pending.
         """
         ...
 

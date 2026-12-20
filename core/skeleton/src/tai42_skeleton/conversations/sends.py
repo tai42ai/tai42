@@ -44,7 +44,6 @@ from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.runs.recorded_values import named_error_text
-from tai42_skeleton.states.context import current_state_context
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import ConversationRoute
@@ -134,13 +133,7 @@ async def _attribute(store: ConversationRecordStore, route: ConversationRoute, a
     if turn is not None and turn.route_name == route.route_name:
         lead = await store.get_record(turn.message_id)
         if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
-            context = current_state_context()
-            if context is None or context.thread is None:
-                raise RuntimeError(
-                    f"conversations: a send inside turn {turn.message_id!r} runs under no door context "
-                    "carrying its thread"
-                )
-            thread_id = context.thread
+            thread_id = lead.thread_id
             turn_message_id = turn.message_id
     if route.our_identity is None:
         raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")

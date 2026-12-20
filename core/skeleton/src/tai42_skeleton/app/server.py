@@ -640,10 +640,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
             send=send,
         )
 
-    async def _conversation_pending_messages(self, thread_id: str, *, after: str) -> "list[PendingMessage]":
+    async def _conversation_pending_messages(self, *, after: str) -> "list[PendingMessage]":
         from tai42_skeleton.conversations import pending_messages
 
-        return await pending_messages(thread_id, after=after)
+        return await pending_messages(after=after)
 
     async def _conversation_notify_inbound_rejected(
         self,

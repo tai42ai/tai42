@@ -736,9 +736,9 @@ CREATE TABLE IF NOT EXISTS tool_meta (
 --
 -- `interaction_id` is the LIFECYCLE-CORRELATION key (nullable): a dispatch that
 -- async-parks records the interaction id its `SuspendedInteraction` sentinel carries,
--- and the later out-of-band resume dispatch (the continuation fire) records the SAME
+-- and every later out-of-band resume dispatch (the continuation fire) records the SAME
 -- id at its START — so one equality query joins a logical run's parked row and its
--- resume row. First-set wins (the store's COALESCE keeps an existing value): a resume
+-- resume rows. First-set wins (the store's COALESCE keeps an existing value): a resume
 -- that parks AGAIN keeps its ORIGIN id, so the column joins a SINGLE-park lifecycle;
 -- a multi-park chain is not end-to-end walkable by interaction_id alone. NULL when no
 -- correlation exists.

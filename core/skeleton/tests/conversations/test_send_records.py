@@ -370,6 +370,28 @@ async def test_notify_inside_a_turn_lands_in_the_turn_thread_naming_the_turn(lua
     assert set(members) == {"lead-1", record.message_id}
 
 
+@pytest.mark.parametrize(
+    "run_thread",
+    [pytest.param(route_thread_id("line", "+15550004444"), id="another-thread"), pytest.param(None, id="no-thread")],
+)
+async def test_a_send_in_a_turn_lands_in_the_turn_thread_whatever_thread_its_run_belongs_to(
+    run_thread, lua_env, channels
+):
+    await _routed(lua_env)
+    lead = await _lead(lua_env)
+    channels(FakeChannel())
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
+    try:
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=run_thread)):
+            await notify_user(ChannelNotification(message="from the turn", recipient=_ADDRESS), channel="twilio")
+    finally:
+        reset_conversation_turn(token)
+
+    [record] = await send_records(lua_env)
+    assert record.thread_id == lead.thread_id
+    assert record.turn_message_id == "lead-1"
+
+
 async def test_notify_outside_a_turn_creates_the_route_thread_of_its_address(lua_env, channels):
     await _routed(lua_env)
     channels(FakeChannel())
