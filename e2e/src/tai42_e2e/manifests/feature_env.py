@@ -163,8 +163,8 @@ def _llm_env(res: StackResources) -> dict[str, str]:
     return env
 
 
-def _memory_agent_state_env() -> dict[str, str]:
-    """Pin the agent's langgraph checkpoint + long-term store to the in-process
+def _memory_checkpoint_and_store_env() -> dict[str, str]:
+    """Pin the langgraph checkpoint + long-term store to the in-process
     ``memory`` provider. The default ``redis`` provider's saver builds RediSearch
     indexes on setup, which the module-free plain ``redis:7-alpine`` rejects; a single
     run's checkpoint/store lives only for the run, so in-process is faithful here."""
@@ -174,15 +174,15 @@ def _memory_agent_state_env() -> dict[str, str]:
     }
 
 
-def _redis_agent_state_env(res: StackResources) -> dict[str, str]:
-    """Pin the agent's langgraph checkpoint + long-term store to the production default
+def _redis_checkpoint_and_store_env(res: StackResources) -> dict[str, str]:
+    """Pin the langgraph checkpoint + long-term store to the production default
     ``redis`` provider on the module-capable checkpoint Redis, this stack's logical DB.
     The saver/store build RediSearch indexes + RedisJSON on setup, which the plain shared
     ``redis:7-alpine`` rejects. Both connection strings target the same DB (their key
     namespaces do not collide)."""
     if res.checkpoint_redis_url is None:
         raise RuntimeError(
-            "the redis agent state requires resources.checkpoint_redis_url; allocate_resources must run "
+            "the redis checkpoint and store require resources.checkpoint_redis_url; allocate_resources must run "
             "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
         )
     return {

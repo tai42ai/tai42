@@ -53,7 +53,7 @@ class Infra:
     variants: Variants
     # The module-capable checkpoint Redis admin (RediSearch + RedisJSON), present
     # only when ``TAI_E2E_CHECKPOINT_REDIS_URL`` is set. The langgraph redis
-    # checkpoint/store agents leg allocates its own logical DB here; ``None`` means
+    # checkpoint/store leg allocates its own logical DB here; ``None`` means
     # that leg's stacks skip.
     checkpoint_redis: RedisAdmin | None = None
     # The running stack this process drives instead of building stacks, or ``None``.

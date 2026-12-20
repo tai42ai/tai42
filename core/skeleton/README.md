@@ -187,8 +187,8 @@ than a minute.
 A change made under a bound fixed before it started cannot wait out such a roll: a change
 run as a backend job (a queued or synchronous tool task, a schedule or hook forwarded to
 the backend, a callback's tool) runs under the job's budget, and a call from a live caller (an
-MCP tool call, a `POST /api/run-tool` call such as `tai tools run`, an agent run, a
-conversation turn; a preset run through any of these) runs under the turn budget when
+MCP tool call, a `POST /api/run-tool` call such as `tai tools run`, a conversation
+turn; a preset run through any of these) runs under the turn budget when
 `TAI_TURN_TIMEOUT_SECONDS` is set. Such a change hands its roll to the worker it runs for —
 the `tai backend` worker that ran the job, or the worker serving the call — and answers at
 once with `roll_deferred: true`, `roll_deferred_to` naming that worker, and no roll rows.

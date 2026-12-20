@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.auth import build_accounts_stack
 from tai42_e2e.manifests.channels import _web_channel_env
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import (
+    PUBLIC_BASE_URL,
+    STUB_CHANNEL_MODULE,
+    _base_env,
+    _memory_checkpoint_and_store_env,
+)
 from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
     _INTERACTIONS_ENTRY,
@@ -55,7 +60,7 @@ def build_doors_stack(res: StackResources, variants: Variants) -> StackConfig:
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
     env["E2E_FIXTURE_OWNED_KINDS_PATH"] = str(Path(res.storage_root).parent / "owned-kinds")

@@ -21,7 +21,7 @@ from tai42_e2e.manifests.channels import (
 from tai42_e2e.manifests.feature_env import (
     STUB_CHANNEL_MODULE,
     _base_env,
-    _memory_agent_state_env,
+    _memory_checkpoint_and_store_env,
     _switch,
 )
 from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
@@ -306,7 +306,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     env.update(_bridge_channel_env(res))
     # Small delivery ceiling + backoff so an undeliverable answer reaches terminal ``failed`` fast.
     env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"

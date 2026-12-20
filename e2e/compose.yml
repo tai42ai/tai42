@@ -12,8 +12,8 @@
 #                each stack on its own AMQP vhost (`docker compose --profile
 #                celery up -d`). The arq/rq legs need nothing beyond core.
 #   agents-redis — opt-in: a module-capable Redis (RediSearch + RedisJSON) for
-#                the production-default langgraph redis checkpoint/store agents
-#                leg (`docker compose --profile agents-redis up -d`). The plain
+#                the production-default langgraph redis checkpoint/store leg
+#                (`docker compose --profile agents-redis up -d`). The plain
 #                core redis lacks the modules the langgraph-redis saver/store
 #                need, so this is a SEPARATE server on its own port.
 #   storage    — opt-in: a MinIO server for the s3 storage axis

@@ -121,7 +121,7 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
     run, so the scripted LLM stub is never dialed. One worker, no backend runtime, no metrics
     sidecar keeps this opt-in stack's boot cost down; convergence is not asserted on it."""
     # Local import so the fleet helpers stay a thin re-shape layer over the shared builders.
-    from tai42_e2e.manifests import _llm_env, _memory_agent_state_env
+    from tai42_e2e.manifests import _llm_env, _memory_checkpoint_and_store_env
     from tai42_e2e.manifests.agent_templates import agent_kind_row
 
     cfg = build_bare_stack(res, variants)
@@ -139,7 +139,7 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
     env["ACCESS_CONTROL_ENABLE"] = "true"
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     env.update(_llm_env(res))
     return _replace(cfg, name="backup-populated", manifest=manifest, env=env, run_metrics=False, auth=True)
 

@@ -7,7 +7,7 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_checkpoint_and_store_env, _switch
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _PROJECTED_API_TOOLS,
@@ -100,7 +100,7 @@ def build_monitoring_stack(res: StackResources, variants: Variants) -> StackConf
     env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = traces_endpoint
     env.update(_OTEL_ENV)
     env.update(_llm_env(res))
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     return StackConfig(
         name="monitoring",
         topology=Topology.MULTIWORKER,

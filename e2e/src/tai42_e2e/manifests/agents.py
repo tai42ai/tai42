@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_e2e.manifests.channels import _web_channel_env
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env, _redis_agent_state_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_and_store_env, _redis_checkpoint_and_store_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -35,7 +35,7 @@ def build_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_and_store_env())
     return StackConfig(
         name="agents",
         topology=Topology.MULTIWORKER,
@@ -89,7 +89,7 @@ def build_agent_route_park_stack(res: StackResources, variants: Variants) -> Sta
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
-    env.update(_redis_agent_state_env(res))
+    env.update(_redis_checkpoint_and_store_env(res))
     env.update(_web_channel_env(res))
     # Pin the expiry reaper cadence low so a park killed on expiry resolves in seconds rather than
     # on the 30s default; a live park with a far deadline is unaffected.

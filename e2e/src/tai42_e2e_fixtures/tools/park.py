@@ -1,5 +1,5 @@
 """Async-park probe tools: the consumer-driver parks, the shared multi-park step
-barrier, the agent async-park leg, and a pausing tool that ends on a resume-buffered partial.
+barrier, the model call's async-park leg, and a pausing tool that ends on a resume-buffered partial.
 Each registers at import via ``@tai42_app.tools.tool`` and exposes an ``e2e_record`` Redis
 observable or its return value."""
 
@@ -260,14 +260,14 @@ async def e2e_async_multipark_resume(interaction_id: str, ask_result: Any, answe
     return {"slot": slot}
 
 
-# The AGENT async-park leg. Unlike the consumer-driver probes above, the AGENT is the
-# consumer: its own park machinery binds the ``agent_resume`` continuation around the
-# drive, so these tools bind NO continuation. ``e2e_agent_async_ask`` asks under the identity
-# the turn's door bound, then returns the ``SuspendedInteraction`` the in-process tool seam
-# stamps into the park marker the agent's park middleware interrupts on.
+# The model call's async-park leg. Unlike the consumer-driver probes above, the MODEL CALL is the
+# consumer: a model call that can pause binds the ``model_call_resume`` continuation around its
+# drive, so this tool binds NO continuation. ``e2e_agent_async_ask`` asks under the identity the
+# turn's door bound, then returns the ``SuspendedInteraction`` the in-process tool seam stamps into
+# the park marker the model call's pause hook stops on.
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
 async def e2e_agent_async_ask(question: str, expiry_seconds: float, on_expiry: str = "kill") -> object:
-    """Async ``ask`` an agent tool call reaches, parking the agent run.
+    """Async ``ask`` a model call's tool call reaches, parking the model call's run.
 
     ``ask`` stores the execution identity the turn's door bound as the parked interaction's
     ``continuation_identity``, and the resolution door rebinds exactly that identity to fire
@@ -297,8 +297,8 @@ async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     """An async ``ask`` from a tool that does NOT declare ``tai42/pauses``: every door refuses its park.
 
     Drives the ask under the execution identity the caller's door bound and whatever resume
-    continuation it bound (an agent turn binds its own), binding ``e2e_async_resume`` only where
-    none is bound (a direct run-tool or MCP call), so the ask parks on every door.
+    continuation it bound (a model call that can pause binds its own), binding ``e2e_async_resume``
+    only where none is bound (a direct run-tool or MCP call), so the ask parks on every door.
     RPUSHes ``{pid}`` onto ``e2e:rec:undeclared_park:{question}`` so a spec reads that the ask
     fired exactly once, and returns the ``SuspendedInteraction`` the platform refuses by name."""
     from contextlib import AbstractContextManager, nullcontext
@@ -329,23 +329,6 @@ async def e2e_resume_buffered(key: str, mark: str, buffer: bool, remaining_ids: 
     if buffer:
         return ResumeBuffered(remaining_ids=remaining_ids)
     return {"key": key, "mark": mark}
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_record_identity(thread_id: str) -> dict:
-    """Record the execution identity this call runs under onto
-    ``e2e:rec:agent_resume:{thread_id}``.
-
-    The agent's scripted model calls it on the RESUMED turn, so the record shows the identity
-    the resume drove under and that the run advanced past the park. The resuming pid is recorded
-    too, for the cross-worker read."""
-
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    bound_identity = get_execution_identity()
-    identity = bound_identity.user_id if bound_identity is not None else None
-    await push_probe_record(f"agent_resume:{thread_id}", {"identity": identity, "pid": os.getpid()})
-    return {"recorded": True}
 
 
 @tai42_app.tools.tool(tags={"e2e"})

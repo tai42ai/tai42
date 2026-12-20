@@ -33,8 +33,8 @@ routers_modules: []         # modules adding HTTP routers
   # callback routes that external-format ask questions wake through) ships as
   # a router module; opt it in when you use ask, and required for `external`.
   # - tai42_skeleton.routers.interactions
-  # The agents HTTP surface (list registered agents + run one over an SSE stream
-  # of its StreamEvents); opt it in to drive agents from a UI.
+  # The agents HTTP surface (the versioned agent templates, the agent defaults,
+  # kinds and skills); opt it in to manage agent templates from a UI.
   # - tai42_skeleton.routers.agents
   # The background tool-runs surface (submit a tool run, poll its result, list
   # recent runs) — for long / interactive tool runs that outlive one request.

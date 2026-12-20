@@ -24,11 +24,7 @@ classifiers = [
 ]
 dependencies = [
     # The pure interface contract the kinds register through — the tai42_app
-    # handle and the AgentKind plug point. The floor is FORMULA-
-    # MANAGED (scripts/range_sync.py, fleet-gated): in-repo consumers track the
-    # released workspace contract version, and the coordinated release train keeps
-    # a published agents wheel paired with the contract release carrying its
-    # imports (the ambient trace-context carrier lands with contract 5.10.0).
+    # handle and the AgentKind plug point.
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=37.0,<38",
     # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
