@@ -942,6 +942,7 @@ jobs:
           --health-timeout 3s --health-retries 20
     env:
       TAI_E2E_REDIS_URL: redis://localhost:6379
+      TAI_E2E_CHECKPOINT_REDIS_URL: redis://localhost:6380
       TAI_E2E_PG_HOST: localhost
       TAI_E2E_PG_PASSWORD: postgres
       TAI_E2E_KEEP_STACKS: "1"
@@ -1005,9 +1006,6 @@ jobs:
         # not merely reported. PR/push legs leave it skipped.
         if: ${{ github.event_name == 'schedule' && matrix.backend == 'celery' }}
         run: echo "TAI_E2E_PIN_LIMITATIONS=1" >> "$GITHUB_ENV"
-      - name: Point the checkpoint Redis at the module-capable service (default leg)
-        if: matrix.backend == 'arq'
-        run: echo "TAI_E2E_CHECKPOINT_REDIS_URL=redis://localhost:6380" >> "$GITHUB_ENV"
       - name: Bring up the monitoring profile (default leg's suite shards only)
         # The langfuse observability suite is backendless and collected by the suite,
         # so it runs only on the default leg's suite shards, and only under the

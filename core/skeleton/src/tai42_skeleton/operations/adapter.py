@@ -411,6 +411,19 @@ def _wire_result(result: object) -> object:
     return result
 
 
+def attach_operation_route(op: OperationMetadata, *, path: str, method: str) -> tuple[str, ...]:
+    """Attach the route ``op`` is served at to its record and return the route's path parameter names.
+
+    The tool-edge authorization synthesizes a dispatch's concrete path from the template, method and path parameters
+    attached here, so every route serving an operation attaches them, as it registers, on each (re)load.
+    """
+    path_params = _path_param_names(path)
+    op.route_template = path
+    op.http_method = method.upper()
+    op.path_params = path_params
+    return path_params
+
+
 def register_operation_route(
     app: Any,
     op: OperationMetadata,
@@ -475,10 +488,7 @@ def register_operation_route(
     if method_upper == "DELETE":
         op.destructive = True
 
-    path_params = _path_param_names(path)
-    op.route_template = path
-    op.http_method = method_upper
-    op.path_params = path_params
+    path_params = attach_operation_route(op, path=path, method=method_upper)
 
     route_request_model = request_model if request_model is not None else op.request_model
     handler = _build_handler(

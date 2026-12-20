@@ -26,17 +26,20 @@ from tai42_kit.llm.stream_projection import LoopEvent
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
-from tai42_skeleton.operations.adapter import parse_json_object
+from tai42_skeleton.operations.adapter import attach_operation_route, parse_json_object
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.model_call.arguments import read_arguments
 from tai42_skeleton.operations.model_call.errors import BudgetSpentError, ModelCallEndError
 from tai42_skeleton.operations.model_call.input import ModelCallRequest
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_TOOL
-from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR, CallReport, reporting_call
+from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR, CallReport, model_call, reporting_call
 from tai42_skeleton.operations.response_models.model_call import ModelCallAnswer
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 
+_PATH = "/api/model-call"
+_METHOD = "POST"
 _STREAM = "text/event-stream"
 _STREAM_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
 _LEAVE_READ_SECONDS = 1.0
@@ -148,9 +151,9 @@ async def _streamed(request: Request, call: ModelCallRequest) -> Response:
 
 
 @http_surface().custom_route(
-    "/api/model-call",
+    _PATH,
     door=API_MODEL_CALL_DOOR.name,
-    methods=["POST"],
+    methods=[_METHOD],
     summary="Call a model",
     tags=["model-call"],
     request_model=ModelCallRequest,
@@ -176,5 +179,7 @@ async def call_model(request: Request) -> Response:
     except OperationError as exc:
         return JSONResponse({"error": exc.message, **exc.extra}, status_code=exc.status)
 
+
+attach_operation_route(operation_metadata_of(model_call), path=_PATH, method=_METHOD)
 
 __all__ = ["call_model"]

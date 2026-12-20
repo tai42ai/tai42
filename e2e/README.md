@@ -223,7 +223,7 @@ dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane
   `variant-axes` steps, which run under `fixture` identity and storage, then `s3`,
   then `github` storage. Services:
   `redis:7-alpine` (shared), `postgres:16-alpine`, and `redis:8` — the
-  module-capable checkpoint Redis the arq leg points
+  module-capable checkpoint Redis every leg points
   `TAI_E2E_CHECKPOINT_REDIS_URL` at. The celery leg brings its RabbitMQ up from
   the compose `celery` profile; non-arq legs deselect `-m "not backendless"`. The
   tests marked `claude_code_real` run turns on the real Claude Code engine: the suite
