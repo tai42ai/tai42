@@ -156,12 +156,12 @@ async def test_add_propagates_an_install_failure() -> None:
     real_add = loop.add_signal_handler
 
     def _refuse(sig, callback, *args):
-        raise NotImplementedError("signal handling unsupported here")
+        raise RuntimeError("signal handling refused here")
 
     chain = SignalChain()
     loop.add_signal_handler = _refuse  # pyright: ignore[reportAttributeAccessIssue]
     try:
-        with pytest.raises(NotImplementedError, match="unsupported"):
+        with pytest.raises(RuntimeError, match="refused here"):
             chain.add(signal.SIGTERM, lambda: None, name="drain")
     finally:
         loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]

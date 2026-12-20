@@ -72,9 +72,9 @@ dependencies = [
     # overrides a step of uvicorn's non-exported multi-worker supervisor.
     "uvicorn>=0.52.4,<0.55",
     "redis>=5",
-    # uvicorn runtime accelerators — not imported directly; uvicorn loads them at
-    # serve time for the websocket protocol, a faster event loop, and faster HTTP
-    # parsing.
+    # uvicorn runtime accelerators — uvicorn loads them at serve time for the websocket
+    # protocol, a faster event loop, and faster HTTP parsing. The backend launcher also
+    # runs its runtime on uvloop.
     "wsproto>=1.3",
     "uvloop>=0.22; sys_platform != 'win32'",
     "httptools>=0.7",

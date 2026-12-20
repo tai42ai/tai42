@@ -5,7 +5,7 @@ the ``tai42_app`` handle and imports the manifest's backend module, so a plugin
 registering its Backend at import lands in the bound holder. It joins the worker
 bus under the ``backend`` origin kind, and publishes the resolved manifest into the
 env for the WORKER runtime only — the one whose forked children need it. The
-``main`` Click entry just selects an event loop (uvloop, else asyncio; asyncio in a
+``main`` Click entry just selects an event loop (uvloop; asyncio in a
 process started through a process prelude), hands the coroutine to its blocking
 ``run`` and restarts the process through the prelude a launch refused it for — that
 blocking run is mocked so the launcher wiring (env publish, arg merge) is exercised
@@ -357,7 +357,7 @@ def test_main_sets_manifest_env_and_runs_loop(monkeypatch: pytest.MonkeyPatch) -
         return _coro()
 
     monkeypatch.setattr(backend_runtime, "run_backend", fake_run_backend)
-    # uvloop is the selected loop when importable; mock its blocking run.
+    # uvloop is the selected loop; mock its blocking run.
     import uvloop
 
     monkeypatch.setattr(uvloop, "run", fake_loop_run)
@@ -390,25 +390,6 @@ def test_main_fails_when_the_backend_refuses_its_argv(monkeypatch: pytest.Monkey
     assert isinstance(result.exception, ValueError)
     assert str(result.exception) == "tai backend worker refuses --scheduler"
     assert captured == [["worker", "--scheduler", "x"]]
-
-
-def test_main_falls_back_to_asyncio_when_uvloop_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Force the ``import uvloop`` to fail so the asyncio fallback branch runs.
-    monkeypatch.setitem(sys.modules, "uvloop", None)
-
-    runs: list = []
-
-    def fake_loop_run(coro):
-        coro.close()
-        runs.append(coro)
-
-    monkeypatch.setattr(backend_runtime.asyncio, "run", fake_loop_run)
-    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
-
-    result = CliRunner().invoke(backend.main, ["worker"])
-
-    assert result.exit_code == 0, result.output
-    assert len(runs) == 1
 
 
 @pytest.mark.parametrize(

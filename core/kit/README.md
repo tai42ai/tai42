@@ -288,7 +288,7 @@ uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright       # 0 errors; missing optional ML backends report as warnings
-uv run --no-sync pytest --cov --cov-report=term-missing        # needs every extra installed above
+uv run --no-sync pytest --cov --cov-report=term-missing        # needs every extra installed above; CONTRIBUTING.md names what the integration and process_namespace tests need
 ```
 
 See `CONTRIBUTING.md` for the rules.
