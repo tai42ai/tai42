@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from tai42_contract.tools import TemplateRef
+from tai42_kit.template.references import template_fault_lines
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.storage_provider import storage_provider
-from tai42_skeleton.template.references import template_fault_lines
 
 
 @dataclass(frozen=True)

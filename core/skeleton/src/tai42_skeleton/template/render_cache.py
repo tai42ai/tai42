@@ -16,10 +16,10 @@ from typing import NamedTuple
 from jinja2 import Environment, meta, nodes
 from jinja2 import Template as JinjaTemplate
 from tai42_contract.template import TemplateBodyError, TemplateNotFoundError
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.async_cache import AsyncCache
 
 from tai42_skeleton.template.absent_ids import AbsentTemplateIds
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 logger = logging.getLogger(__name__)

@@ -18,13 +18,13 @@ from typing import Any
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.resources import ResourceContent
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.template import ContentNotLoadableError
 from tai42_skeleton.template.media import MediaBlock
-from tai42_skeleton.template.path_guard import UnsafeTemplatePathError
 
 
 class ResourceGet(BaseModel):

@@ -24,8 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from tai42_contract.states.rendered import RenderedStateTemplate
+    from tai42_kit.states.templates import StateTemplate
 
-    from tai42_skeleton.states.templates import StateTemplate
 
 #: The bound on rendered templates held per process.
 RENDERED_TEMPLATES_MAX = 256

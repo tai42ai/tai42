@@ -21,6 +21,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.interactions import evaluate_door_contract, parked_entries_for_jq
+from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
@@ -42,7 +43,6 @@ from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.template.references import assert_templates_stored
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
 logger = logging.getLogger(__name__)

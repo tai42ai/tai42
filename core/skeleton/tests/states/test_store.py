@@ -12,6 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from tai42_contract.states.errors import RegimeViolationError, StatesError, ValueValidationError
 from tai42_contract.states.models import CompletedOrigin
+from tai42_kit.states.templates.trace import inject_trace
 
 from tai42_skeleton.states import store as store_mod
 from tai42_skeleton.states.store import (
@@ -28,7 +29,6 @@ from tai42_skeleton.states.store.trace import (
     guard_skip_rows,
     trace_stamp,
 )
-from tai42_skeleton.states.templates.trace import inject_trace
 
 _STAMP = {"meta": {"source": "s1"}, "run": "r1", "turn": "t1", "inbound": "i1", "at": "2026-09-06T00:00:00+00:00"}
 

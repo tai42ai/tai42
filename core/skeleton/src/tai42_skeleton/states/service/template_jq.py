@@ -30,11 +30,11 @@ from tai42_kit.states.template_jq import (
     evaluate_input_program,
     select_template_jq,
 )
+from tai42_kit.states.templates import StateTemplate
 
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.templates import StateTemplate
 
 # ``(template, template_version, path, parameters, declarations, program_name)`` of a resolved program.
 ResolvedProgram = tuple[StateTemplate, int, list[str], dict[str, Any], dict[str, Any], str]
