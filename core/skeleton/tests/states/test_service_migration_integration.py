@@ -23,6 +23,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
@@ -30,6 +31,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
 
 from .._env_gated_tiers import require_real_pg
+from .._store_sql import fetch_store_value
 from .fake_service_store import _FakeApp, _template_doc
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
@@ -144,6 +146,16 @@ async def test_one_failing_record_rolls_back_every_rewritten_one(
     assert await _tables(state) == before
 
 
+async def _two_writes_wait_on_the_declaration_lock() -> bool:
+    """Whether two statements of the states database wait on a lock in a declaration's ``FOR SHARE`` read now."""
+    waiting = await fetch_store_value(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() "
+        "AND query LIKE '%%FROM state_declarations WHERE name = %%FOR SHARE'",
+        component=STATES_COMPONENT,
+    )
+    return waiting == 2
+
+
 async def test_a_writer_waits_for_the_migration_and_is_held_to_the_new_shape(
     filled: tuple[StatesService, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,16 +165,17 @@ async def test_a_writer_waits_for_the_migration_and_is_held_to_the_new_shape(
 
     async def _gated(*args: Any, **kwargs: Any) -> list[Any]:
         started.set()
-        await proceed.wait()
+        await park_until(proceed)
         return await run(*args, **kwargs)
 
     monkeypatch.setattr(migration_mod, "run_jq_bounded", _gated)
     migrating = asyncio.create_task(svc.put_declaration(_decl(state, _NEW), migration=StateMigration(program=_PROGRAM)))
-    await asyncio.wait_for(started.wait(), 30)
+    await wait_reached(started, "the migration's record rewrite")
     old = asyncio.create_task(svc.replace(state, _subject("k1"), {"text": "old"}, origin=WriteOrigin()))
     new = asyncio.create_task(svc.replace(state, _subject("k3"), {"note": "new"}, origin=WriteOrigin()))
-    done, _pending = await asyncio.wait({old, new}, timeout=0.5)
-    assert done == set()
+    await poll_until(_two_writes_wait_on_the_declaration_lock)
+    assert not old.done()
+    assert not new.done()
     proceed.set()
     await migrating
     with pytest.raises(ValueValidationError):
@@ -332,7 +345,7 @@ async def test_the_write_beside_a_template_replace_reads_the_store_and_its_failu
         before_write=beside,
     )
     with pytest.raises(RuntimeError, match="the file store is down"):
-        await asyncio.wait_for(replace, 30)
+        await asyncio.wait_for(replace, WAIT_TIMEOUT_S)
     assert len(seen) == 2
     assert [await _tables(state) for state in states] == before
 
