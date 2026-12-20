@@ -81,6 +81,7 @@ class FakeStates(_SubjectMixin):
         self.apply_tjq_calls: list[tuple[str, StateSubject, str, Any, str | None, WriteOrigin]] = []
         self.apply_calls: list[tuple[str, StateSubject, list[dict[str, Any]], str | None, WriteOrigin]] = []
         self.enqueue_batch_calls: list[list[StateBatchWrite]] = []
+        self._recorded_sets: set[str] = set()
         self.read_calls: list[tuple[str, StateSubject]] = []
         self.attached_now: list[tuple[str, str, list[str]]] = []
         self.detached_now: list[tuple[str, str]] = []
@@ -151,10 +152,19 @@ class FakeStates(_SubjectMixin):
         self.apply_calls.append((state, subject, ops, op_id, origin))
         return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
 
-    async def enqueue_batch(self, writes: list[StateBatchWrite]) -> UnitCommitResult:
+    async def write_set_recorded(self, set_key: str) -> bool:
+        return set_key in self._recorded_sets
+
+    async def enqueue_batch(
+        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = (), set_key: str | None = None
+    ) -> UnitCommitResult:
         # Stand in for the pending save: record the batch, then dispatch each item (STABLY sorted by
         # ``(state, subject)``) to ``apply`` / ``apply_template_jq``, returning results in input
         # order — so the per-call assertions and the batch-shape assertions both hold.
+        if on_outcome:
+            raise NotImplementedError("this facet holds nothing for a reply")
+        if set_key is not None:
+            self._recorded_sets.add(set_key)
         self.enqueue_batch_calls.append(list(writes))
         order = sorted(
             range(len(writes)),

@@ -5,8 +5,9 @@ ambient state context. Its keys name every staged subject (its canonical and ali
 subject across states, and every candidate subject of the door the run entered through; its targets
 are the conversation targets of all of them. What the unit holds for its reply's outcome is
 inserted in the same transaction, as one row awaiting that outcome, and so is what the turn held
-before it parked, re-armed. After the insert commits, the save is applied by a root task on the
-serving loop, or inline when the caller runs off it.
+before it parked, re-armed, and the key of each write set the unit staged under one. After the
+insert commits, the save is applied by a root task on the serving loop, or inline when the caller
+runs off it.
 """
 
 from __future__ import annotations
@@ -40,8 +41,9 @@ async def insert_pending_save(
     calls: list[OutboxCall],
     *,
     held: Sequence[HeldOutcomeSet] = (),
+    set_keys: Sequence[str] = (),
 ) -> int | None:
-    """Write the pending save, then one row awaiting each ``held`` set's reply outcome, in one transaction.
+    """Write the pending save, one row awaiting each ``held`` set's reply outcome and ``set_keys``, in one transaction.
 
     The save's id, ``None`` without one. Each awaiting row takes its id after the save's, so on a
     shared key the turn's own writes apply first, then what it held, then the next turn's. A turn's
@@ -49,12 +51,13 @@ async def insert_pending_save(
     unit's own held sets, so the run's own writes apply first, then what it held before the park,
     then what it held after. A staged or held ``person`` subject being erased refuses the save inside
     that transaction with :class:`~tai42_skeleton.conversations.persons.PersonErasingError`, nothing
-    written. A unit outside a turn holding nothing for its outcome writes its save in the save's own
-    small transaction.
+    written. The ``set_keys`` are recorded last and in one order, so two units recording the same sets
+    never wait on each other. A unit outside a turn with nothing held and no set key writes its save
+    in the save's own small transaction.
     """
     ctx = current_state_context()
     turn_id = ctx.turn_id if ctx is not None else None
-    if not held and turn_id is None:
+    if not held and not set_keys and turn_id is None:
         row_id = await _insert_save(service, items, subjects, calls, conn=None)
     else:
         async with service._store.begin() as conn:
@@ -63,6 +66,8 @@ async def insert_pending_save(
                 await rearm_parked(service, turn_id, conn)
             for held_set in held:
                 await _insert_awaiting(service, held_set, conn)
+            for set_key in sorted(set_keys):
+                await service._store.record_write_set(set_key, conn=conn)
     if row_id is not None:
         outbox_metrics().enqueued.inc()
     return row_id

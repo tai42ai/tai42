@@ -741,7 +741,7 @@ async def test_an_update_with_no_op_id_is_keyed_by_the_input_and_its_place_in_th
     await bound.apply_updates(fake_app(states), "the answer", input_id="in-1", answers_reply=True)
 
     keys = [op_id for _, _, _, op_id, _ in states.apply_calls]
-    assert keys == [f"tai42:park-binding:session-input:in-1:{place}" for place in (0, 1)] * 2
+    assert keys == [f"tai42:park-binding:session-input:in-1:{place}" for place in (0, 1)]
 
 
 async def test_a_failed_update_is_the_binding_s_failure(conversations_env, monkeypatch, target_kind):

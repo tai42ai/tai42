@@ -37,8 +37,8 @@ async def apply_deferred_binding(
 
     The door that STARTED the run dropped its binding updates on the park (a pause is not a clean
     output); they are applied HERE, over the run's real terminal ``output``, exactly as the live
-    dispatch would have. Keyed on the run's completion id so an at-least-once redelivery
-    re-driving the same terminal replays the same ops idempotently. A run that carried no binding
+    dispatch would have. The updates are recorded as one set under the run's completion id, so an
+    at-least-once redelivery re-driving the same terminal evaluates none of them. A run that carried no binding
     (``deferred_binding`` None — a bindingless door) is a no-op; a stored binding with no run input
     or door id is a torn record and raises.
     """

@@ -279,7 +279,8 @@ async def _attach_update_writes(
     Each write is paired with whether its update applies on the reply's outcome. The subject's record
     is read ONCE and every custom update authors ``$record`` against that one snapshot. A deferred
     apply (``idempotency_scope`` set) keys each author-op-id-less write on ``<scope>:<index>`` — its
-    position in the whole binding's write set — so a redelivery replays the same ops idempotently.
+    position in the whole binding's write set — so of two evaluations made at one moment, before
+    either is committed, one lands. A repeat after a commit evaluates nothing and never gets here.
     """
     writes: list[tuple[StateBatchWrite, bool]] = []
     record_data: dict[str, Any] | None = None
@@ -365,11 +366,15 @@ async def apply_binding_updates(
     loudly.
 
     ``idempotency_scope`` makes a DEFERRED apply (a parked run's updates applied at its real
-    terminal) land exactly once under at-least-once delivery: every item that carries no author
-    ``op_id`` is keyed on ``<scope>:<index>`` so a redelivery re-driving the same terminal replays
-    the same ops the ledger already recorded (``ON CONFLICT DO NOTHING``). The live apply passes
-    ``None`` (one dispatch, one apply) and is unchanged.
+    terminal) land exactly once under at-least-once delivery: the whole set, one that wrote nothing
+    included, is recorded under one key of its scope in the transaction that writes it, and a repeat
+    of a set so recorded, or staged in the unit in force, evaluates nothing. A set that was not
+    written is evaluated again. The live apply passes ``None`` (one dispatch, one apply) and records
+    no set.
     """
+    set_key = None if idempotency_scope is None else f"tai42:park-binding-set:{idempotency_scope}"
+    if set_key is not None and await app.states.write_set_recorded(set_key):
+        return
     items: list[tuple[StateBatchWrite, bool]] = []
     for attach in binding.states:
         if not await _scope_engaged(app, attach, arguments):
@@ -391,11 +396,7 @@ async def apply_binding_updates(
     on_outcome = [write for write, held in items if held]
     unit = current_state_unit()
     if unit is not None:
-        if items:
-            await unit.stage(on_result, on_outcome=on_outcome)
-    elif not on_outcome:
-        await app.states.enqueue_batch(on_result)
+        if items or set_key is not None:
+            await unit.stage(on_result, on_outcome=on_outcome, set_key=set_key)
     else:
-        async with app.states.open_unit() as fresh:
-            await fresh.stage(on_result, on_outcome=on_outcome)
-            await fresh.commit()
+        await app.states.enqueue_batch(on_result, on_outcome=on_outcome, set_key=set_key)

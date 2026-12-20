@@ -24,6 +24,7 @@ class RecordingStatesFacet:
         self._evaluates = evaluates
         self.evals: list[str] = []
         self.applies: list[tuple[str, Any]] = []
+        self._recorded_sets: set[str] = set()
 
     def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
@@ -37,6 +38,7 @@ class RecordingStatesFacet:
         monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
         monkeypatch.setattr(facet, "apply", self.apply)
         monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
+        monkeypatch.setattr(facet, "write_set_recorded", self.write_set_recorded)
 
     def context(self):
         return None
@@ -60,9 +62,16 @@ class RecordingStatesFacet:
         self.applies.append(("__custom__", ops))
         return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
 
-    async def enqueue_batch(self, writes) -> UnitCommitResult:
+    async def write_set_recorded(self, set_key: str) -> bool:
+        return set_key in self._recorded_sets
+
+    async def enqueue_batch(self, writes, *, on_outcome=(), set_key: str | None = None) -> UnitCommitResult:
         # The ONE seam the door enqueues its write set through — dispatch each item to
         # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
+        if on_outcome:
+            raise NotImplementedError("this facet holds nothing for a reply")
+        if set_key is not None:
+            self._recorded_sets.add(set_key)
         results: list[ApplyResult] = []
         for item in writes:
             if item.ops is not None:

@@ -21,7 +21,8 @@ announced delivery status (:mod:`tai42_skeleton.states.service.outcome_hold`).
 ``commit`` writes every staged write and deferred call durably as ONE pending save
 (:mod:`tai42_skeleton.states.outbox`) and returns the provisional results; the save is applied
 after the caller returns through :meth:`StatesService._commit_writes`; what is held for the
-outcome is written in the same transaction, as a row awaiting it. Per subject, the already
+outcome is written in the same transaction, as a row awaiting it, and so is the ``set_key`` of each
+batch staged under one, which records that batch as written. Per subject, the already
 validated projected document is written under a compare-and-set on the base ``seq`` and the
 declaration ``version`` it was staged under; a moved base, a moved version or a ledger conflict
 replays that subject's writes through the store's apply path instead, validated once per staged
@@ -94,8 +95,8 @@ class _StateUnit:
     Holds the ordered staged writes with their stage records, the per-subject projected document
     and its provisional sequence, the base committed views read once per touched subject, the
     per-state apply context (declaration version, subject kinds, entry), the ``op_id`` set that
-    makes a staged replay answer ``applied=False``, the deferred calls and the writes held for the
-    reply's outcome. Not thread-safe: one unit belongs to one scope,
+    makes a staged replay answer ``applied=False``, the keys of the write sets staged, the deferred
+    calls and the writes held for the reply's outcome. Not thread-safe: one unit belongs to one scope,
     driven from one task.
     """
 
@@ -104,6 +105,7 @@ class _StateUnit:
         self._staged: list[StateBatchWrite | StagedReplace] = []
         self._records: list[StagedItemRecord] = []
         self._staged_op_ids: set[str] = set()
+        self._set_keys: list[str] = []
         self._base: dict[_SubjectKey, dict[str, Any] | None] = {}
         self._contexts: dict[str, _ApplyContext] = {}
         self._projected: dict[_SubjectKey, dict[str, Any]] = {}
@@ -143,12 +145,17 @@ class _StateUnit:
 
     # -- staging -------------------------------------------------------------
     async def stage(
-        self, writes: list[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+        self,
+        writes: list[StateBatchWrite],
+        *,
+        on_outcome: Sequence[StateBatchWrite] = (),
+        set_key: str | None = None,
     ) -> list[ApplyResult]:
         """Project ``writes`` as one batch and hold ``on_outcome`` for the turn's reply; all or nothing.
 
         Each touched subject's document is validated once. The hold runs last and changes nothing
         until every held write is validated, so a refused hold leaves only the projection to roll back.
+        ``set_key`` names the batch and what it holds as one write set, recorded when the unit commits.
         """
         self._ensure_open()
         snapshot = self._snapshot()
@@ -171,7 +178,13 @@ class _StateUnit:
         except BaseException:
             self._restore(snapshot)
             raise
+        if set_key is not None:
+            self._set_keys.append(set_key)
         return out
+
+    def stages_set(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is staged here."""
+        return set_key in self._set_keys
 
     async def stage_replace(
         self, state: str, subject: StateSubject, data: dict[str, Any], origin: WriteOrigin
@@ -372,7 +385,7 @@ class _StateUnit:
         held = self._outcome.sets
         outcome_writes = self._outcome.write_count()
         outcome_calls = self._outcome.call_count()
-        row_id = await insert_pending_save(self._service, items, subjects, calls, held=held)
+        row_id = await insert_pending_save(self._service, items, subjects, calls, held=held, set_keys=self._set_keys)
         self._closed = True
         self._clear()
         if row_id is None:
@@ -417,6 +430,7 @@ class _StateUnit:
         self._staged.clear()
         self._records.clear()
         self._staged_op_ids.clear()
+        self._set_keys.clear()
         self._projected.clear()
         self._proj_seq.clear()
 
@@ -474,16 +488,33 @@ class _UnitMixin(_StatesServiceBase):
         self._ensure_available()
         return _open_unit(self)
 
-    async def enqueue_batch(self, items: Sequence[StateBatchWrite]) -> UnitCommitResult:
-        """Stage ``items`` into a fresh unit and enqueue it as one pending save; nothing for no items.
+    async def write_set_recorded(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is staged in the bound unit or recorded in the ledger."""
+        self._ensure_available()
+        unit = current_state_unit()
+        if unit is not None and unit.stages_set(set_key):
+            return True
+        return await self._store.op_applied(set_key)
+
+    async def enqueue_batch(
+        self,
+        items: Sequence[StateBatchWrite],
+        *,
+        on_outcome: Sequence[StateBatchWrite] = (),
+        set_key: str | None = None,
+    ) -> UnitCommitResult:
+        """Stage ``items`` into a fresh unit and enqueue it as one pending save.
+
+        ``on_outcome`` is held for the turn's reply. With ``set_key`` the whole set, an empty one included, is
+        recorded under it in the save's transaction; without it, nothing is enqueued for no items.
 
         The unit is BOUND as the ambient unit while it stages, so an item's update program reads
         the projection the earlier items of the batch leave, exactly as a bound caller's unit does.
         """
-        if not items:
+        if not items and not on_outcome and set_key is None:
             return UnitCommitResult(results=[])
         async with self.open_unit() as unit:
-            await unit.stage(list(items))
+            await unit.stage(list(items), on_outcome=on_outcome, set_key=set_key)
             return await unit.commit()
 
     async def _commit_writes(
