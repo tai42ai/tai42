@@ -5,23 +5,30 @@ from __future__ import annotations
 
 from typing import Any
 
+from tai42_contract.conversations.routes import API_CONVERSATIONS_MESSAGES_DOOR_NAME
+
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_rows import record_opened_rows
 from tai42_e2e.waiting import wait_for_async
 
 
-def api_route_body(target_kind: str, target_name: str, runs_as: str) -> dict[str, Any]:
-    """A poll-only api conversation route to ``target_name``, its turn run as the key ``runs_as``."""
-    return {
-        "door": "api:conversations-messages",
+def api_route_body(target_kind: str, target_name: str, runs_as: str | None) -> dict[str, Any]:
+    """A poll-only api conversation route to ``target_name``, its turn run as the key ``runs_as``; ``None`` sends no
+    ``runs_as``, as a deployment with access control off requires."""
+    body: dict[str, Any] = {
+        "door": API_CONVERSATIONS_MESSAGES_DOOR_NAME,
         "target_kind": target_kind,
         "target_name": target_name,
-        "runs_as": runs_as,
     }
+    if runs_as is not None:
+        body["runs_as"] = runs_as
+    return body
 
 
-async def api_route(api: ApiClient, name: str, target_kind: str, target_name: str, runs_as: str, **fields: Any) -> Any:
+async def api_route(
+    api: ApiClient, name: str, target_kind: str, target_name: str, runs_as: str | None, **fields: Any
+) -> Any:
     """Write the caller's poll-only api route ``name`` (:func:`api_route_body`), with the route's other ``fields``;
     the write's answer."""
     body = {**api_route_body(target_kind, target_name, runs_as), **fields}
