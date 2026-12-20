@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tests.presets._run_index_fixtures import react_as_a_parked_run
 
 from tai42_skeleton.app.instance import app
@@ -39,6 +40,7 @@ _MANIFEST = {
                 "nested_read_run",
                 "report_usage",
                 "report_usage_and_redispatch",
+                "resume_a_live_drive_turns_away",
                 "read_run_as_reaction",
                 "react_inside_this_dispatch",
             ],
@@ -204,6 +206,23 @@ def test_resume_origin_deposit_reaches_the_start_row_through_run_tool(
 
     asyncio.run(run())
     assert [s["interaction_id"] for s in spy_store.starts] == ["i-park-7", None]
+
+
+def test_a_resume_tool_turned_away_by_a_live_drive_ends_its_row_parked_through_run_tool(
+    versioning_pg: FakeVersioningPg, spy_store: RecordingRunIndexStore
+):
+    from tai42_skeleton.runs.chokepoint import resume_origin
+
+    arguments = {"interaction_id": "i-park-8", "ask_result": {"answer": "go"}, "answered_by": "alice"}
+
+    async def run():
+        async with app.app_context(_manifest()):
+            with resume_origin("i-park-8"), pytest.raises(DriveInProgressError):
+                await app.tools.run_tool("resume_a_live_drive_turns_away", arguments)
+
+    asyncio.run(run())
+    assert [s["interaction_id"] for s in spy_store.starts] == ["i-park-8"]
+    assert [(t["outcome"], t["error"]) for t in spy_store.terminals] == [("parked", None)]
 
 
 def test_direct_dispatch_opens_a_root_and_populates_the_row_trace_id(versioning_pg: FakeVersioningPg, monkeypatch):

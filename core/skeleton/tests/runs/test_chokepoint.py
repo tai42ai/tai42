@@ -32,6 +32,7 @@ from tai42_contract.monitoring import (
 )
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 from tai42_contract.tools import report_dispatch_usage
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot
 
 import tai42_skeleton.runs.chokepoint as chokepoint
@@ -291,6 +292,43 @@ async def test_resume_buffered_continuation_keeps_its_resume_origin_at_start(wir
     assert store.starts[0]["interaction_id"] == "i-origin"
     assert store.terminals[0]["outcome"] == "parked"
     assert store.terminals[0]["interaction_id"] is None
+
+
+async def test_a_resume_a_live_drive_turned_away_records_parked_and_propagates(wire):
+    store = wire(store=RecordingRunIndexStore())
+    turned_away = DriveInProgressError("thread-1", "step-1")
+
+    async def resume() -> None:
+        async with _record("wx", 1, arguments={}) as run:
+            run.note_attempt({"attempt": 1, "outcome": "error"})
+            report_dispatch_usage(TokenUsage(input_tokens=7, output_tokens=3))
+            raise turned_away
+
+    with pytest.raises(DriveInProgressError) as caught, resume_origin("i-origin"):
+        await resume()
+    assert caught.value is turned_away
+    assert store.starts[0]["interaction_id"] == "i-origin"
+    terminal = store.terminals[0]
+    assert (terminal["outcome"], terminal["error"], terminal["interaction_id"]) == ("parked", None, None)
+    assert terminal["attempts"] == [{"attempt": 1, "outcome": "error"}]
+    assert (terminal["usage"].input_tokens, terminal["usage"].output_tokens) == (7, 3)
+
+
+async def test_a_live_drive_met_outside_a_resume_records_error_with_its_text(wire):
+    store = wire(store=RecordingRunIndexStore())
+    turned_away = DriveInProgressError("thread-1", "step-1")
+    with pytest.raises(DriveInProgressError):
+        async with _record("wx", 1, arguments={}):
+            raise turned_away
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", str(turned_away))
+
+
+async def test_a_resume_that_raises_anything_else_records_error(wire):
+    store = wire(store=RecordingRunIndexStore())
+    with pytest.raises(ValueError, match="boom"), resume_origin("i-origin"):
+        async with _record("wx", 1, arguments={}):
+            raise ValueError("boom")
+    assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("error", "boom")
 
 
 async def test_no_correlation_available_is_null_never_an_error(wire):

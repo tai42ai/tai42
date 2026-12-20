@@ -13,6 +13,7 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import report_dispatch_usage
+from tai42_kit.interactions.park_index import DriveInProgressError
 
 
 @tai42_app.tools.tool
@@ -59,6 +60,12 @@ async def report_usage_and_redispatch() -> str:
     """Report usage, then dispatch ``report_usage`` nested, which reports its own."""
     report_dispatch_usage(TokenUsage(input_tokens=10, output_tokens=4))
     return await tai42_app.tools.run_tool("report_usage", {"input_tokens": 5, "output_tokens": 2, "cost_usd": 0.25})
+
+
+@tai42_app.tools.tool
+async def resume_a_live_drive_turns_away(interaction_id: str, ask_result: dict, answered_by: str) -> None:
+    """A continuation tool whose step another worker drives."""
+    raise DriveInProgressError("thread-1", interaction_id)
 
 
 @tai42_app.tools.tool

@@ -77,13 +77,28 @@ async def waiting_call(api: ApiClient, body: dict[str, Any]) -> asyncio.Task[dic
     return call
 
 
+async def ended_rows(api: ApiClient, interaction_id: str, door: str) -> list[dict[str, Any]]:
+    """Every ended row of the park lifecycle ``interaction_id`` on ``door``, newest first."""
+    return [row for row in await listed(api, interaction=interaction_id) if row["door"] == door and row.get("endedAt")]
+
+
+async def rows_once_succeeded(api: ApiClient, interaction_id: str, door: str) -> list[dict[str, Any]]:
+    """The ended rows of the park lifecycle ``interaction_id`` on ``door``, once one of them is a ``success``."""
+
+    async def succeeded() -> list[dict[str, Any]] | None:
+        rows = await ended_rows(api, interaction_id, door)
+        return rows if any(row["outcome"] == "success" for row in rows) else None
+
+    return await wait_for_async(
+        succeeded, deadline=SESSION_DEADLINE, message=f"no success row of {interaction_id} on {door}"
+    )
+
+
 async def row_with(api: ApiClient, interaction_id: str, door: str) -> dict[str, Any]:
     """The ended row of the park lifecycle ``interaction_id`` on ``door``."""
 
     async def ended() -> dict[str, Any] | None:
-        rows = [
-            row for row in await listed(api, interaction=interaction_id) if row["door"] == door and row.get("endedAt")
-        ]
+        rows = await ended_rows(api, interaction_id, door)
         return rows[0] if rows else None
 
     return await wait_for_async(ended, deadline=SESSION_DEADLINE, message=f"no ended row of {interaction_id} on {door}")
@@ -187,6 +202,7 @@ __all__ = [
     "pending_with",
     "ran_on",
     "row_with",
+    "rows_once_succeeded",
     "run_subject",
     "stack_pause_index",
     "step_ended",

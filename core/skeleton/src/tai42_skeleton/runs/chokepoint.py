@@ -46,8 +46,10 @@ recorded — a single-park lifecycle joins fully; a multi-park chain is not end-
 walkable by this column alone. A dispatch that ends on a ``ResumeBuffered`` (a resume that
 answered one ask and left its siblings open) also terminates ``parked``, but its open ids
 are not a park this dispatch raised, so it writes no id: the row keeps its START value (the
-resume origin of a continuation fire, else NULL). No correlation available → NULL, never an
-error.
+resume origin of a continuation fire, else NULL). A resume dispatch a live drive turned away
+(``DriveInProgressError`` under a resume origin) terminates ``parked`` the same way: its answer
+is kept and the run's end arrives by another dispatch, so one park's id may join several rows.
+No correlation available → NULL, never an error.
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import collect_dispatch_usage
 from tai42_kit.db import component_store_configured
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 
 from tai42_skeleton.db import SKELETON_COMPONENT
@@ -251,7 +254,8 @@ class RunRecord:
     carries its ``interaction_id`` as the row's lifecycle-correlation key; a ``ResumeBuffered``
     (a resume that left sibling asks open) carries none, so the row keeps the START's resume
     origin. A dispatch that raises never reaches ``observe`` — the chokepoint records
-    ``aborted`` (a cancellation) or ``error`` (any other escape) from the exception path.
+    ``aborted`` (a cancellation), ``parked`` (a resume a live drive turned away) or ``error`` (any
+    other escape) from the exception path.
     """
 
     def __init__(self, run_id: str | None = None) -> None:
@@ -334,13 +338,14 @@ async def record_outermost_run(
     On enter: mint a ``run_id``, read the ambient resume origin (the parked interaction id when
     this dispatch is a continuation fire, else NULL), sample the trace id, and INSERT the
     ``running`` START row. On exit: UPDATE the terminal outcome — ``aborted`` if a cancellation
-    escaped the block, ``error`` if anything else raised, else the observed outcome (``success`` /
-    ``parked``, a suspended park carrying its interaction id) — with the text of the error an
-    ``error`` run's caller gets, ``ended_at``, a backfilled trace id, the attempts, the nested
-    calls, the interaction ids this run resumed or took and the usage reported through the
-    contract's dispatch-usage seam, summed. The handle carries
-    the row's id. A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF;
-    a failed START write keeps the id and writes nothing terminal.
+    escaped the block, ``parked`` with no error if a live drive turned this resume dispatch away
+    (``DriveInProgressError`` under a resume origin), ``error`` if anything else raised, else the
+    observed outcome (``success`` / ``parked``, a suspended park carrying its interaction id) —
+    with the text of the error an ``error`` run's caller gets, ``ended_at``, a backfilled trace id,
+    the attempts, the nested calls, the interaction ids this run resumed or took and the usage
+    reported through the contract's dispatch-usage seam, summed. The handle carries the row's id.
+    A no-op (still yields a handle, its ``run_id`` ``None``) when the store is OFF; a failed START
+    write keeps the id and writes nothing terminal.
 
     RESUMED-INTERACTION ROLL-UP — every visit under this run's span, nested dispatches included,
     appends its resumed/taken interaction ids to the ONE collector armed here, because a nested
@@ -359,6 +364,7 @@ async def record_outermost_run(
     record = RunRecord(run_id)
     preset_name, preset_version = preset if preset is not None else (None, None)
     started = datetime.now(UTC)
+    origin = get_resume_origin()
 
     # Enter the run's lineage BEFORE the START write, so the row is stamped with the trace
     # it deep-links to and the dispatch runs inside it. The opener is fail-safe for a run
@@ -378,7 +384,7 @@ async def record_outermost_run(
                 preset_name=preset_name,
                 preset_version=preset_version,
                 trace_id=start_trace_id,
-                interaction_id=get_resume_origin(),
+                interaction_id=origin,
                 started_at=started.isoformat(),
             )
             started_ok = True
@@ -424,7 +430,11 @@ async def record_outermost_run(
                 failure = spent_budget_error(exc)
                 if failure is None and not isinstance(exc, asyncio.CancelledError):
                     failure = exc
-                escape_outcome = "aborted" if failure is None else "error"
+                if origin is not None and isinstance(failure, DriveInProgressError):
+                    # A resume a live drive turned away ended nothing: the run's end is another dispatch's.
+                    escape_outcome, failure = "parked", None
+                else:
+                    escape_outcome = "aborted" if failure is None else "error"
                 raise
             else:
                 _record_run_output(root, record)

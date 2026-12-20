@@ -18,10 +18,11 @@ from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 # ``running`` is the dispatch-start state (``ended_at`` still NULL); ``success`` /
 # ``error`` are the normal terminal states; ``parked`` is a dispatch that ended on a park
 # signal — a ``SuspendedInteraction`` (its tool async-parked), or a ``ResumeBuffered`` (a
-# resume that answered one ask and left its siblings open; the run stays parked) — a
-# terminal record for THIS dispatch even though the deferred answers are delivered out of
-# band, so recording ``success`` over the unfinished work would be a lie (mirrors the
-# tool-run surface's ``parked``);
+# resume that answered one ask and left its siblings open; the run stays parked) — or a
+# resume a live drive of the same step turned away (its answer is kept; that drive or a later
+# attempt brings the run's end) — a terminal record for THIS dispatch even though the
+# deferred answers are delivered out of band, so recording ``success`` over the unfinished
+# work would be a lie (mirrors the tool-run surface's ``parked``);
 # ``aborted`` is a run whose dispatch was CANCELLED (``asyncio.CancelledError`` — a
 # user abort, a shutdown drain, an epoch retire) — cancelled is not failed, so it is
 # never conflated with ``error``; one its turn budget cancelled is an ``error``.

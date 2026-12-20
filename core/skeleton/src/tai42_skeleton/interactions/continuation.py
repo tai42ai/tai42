@@ -46,6 +46,7 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, fire_park_giveup
+from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.presets import PresetOutputError, run_output_stages
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -136,6 +137,14 @@ async def clear_due(store: InteractionStore, interaction_id: str) -> None:
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         await store.clear_continuation_due(r, interaction_id)
+
+
+async def _leave_to_live_drive(store: InteractionStore, interaction_id: str, run_delivery_id: str | None) -> None:
+    """A live drive turned a receiver-less resume away: its record stands, its deadline one horizon on."""
+    logger.info("interaction %s: a live drive turned its resume away; its deadline moves", interaction_id)
+    settings = interactions_settings()
+    async with client_ctx(RedisClient, settings.redis) as r:
+        await store.mark_resume_drive_alive(r, interaction_id, run_delivery_id, settings.idle_ttl_seconds)
 
 
 async def _resolve_live(
@@ -328,6 +337,45 @@ async def _deliver_receiverless_failure(
     await clear_due(store, interaction_id)
 
 
+async def _end_receiverless_raise(
+    store: InteractionStore,
+    raised: Exception,
+    *,
+    interaction_id: str,
+    delivery: DeliveryAddress | None,
+    run_delivery_id: str | None,
+    candidates: SubjectCandidates | None,
+    park_context: StateContext | None,
+) -> None:
+    """End a receiver-less drive that raised, by the type of ``raised`` alone.
+
+    A ``RunTerminalFailed`` is the run's FAILED terminal, delivered. A run taken down delivers nothing: the
+    kill's revoke already cleared the park's ticket, and what the drive held under the park turn is
+    finished unmade. A live drive of the step keeps the record, its deadline moved. Any other raise
+    propagates with the record kept, so the reaper redelivers: the one path that loses no outcome.
+    """
+    if isinstance(raised, RunTerminalFailed):
+        await _deliver_receiverless_failure(
+            store,
+            interaction_id=interaction_id,
+            failure=raised,
+            delivery=delivery,
+            run_delivery_id=run_delivery_id,
+            candidates=candidates,
+            park_context=park_context,
+        )
+    elif isinstance(raised, ParkRunTakenDownError):
+        logger.info(
+            "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
+            interaction_id,
+        )
+        await finish_turn_writes_unmade(held_turn(park_context))
+    elif isinstance(raised, DriveInProgressError):
+        await _leave_to_live_drive(store, interaction_id, run_delivery_id)
+    else:
+        raise raised
+
+
 async def _deliver_receiverless_outcome(
     store: InteractionStore,
     *,
@@ -445,7 +493,11 @@ async def drive_and_deliver(
     * a ``RunTerminalFailed`` is a TERMINAL to deliver FAILED — with a live receiver it clears the
       due record and propagates; without one it delivers FAILED through the ladder, its ``outcome``
       the opaque payload the delivery carries whole;
-    * a PLAIN raise is keyed on ``receives_outcome``: a live receiver clears the due
+    * a live drive of the same step (``DriveInProgressError``, read by its type alone) turns the
+      resume away: a live receiver clears the due record and the error propagates; receiver-less,
+      the record stands with its deadline moved one horizon on, nothing is delivered, the turn's
+      held writes are left as they are, and it is logged at INFO;
+    * any other, PLAIN raise is keyed on ``receives_outcome``: a live receiver clears the due
       record and the error propagates to the resumer; a receiver-less drive KEEPS the record and
       surfaces the error loudly (the reaper redelivers);
     * a park identity the builder refuses (:class:`IdentityBindError`) runs nothing and is never
@@ -546,7 +598,8 @@ async def drive_and_deliver(
                 run_delivery_id=run_delivery_id,
                 receives_outcome=receives_outcome,
             )
-            park_failed: RunTerminalFailed | None = None
+            raised: Exception | None = None
+            result: Any = None
             try:
                 with run_delivery_ctx, deferred_ctx, drive_output_stages(output_stages):
                     result = await _run_continuation(
@@ -559,39 +612,18 @@ async def drive_and_deliver(
                         params=params,
                     )
                     result = await apply_terminal_stages(output_stages, result)
-            except RunTerminalFailed as exc:
+            except Exception as exc:
                 if receives_outcome:
-                    # A live receiver owns the failure: resolve the park and propagate it to the resumer.
+                    # A live receiver owns the raise: resolve the park and propagate it to the resumer.
                     await _resolve_live(store, interaction_id, park_context, drive_context)
                     raise
-                park_failed = exc
-                result = None
-            except ParkRunTakenDownError:
-                if receives_outcome:
-                    # A live receiver learns the run was taken down: resolve the park and propagate.
-                    await _resolve_live(store, interaction_id, park_context, drive_context)
-                    raise
-                # The kill's revoke already cleared this park's ticket: nothing is delivered or kept, and
-                # what the drive held under the park turn is finished unmade.
-                logger.info(
-                    "interaction %s: its run was taken down while its answer was in flight; nothing is delivered",
-                    interaction_id,
-                )
-                await finish_turn_writes_unmade(held_turn(park_context))
-                return NO_RUN_RESULT
-            except Exception:
-                # A PLAIN raise: a live receiver resolves the park and the error propagates; a
-                # receiver-less drive KEEPS the record (never cleared here) and surfaces loudly, so the
-                # reaper redelivers idempotently — the only path that does not lose a receiver-less outcome.
-                if receives_outcome:
-                    await _resolve_live(store, interaction_id, park_context, drive_context)
-                raise
+                raised = exc
 
-            if park_failed is not None:
-                await _deliver_receiverless_failure(
+            if raised is not None:
+                await _end_receiverless_raise(
                     store,
+                    raised,
                     interaction_id=interaction_id,
-                    failure=park_failed,
                     delivery=delivery,
                     run_delivery_id=run_delivery_id,
                     candidates=candidates,

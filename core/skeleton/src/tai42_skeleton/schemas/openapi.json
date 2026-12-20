@@ -46576,7 +46576,7 @@
             }
           },
           {
-            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and its resume dispatch's row.",
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row.",
             "in": "query",
             "name": "interaction",
             "required": false,
@@ -46754,7 +46754,7 @@
             }
           },
           {
-            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and its resume dispatch's row.",
+            "description": "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row and every resume dispatch's row.",
             "in": "query",
             "name": "interaction",
             "required": false,

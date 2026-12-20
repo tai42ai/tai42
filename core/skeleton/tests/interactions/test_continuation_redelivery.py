@@ -1,8 +1,9 @@
 """The reaper's continuation-due redelivery: the ``due_continuations`` scan, the
 ``claim_continuation_retry`` backoff (idempotent within a window), orphan
 reconciliation (``CONTINUATION_DROPPED``) with the loud terminal give-up, and
-per-pass resilience to a poison member; the resume's deadline, its give-up stage and its close at
-the bound; and a drive's end completing the kills its taken-down run owes.
+per-pass resilience to a poison member; the resume's deadline, its move where a live drive turns the
+resume away, its give-up stage and its close at the bound; and a drive's end completing the kills its
+taken-down run owes.
 """
 
 from __future__ import annotations
@@ -388,6 +389,132 @@ async def test_a_give_up_a_live_drive_turns_away_moves_the_deadline_and_the_driv
     assert [(f["key"], f["status"]) for f in tools] == [("deliver_tool", PARK_COMPLETION_SUCCEEDED)]
     assert not await wired.store.continuation_due_present(wired.fake, "lv")
     assert events.events == []
+
+
+def _turned_away(monkeypatch) -> list[str]:
+    """Every resume meets a live drive of its step; the ids of the resumes attempted."""
+    attempted: list[str] = []
+
+    async def _live(tool, interaction_id, *_args, **_kwargs):
+        attempted.append(interaction_id)
+        raise DriveInProgressError("thread-1", interaction_id)
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _live)
+    return attempted
+
+
+def _assert_turned_away_at_info(caplog, interaction_id: str) -> None:
+    logged = [rec for rec in caplog.records if interaction_id in rec.getMessage()]
+    assert [(rec.levelno, rec.exc_info) for rec in logged] == [(logging.INFO, None)]
+    assert "a live drive turned its resume away" in logged[0].getMessage()
+    assert [rec for rec in caplog.records if rec.levelno >= logging.ERROR] == []
+
+
+async def test_a_redelivered_resume_a_live_drive_turns_away_moves_the_deadline_and_delivers_nothing(
+    wired, monkeypatch, tools, seams, events, caplog
+):
+    attempted = _turned_away(monkeypatch)
+    await owe_continuation(wired, _addressed("ra", "rd-ra"), deadline_ms=now_ms() + 60_000)
+    key = wired.store.continuation_due_key("ra")
+    owed = await wired.fake.hgetall(key)
+    caplog.set_level(logging.INFO)
+    before = now_ms()
+
+    assert await reaper_module.redeliver_due_continuations_once() == 1
+    await await_continuation_tasks()
+
+    assert attempted == ["ra"]
+    record = await wired.fake.hgetall(key)
+    assert int(record.pop("deadline_ms")) >= before + wired.settings.idle_ttl_seconds * 1000
+    # Nothing but the deadline and the claim's own attempt count moved: the backoff goes on.
+    assert record == {name: value for name, value in owed.items() if name != "deadline_ms"} | {
+        "attempts": str(int(owed["attempts"]) + 1)
+    }
+    assert await wired.fake.zscore(wired.store.continuation_due_index_key, "ra") > before
+    assert await wired.store.run_members(wired.fake, "rd-ra") == ["ra"]
+    assert tools == []
+    assert events.events == []
+    _assert_turned_away_at_info(caplog, "ra")
+
+
+async def test_an_answers_first_resume_a_live_drive_turns_away_moves_the_deadline(
+    wired, monkeypatch, tools, seams, caplog
+):
+    key = wired.store.continuation_due_key("fa")
+
+    async def _live_near_the_deadline(*_args, **_kwargs):
+        await wired.fake.hset(key, "deadline_ms", str(now_ms() + 60_000))
+        raise DriveInProgressError("thread-1", "fa")
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _live_near_the_deadline)
+    await wired.store.add(wired.fake, async_req(wired.store, iid="fa"), idle_ttl=86400, continuation_fingerprint="fp-1")
+    caplog.set_level(logging.INFO)
+    before = now_ms()
+
+    with bound_caller_identity("answerer-x", is_admin=True):
+        await ops.answer_interaction("fa", "go")
+    await await_continuation_tasks()
+
+    assert int(await wired.fake.hget(key, "deadline_ms")) >= before + wired.settings.idle_ttl_seconds * 1000
+    assert tools == []
+    _assert_turned_away_at_info(caplog, "fa")
+
+
+async def test_a_turned_away_resume_whose_record_was_cleared_meanwhile_writes_none(wired, monkeypatch, tools, seams):
+    await owe_continuation(wired, _addressed("cm", "rd-cm"), deadline_ms=now_ms() + 60_000)
+
+    async def _live_then_delivered(*_args, **_kwargs):
+        await wired.store.clear_continuation_due(wired.fake, "cm")
+        raise DriveInProgressError("thread-1", "cm")
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _live_then_delivered)
+    assert await reaper_module.redeliver_due_continuations_once() == 1
+    await await_continuation_tasks()
+
+    assert await wired.fake.hgetall(wired.store.continuation_due_key("cm")) == {}
+    assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(days=9)) == []
+    assert tools == []
+
+
+async def test_a_redelivered_resume_that_raises_anything_else_logs_at_error_and_moves_nothing(
+    wired, monkeypatch, tools, seams, caplog
+):
+    async def _broken(*_args, **_kwargs):
+        raise RuntimeError("the drive broke")
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _broken)
+    deadline_ms = now_ms() + 60_000
+    await owe_continuation(wired, _addressed("br", "rd-br"), deadline_ms=deadline_ms)
+    caplog.set_level(logging.INFO)
+
+    assert await reaper_module.redeliver_due_continuations_once() == 1
+    with pytest.raises(RuntimeError, match="the drive broke"):
+        await await_continuation_tasks()
+
+    assert await wired.fake.hget(wired.store.continuation_due_key("br"), "deadline_ms") == str(deadline_ms)
+    assert tools == []
+    errors = [rec.getMessage() for rec in caplog.records if rec.levelno >= logging.ERROR]
+    assert errors == ["interaction br continuation 'resume_tool' failed"]
+
+
+async def test_a_live_receivers_resume_a_live_drive_turns_away_resolves_the_park_and_raises(
+    wired, monkeypatch, tools, seams
+):
+    _turned_away(monkeypatch)
+    await owe_continuation(wired, _addressed("lr", "rd-lr"))
+
+    with pytest.raises(DriveInProgressError):
+        await drive_resumed_run(
+            wired,
+            tool="resume_tool",
+            interaction_id="lr",
+            delivery=_ADDRESS,
+            run_delivery_id="rd-lr",
+            receives_outcome=True,
+        )
+
+    assert not await wired.store.continuation_due_present(wired.fake, "lr")
+    assert tools == []
 
 
 async def _ends_with_a_terminal() -> Any:

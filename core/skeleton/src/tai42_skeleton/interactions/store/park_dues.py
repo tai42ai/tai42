@@ -84,19 +84,47 @@ class _StoreParkDues(_StoreWritesBase):
                     return True
 
     async def mark_drive_alive(self, r: Redis, due: ContinuationDue | KillDue, horizon: int) -> bool:
-        """Move ``due``'s deadline to one ``horizon`` (seconds) from now: an attempt met a live drive.
+        """Move ``due``'s deadline to one ``horizon`` (seconds) from now: an attempt on it met a live drive.
 
-        One write for either record: ``deadline_ms`` now plus the horizon, ``giveup_since`` dropped, the
-        record's TTL refreshed to its backstop and the run index's set or extended to it and, for a
-        kill-due record, the run's taken-down mark's extended to it. ``False``, nothing written, where
-        the record no longer stands.
+        ``False``, nothing written, where the record no longer stands.
         """
         if isinstance(due, KillDue):
-            record_key = self.kill_due_key(due.interaction_id)
-            ttl_horizons = records.KILL_DUE_TTL_HORIZONS
-        else:
-            record_key = self.continuation_due_key(due.interaction_id)
-            ttl_horizons = records.CONTINUATION_DUE_TTL_HORIZONS
+            return await self._move_deadline(
+                r,
+                self.kill_due_key(due.interaction_id),
+                records.KILL_DUE_TTL_HORIZONS,
+                due.run_delivery_id,
+                horizon,
+                of_kill=True,
+            )
+        return await self.mark_resume_drive_alive(r, due.interaction_id, due.run_delivery_id, horizon)
+
+    async def mark_resume_drive_alive(
+        self, r: Redis, interaction_id: str, run_delivery_id: str | None, horizon: int
+    ) -> bool:
+        """Move the deadline of ``interaction_id``'s continuation-due record to one ``horizon`` (seconds) from now.
+
+        ``False``, nothing written, where the record no longer stands.
+        """
+        return await self._move_deadline(
+            r,
+            self.continuation_due_key(interaction_id),
+            records.CONTINUATION_DUE_TTL_HORIZONS,
+            run_delivery_id,
+            horizon,
+            of_kill=False,
+        )
+
+    async def _move_deadline(
+        self, r: Redis, record_key: str, ttl_horizons: int, run_delivery_id: str | None, horizon: int, *, of_kill: bool
+    ) -> bool:
+        """Move the deadline of the owed record at ``record_key`` to one ``horizon`` (seconds) from now.
+
+        One write for either record: ``deadline_ms`` now plus the horizon, ``giveup_since`` dropped, the
+        record's TTL refreshed to its backstop of ``ttl_horizons`` and the run index's set or extended to
+        it and, for a kill-due record (``of_kill``), the run's taken-down mark's extended to it.
+        ``False``, nothing written, where the record no longer stands.
+        """
         async with r.pipeline() as pipe:
             while True:
                 try:
@@ -109,10 +137,10 @@ class _StoreParkDues(_StoreWritesBase):
                     pipe.hset(record_key, "deadline_ms", str(deadline_ms))
                     pipe.hdel(record_key, "giveup_since")
                     pipe.expire(record_key, record_ttl)
-                    if due.run_delivery_id is not None:
-                        self._queue_run_index_extend(pipe, due.run_delivery_id, record_ttl)
-                        if isinstance(due, KillDue):
-                            pipe.expire(self.run_killed_key(due.run_delivery_id), record_ttl, gt=True)
+                    if run_delivery_id is not None:
+                        self._queue_run_index_extend(pipe, run_delivery_id, record_ttl)
+                        if of_kill:
+                            pipe.expire(self.run_killed_key(run_delivery_id), record_ttl, gt=True)
                     await pipe.execute()
                 except WatchError:
                     continue

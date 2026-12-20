@@ -59,7 +59,7 @@ class RunsFilterQuery(BaseModel):
         default=None,
         description=(
             "Filter to one park lifecycle by interaction id — the caller's own parked dispatch's row "
-            "and its resume dispatch's row."
+            "and every resume dispatch's row."
         ),
     )
     outcome: RunOutcome | None = Field(default=None, description="Filter to one outcome.")

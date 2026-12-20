@@ -1,9 +1,9 @@
 """What reaches a paused step while it is driven is tried again until the drive ends, within the platform's horizon.
 
 Over ``model_call_bounds_stack``, whose redelivery delay and horizon are short: an answer redelivered while its run
-drives runs nothing twice; a call made once the answer was taken waits, the run's end delivered to its waiter; a
-takedown that meets the drive waits for its end and keeps the answer given; and a drive held past the horizon refuses
-the call.
+drives runs nothing twice and leaves a ``parked`` row per attempt; a call made once the answer was taken waits, the
+run's end delivered to its waiter; a takedown that meets the drive waits for its end and keeps the answer given; and a
+drive held past the horizon refuses the call.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from ._model_call_pause_support import (
     holding,
     paused_on,
     pending_with,
-    row_with,
+    rows_once_succeeded,
     run_subject,
     taken_from,
     waiting_call,
@@ -57,7 +57,11 @@ async def test_an_answer_redelivered_while_its_run_drives_runs_nothing_twice(
     await asyncio.sleep(4)  # noqa: TID251 — past the first redeliveries of the answer, one second and up apart
     stack.infra.redis.release(hold)
 
-    assert (await row_with(api, interaction_id, "continuation"))["outcome"] == "success"
+    rows = await rows_once_succeeded(api, interaction_id, "continuation")
+    outcomes = sorted(row["outcome"] for row in rows)
+    # The resume that drove the run ended it; each attempt its live drive turned away ended nothing.
+    assert len(outcomes) > 1, rows
+    assert outcomes == ["parked"] * (len(outcomes) - 1) + ["success"], rows
     assert len(decoded_records(stack, hold)) == 1
     assert len(llm_stub.requests) == 3
 

@@ -285,6 +285,37 @@ async def test_a_live_drive_moves_a_continuation_dues_deadline_and_ends_its_give
     assert await fake_redis.ttl(store.run_parks_key(_RID)) >= CONTINUATION_DUE_TTL_HORIZONS * _HORIZON
 
 
+async def test_a_live_drive_moves_a_resumes_deadline_by_its_ids(fake_redis):
+    store = InteractionStore("t:")
+    await _add(fake_redis, store, "a1")
+    await _answer(fake_redis, store, "a1")
+    await store.open_continuation_giveup(fake_redis, "a1", int(datetime.now(UTC).timestamp() * 1000))
+    score = await fake_redis.zscore(store.continuation_due_index_key, "a1")
+    fake_redis.time += _HORIZON
+
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    assert await store.mark_resume_drive_alive(fake_redis, "a1", _RID, _HORIZON)
+
+    record = await fake_redis.hgetall(store.continuation_due_key("a1"))
+    assert int(record["deadline_ms"]) >= before_ms + _HORIZON * 1000
+    assert "giveup_since" not in record
+    assert await fake_redis.zscore(store.continuation_due_index_key, "a1") == score
+    assert await fake_redis.ttl(store.continuation_due_key("a1")) == CONTINUATION_DUE_TTL_HORIZONS * _HORIZON
+    assert await fake_redis.ttl(store.run_parks_key(_RID)) >= CONTINUATION_DUE_TTL_HORIZONS * _HORIZON
+
+
+async def test_a_live_drive_moves_the_deadline_of_a_resume_with_no_run(fake_redis):
+    store = InteractionStore("t:")
+    await _add(fake_redis, store, "a1", run_delivery_id=None)
+    await _answer(fake_redis, store, "a1")
+
+    before_ms = int(datetime.now(UTC).timestamp() * 1000)
+    assert await store.mark_resume_drive_alive(fake_redis, "a1", None, 2 * _HORIZON)
+
+    moved = await _claim_continuation(fake_redis, store, "a1")
+    assert moved.deadline_ms >= before_ms + 2 * _HORIZON * 1000
+
+
 async def test_a_live_drive_moves_a_kill_dues_deadline_and_extends_the_runs_mark(fake_redis):
     store = InteractionStore("t:")
     await _add(fake_redis, store, "a1")
@@ -311,6 +342,7 @@ async def test_a_deadline_move_of_a_record_gone_writes_nothing(fake_redis):
     await store.clear_continuation_due(fake_redis, "a1")
 
     assert not await store.mark_drive_alive(fake_redis, due, _HORIZON)
+    assert not await store.mark_resume_drive_alive(fake_redis, "a1", _RID, _HORIZON)
 
     assert await fake_redis.hgetall(store.continuation_due_key("a1")) == {}
 
