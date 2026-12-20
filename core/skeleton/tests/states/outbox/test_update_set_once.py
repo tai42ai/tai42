@@ -18,6 +18,7 @@ from tai42_contract.states import AttachBody, StateAttach, StateBinding, StateTe
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import StateBatchWrite, StateDeclaration, StateSubject, WriteOrigin
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
@@ -167,11 +168,11 @@ async def _apply_side_by_side(monkeypatch: pytest.MonkeyPatch, *deliveries: Awai
     evaluated = asyncio.Barrier(len(deliveries))
 
     async def _together(*args: Any, **kwargs: Any) -> Any:
-        await evaluated.wait()
+        await asyncio.wait_for(evaluated.wait(), WAIT_TIMEOUT_S)
         return await insert(*args, **kwargs)
 
     monkeypatch.setattr(enqueue_mod, "insert_pending_save", _together)
-    async with asyncio.timeout(30):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await asyncio.gather(*deliveries)
     monkeypatch.setattr(enqueue_mod, "insert_pending_save", insert)
 
@@ -379,12 +380,16 @@ async def test_a_set_the_schema_refuses_is_evaluated_again(store: _Store, scope:
 
 async def _until_blocked_on_the_ledger() -> None:
     """Wait until a ledger insert waits for another transaction."""
-    async with asyncio.timeout(30):
-        while not await execute(
-            "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE %s",
-            ("INSERT INTO state_applied_ops%",),
-        ):
-            await asyncio.sleep(0.01)
+
+    async def _blocked() -> bool:
+        return bool(
+            await execute(
+                "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE %s",
+                ("INSERT INTO state_applied_ops%",),
+            )
+        )
+
+    await poll_until(_blocked)
 
 
 @pytest.mark.integration
@@ -400,16 +405,16 @@ async def test_a_delivery_waits_for_the_transaction_that_holds_its_key(
         async with store.svc._store.begin() as conn:
             await store.svc._store.record_write_set(f"tai42:park-binding-set:{scope}", conn=conn)
             begun.set()
-            await end.wait()
+            await park_until(end)
             if not committed:
                 raise ConnectionError("the holder's transaction is lost")
 
     holder = asyncio.create_task(_holder())
-    await begun.wait()
+    await wait_reached(begun, "the holder's hold of the key")
     waiting = asyncio.create_task(_apply(store, closing(store.state), scope))
     await _until_blocked_on_the_ledger()
     end.set()
-    async with asyncio.timeout(30):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         outcome, _ = await asyncio.gather(holder, waiting, return_exceptions=True)
         await waiting
 

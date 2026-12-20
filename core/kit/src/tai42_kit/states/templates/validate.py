@@ -156,13 +156,11 @@ def validate_template_document(doc: Any) -> StateTemplateDocument:
 
     The document must carry ``kind == "state-template"``; each parameter and declarations
     schema is a valid value schema, program names and params are jq identifiers, and every inline
-    jq body is non-empty. No body is compiled here: a body is a template the runtime renders before
-    it runs, so the save door renders and compiles every body
-    (:func:`~tai42_kit.states.templates.programs.compile_programs`). Raises
-    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation. The
-    document reaching here was parsed as a
-    :class:`~tai42_contract.states.models.StateTemplateDocument` at its door, so a parse error is a
-    fault of a stored document and propagates as pydantic's ``ValidationError``.
+    jq body is non-empty. No body is rendered or compiled here:
+    :func:`~tai42_kit.states.templates.programs.compile_programs` does both. Raises on the first
+    violation: pydantic's ``ValidationError`` where the document does not parse as a
+    :class:`~tai42_contract.states.models.StateTemplateDocument`,
+    :class:`~tai42_contract.states.errors.TemplateValidationError` on every other rule.
     """
     _require_type(doc, dict, where="template document")
     if doc.get("kind") != TEMPLATE_KIND:
@@ -197,8 +195,9 @@ def validate_template(doc: Any) -> StateTemplate:
 
     The document must carry a dict fragment ``schema`` (a by-id fragment is resolved by the
     caller first); then :func:`validate_template_document` and :func:`validate_template_fragment`.
-    Every body is rendered and compiled at the save door. Raises
-    :class:`~tai42_contract.states.errors.TemplateValidationError` on the first violation.
+    Raises on the first violation: pydantic's ``ValidationError`` where the document does not parse
+    as a :class:`~tai42_contract.states.models.StateTemplateDocument`,
+    :class:`~tai42_contract.states.errors.TemplateValidationError` on every other rule.
     """
     _require_type(doc, dict, where="template document")
     schema = _require_type(doc.get("schema"), dict, where="schema")
