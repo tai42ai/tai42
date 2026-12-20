@@ -6,8 +6,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("jq")
-
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 from tai42_kit.utils.data.jq_worker import JqSource, compile_and_evaluate_job, envelope
