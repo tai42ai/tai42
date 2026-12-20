@@ -40,9 +40,9 @@ pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
 
 async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_its_own_retire() -> None:
-    """An agent run as a background run calls its tools in child tasks (its tool node gathers
-    them); the call that drives a reload is still the run's work, so the retire it drives
-    leaves the run running and it records its real outcome."""
+    """A background tool run whose tool call runs in a child task (the run gathers it): the call
+    that drives a reload is still the run's work, so the retire it drives leaves the run running
+    and it records its real outcome."""
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
 
     install_boot("boot-app")
@@ -61,11 +61,11 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
         await asyncio.sleep(0)  # the reload's fleet wait runs after the swap
         outcome.append("tool call completed")
 
-    async def _agent_run() -> None:
+    async def _background_run() -> None:
         await asyncio.gather(_tool_call())
         outcome.append("run completed")
 
-    task = asyncio.create_task(_agent_run())
+    task = asyncio.create_task(_background_run())
     supervisor_mod._enroll_supervisor(task)
     task.add_done_callback(supervisor_mod._discard_supervisor)
     try:

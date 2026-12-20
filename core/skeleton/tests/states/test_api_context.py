@@ -1,7 +1,7 @@
 """The direct doors' state context and the live-door scope they share.
 
-The synchronous run-tool door, the background submit run, the MCP ``tools/call`` edge and the agent-run
-SSE doors all deposit the same :class:`StateContext` under the door the request entered through, for a
+The synchronous run-tool door, the background submit run, the MCP ``tools/call`` edge and the model-call
+door all deposit the same :class:`StateContext` under the door the request entered through, for a
 named subject, with the acting principal of the identity the guard bound, so an async park indexes
 under the caller's subject. Homed once here so the four doors cannot drift.
 """

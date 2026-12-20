@@ -273,7 +273,7 @@ def turn_timeout(monkeypatch: pytest.MonkeyPatch) -> Any:
 async def test_a_change_in_a_live_callers_turn_hands_its_roll_off_only_under_an_armed_turn_budget(
     monkeypatch: pytest.MonkeyPatch, turn_timeout: Any, budget: str | None, deferred_to: str | None
 ) -> None:
-    # Every live-caller door (MCP, ``tai tools run``, an agent run, a preset) runs its turn
+    # Every live caller's tool call reaches ``run_tool``, whose dispatch scope runs the turn
     # through ``turn_budget``: an armed budget bounds the turn, so its change hands the roll to
     # the member it runs in; with no budget set the turn is unbounded and rolls where it decides.
     turn_timeout(budget)

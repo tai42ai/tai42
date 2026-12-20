@@ -1,7 +1,7 @@
-"""The state context the direct tool/agent doors deposit with a caller's named subject.
+"""The state context the direct tool doors deposit with a caller's named subject.
 
 The synchronous run-tool door, the background-submit run, the MCP ``tools/call`` edge and the
-two agent-run SSE doors all start a run for a caller who may name its own subject. Each deposits
+model-call door all start a run for a caller who may name its own subject. Each deposits
 the same ambient :class:`~tai42_contract.states.StateContext` under the door the request entered
 through — the route's door the door table deposited at entry, or the MCP surface's (``mcp`` or
 ``sub-mcp``) — with the acting principal as ``actor`` and the named subject as the one resolvable
@@ -9,10 +9,10 @@ candidate (``None``: the request named none), so an async park of the run indexe
 subject and a later run on the same subject finds and resumes it. Homing the deposit here keeps the doors from
 carrying per-door copies that drift.
 
-The three live doors (the synchronous run-tool door, the MCP edge, the agent SSE doors) wrap their
+The three live doors (the synchronous run-tool door, the MCP edge, the model-call door) wrap their
 run in :func:`live_door_scope` — the run attribution and the subject context, both read from the
-identity the door bound — and refuse an un-encodable failed outcome through
-:func:`unencodable_outcome`.
+identity the door bound; the run-tool door and the MCP edge refuse an un-encodable failed outcome
+through :func:`unencodable_outcome`.
 """
 
 from __future__ import annotations

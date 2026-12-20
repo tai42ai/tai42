@@ -437,8 +437,8 @@ class _ConversationRouteFields(ParkableDoorMixin):
         default=None,
         min_length=1,
         description=(
-            "The api key the turn runs AS; its live stored grants authorize the agent run or "
-            "tool dispatch and every tool call the turn makes. Required with access control on, "
+            "The api key the turn runs AS; its live stored grants authorize the tool dispatch or "
+            "the session's input and every tool call the turn makes. Required with access control on, "
             "refused with it off, where the turn runs as the deployment."
         ),
     )
