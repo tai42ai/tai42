@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_status, submit
+from tai42_e2e.tool_runs import await_status, run_result, submit
 
 pytestmark = pytest.mark.needs("kind:interactions", "probe-tools")
 
@@ -35,26 +35,15 @@ def _subject(key: str) -> dict[str, str]:
     return {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": key}
 
 
-async def _run_tool(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str]) -> Any:
-    """The finished run's own value: the sync door's answer must be a ``result``."""
-    answer = await api.post(
-        "/api/run-tool",
-        json={"tool_name": tool_name, "arguments": arguments, "subject": subject},
-        expect=200,
-    )
-    assert answer["kind"] == "result", answer
-    return answer["result"]
-
-
 async def _parked_ids(api: Any, subject: dict[str, str]) -> list[str]:
     """The ids ``list_parked`` reports for ``subject`` — the platform's own subject-scoped read,
     driven through the run-tool door so it runs under that subject's deposited context."""
-    entries = await _run_tool(api, "list_parked", {}, subject)
+    entries = await run_result(api, "list_parked", {}, subject)
     return [entry["id"] for entry in entries]
 
 
 async def _parked_entry(api: Any, subject: dict[str, str], interaction_id: str) -> dict[str, Any] | None:
-    entries = await _run_tool(api, "list_parked", {}, subject)
+    entries = await run_result(api, "list_parked", {}, subject)
     return next((entry for entry in entries if entry["id"] == interaction_id), None)
 
 
@@ -64,7 +53,7 @@ async def test_sync_run_tool_door_carries_subject(replicas_stack: TaiStack, uniq
     other = _subject(uniq("other"))
     marker = uniq("sync-park")
 
-    parked = await _run_tool(
+    parked = await run_result(
         api, "e2e_async_park_driver", {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS}, subject
     )
     interaction_id = parked["interaction_id"]

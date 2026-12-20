@@ -15,7 +15,15 @@ _RUN_TOOL = "/api/run-tool"
 
 async def run_now(api: Any, tool_name: str, **arguments: Any) -> Any:
     """Run ``tool_name`` at ``api:tools`` and return its result."""
-    outcome = await api.post(_RUN_TOOL, json={"tool_name": tool_name, "arguments": arguments})
+    return await run_result(api, tool_name, arguments)
+
+
+async def run_result(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> Any:
+    """Run ``tool_name`` at ``api:tools``, under ``subject`` when given, and return its result."""
+    body: dict[str, Any] = {"tool_name": tool_name, "arguments": arguments}
+    if subject is not None:
+        body["subject"] = subject
+    outcome = await api.post(_RUN_TOOL, json=body)
     assert outcome["kind"] == "result", outcome
     return outcome["result"]
 

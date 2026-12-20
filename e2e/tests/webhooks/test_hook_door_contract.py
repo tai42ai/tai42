@@ -27,6 +27,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("probe-tools")
@@ -62,15 +63,8 @@ async def _run_tool(api: ApiClient, tool_name: str, arguments: dict[str, Any], s
     )
 
 
-async def _run_tool_result(api: ApiClient, tool_name: str, arguments: dict[str, Any], subject: dict[str, str]) -> Any:
-    """The finished run's own value: the answer must be a ``result``."""
-    answer = await _run_tool(api, tool_name, arguments, subject)
-    assert answer["kind"] == "result", answer
-    return answer["result"]
-
-
 async def _parked(api: ApiClient, subject: dict[str, str]) -> list[dict[str, Any]]:
-    return await _run_tool_result(api, "list_parked", {}, subject)
+    return await run_result(api, "list_parked", {}, subject)
 
 
 @pytest.mark.needs("store:redis")
@@ -153,7 +147,7 @@ async def test_hook_resume_of_a_caller_ask_waits_on_the_subject_and_a_later_run_
     )
 
     # A later run on the subject TAKES the waiting outcome (resume_parked with no payload = a take).
-    taken = await _run_tool_result(api, "resume_parked", {"interaction_id": outcome_id}, subject)
+    taken = await run_result(api, "resume_parked", {"interaction_id": outcome_id}, subject)
     assert taken["action"] == "taken", taken
     assert answer in json.dumps(taken), taken
     # The take consumed it — the subject no longer lists the outcome.

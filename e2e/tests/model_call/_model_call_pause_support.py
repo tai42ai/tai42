@@ -22,6 +22,7 @@ from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.runs_index import listed
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
 #: The probe tool that asks asynchronously.
@@ -95,10 +96,7 @@ def run_subject(key: str) -> dict[str, str]:
 
 async def ran_on(stack: TaiStack, subject: dict[str, str], tool: str, arguments: dict[str, Any]) -> Any:
     """The result of ``tool`` run on ``subject`` through the tools door, which admits an administrator alone."""
-    body = {"tool_name": tool, "arguments": arguments, "subject": subject}
-    ran = await stack.api().post("/api/run-tool", json=body)
-    assert ran["kind"] == "result", ran
-    return ran["result"]
+    return await run_result(stack.api(), tool, arguments, subject)
 
 
 async def entries_on(stack: TaiStack, subject: dict[str, str]) -> list[dict[str, Any]]:
