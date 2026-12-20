@@ -28,13 +28,13 @@ dependencies = [
     "tai42-contract>=38.0,<39",
     # Generic leaf helpers + pooled-client framework. Extras: the LLM stack
     # (agent facets, checkpoint/store registries), jq (hooks + policy
-    # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. The floor
-    # names the first release carrying `tai42_kit.fork_gate`, which the reload gate
-    # holds around every reload body, `tai42_kit.process_lock`, the lock the reload
-    # gate and the config-write lock hold, `tai42_kit.signals` +
-    # `tai42_kit.backend` (signal_chain, BackendDispatchSettings), which the backend
-    # CLI and the dispatch settings use, and `tai42_kit.states.apply`, the op apply
-    # the states store and service run.
+    # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. Used directly:
+    # `tai42_kit.fork_gate`, which the reload gate holds around every reload body,
+    # `tai42_kit.process_lock`, the lock the reload gate and the config-write lock
+    # hold, `tai42_kit.signals` + `tai42_kit.backend` (signal_chain,
+    # BackendDispatchSettings), which the backend CLI and the dispatch settings use,
+    # and `tai42_kit.states.apply`, the op apply the states store and service run.
+    # The floor is rewritten by scripts/range_sync.py at release.
     "tai42-kit[llm,jq,uvicorn,redis,postgres]>=35.1,<36",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.

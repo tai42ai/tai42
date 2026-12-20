@@ -25,14 +25,13 @@ classifiers = [
 dependencies = [
     # The pure interface contract the plugin registers through — the Sandbox ABC,
     # the session models, the SandboxPolicy, the error family, PluginItemKind.SANDBOX,
-    # and the tai42_app.sandboxes facet. The floor names the contract minor that
-    # first ships the sandbox contract module.
+    # and the tai42_app.sandboxes facet.
     # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
-    # TaiBaseSettings + settings cache and the sandbox lifecycle base. The floor
-    # names the first kit minor carrying `tai42_kit.sandbox` (ManagedSandbox,
-    # ManagedSandboxSession, SandboxDispatchSettings, the conformance suite), which
-    # this provider builds on.
+    # TaiBaseSettings + settings cache and the sandbox lifecycle base:
+    # `tai42_kit.sandbox` (ManagedSandbox, ManagedSandboxSession,
+    # SandboxDispatchSettings, the conformance suite), which this provider builds on.
+    # The floor is rewritten by scripts/range_sync.py at release.
     "tai42-kit[redis]>=35.1,<36",
     # Pure-python async Docker Engine API client over aiohttp; the provider drives a
     # REMOTE engine through it and spawns no local process. Pinned to a line that
