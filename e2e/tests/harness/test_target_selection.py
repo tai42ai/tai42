@@ -67,6 +67,56 @@ def test_tests_the_target_cannot_serve_are_left_out(pytester: pytest.Pytester, a
     )
 
 
+_MARKED_SUITE = """
+import pytest
+
+@pytest.mark.needs("kind:storage")
+def test_met():
+    pass
+
+@pytest.mark.needs("process")
+def test_built_only():
+    pass
+
+@pytest.mark.slow
+@pytest.mark.needs("mutable")
+def test_unprovided_and_slow():
+    pass
+
+@pytest.mark.slow
+@pytest.mark.needs("kind:storage")
+def test_met_and_slow():
+    pass
+"""
+
+
+def test_the_count_is_of_the_runs_own_selection(pytester: pytest.Pytester, against_target: str) -> None:
+    pytester.makeini("[pytest]\nmarkers =\n    slow: a test the run's own -m leaves out\n")
+    pytester.makepyfile(test_inner=_MARKED_SUITE)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-m", "not slow")
+
+    result.assert_outcomes(passed=1, deselected=3)
+    result.stdout.fnmatch_lines(
+        [
+            f"*left out against the e2e target {against_target}*",
+            "1 test: needs process (*): only a stack this run builds has it",
+        ]
+    )
+    result.stdout.no_fnmatch_line("*mutable*")
+
+
+@pytest.mark.usefixtures("against_target")
+def test_an_unknown_need_fails_collection_where_the_runs_own_selection_leaves_it_out(pytester: pytest.Pytester) -> None:
+    pytester.makeini("[pytest]\nmarkers =\n    slow: a test the run's own -m leaves out\n")
+    pytester.makepyfile(
+        test_inner='import pytest\n\n@pytest.mark.slow\n@pytest.mark.needs("bogus")\ndef test_unknown():\n    pass\n'
+    )
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-m", "not slow")
+
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines(["*test_inner.py::test_unknown: unknown need(s) bogus*"])
+
+
 def test_a_selection_the_target_empties_exits_no_tests(pytester: pytest.Pytester, against_target: str) -> None:
     pytester.makepyfile(test_inner='import pytest\n\n@pytest.mark.needs("process")\ndef test_built_only():\n    pass\n')
     result = pytester.runpytest_subprocess("-p", "no:cacheprovider")

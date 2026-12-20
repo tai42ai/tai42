@@ -3,8 +3,6 @@
  * (two projects) against a stand-in target this test serves, and the run keeps only what
  * the target can serve. The stand-in answers `/api/system/kinds` behind its key with
  * storage on and accounts off, and the bare origin provides no declared fact.
- *
- * Chromium-only: it drives no browser, so the firefox/webkit projects `testIgnore` it.
  */
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';

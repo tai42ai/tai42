@@ -119,21 +119,26 @@ def declared_needs(item: pytest.Item) -> list[str] | None:
     return [str(need) for marker in markers for need in marker.args]
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Check every declared need against the vocabulary, and against an e2e target
-    leave out of the run (deselect) each test the target cannot serve, counting its
-    reason for the terminal summary."""
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
+    """Check every collected test's declared needs against the vocabulary; then, once
+    every other selection of the run (``-m``, ``-k``, sharding) has run, against an
+    e2e target leave out of the run (deselect) each remaining test the target cannot
+    serve, counting its reason for the terminal summary."""
+    for item in items:
+        try:
+            check_needs(declared_needs(item) or [])
+        except TargetError as exc:
+            raise pytest.UsageError(f"{item.nodeid}: {exc}") from exc
+    result = yield
     target = _target
+    if target is None:
+        return result
     kept: list[pytest.Item] = []
     left_out: list[pytest.Item] = []
     reasons: Counter[str] = Counter()
     for item in items:
-        needs = declared_needs(item)
-        try:
-            check_needs(needs or [])
-        except TargetError as exc:
-            raise pytest.UsageError(f"{item.nodeid}: {exc}") from exc
-        reason = target.unmet(needs) if target is not None else None
+        reason = target.unmet(declared_needs(item))
         if reason is None:
             kept.append(item)
         else:
@@ -143,6 +148,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if left_out:
         config.hook.pytest_deselected(items=left_out)
         items[:] = kept
+    return result
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
