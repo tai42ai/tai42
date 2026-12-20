@@ -387,6 +387,36 @@ async def test_no_address_with_subject_writes_a_waiting_outcome(wired, monkeypat
     assert outcome.result == {"status": "success", "value": 5}
 
 
+def _nan_result(_a):
+    return {"value": float("nan")}
+
+
+def _nan_failure(_a):
+    raise RunTerminalFailed({"score": float("inf")})
+
+
+@pytest.mark.parametrize("resume", [_nan_result, _nan_failure], ids=["succeeded", "failed"])
+async def test_a_subject_outcome_json_cannot_carry_is_stored_failed_naming_the_cause(
+    wired, monkeypatch, caplog, resume
+):
+    _wire_tools(monkeypatch, {"resume_tool": resume})
+    candidates = SubjectCandidates(target_kind="tool", target_name="tool-a", by_kind={"person": "p1"})
+    caplog.set_level(logging.ERROR)
+
+    await drive_resumed_run(wired, tool="resume_tool", delivery=None, run_delivery_id="rd-1", candidates=candidates)
+
+    outcome = await wired.store.claim_outcome(wired.fake, run_completion_id("rd-1"))
+    assert outcome is not None
+    assert outcome.status == "failed"
+    [(key, text)] = outcome.result.items()
+    assert key == "tai42:outcome_not_json"
+    assert "holds a number JSON cannot carry" in text
+    assert not await _due_present(wired, "iid-1")
+    [logged] = [rec for rec in caplog.records if "its outcome cannot be stored" in rec.getMessage()]
+    assert logged.exc_info is not None
+    assert "holds a number JSON cannot carry" in str(logged.exc_info[1])
+
+
 async def test_no_address_no_subject_drops_the_outcome(wired, monkeypatch, caplog):
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda _a: {"status": "success"}})
     caplog.set_level(logging.INFO)

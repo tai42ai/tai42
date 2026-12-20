@@ -183,7 +183,7 @@ def execution_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Access control off for the ``runs_as`` write rule, the acting-principal resolution and the ownership rule."""
+    """Access control off for the rest of the test, for every reader of the access-control settings."""
     set_access_control(monkeypatch, enable=False)
 
 

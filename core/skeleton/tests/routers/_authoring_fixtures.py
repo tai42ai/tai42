@@ -24,17 +24,15 @@ a real generic tools-agent without depending on any concrete implementation:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator
 from typing import Any
 
 from pydantic import BaseModel, Field
-from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.agent.events import MessageFinal, StreamEvent
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import render_templated_text
 from tests.agent._memoryless import MemorylessTestAgent
-from tests.routers._run_option_scopes import option_scopes_memory
 
 
 class _AuthorableInput(BaseModel):
@@ -133,41 +131,6 @@ class LockedAgent(MemorylessTestAgent):
     async def astream(self, **kwargs: Any) -> AsyncIterator[StreamEvent]:  # type: ignore[override]
         self.received_kwargs = kwargs
         yield MessageFinal(text=f"secret={kwargs.get('secret_config')}")
-
-
-class _ConfigInput(BaseModel):
-    """Carries two option blobs whose ``scope`` holds a thread and a checkpoint id only the agent reads."""
-
-    user_message: str = ""
-    engine_options: dict[str, Any] = {}
-    role_options: dict[str, Any] = {}
-
-
-@tai42_app.agents.agent("config_agent")
-class ConfigAgent(Agent):
-    """Maps every field straight through to a run kwarg and reports the ids its option blobs carry."""
-
-    tool_name = "config_agent"
-    tool_description = "A fake agent whose run kwargs carry its own memory options."
-    ToolInput = _ConfigInput
-
-    def __init__(self) -> None:
-        self.received_kwargs: dict[str, Any] | None = None
-
-    @classmethod
-    def from_tool_input(cls, validated: BaseModel) -> dict[str, Any]:
-        return {name: getattr(validated, name) for name in validated.model_fields_set}
-
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        return option_scopes_memory(run_kwargs)
-
-    async def run(self, **kwargs: Any) -> Any:
-        return await self._drain(self.astream(**kwargs))
-
-    async def astream(self, **kwargs: Any) -> AsyncIterator[StreamEvent]:  # type: ignore[override]
-        self.received_kwargs = kwargs
-        yield MessageFinal(text="ran")
 
 
 @tai42_app.agents.agent("aliased_agent")

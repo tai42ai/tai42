@@ -71,11 +71,19 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
         await _get_refusal(session, "held", SandboxIsADirectoryError, "a directory")
 
         await make_symbolic_link(session, "held", "heldlink")
-        if await session.get_file("heldlink/b.txt") != b"b":
-            raise AssertionError("get_file through a symbolic link on the path did not read what it resolves to")
+        await expect_file_as_put(
+            session,
+            "heldlink/b.txt",
+            b"b",
+            "get_file through a symbolic link on the path did not read what it resolves to",
+        )
         await session.put_file("heldlink/c.txt", b"c")
-        if await session.get_file("held/c.txt") != b"c":
-            raise AssertionError("put_file through a symbolic link on the path did not write what it resolves to")
+        await expect_file_as_put(
+            session,
+            "held/c.txt",
+            b"c",
+            "put_file through a symbolic link on the path did not write what it resolves to",
+        )
     finally:
         await session.destroy()
 

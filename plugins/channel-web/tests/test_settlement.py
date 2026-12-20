@@ -17,12 +17,11 @@ from tai42_channel_web.store import settlement as settlement_module
 from tai42_channel_web.store.questions import QuestionRecord, claim_question, question_end_key, reserve_question
 from tai42_channel_web.store.settlement import restore_question, settle_question
 
-from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, _deadline
+from .conftest import CALLBACK, IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, FakeRedis, _deadline
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
 _QUESTION_KEY = "channel:web:question:int-1"
-TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def _record(seconds: float = 600) -> QuestionRecord:

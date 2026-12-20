@@ -20,11 +20,9 @@ from tai42_channel_web.store.transcript import (
     read_backlog_batch,
 )
 
-from .conftest import CALLBACK, IDENTITY, VISITOR_ID, FakeRedis, _deadline
+from .conftest import CALLBACK, IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, FakeRedis, _deadline
 
 pytestmark = pytest.mark.usefixtures("web_env")
-
-TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def _entries(fake: FakeRedis) -> list[tuple[str, dict[str, str]]]:

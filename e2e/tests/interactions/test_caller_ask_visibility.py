@@ -32,27 +32,6 @@ pytestmark = [
 ]
 
 
-def _subject(key: str) -> dict[str, str]:
-    return {"target_kind": "tool", "target_name": "held_run", "kind": "person", "key": key}
-
-
-async def _submit(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str] | None = None) -> str:
-    body: dict[str, Any] = {"tool_name": tool_name, "arguments": arguments}
-    if subject is not None:
-        body["subject"] = subject
-    submitted = await api.post("/api/tool-runs", json=body, expect=202)
-    return submitted["run_id"]
-
-
-async def _await_run_result(api: Any, run_id: str, *, deadline: float = 20.0) -> Any:
-    async def _reached() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(_reached, deadline=deadline, message=f"run {run_id} never succeeded")
-    return view["result"]
-
-
 async def test_a_caller_ask_stays_off_the_human_pending_surfaces(
     replicas_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:

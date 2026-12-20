@@ -404,22 +404,27 @@ async def _expect_no_marker_in_the_directory_transfer(session: SandboxSession, r
         if await (await runtime_of(session))._get_file(marker) != kept:
             raise AssertionError(f"a tar put at the root as {root!r} with an entry {shape} wrote the marker")
     await session.put_file(root, tar_of(("file", "rootlink/other.txt", root.encode())), directory=True)
-    if await session.get_file("other.txt") != root.encode():
-        raise AssertionError(f"a tar put at the root as {root!r} landing beside the marker did not land")
+    await expect_file_as_put(
+        session, "other.txt", root.encode(), f"a tar put at the root as {root!r} landing beside the marker did not land"
+    )
     await session.put_file(root, got, directory=True)
-    if await (await runtime_of(session))._get_file(marker) != kept or await session.get_file("seen.txt") != b"seen":
-        raise AssertionError(f"a directory get of the root as {root!r} put back wrote the marker or lost a file")
+    put_back = f"a directory get of the root as {root!r} put back wrote the marker or lost a file"
+    if await (await runtime_of(session))._get_file(marker) != kept:
+        raise AssertionError(put_back)
+    await expect_file_as_put(session, "seen.txt", b"seen", put_back)
     await _expect_platform_s(session.get_file("mark"), "mark")
     await session.put_file(root, tar_of(("sym", "mark", "seen.txt")), directory=True)
-    if await session.get_file("mark") != b"seen" or await (await runtime_of(session))._get_file(marker) != kept:
-        raise AssertionError(f"a link replacing the link to the marker, put at the root as {root!r}, did not land")
+    relinked = f"a link replacing the link to the marker, put at the root as {root!r}, did not land"
+    await expect_file_as_put(session, "mark", b"seen", relinked)
+    if await (await runtime_of(session))._get_file(marker) != kept:
+        raise AssertionError(relinked)
     await session.put_file(root, tar_of(("sym", "mark", SESSION_MARKER_NAME)), directory=True)
     await _expect_platform_s(session.get_file("mark"), "mark")
     await session.put_file(root, tar_of(("sym", "m", SESSION_MARKER_NAME), ("file", "m", b"mine")), directory=True)
-    if await (await runtime_of(session))._get_file(marker) != kept or await session.get_file("m") != b"mine":
-        raise AssertionError(
-            f"a file replacing the tar's link to the marker, put at the root as {root!r}, did not land"
-        )
+    replaced = f"a file replacing the tar's link to the marker, put at the root as {root!r}, did not land"
+    if await (await runtime_of(session))._get_file(marker) != kept:
+        raise AssertionError(replaced)
+    await expect_file_as_put(session, "m", b"mine", replaced)
 
 
 async def _expect_platform_s(call: Awaitable[object], path: str) -> None:

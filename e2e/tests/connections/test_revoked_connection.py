@@ -23,7 +23,7 @@ from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.principals import disable_principal, enable_principal
 from tai42_e2e.session_log import event, event_names
 from tai42_e2e.session_rows import state
-from tai42_e2e.session_setup import close, opened, person_key, template
+from tai42_e2e.session_setup import REPORT_CREDENTIALS, close, opened, person_key, template
 from tai42_e2e.signin_fallback import fallback_credential
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_FALLBACK_SETTING, SIGNIN_KIND
@@ -103,7 +103,7 @@ async def test_an_owner_s_revoked_connection_refuses_the_turn_naming_it_with_the
     await start_connect(api, SIGNIN_CONNECTOR, way="form", fields={"token": "e2e-revoked-turn"})
     await _ended_and_enabled(stack, owner)
     # The end passed the owner's templates to the administrator, so the owner writes this one after it.
-    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings={"report_credentials": True})
+    agent = await template(api, uniq, kind=SIGNIN_KIND, kind_settings=REPORT_CREDENTIALS)
 
     stack.restart_with_env({SIGNIN_FALLBACK_SETTING: fallback_credential("form", {"token": "e2e-sign-in-fallback"})})
     try:

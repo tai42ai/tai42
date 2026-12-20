@@ -38,11 +38,11 @@ def _by_name(pairs: Iterable[tuple[str, ReferenceHolder]]) -> dict[str, list[Ref
 
 
 async def _schedule_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-    # Read every schedule's fired tool from the cross-backend export surface
-    # (``backend_export_schedules``), whose ``ScheduleRecord`` rows name it in ``tool`` — the
-    # backend splits its own tool-name key out of the stored job. This catches EVERY schedule
-    # that fires a tool, including operator-named ones, not only the platform's derived
-    # ``<tool>_<hex>`` name convention.
+    # Read every schedule's target from the cross-backend export surface
+    # (``backend_export_schedules``): a ``ScheduleRecord`` fires a tool where its ``target_kind``
+    # is ``"tool"``, naming it in ``target_name``. This catches EVERY schedule that fires a tool,
+    # including operator-named ones, not only the platform's derived ``<tool>_<hex>`` name
+    # convention.
     from tai42_skeleton.operations import NotSupportedError
     from tai42_skeleton.operations.schedules import export_schedules_raw
     from tai42_skeleton.tools.binding import UnknownToolError

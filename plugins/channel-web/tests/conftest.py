@@ -475,6 +475,8 @@ SESSION_TOKEN = "MZ3n-visitor_session-token-0123456789"
 VISITOR_ID = "vis-0123456789ab"
 #: The transcript stream of the visitor :data:`VISITOR_ID` on :data:`IDENTITY`.
 TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
+#: The working-signal stream of the visitor :data:`VISITOR_ID` on :data:`IDENTITY`.
+WORKING_KEY = f"channel:web:working:{IDENTITY}:{VISITOR_ID}"
 CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
 # The question doors' one refusal for a question the visitor may not act on, whatever the cause.
 QUESTION_GONE = {"error": QUESTION_NOT_FOUND, "code": "question_gone"}

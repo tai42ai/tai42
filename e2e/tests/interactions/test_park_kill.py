@@ -45,7 +45,6 @@ import pytest
 
 from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.probe_records import first_record, record_values, single_record
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.stack import TaiStack
@@ -153,21 +152,6 @@ async def _parked_interaction(stack: TaiStack, marker: str) -> str:
         stack, f"tool_target_park:{marker}", deadline=25.0, message="the route-started user ask never parked"
     )
     return park["interaction_id"]
-
-
-async def _pending_by_question(api: ApiClient) -> dict[str, str]:
-    """Every pending interaction ``api``'s caller lists, ``{question: interaction id}``."""
-    return {item["question"]: item["interaction_id"] for item in await pending_items(api)}
-
-
-async def _both_parked(api: ApiClient, own_question: str, nested_question: str) -> dict[str, str]:
-    """The pending interactions by question, once the run parked on both its own and its nested ask."""
-
-    async def parked() -> dict[str, str] | None:
-        pending = await _pending_by_question(api)
-        return pending if own_question in pending and nested_question in pending else None
-
-    return await wait_for_async(parked, deadline=60.0, message="the run never parked on both asks")
 
 
 def _api(stack: TaiStack, token: str) -> ApiClient:

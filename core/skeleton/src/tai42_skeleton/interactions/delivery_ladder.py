@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
@@ -32,10 +32,14 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 # The failed-terminal outcome of a park whose continuation identity cannot be bound: the refusal's
 # one text, which a subject-tracked failure stores as the error a subject owner reads.
 _IDENTITY_UNBOUND_OUTCOME_KEY: Final[str] = "tai42:identity_unbound"
+# The failed-terminal outcome a subject-tracked run is stored with where its own outcome holds a value
+# JSON cannot carry: the refusal's text, the error a subject owner reads.
+_OUTCOME_NOT_JSON_OUTCOME_KEY: Final[str] = "tai42:outcome_not_json"
 
 logger = logging.getLogger(__name__)
 
@@ -169,20 +173,15 @@ async def deliver_terminal(
         await leave_running_membership(store, interaction_id=interaction_id, candidates=candidates)
         return
     if candidates is not None and candidates.by_kind:
-        # No address, but a subject: park the terminal for whoever next runs on the subject. Its
-        # Redis TTL is a BACKSTOP at twice the retention horizon; the reaper's retention sweep drops
-        # it one horizon out with a loud event, so it never leaves silently by the TTL alone.
-        async with client_ctx(RedisClient, interactions_settings().redis) as r:
-            await store.add_outcome(
-                r,
-                completion_id=completion_id,
-                interaction_id=interaction_id,
-                status="finished" if status == PARK_COMPLETION_SUCCEEDED else "failed",
-                result=outcome,
-                candidates=candidates,
-                retention_ttl=2 * interactions_settings().idle_ttl_seconds,
-                run_delivery_id=run_delivery_id,
-            )
+        await _park_waiting_outcome(
+            store,
+            interaction_id=interaction_id,
+            completion_id=completion_id,
+            outcome=outcome,
+            status=status,
+            run_delivery_id=run_delivery_id,
+            candidates=candidates,
+        )
         return
     # Nobody waits on this run and nothing tracks it (a receiver-less run with no subject): the
     # outcome has no destination. A legitimate terminal, logged rather than delivered.
@@ -190,6 +189,46 @@ async def deliver_terminal(
         "interaction %s reached a terminal with no delivery address and no subject to track; outcome dropped",
         interaction_id,
     )
+
+
+async def _park_waiting_outcome(
+    store: InteractionStore,
+    *,
+    interaction_id: str,
+    completion_id: str,
+    outcome: Any,
+    status: str,
+    run_delivery_id: str,
+    candidates: SubjectCandidates,
+) -> None:
+    """Park the terminal as a waiting outcome for whoever next runs on the subject.
+
+    Its Redis TTL is a BACKSTOP at twice the retention horizon; the reaper's retention sweep drops it
+    one horizon out with a loud event, so it never leaves silently by the TTL alone. An outcome the
+    store refuses as one JSON cannot carry is parked FAILED instead, its outcome the refusal's text,
+    logged with its traceback: the refusal holds on every redelivery, so the run ends on it.
+    """
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
+
+        async def park(waiting_status: Literal["finished", "failed"], result: Any) -> None:
+            await store.add_outcome(
+                r,
+                completion_id=completion_id,
+                interaction_id=interaction_id,
+                status=waiting_status,
+                result=result,
+                candidates=candidates,
+                retention_ttl=2 * interactions_settings().idle_ttl_seconds,
+                run_delivery_id=run_delivery_id,
+            )
+
+        try:
+            await park("finished" if status == PARK_COMPLETION_SUCCEEDED else "failed", outcome)
+        except NonFiniteNumberError as refusal:
+            logger.exception(
+                "interaction %s (run %s) ends failed; its outcome cannot be stored", interaction_id, run_delivery_id
+            )
+            await park("failed", {_OUTCOME_NOT_JSON_OUTCOME_KEY: str(refusal)})
 
 
 async def deliver_run_outcome(

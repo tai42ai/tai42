@@ -45,7 +45,7 @@ _MANIFEST = {
         {
             "title": "ag",
             "module": "tests.routers._authoring_fixtures",
-            "include": ["authorable_agent", "role_agent", "aliased_agent", "locked_agent", "config_agent"],
+            "include": ["authorable_agent", "role_agent", "aliased_agent", "locked_agent"],
         }
     ],
 }
