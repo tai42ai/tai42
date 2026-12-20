@@ -149,32 +149,59 @@ def set_client_option(
 
     ``header`` marks ``path[-1]`` as an HTTP header name in a header mapping, compared without letter
     case (HTTP header names are case-insensitive). ``also`` names other containers whose entries reach
-    the same client (a per-client override of ``path[0]``). A value the caller already set at that place
-    in any of them is refused as the same setting given twice, never overwritten.
+    the same client (a per-client override of ``path[0]``, merged over it one level deep): one the caller
+    set, holding its own ``path[1]`` where the path is deeper, gets the value too. A value the caller already set
+    at that place in any of them is refused as the same setting given twice, never overwritten; a null or
+    empty one is no value and is replaced.
     """
     taken = client_option_taken(kwargs, path, header=header, also=also)
     if taken is not None:
         refuse_twice(provider, flat, taken)
-    target = kwargs
-    for part in path[:-1]:
-        target[part] = dict(target.get(part) or {})
-        target = target[part]
-    target[path[-1]] = value
+    for container in (path[0], *also):
+        if container != path[0] and not _holds(kwargs, (container, *path[1:-1])):
+            continue
+        target = kwargs
+        for part in (container, *path[1:-1]):
+            target[part] = dict(target.get(part) or {})
+            target = target[part]
+        for key in [key for key in target if _same_option(key, path[-1], header=header)]:
+            del target[key]
+        target[path[-1]] = value
 
 
 def client_option_taken(
     kwargs: Mapping[str, Any], path: tuple[str, ...], *, header: bool = False, also: tuple[str, ...] = ()
 ) -> str | None:
-    """Where the caller already set the client option ``path`` in ``kwargs``, or ``None``.
+    """Where the caller already set the client option ``path`` in ``kwargs`` to a value, or ``None``.
 
-    ``header`` and ``also`` read as :func:`set_client_option` reads them.
+    ``header`` and ``also`` read as :func:`set_client_option` reads them; a null or empty value is none.
     """
-    last = path[-1]
     for container in (path[0], *also):
         node: Any = kwargs.get(container) or {}
         for part in path[1:-1]:
             node = (node or {}).get(part) or {}
-        taken = [key for key in node if (key.lower() == last.lower() if header else key == last)]
+        taken = [
+            key for key, value in node.items() if _same_option(key, path[-1], header=header) and not is_blank(value)
+        ]
         if taken:
             return _option_path((container, *path[1:-1], taken[0]))
     return None
+
+
+def is_blank(value: Any) -> bool:
+    """Whether a setting's value is null or empty, which counts as the setting not given."""
+    return value is None or value == ""
+
+
+def _same_option(key: str, name: str, *, header: bool) -> bool:
+    return key.lower() == name.lower() if header else key == name
+
+
+def _holds(kwargs: Mapping[str, Any], parts: tuple[str, ...]) -> bool:
+    """Whether the caller set ``kwargs[parts[0]]…[parts[-1]]``, whatever its value."""
+    node: Any = kwargs
+    for part in parts:
+        if not isinstance(node, Mapping) or part not in node:
+            return False
+        node = node[part]
+    return True

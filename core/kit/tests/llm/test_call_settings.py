@@ -5,6 +5,7 @@ variable set in the host's environment too, points it at a local stand-in that n
 the request the stand-in received. Each provider's package is an optional extra; its cases skip visibly without it.
 """
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -276,4 +277,157 @@ def test_a_classifier_callers_own_key_reaches_its_address(stub: ProviderStub) ->
 def test_a_classifier_call_naming_no_address_sends_the_deployments_key(stub: ProviderStub) -> None:
     deployment = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=stub.url)
     _classify({}, deployment)
+    assert _keys_seen(stub.requests[0]) == {_DEPLOYMENT_KEY}
+
+
+# -- a null or empty key or address is none ----------------------------------------------------------
+
+_BLANKS = [pytest.param(None, id="null"), pytest.param("", id="empty")]
+
+
+def _cases(names: dict[str, list[str]]) -> list[Any]:
+    return [
+        pytest.param(provider, name, blank, id=f"{provider}-{name}-{blank_id}")
+        for provider, provider_names in names.items()
+        for name in provider_names
+        for blank, blank_id in ((None, "null"), ("", "empty"))
+    ]
+
+
+# provider -> every name a test gives its key under
+_CHAT_KEYS = {
+    provider: ["api_key", *([_CHAT_KEY_NAMES[provider]] if provider in _CHAT_KEY_NAMES else [])]
+    for provider in PROVIDERS
+}
+# provider -> every name a test gives its address under
+_CHAT_ADDRESSES = {
+    provider: ["base_url", *([_CHAT_ADDRESS_NAMES[provider]] if provider in _CHAT_ADDRESS_NAMES else [])]
+    for provider in PROVIDERS
+}
+
+
+@pytest.mark.parametrize(("provider", "name", "blank"), _cases(_CHAT_KEYS))
+def test_a_chat_address_with_a_blank_key_sends_no_key_of_the_deployment(
+    stub: ProviderStub, provider: str, name: str, blank: str | None
+) -> None:
+    answer = _chat(provider, {**_chat_address(provider, stub), name: blank}).invoke("hello")
+    assert answer.text == "hi"
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+@pytest.mark.parametrize(("provider", "name", "blank"), _cases(_CHAT_ADDRESSES))
+def test_a_blank_chat_address_is_no_address(stub: ProviderStub, provider: str, name: str, blank: str | None) -> None:
+    deployment = LLMSettings(
+        model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=_flat_address(PROVIDERS, provider, stub)
+    )
+    _chat(provider, {name: blank}, deployment).invoke("hello")
+    assert _keys_seen(stub.requests[0]) == {_DEPLOYMENT_KEY}
+
+
+@pytest.mark.parametrize("container", ["client_kwargs", "sync_client_kwargs"])
+@pytest.mark.parametrize("blank", _BLANKS)
+def test_a_blank_ollama_authorization_header_is_no_key(stub: ProviderStub, container: str, blank: str | None) -> None:
+    given = {**_chat_address("ollama", stub), container: {"headers": {"Authorization": blank}}}
+    _chat("ollama", given).invoke("hello")
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+def test_an_ollama_address_with_no_user_name_carries_no_key(stub: ProviderStub) -> None:
+    # The library sends no credentials for an address whose user name is empty.
+    address = _flat_address(PROVIDERS, "ollama", stub).replace("http://", "http://:secret@")
+    _chat("ollama", {"base_url": address}).invoke("hello")
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+def test_an_ollama_address_with_a_user_name_and_no_password_is_the_callers_own_key(stub: ProviderStub) -> None:
+    address = _flat_address(PROVIDERS, "ollama", stub).replace("http://", "http://user:@")
+    _chat("ollama", {"base_url": address}).invoke("hello")
+    assert stub.requests[0].headers["authorization"] == "Basic dXNlcjo="
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+def test_an_ollama_override_of_the_headers_keeps_the_key_its_client_is_given(stub: ProviderStub) -> None:
+    given = {**_chat_address("ollama", stub), "sync_client_kwargs": {"headers": {"x-trace": "t"}}}
+    _chat("ollama", given).invoke("hello")
+    assert _keys_seen(stub.requests[0]) == set()
+    assert stub.requests[0].headers["x-trace"] == "t"
+
+
+@pytest.mark.parametrize("container", ["sync_client_kwargs", "async_client_kwargs"])
+@pytest.mark.parametrize("model", ["chat", "embedding"])
+def test_an_ollama_override_of_the_headers_keeps_the_address_credentials(
+    stub: ProviderStub, model: str, container: str
+) -> None:
+    targets = PROVIDERS if model == "chat" else EMBEDDING_PROVIDERS
+    address = _flat_address(targets, "ollama", stub).replace("http://", "http://user:secret@")
+    given = {"base_url": address, container: {"headers": {"x-trace": "t"}}}
+    if model == "chat":
+        built = _chat("ollama", given)
+        built.invoke("hello")
+        asyncio.run(built.ainvoke("hello"))
+    else:
+        built = _embed("ollama", given)
+        built.embed_documents(["hello"])
+        asyncio.run(built.aembed_documents(["hello"]))
+    assert len(stub.requests) == 2
+    assert [seen.headers["authorization"] for seen in stub.requests] == ["Basic dXNlcjpzZWNyZXQ="] * 2
+    assert [_keys_seen(seen) for seen in stub.requests] == [set(), set()]
+    overridden = 0 if container == "sync_client_kwargs" else 1
+    assert stub.requests[overridden].headers["x-trace"] == "t"
+
+
+# provider -> every name a test gives its key under
+_EMBEDDING_KEYS = {
+    "openai": ["api_key", "openai_api_key"],
+    "mistral": ["api_key", "mistral_api_key"],
+    "google": ["api_key", "google_api_key"],
+    "ollama": ["api_key"],
+}
+# provider -> every name a test gives its address under
+_EMBEDDING_ADDRESSES = {
+    "openai": ["base_url", "openai_api_base"],
+    "mistral": ["base_url", "endpoint"],
+    "google": ["base_url"],
+    "ollama": ["base_url"],
+}
+
+
+def _embed_async(provider: str, given: dict[str, Any], deployment: EmbeddingSettings = _EMBEDDING) -> Any:
+    """The vectors of one text through the async call the tools make."""
+    return asyncio.run(_embed(provider, given, deployment).aembed_documents(["hello"]))
+
+
+@pytest.mark.parametrize(("provider", "name", "blank"), _cases(_EMBEDDING_KEYS))
+def test_an_embedding_address_with_a_blank_key_sends_no_key_of_the_deployment(
+    stub: ProviderStub, provider: str, name: str, blank: str | None
+) -> None:
+    assert _embed_async(provider, {**_embedding_address(provider, stub), name: blank}) == [[0.1, 0.2]]
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+@pytest.mark.parametrize(("provider", "name", "blank"), _cases(_EMBEDDING_ADDRESSES))
+def test_a_blank_embedding_address_is_no_address(
+    stub: ProviderStub, provider: str, name: str, blank: str | None
+) -> None:
+    deployment = EmbeddingSettings(
+        model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=_flat_address(EMBEDDING_PROVIDERS, provider, stub)
+    )
+    _embed_async(provider, {name: blank}, deployment)
+    assert _keys_seen(stub.requests[0]) == {_DEPLOYMENT_KEY}
+
+
+@pytest.mark.usefixtures("_classifier_package")
+@pytest.mark.parametrize("blank", _BLANKS)
+def test_a_classifier_address_with_a_blank_key_sends_no_key_of_the_deployment(
+    stub: ProviderStub, blank: str | None
+) -> None:
+    _classify({"base_url": stub.url, "api_key": blank})
+    assert _keys_seen(stub.requests[0]) == set()
+
+
+@pytest.mark.usefixtures("_classifier_package")
+@pytest.mark.parametrize("blank", _BLANKS)
+def test_a_blank_classifier_address_is_no_address(stub: ProviderStub, blank: str | None) -> None:
+    deployment = ClassifierSettings(model="m", api_key=SecretStr(_DEPLOYMENT_KEY), base_url=stub.url)
+    _classify({"base_url": blank}, deployment)
     assert _keys_seen(stub.requests[0]) == {_DEPLOYMENT_KEY}

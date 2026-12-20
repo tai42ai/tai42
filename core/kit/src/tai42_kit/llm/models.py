@@ -231,12 +231,12 @@ _OLLAMA_CLIENT_OVERRIDES = ("sync_client_kwargs", "async_client_kwargs")
 def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
     """Move ``timeout`` and ``api_key`` into Ollama's ``client_kwargs`` (its HTTP clients' options).
 
-    ``api_key`` becomes a bearer ``authorization`` header. The same option set another way — in
-    ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs`` (header names
-    compared without letter case), or credentials in the ``base_url`` (with or without a scheme), which
-    Ollama's chat and embedding models turn into an ``Authorization`` header with the library's own
-    ``parse_url_with_auth`` — is refused as given twice, so the sync and the async client never send
-    different values.
+    ``api_key`` becomes a bearer ``authorization`` header; credentials in the ``base_url`` (with or
+    without a scheme) become the ``Authorization`` header the library's own ``parse_url_with_auth`` gives
+    them, set here too so that a per-client override holding its own headers keeps them. The same option
+    set another way — in ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs``
+    (header names compared without letter case), or as both an ``api_key`` and address credentials — is
+    refused as given twice, so the sync and the async client never send different values.
     """
     if "timeout" in kwargs:
         set_client_option(
@@ -247,27 +247,35 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
             flat="timeout",
             also=_OLLAMA_CLIENT_OVERRIDES,
         )
+    address_key = _ollama_address_authorization(kwargs)
     if "api_key" in kwargs:
-        if _ollama_address_credentials(kwargs):
+        if address_key is not None:
             refuse_twice(provider, "api_key", "base_url")
-        bearer = f"Bearer {kwargs.pop('api_key')}"
-        set_client_option(
-            provider,
-            kwargs,
-            ("client_kwargs", "headers", "authorization"),
-            bearer,
-            flat="api_key",
-            header=True,
-            also=_OLLAMA_CLIENT_OVERRIDES,
-        )
+        key, flat = f"Bearer {kwargs.pop('api_key')}", "api_key"
+    elif address_key is not None:
+        key, flat = address_key, "base_url"
+    else:
+        return
+    set_client_option(
+        provider,
+        kwargs,
+        ("client_kwargs", "headers", "authorization"),
+        key,
+        flat=flat,
+        header=True,
+        also=_OLLAMA_CLIENT_OVERRIDES,
+    )
 
 
-def _ollama_address_credentials(kwargs: Mapping[str, Any]) -> bool:
-    """Whether Ollama's ``base_url`` carries credentials, read with the library's own ``parse_url_with_auth``."""
+def _ollama_address_authorization(kwargs: Mapping[str, Any]) -> str | None:
+    """The ``Authorization`` value of the credentials in Ollama's ``base_url``, or ``None`` where it has none.
+
+    The address is read with the library's own ``parse_url_with_auth``.
+    """
     from langchain_ollama._utils import parse_url_with_auth  # pyright: ignore[reportMissingImports]
 
     _, url_auth = parse_url_with_auth(kwargs.get("base_url"))
-    return bool(url_auth)
+    return url_auth["Authorization"] if url_auth else None
 
 
 def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
@@ -279,7 +287,7 @@ def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
     header = client_option_taken(
         kwargs, ("client_kwargs", "headers", "authorization"), header=True, also=_OLLAMA_CLIENT_OVERRIDES
     )
-    return header is not None or _ollama_address_credentials(kwargs)
+    return header is not None or _ollama_address_authorization(kwargs) is not None
 
 
 # What ``ChatHuggingFace`` fills itself in each chat-completion call.
