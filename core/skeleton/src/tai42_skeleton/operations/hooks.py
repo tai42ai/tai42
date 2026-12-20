@@ -341,6 +341,7 @@ async def register_hook(
 @operation(
     summary="Unregister a hook",
     tags=["hooks"],
+    destructive=True,
     errors=[*OWNER_ACT_ERRORS],
     response_model=RemovedByName,
 )

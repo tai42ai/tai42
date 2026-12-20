@@ -1,5 +1,5 @@
 """The route-adapter helper: gate, parse, envelope, error mapping, and the
-DELETE-forces-destructive / GET-declaring-destructive rules."""
+rules a route's method holds its operation's ``destructive`` declaration to."""
 
 from __future__ import annotations
 
@@ -323,7 +323,33 @@ def test_path_params_passed_through():
     assert response_json(resp) == {"data": {"detached": "srv"}}
 
 
-def test_delete_forces_destructive_and_records_route():
+def test_delete_route_records_its_operations_destructive_declaration():
+    reg = OperationRegistry()
+
+    @operation(
+        summary="Remove",
+        tags=["tools"],
+        destructive=True,
+        registry=reg,
+        no_body_reason="test fixture: response body not under test",
+    )
+    async def remove_thing() -> dict:
+        """Remove a thing."""
+        return {"removed": True}
+
+    register_operation_route(
+        SpecApp(),
+        operation_metadata_of(remove_thing),
+        path="/api/things/remove",
+        method="DELETE",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
+    )
+    recorded = next(r for r in route_registry.routes() if r.path == "/api/things/remove")
+    assert recorded.destructive is True
+
+
+def test_delete_not_declaring_destructive_is_registration_error():
     reg = OperationRegistry()
 
     @operation(
@@ -332,17 +358,20 @@ def test_delete_forces_destructive_and_records_route():
         registry=reg,
         no_body_reason="test fixture: response body not under test",
     )
-    async def remove_thing() -> dict:
+    async def remove_undeclared() -> dict:
         """Remove a thing."""
         return {"removed": True}
 
-    meta = operation_metadata_of(remove_thing)
-    register_operation_route(
-        SpecApp(), meta, path="/api/things/remove", method="DELETE", action="write", door=TEST_ROUTES_DOOR.name
-    )
-    assert meta.destructive is True
-    recorded = next(r for r in route_registry.routes() if r.path == "/api/things/remove")
-    assert recorded.destructive is True
+    with pytest.raises(ValueError, match="does not declare destructive=True"):
+        register_operation_route(
+            SpecApp(),
+            operation_metadata_of(remove_undeclared),
+            path="/api/things/remove-undeclared",
+            method="DELETE",
+            action="write",
+            door=TEST_ROUTES_DOOR.name,
+        )
+    assert operation_metadata_of(remove_undeclared).destructive is False
 
 
 def test_get_declaring_destructive_is_registration_error():
@@ -668,6 +697,7 @@ def _tagged_things_handler(method: str = "GET", path: str = "/api/things"):
     @operation(
         summary="List by tag",
         tags=["tools"],
+        destructive=method == "DELETE",
         query_model=Query,
         registry=reg,
         no_body_reason="test fixture: response body not under test",

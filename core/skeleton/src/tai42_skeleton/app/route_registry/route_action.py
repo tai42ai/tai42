@@ -25,7 +25,7 @@ Handler = Callable[[Request], Awaitable[Response]]
 #   action (:func:`method_to_action`).
 # * ``fenced`` is the admin-only MUTATION fence: no per-tag level opens it, admin
 #   only. It is DISTINCT from the ``RouteMetadata.destructive`` spec-surface bool
-#   (which the adapter auto-forces on every DELETE) — sourcing the fence from that
+#   (which every DELETE operation declares) — sourcing the fence from that
 #   bool would over-fence editor-reachable DELETEs, so the two never interact.
 # * ``secret`` is the admin-only bulk-secret READ fence: a GET whose payload is
 #   admin-equivalent, admin only and non-grantable like ``fenced``.

@@ -138,6 +138,7 @@ async def pin_public_route(url: str, pattern: str | None) -> dict[str, str]:
 @operation(
     summary="Unpin a public route",
     tags=["access-control"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     request_model=PublicRouteUnpin,
     response_model=UrlAck,

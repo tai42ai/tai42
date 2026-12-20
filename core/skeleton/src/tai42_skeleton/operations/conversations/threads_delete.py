@@ -280,6 +280,7 @@ async def _tear_down_thread(
 @operation(
     summary="Delete a conversation thread",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, UnavailableError],
     query_model=ThreadDeleteQuery,
     response_model=ThreadDeleteResult,
@@ -636,6 +637,7 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
 @operation(
     summary="Delete a conversation person",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, UnavailableError],
     response_model=PersonDeleteResult,
 )

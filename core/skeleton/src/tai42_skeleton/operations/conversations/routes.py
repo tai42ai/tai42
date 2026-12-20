@@ -373,6 +373,7 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
 @operation(
     summary="Delete a conversation route",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     response_model=RouteRemoveResult,
 )

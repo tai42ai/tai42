@@ -99,6 +99,7 @@ async def register_sub_mcp(slug: str, tools: list[str], transport: str = "http")
 @operation(
     summary="Unregister a sub-MCP app",
     tags=["sub-mcp"],
+    destructive=True,
     reload_gated=True,
     errors=[NotFoundError],
     response_model=SubMcpRemovalResult,

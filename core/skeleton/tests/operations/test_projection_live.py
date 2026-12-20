@@ -19,8 +19,7 @@ asserts the projected surface end-to-end:
 6. ``user_tools`` curation still works alongside ``api_tools``.
 
 These boot the FULL product router set so every operation carries its route
-template + method (the DELETE-forces-destructive rule needs the route attached),
-matching a realistic production manifest shape.
+template + method, matching a realistic production manifest shape.
 """
 
 from __future__ import annotations
@@ -124,8 +123,7 @@ _TIER2_OPS = frozenset(
 def _all_router_modules() -> list[str]:
     """Every OPERATION-bearing module in the product ``routers`` package — the HTTP
     surface a realistic deployment mounts, so each op's route template + method
-    attach before projection (the DELETE-forces-destructive rule needs the route
-    attached)."""
+    attach before projection."""
     return [
         info.name
         for info in pkgutil.iter_modules(_routers_pkg.__path__, _routers_pkg.__name__ + ".")
@@ -278,7 +276,7 @@ def test_destructive_hint_present_on_mutations_absent_on_reads():
                 ann = live[name].annotations
                 return getattr(ann, "destructiveHint", None) if ann is not None else None
 
-            # A DELETE op (destructive auto-forced by the adapter).
+            # A DELETE op (declared destructive).
             assert hint("unregister_hook") is True
             # A mutating POST op tagged destructive.
             assert hint("remove_tool") is True

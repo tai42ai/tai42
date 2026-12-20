@@ -487,8 +487,7 @@ def _operation(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> 
     if meta.authed:
         operation["security"] = [{_SECURITY_SCHEME: []}]
 
-    # A destructive route (an operation flagged ``destructive`` or a DELETE the
-    # adapter auto-forced) advertises it so a client can gate the call.
+    # A destructive route advertises it so a client can gate the call.
     if meta.destructive:
         operation["x-destructive"] = True
 

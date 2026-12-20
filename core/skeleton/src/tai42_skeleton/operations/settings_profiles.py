@@ -189,6 +189,7 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
 @operation(
     summary="Delete a settings profile",
     tags=["config"],
+    destructive=True,
     errors=[NotFoundError, NotSupportedError],
     response_model=OkResult,
 )

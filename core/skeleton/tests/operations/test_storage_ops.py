@@ -537,18 +537,16 @@ async def test_a_forked_job_child_s_delete_removes_the_object_and_its_record(
 
 
 def test_projection_destructive_hints() -> None:
-    # ``upload_resource`` declares ``destructive`` on the decorator; the DELETE ops
-    # are destructive via the adapter's DELETE auto-force at route registration (their
-    # ``x-destructive`` is pinned by the OpenAPI spec, not asserted here in isolation).
     reg = OperationRegistry()
-    for op in (upload_resource, list_resources, storage_info):
+    for op in (upload_resource, delete_resource, delete_dir, list_resources, storage_info):
         reg.register(operation_metadata_of(op))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
     names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
 
-    assert {"upload_resource", "list_resources", "storage_info"} == set(names)
-    assert app.tools.registered["upload_resource"]["annotations"].destructiveHint is True
+    assert {"upload_resource", "delete_resource", "delete_dir", "list_resources", "storage_info"} == set(names)
+    for name in ("upload_resource", "delete_resource", "delete_dir"):
+        assert app.tools.registered[name]["annotations"].destructiveHint is True
     assert app.tools.registered["list_resources"]["annotations"] is None  # read
     assert app.tools.registered["storage_info"]["annotations"] is None  # read
 

@@ -543,6 +543,7 @@ async def create_schedule(
 @operation(
     summary="Delete a schedule",
     tags=["schedules"],
+    destructive=True,
     reload_gated=True,
     errors=[NotSupportedError, PermissionDeniedError, UnavailableError, OperationFailedError, *_OWNER_ACT_ERRORS],
     response_model=OpaqueJson,

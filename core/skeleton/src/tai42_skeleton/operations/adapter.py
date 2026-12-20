@@ -444,9 +444,9 @@ def register_operation_route(
 ) -> Callable[[Request], Awaitable[Response]]:
     """Register ``op`` as an HTTP route at ``path``/``method`` and return the handler.
 
-    A DELETE route auto-forces the ``destructive`` spec-surface bool on the operation;
-    a GET route that declares ``destructive`` is a registration-time error (a read is
-    never destructive). ``action`` is the ORTHOGONAL authorization action-class
+    A DELETE route whose operation does not declare ``destructive`` is a registration-time
+    error, and so is a GET route whose operation declares it (a read is never
+    destructive). ``action`` is the ORTHOGONAL authorization action-class
     (``read``/``write`` derived from the method, or the admin-only ``fenced``/``secret``
     fence declared explicitly) — it never touches the ``destructive`` bool, so a
     ``secret`` GET never trips the GET-destructive guard. The operation's route template
@@ -485,8 +485,11 @@ def register_operation_route(
             f"operation {op.name!r} is registered on GET {path} but declares destructive=True; "
             "a read operation is never destructive."
         )
-    if method_upper == "DELETE":
-        op.destructive = True
+    if method_upper == "DELETE" and not op.destructive:
+        raise ValueError(
+            f"operation {op.name!r} is registered on DELETE {path} but does not declare destructive=True; "
+            "a delete operation is always destructive."
+        )
 
     path_params = attach_operation_route(op, path=path, method=method_upper)
 

@@ -322,6 +322,7 @@ async def upload_resource(
 @operation(
     summary="Delete a storage resource",
     tags=["storage"],
+    destructive=True,
     errors=[
         BadRequestError,
         ConflictError,
@@ -364,6 +365,7 @@ async def delete_resource(resource_id: str) -> dict:
 @operation(
     summary="Delete a storage directory",
     tags=["storage"],
+    destructive=True,
     errors=[
         BadRequestError,
         ConflictError,

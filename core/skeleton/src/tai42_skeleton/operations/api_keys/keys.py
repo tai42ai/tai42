@@ -243,6 +243,7 @@ async def modify_api_key_scopes(
 @operation(
     summary="Revoke an api key",
     tags=["access-control"],
+    destructive=True,
     errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError],
     response_model=RevokeAck,
 )

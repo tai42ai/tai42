@@ -139,6 +139,7 @@ async def set_conversation_config(
 @operation(
     summary="Delete a conversation target config",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=ConversationConfigDeleteResult,
 )

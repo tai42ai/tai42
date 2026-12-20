@@ -506,6 +506,7 @@ async def patch_sub_services(
 @operation(
     summary="Disconnect a connection",
     tags=["connections"],
+    destructive=True,
     errors=[NotFoundError, *OWNER_ACT_ERRORS],
     response_model=DisconnectResponse,
 )
