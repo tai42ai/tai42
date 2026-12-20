@@ -35,9 +35,8 @@ from tai42_e2e.variants import Variants, resolve_variants
 
 from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
 
-# Every ``build_*_stack`` in ``manifests``: the multiproc-env sweep below asserts the
-# no-``PROMETHEUS_MULTIPROC_DIR`` rule for EVERY profile the harness can render, so a
-# profile that leaked it could not slip past by not being listed.
+# The profiles the multiproc-env sweep below renders on its one sentinel, each asserted
+# free of ``PROMETHEUS_MULTIPROC_DIR``.
 _ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_minimal_stack,
     build_bare_stack,
@@ -92,10 +91,10 @@ async def test_a_multi_worker_serve_gets_the_worker_healthcheck_window(
 
 @pytest.mark.needs("no-stack")
 def test_harness_never_sets_multiproc_env() -> None:
-    # A sentinel carrying EVERY coordinate any profile needs — including the ones
-    # only some backends/profiles read (a broker URL for celery, the checkpoint
-    # Redis for the checkpoint-redis profile, the Studio dist) — so the sweep renders
-    # all thirteen profiles on every backend leg rather than erroring on one.
+    # A sentinel carrying every coordinate a listed profile needs — including the ones
+    # only some backends or profiles read (a broker URL for celery, the Studio dist) —
+    # so the sweep renders every listed profile on every backend leg rather than
+    # erroring on one.
     sentinel = never_booted_resources(
         llm_base_url=f"{UNSERVED_URL}/v1",
         gh_webhook_secret="x",
@@ -107,8 +106,6 @@ def test_harness_never_sets_multiproc_env() -> None:
         langfuse_secret_key="sk",
         otel_traces_endpoint=f"{UNSERVED_URL}/v1/traces",
         broker_url=UNSERVED_BROKER_URL,
-        checkpoint_redis_idx=1,
-        checkpoint_redis_url="redis://127.0.0.1:6380/1",
         studio_dist_path="/tmp/e2e-studio-dist",
         telegram_api_base_url=UNSERVED_URL,
         slack_api_base_url=f"{UNSERVED_URL}/api",

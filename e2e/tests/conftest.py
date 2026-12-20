@@ -794,8 +794,8 @@ def route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile with no model access, yielding ``(stack, root_token)``: its web route doors
-    park caller asks in-process.
+    """The route-park profile (``build_route_park_stack``), yielding ``(stack, root_token)``: its web
+    route doors park caller asks in-process.
 
     Seeded before boot exactly like ``bridge_stack`` (access control is ON here too)."""
     with boot_seeded_stack(
