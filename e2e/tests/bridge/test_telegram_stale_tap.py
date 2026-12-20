@@ -5,7 +5,7 @@ the keyboard Telegram echoes with the tap and bridges it as a message from the u
 keyboard's message. The user reads the route's reply to that message, never the choice-unavailable notice.
 
 Driven over the live media-bridge stack; the channel mocks over its in-process stub, so any real
-selection breaks the stub and the module steps aside.
+selection breaks the stub and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, post_inbound, wait_channel_send_count
 from ._rejection_support import REJECTION_NOTICES, notices_to
@@ -25,10 +24,7 @@ pytestmark = [
     pytest.mark.needs(
         "kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control", "store:redis"
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 

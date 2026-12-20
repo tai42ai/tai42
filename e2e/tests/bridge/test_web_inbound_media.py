@@ -32,13 +32,12 @@ from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import MEDIA_REF_RE, BridgeHarness, open_visitor
 
 # The web-media stack boots twilio + whatsapp on their in-process stubs; a real
-# selection breaks the stubs, so the module steps aside when TAI_E2E_REAL names any of them.
+# selection breaks the stubs, so the module is left out of the run when TAI_E2E_REAL names any of them.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:web",
@@ -48,10 +47,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp")),
-        reason="the web-media stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 # The tool payload the bridged turn dispatches, recorded as one JSON string: the turn text, the

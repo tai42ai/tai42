@@ -167,7 +167,19 @@ async def _overrun_the_budget(stack: TaiStack, pool: str, uniq: Callable[[str], 
     assert stack.records(key), "the overrunning job never started"
 
 
-@pytest.mark.parametrize("pool", _POOLS)
+@pytest.mark.parametrize(
+    "pool",
+    [
+        pytest.param(
+            pool,
+            marks=pytest.mark.variants(
+                backend=lambda backend, pool=pool: pool in backend.green_pool_workers(),
+                reason=f"the backend runs no {pool} worker",
+            ),
+        )
+        for pool in _POOLS
+    ],
+)
 # The stack boot inside the first case's timer (120) + the first job (60) + the delayed job (60) + the
 # job with a jq callback and its record (2 x 60) + the slow jobs (2 x 8 + 2 x 60) + the overrunning
 # job (60) + the job after it (60) + the reload call's read bound (210) + the job after it (60) + the
@@ -177,9 +189,7 @@ async def test_a_green_pool_worker_runs_its_jobs_reloads_and_stops_clean(
     green_pool_stack: TaiStack, pool: str, uniq: Callable[[str], str]
 ) -> None:
     stack = green_pool_stack
-    green = stack.infra.variants.backend.green_pool_workers().get(pool)
-    if green is None:
-        pytest.skip(f"the {stack.infra.variants.backend.name} backend runs no {pool} worker")
+    green = stack.infra.variants.backend.green_pool_workers()[pool]
     worker = stack.process(f"backend-{pool}")
 
     info = await _worker_info(stack, pool)

@@ -35,7 +35,6 @@ from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.probe_records import first_record
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
 from ._support import post_callback, post_inbound, tool_content_text
@@ -43,12 +42,8 @@ from ._support import post_callback, post_inbound, tool_content_text
 pytestmark = [
     pytest.mark.backendless,
     # Form delivery over telegram/slack rides their recording stub; under a real selection of
-    # either the plugin talks to the live vendor and these captures never land. The real legs
-    # run under TAI_E2E_REAL. Inert on the all-mock default (both checks False).
-    pytest.mark.skipif(
-        HarnessSettings().is_real("telegram") or HarnessSettings().is_real("slack"),
-        reason="form delivery over telegram/slack is a stub-capture leg; the real legs run under TAI_E2E_REAL",
-    ),
+    # either the plugin talks to the live vendor and these captures never land.
+    pytest.mark.leg("mock", "telegram", "slack"),
 ]
 
 # The smallest form answer schema exercising every rendered control kind these legs assert on:

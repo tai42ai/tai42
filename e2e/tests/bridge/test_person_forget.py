@@ -45,7 +45,6 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 
@@ -84,10 +83,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp")),
-        reason="FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _TOOL = "e2e_record"

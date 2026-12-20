@@ -16,9 +16,12 @@ from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, workspace_disk
 
-from ._claude_support import CLAUDE_CODE, engine_home, files_under, signed_in, stored_folder
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, engine_home, files_under, signed_in, stored_folder
 
-pytestmark = pytest.mark.needs("kind:versioning", "kind:storage", "setting:agent-kind:claude_code", "files")
+pytestmark = [
+    pytest.mark.needs("kind:versioning", "kind:storage", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 
 async def test_a_session_with_the_default_instructions_holds_their_first_two_lines_in_its_claude_md(

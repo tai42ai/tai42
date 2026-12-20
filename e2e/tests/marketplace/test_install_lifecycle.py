@@ -18,6 +18,7 @@ from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     api_tool_names,
     image_holds,
     layer_holds,
@@ -27,6 +28,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

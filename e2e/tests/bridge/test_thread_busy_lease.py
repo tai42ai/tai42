@@ -26,7 +26,6 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_SYNC_DOOR_WAIT_SECONDS, BRIDGE_TWILIO_CLIENT
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -48,10 +47,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "topology:replicas",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="the twilio stub is the 'twilio' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 # The held turn's tool sleeps this long, comfortably above the sync-door acquire bound, so

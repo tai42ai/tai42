@@ -20,9 +20,9 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
 
 from ._claude_conversation import CHECKPOINTS, NOTES, WRITES, conversing, rewound, wrote
-from ._claude_support import CLAUDE_CODE, claude_code_running, engine_home, session_workspace
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_code_running, engine_home, session_workspace
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 
 def _runs(pid: int) -> bool:

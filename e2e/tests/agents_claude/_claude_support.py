@@ -18,6 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+import pytest
 from tai42_contract.agent_kinds import KIND_EVENT_NAMES
 
 from tai42_e2e.connections import start_connect
@@ -34,6 +35,10 @@ from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
+
+#: A set on ``claude_agent_stack``: the mock leg of the ``claude_agent`` seam, its model calls answered by the
+#: scripted ``llm_stub``. With the seam real they reach Anthropic, which follows no script.
+SCRIPTED_LEG = pytest.mark.leg("mock", "claude_agent")
 
 #: The deadline of every command the kind runs in a session, where a case waits it out.
 EXEC_DEADLINE_SECONDS = 5

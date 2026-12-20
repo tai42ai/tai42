@@ -16,9 +16,9 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
 
-from ._claude_support import CLAUDE_CODE, claude_session, signed_in
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_session, signed_in
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code"), SCRIPTED_LEG]
 
 
 async def test_the_kind_is_listed_with_what_it_declares_over_http_and_the_cli(

@@ -1,5 +1,5 @@
-"""What the real Claude Code legs share, whichever set holds one: the marks of a real leg and of one on the
-Anthropic key, a session on a cheap model, how long a real turn is waited for, and the proof that the engine which
+"""What the real Claude Code legs share, whichever set holds one: the marks of a real leg and of one that calls
+Anthropic, a session on a cheap model, how long a real turn is waited for, and the proof that the engine which
 answered is the pinned release.
 """
 
@@ -16,7 +16,7 @@ from tai42_e2e.engine_code import protocol
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE
 from tai42_e2e.session_setup import opened, template
-from tai42_e2e.settings import LLM_PROVIDERS, HarnessSettings, real_llm_model
+from tai42_e2e.settings import LLM_PROVIDERS, real_llm_model
 
 #: How long a real turn is waited for, its engine's start included.
 REAL_TURN_DEADLINE = 180.0
@@ -24,14 +24,11 @@ REAL_TURN_DEADLINE = 180.0
 #: The marks of a real leg. A leg's time holds its stack's boot and its turns.
 REAL_LEG = [pytest.mark.claude_code_real, pytest.mark.timeout(600)]
 
-#: Skips a leg that calls Anthropic where the run holds no Anthropic key.
-NEEDS_ANTHROPIC_KEY = pytest.mark.skipif(
-    not HarnessSettings().is_real("claude_agent"),
-    reason="the Claude Code real legs need TAI_E2E_REAL=claude_agent and the platform's Anthropic API key",
-)
+#: A leg that calls Anthropic: the real leg of the ``claude_agent`` seam.
+CALLS_ANTHROPIC = pytest.mark.leg("real", "claude_agent")
 
 #: The marks of a module whose legs call Anthropic.
-ANTHROPIC_LEG = [*REAL_LEG, NEEDS_ANTHROPIC_KEY]
+ANTHROPIC_LEG = [*REAL_LEG, CALLS_ANTHROPIC]
 
 
 def anthropic_model() -> str:

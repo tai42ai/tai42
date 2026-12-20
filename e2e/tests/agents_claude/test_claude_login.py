@@ -32,6 +32,7 @@ from ._claude_support import (
     DONE,
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
+    SCRIPTED_LEG,
     claude_session,
     force_hyperlinks,
     kind_events,
@@ -42,7 +43,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: The engine's question for the sign-in's code, around the address the binary printed.
 _SIGNIN_QUESTION = re.compile(

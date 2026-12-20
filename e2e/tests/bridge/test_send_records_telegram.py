@@ -16,7 +16,6 @@ import redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from tai42_e2e.manifests import TELEGRAM_ALLOWED_HANDLE
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -42,10 +41,7 @@ pytestmark = [
         "setting:tool:notify_user",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("telegram"),
-        reason="FakeTelegram is the 'telegram' mock leg",
-    ),
+    pytest.mark.leg("mock", "telegram"),
 ]
 
 

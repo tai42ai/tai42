@@ -37,7 +37,6 @@ from tai42_e2e.manifests import (
 from tai42_e2e.pending_asks import pending_ids, pending_items
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
@@ -64,10 +63,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge vendor stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 # An https callback with no server behind it: the api-door legs wait inline, so it is never dialled.

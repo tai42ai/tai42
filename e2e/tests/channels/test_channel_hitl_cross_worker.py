@@ -27,7 +27,7 @@ from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import ChannelCase, await_true, count_correlation_keys, post_callback, post_inbound
+from ._support import STUB_DELIVERY_CASES, ChannelCase, await_true, count_correlation_keys, post_callback, post_inbound
 
 pytestmark = [
     pytest.mark.backendless,
@@ -43,6 +43,7 @@ pytestmark = [
         "setting:channel-inbound-secrets",
         "setting:TAI_PUBLIC_BASE_URL",
     ),
+    STUB_DELIVERY_CASES,
 ]
 
 

@@ -17,7 +17,7 @@ redelivery of the now-accepted message is deduped — no duplicate turn.
 
 Driven over the live media-bridge stack (all four channels + storage-local + the hooks manager);
 a dedicated no-provider stack drives the store-unavailable leg. The channels mock over their
-in-process stubs, so any real selection breaks the stubs and the module steps aside.
+in-process stubs, so any real selection breaks the stubs and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.probe_records import record_values, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     TELEGRAM_INBOUND_PATH,
@@ -53,10 +52,7 @@ pytestmark = [
     pytest.mark.needs(
         "kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control", "store:redis"
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 

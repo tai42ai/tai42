@@ -1026,20 +1026,6 @@ def claude_agent_stack(
     )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Step aside every case on ``claude_agent_stack`` but a real leg (``claude_code_real``) where
-    ``TAI_E2E_REAL`` names ``claude_agent``: the stack's model calls then reach Anthropic, which follows no script."""
-    if not HarnessSettings().is_real("claude_agent"):
-        return
-    skip = pytest.mark.skip(
-        reason="TAI_E2E_REAL=claude_agent sends the model calls to Anthropic, which follows no script"
-    )
-    for item in items:
-        on_the_stack = "claude_agent_stack" in getattr(item, "fixturenames", ())
-        if on_the_stack and item.get_closest_marker("claude_code_real") is None:
-            item.add_marker(skip)
-
-
 @pytest.fixture(scope="module")
 def claude_gateway_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The sessions stack with the ``claude_code`` kind over the fake sandbox provider, the real engine reaching its

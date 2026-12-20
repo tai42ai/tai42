@@ -27,6 +27,7 @@ import json
 import uuid
 from typing import cast
 
+import pytest
 import redis as redis_lib
 from fastmcp.client.client import CallToolResult
 
@@ -399,6 +400,17 @@ CASE_CLASSES: dict[str, type[ChannelCase]] = {
     "twilio": TwilioCase,
     "web": WebChannelCase,
 }
+
+#: The channels a ``channel_case`` runs over, each on its recording stub.
+STUBBED_CHANNELS = ("telegram", "slack", "twilio")
+
+#: The ``channel_case`` of a spec that reads its delivery off the channel's stub: each channel's case is the mock leg
+#: of its seam, since under a real selection the plugin talks to the live vendor and the send never lands on the stub.
+STUB_DELIVERY_CASES = pytest.mark.parametrize(
+    "channel_case",
+    [pytest.param(name, marks=pytest.mark.leg("mock", name)) for name in STUBBED_CHANNELS],
+    indirect=True,
+)
 
 
 async def post_inbound(stack: TaiStack, path: str, inbound: SignedInbound):

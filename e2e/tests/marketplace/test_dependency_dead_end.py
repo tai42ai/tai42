@@ -43,6 +43,7 @@ from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, move_install_row_
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     cli_env,
     host_command_env,
     layer_holds,
@@ -56,6 +57,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

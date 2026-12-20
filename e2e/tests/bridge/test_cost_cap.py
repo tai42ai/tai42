@@ -22,7 +22,6 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import SLOW_DOWN_TEXT
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     TWILIO_INBOUND_PATH,
@@ -42,10 +41,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 

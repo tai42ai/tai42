@@ -20,6 +20,7 @@ from tai42_e2e.stack import TaiStack
 from ._claude_support import (
     CLAUDE_CODE,
     DONE,
+    SCRIPTED_LEG,
     TAKE_OVER_CASE_TIMEOUT,
     claude_session,
     lose_the_holder_for_good,
@@ -33,7 +34,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 _ECHO = "e2e_echo"
 _SLEEP = "e2e_sleep"

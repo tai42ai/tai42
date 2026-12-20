@@ -31,7 +31,6 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.hook_runs_index import listed
 from tai42_e2e.pending_asks import visible_pending
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stripe_signatures import stripe_signature
@@ -41,14 +40,9 @@ from tai42_e2e.waiting import wait_for_async
 # Every delivery here is HMAC-signed locally and answered by the in-process FakeStripe stub
 # (session mint, complete_payment, list-cursor introspection), so this is the stripe MOCK leg.
 # A real stripe selection points the tools at the live Stripe host and the webhook arrives from
-# Stripe's servers; that real leg is exercised under TAI_E2E_REAL, not
-# in CI, so the stub-bound module steps aside for it. Inert in the default mock run —
-# is_real("stripe") is False, so collection is byte-for-byte today's.
+# Stripe's servers; that real leg is exercised under TAI_E2E_REAL, not in CI.
 pytestmark = [
-    pytest.mark.skipif(
-        HarnessSettings().is_real("stripe"),
-        reason="locally-signed FakeStripe flow is the stripe mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "stripe"),
     pytest.mark.needs(
         "kind:identity",
         "kind:interactions",

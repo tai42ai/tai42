@@ -59,6 +59,7 @@ from ._claude_home import conversation, copied, copied_entries, hook_entry, kept
 from ._claude_support import (
     BASH_ALLOWED,
     CLAUDE_CODE,
+    SCRIPTED_LEG,
     content_blocks,
     content_texts,
     engine_home,
@@ -70,7 +71,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: A person's message, a tool's result and a reply, each holding a line separator of its own.
 _SEPARATED_MESSAGE: Final = "one\u2028line"

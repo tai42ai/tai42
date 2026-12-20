@@ -3,8 +3,8 @@
 
 The credential of the harness's ``claude_agent`` seam runs the legs that call Anthropic, that of
 ``claude_gateway`` the leg that goes through a gateway, each read from the variable the harness
-reads it from. A leg whose key is absent skips at collection with its own reason, which
-pytest's ``-rs`` prints in its summary. Only a key's presence is read here.
+reads it from. A leg whose seam this run does not select is left out of the run, counted
+under its reason in pytest's summary. Only a key's presence is read here.
 
 The legs on the docker provider need the published engine image by digest, so where the
 Anthropic key is present the reference in ``TAI_E2E_CLAUDE_BASE_IMAGE_REF`` is resolved to
@@ -65,7 +65,6 @@ PYTEST_COMMAND = [
     "-o",
     "log_cli=true",
     "--junitxml=junit-claude-code-real.xml",
-    "-rs",
     "-m",
     "claude_code_real",
     "tests/agents_claude/test_claude_agent_real_smoke.py",

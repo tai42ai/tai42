@@ -18,11 +18,12 @@ from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._claude_support import DONE, claude_session, engine_home, sent_turn, signed_in, turn_ended
+from ._claude_support import DONE, SCRIPTED_LEG, claude_session, engine_home, sent_turn, signed_in, turn_ended
 
-pytestmark = pytest.mark.needs(
-    "kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"
-)
+pytestmark = [
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
+    SCRIPTED_LEG,
+]
 
 _SCRUB_SETTING = "TAI_MCP_SANDBOX_SCRUB_TRANSCRIPT"
 _REDACTED = "[REDACTED]"

@@ -15,9 +15,17 @@ from tai42_e2e.fixture_catalog import MU_PACKAGE, MU_REF, MU_TOOL, SHAREDLIB_PAC
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
-from ._market_support import MarketInstaller, image_holds, layer_holds, uninstall_and_assert_clean, wait_tool_live
+from ._market_support import (
+    FIXTURE_INDEX_LEG,
+    MarketInstaller,
+    image_holds,
+    layer_holds,
+    uninstall_and_assert_clean,
+    wait_tool_live,
+)
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

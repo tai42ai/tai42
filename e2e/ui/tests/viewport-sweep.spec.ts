@@ -40,8 +40,6 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
 
   for (const width of LADDER) {
     test.describe(`the marketplace ladder at ${String(width)} px`, () => {
-      // Every surface is a marketplace web page, served only under the opt-in gate.
-      test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
       test.use({ viewport: { width, height: 900 } });
 
       test('browse never scrolls sideways', async ({ page }) => {
@@ -103,8 +101,6 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
   }
 
   test.describe('marketplace accessibility smoke at 1280', () => {
-    // browse is a marketplace web page, served only under the opt-in gate.
-    test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
     test.use({ viewport: { width: 1280, height: 900 } });
 
     test('browse has no critical or serious axe violations', async ({ page }) => {

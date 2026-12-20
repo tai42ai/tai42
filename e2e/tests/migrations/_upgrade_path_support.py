@@ -14,10 +14,10 @@ can assert it:
     service running ``db migrate``, which serve and backend gate on via
     ``depends_on: {condition: service_completed_successfully}``.
 
-The artifacts live in the ``tai-distribution`` checkout (outside the monorepo),
-and rendering needs ``helm`` / ``docker`` on PATH. A missing checkout or CLI is an
-env-limited skip with the hint to supply it — never a silent pass. Wrong rendered
-content is a hard assertion failure in the leg itself.
+The artifacts live in the ``tai-distribution`` checkout ``TAI_E2E_DISTRIBUTION_PATH``
+names, and rendering needs ``helm`` / ``docker`` on PATH. A checkout without the chart,
+or a missing CLI, fails the leg loudly. Wrong rendered content is a hard assertion
+failure in the leg itself.
 """
 
 from __future__ import annotations
@@ -32,37 +32,42 @@ from typing import Any
 import pytest
 import yaml
 
-# The distribution checkout holding the chart + compose bundle. Explicit override
-# wins; otherwise the sibling checkout beside the monorepo members (the layout the
-# release/deploy tooling assumes).
-_DISTRIBUTION_ENV = "TAI_E2E_DISTRIBUTION_PATH"
+from tai42_e2e.settings import HarnessSettings
+
 # The migrate command both surfaces run, and the compose completion condition
 # serve/backend gate on. Named once so every assertion reads the same invariant.
 MIGRATE_ARGS = ["db", "migrate"]
 GATE_CONDITION = "service_completed_successfully"
 
 
-def distribution_root() -> Path:
-    """The ``tai-distribution`` checkout, or a skip when it is absent.
+#: The upgrade-path leg: in the run where ``TAI_E2E_DISTRIBUTION_PATH`` names the checkout.
+UPGRADE_PATH_LEG = pytest.mark.opt_in(
+    "distribution_path", reason="the upgrade-path leg renders the tai-distribution checkout's chart and compose bundle"
+)
 
-    ``TAI_E2E_DISTRIBUTION_PATH`` wins; otherwise the sibling ``tai-distribution``
-    checkout beside the monorepo. The chart dir must exist — a checkout
-    without it is as unusable as a missing one."""
-    override = os.environ.get(_DISTRIBUTION_ENV)
-    root = Path(override) if override else Path(__file__).resolve().parents[2].parent.parent / "tai-distribution"
+
+def distribution_root() -> Path:
+    """The ``tai-distribution`` checkout ``TAI_E2E_DISTRIBUTION_PATH`` names; one without the
+    chart dir raises."""
+    configured = HarnessSettings().distribution_path
+    if configured is None:
+        raise RuntimeError(
+            "TAI_E2E_DISTRIBUTION_PATH is unset; the upgrade-path leg needs the tai-distribution checkout"
+        )
+    root = Path(configured)
     if not (root / "charts" / "tai" / "Chart.yaml").is_file():
-        pytest.skip(
-            f"tai-distribution checkout not found at {root} (no charts/tai/Chart.yaml); "
-            f"clone it beside the monorepo or set {_DISTRIBUTION_ENV}"
+        raise RuntimeError(
+            f"TAI_E2E_DISTRIBUTION_PATH names {root}, which holds no charts/tai/Chart.yaml: "
+            "not a tai-distribution checkout"
         )
     return root
 
 
 def require_cli(name: str, *, renders: str) -> None:
-    """Skip (env-limited) when ``name`` is not on PATH — the leg renders ``renders``
-    with it and cannot fabricate the output."""
+    """Raise when ``name`` is not on PATH — the leg renders ``renders`` with it and
+    cannot fabricate the output."""
     if shutil.which(name) is None:
-        pytest.skip(f"{name} not on PATH; the upgrade-path leg renders the {renders} with it")
+        raise RuntimeError(f"{name} is not on PATH; the upgrade-path leg renders the {renders} with it")
 
 
 def _run(argv: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> str:

@@ -337,27 +337,27 @@ class HarnessSettings(BaseSettings):
     keep_stacks: bool = Field(default=False)
 
     # Opt in to the monitoring suite (requires the compose ``monitoring``
-    # profile to be up). When false, tests/monitoring is skipped at collection.
+    # profile to be up). When false, tests/monitoring is left out of the run at collection.
     monitoring: bool = Field(default=False)
 
     # Opt in to the marketplace suite (installs the tai42-marketplace registry
     # out-of-band from its pinned git source at boot and runs it as harness-managed
     # processes against the shared Redis/Postgres). When false, tests/marketplace
-    # is skipped at collection.
+    # is left out of the run at collection.
     marketplace: bool = Field(default=False)
 
     # Opt in to the public marketplace site of the browser suite: the studio runner
     # builds it from the sibling tai-marketplace checkout and serves it over the
     # registry ``marketplace`` boots, so it needs that opt-in on. When false, the
-    # runner boots the registry alone and the site's specs skip.
+    # runner boots the registry alone and the site's specs are left out of the run.
     marketplace_site: bool = Field(default=False)
 
     # Opt in to the fleet-consistency suite (boots the multi-worker / REPLICAS stacks
-    # under the app worker bus). When false, tests/fleet is skipped at collection.
+    # under the app worker bus). When false, tests/fleet is left out of the run at collection.
     fleet: bool = Field(default=False)
 
     # Opt in to the docker-sandbox suite (requires a live rootless-dind engine, so it runs
-    # on CI / an engine host only). When false, tests/sandbox_docker is skipped at collection.
+    # on CI / an engine host only). When false, tests/sandbox_docker is left out of the run at collection.
     sandbox_docker: bool = Field(default=False)
 
     # The published ``claude_code`` base image the docker-provider leg runs on, as
@@ -372,8 +372,16 @@ class HarnessSettings(BaseSettings):
     )
 
     # Opt in to the memory suite (a long load against one stack, sampling its process
-    # tree). When false, tests/memory is skipped at collection.
+    # tree). When false, tests/memory is left out of the run at collection.
     memory: bool = Field(default=False)
+
+    # Opt in to the pinned known limitations (tests that reproduce a tracked product
+    # limitation). When false, they are left out of the run.
+    pin_limitations: bool = Field(default=False)
+
+    # The ``tai-distribution`` checkout the upgrade-path leg renders the chart and the
+    # compose bundle of. Unset, that leg is left out of the run.
+    distribution_path: str | None = None
 
     # The REAL/MOCK switch: a comma-separated list of external seams
     # (``TAI_E2E_REAL=slack,llm,stripe``) whose leg runs against the live vendor

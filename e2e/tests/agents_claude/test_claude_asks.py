@@ -21,6 +21,7 @@ from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (
     DONE,
+    SCRIPTED_LEG,
     TAKE_OVER_CASE_TIMEOUT,
     answered_by_the_next_holder,
     claude_session,
@@ -31,7 +32,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 
 def _choice(labels: list[str]) -> dict[str, Any]:

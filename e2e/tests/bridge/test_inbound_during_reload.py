@@ -24,7 +24,6 @@ from tai42_e2e.httpapi import _is_reloading
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
@@ -50,10 +49,7 @@ pytestmark = [
         "topology:replicas",
         "mutable",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 

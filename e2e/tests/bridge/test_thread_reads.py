@@ -36,16 +36,12 @@ from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.principals import create_principal
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import ECHO_START, ECHO_TOOL, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
 
 # Every route targets the echo tool, whose answer is the message.
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
-MOCK_TWILIO_ONLY = pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio inbound is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+MOCK_TWILIO_ONLY = pytest.mark.leg("mock", "twilio")
 
 # An https callback URL with nothing behind it. Every api-door turn here finishes inside its
 # sync wait, which suppresses the callback, so it is never dialled.

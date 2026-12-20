@@ -81,8 +81,6 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
 
   for (const scheme of ['light', 'dark'] as const) {
     test.describe(`marketplace axe A+AA sweep (${scheme})`, () => {
-      // The surfaces are all marketplace web pages, served only under the opt-in gate.
-      test.skip(process.env.TAI_E2E_MARKETPLACE_SITE !== '1', 'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)');
       test.use({ viewport: { width: 1280, height: 900 }, colorScheme: scheme });
 
       test('every public surface carries no critical or serious violation', async ({ page }) => {

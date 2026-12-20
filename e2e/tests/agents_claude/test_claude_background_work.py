@@ -21,6 +21,7 @@ from tai42_e2e.stack import TaiStack
 from ._claude_support import (
     BASH_ALLOWED,
     DONE,
+    SCRIPTED_LEG,
     claude_session,
     kind_events,
     platform_call,
@@ -32,7 +33,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: The line Claude Code ends the output file of a background command that succeeded with, which it can write after it
 #: told of the command's end.

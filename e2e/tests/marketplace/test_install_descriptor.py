@@ -55,9 +55,10 @@ from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._market_support import cli_env, ok_json, persisted_manifest, run_cli
+from ._market_support import FIXTURE_INDEX_LEG, cli_env, ok_json, persisted_manifest, run_cli
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

@@ -21,6 +21,7 @@ from ._claude_support import (
     CLAUDE_CODE,
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
+    SCRIPTED_LEG,
     assert_engine_code_written,
     claude_code_arguments,
     claude_session,
@@ -33,7 +34,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 
 def _option(arguments: list[str], flag: str) -> str:

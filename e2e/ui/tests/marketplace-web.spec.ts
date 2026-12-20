@@ -13,11 +13,6 @@ import { MP_URL, MP_WEB_URL, mpAdminHeaders, sendRepeatable, uniq } from './help
 import { needs, test } from './needs';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {
-  test.skip(
-    process.env.TAI_E2E_MARKETPLACE_SITE !== '1',
-    'marketplace-web is opt-in (TAI_E2E_MARKETPLACE_SITE=1)',
-  );
-
   const ALPHA_REF = 'tai42/e2e-alpha';
   const BETA_REF = 'tai42/e2e-beta';
   const GAMMA_REF = 'tai42/e2e-gamma';

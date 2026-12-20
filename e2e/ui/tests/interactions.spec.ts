@@ -10,18 +10,14 @@
  */
 import { expect } from '@playwright/test';
 import { apiHeaders, armInboxResynced, seedCredential, uniq } from './helpers';
+import { usesFetchStreams } from './engine-tags';
 import { needs, test } from './needs';
 
 test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () => {
-  test('ask blocks a run, is answered in the browser, and the run unblocks', async ({
+  test('ask blocks a run, is answered in the browser, and the run unblocks', usesFetchStreams, async ({
     page,
     request,
-    browserName,
   }) => {
-    // Server-stream-rendered inbox: CI's Linux WebKit build delivers fetch-streams
-    // unreliably, so this stream-dependent flow flakes only there; chromium+firefox
-    // cover the stream path and webkit still runs the rest of the suite.
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
     const question = uniq('question');
     const answer = uniq('answer');
 
@@ -64,15 +60,10 @@ test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () =>
     expect(JSON.stringify(body.data.result)).toContain(answer);
   });
 
-  test('an answer during an SSE reconnect gap still heals the inbox card', async ({
+  test('an answer during an SSE reconnect gap still heals the inbox card', usesFetchStreams, async ({
     page,
     request,
-    browserName,
   }) => {
-    // Server-stream-rendered inbox: CI's Linux WebKit build delivers fetch-streams
-    // unreliably, so this stream-dependent flow flakes only there; chromium+firefox
-    // cover the stream path and webkit still runs the rest of the suite.
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
     const question = uniq('question');
     const answer = uniq('answer');
 
@@ -138,15 +129,10 @@ test.describe('', { tag: needs('kind:interactions', 'setting:tool:ask') }, () =>
   // (`<api base>/...`) when the SPA is built against a cross-origin API base.
   const SERVED_MEDIA_SRC = /^(https?:\/\/[^/]+)?\/api\/interactions\/media\/[A-Za-z0-9_-]{43}$/;
 
-  test('a media-bearing question renders images + links in the inbox and still answers', async ({
+  test('a media-bearing question renders images + links in the inbox and still answers', usesFetchStreams, async ({
     page,
     request,
-    browserName,
   }) => {
-    // Server-stream-rendered inbox: CI's Linux WebKit build delivers fetch-streams
-    // unreliably, so this stream-dependent flow flakes only there; chromium+firefox
-    // cover the stream path and webkit still runs the rest of the suite.
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
     const question = uniq('question');
     const answer = uniq('answer');
     const caption = uniq('caption');

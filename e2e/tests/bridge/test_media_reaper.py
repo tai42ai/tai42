@@ -11,7 +11,8 @@ pinned to 1s on this stack, so a pass lands within the test. Driven over the liv
 (telegram ingest + storage-local + the redis conversations backend + the spawned reaper loop): two
 photos to one route (two threads) ingest two served media; one is advanced past its horizon and reaped.
 
-The channels mock over their in-process stubs, so any real selection breaks the stubs and steps aside.
+The channels mock over their in-process stubs, so any real selection breaks the stubs and the module is
+left out of the run.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.channel_stubs import TINY_PNG, MediaBlob
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -44,10 +44,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 

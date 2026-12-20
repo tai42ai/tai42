@@ -35,6 +35,7 @@ from ._claude_home import ledger, lines_below, recorded_rewind
 from ._claude_support import (
     DONE,
     RESTARTED_STACK_CASE_TIMEOUT,
+    SCRIPTED_LEG,
     asked_blocks,
     asked_texts,
     claude_session,
@@ -52,7 +53,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: The platform tool the sets' templates reach.
 _TOOL = "e2e_echo"

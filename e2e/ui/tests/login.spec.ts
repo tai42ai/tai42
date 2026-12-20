@@ -13,8 +13,9 @@
  * through the setup door — flipping `needs_setup` false for good — and the later tests sign
  * that owner in. Each test still gets a fresh browser context, so no session leaks between
  * tests; only the server-side owner row persists. Because that setup mutation is one-shot,
- * the spec pins itself to chromium — a second engine would find the deployment already
- * initialized and fail the `needs_setup=true` assertions.
+ * the spec runs on chromium alone (the widening browsers' projects leave it out) — a second
+ * engine would find the deployment already initialized and fail the `needs_setup=true`
+ * assertions.
  *
  * Every string and role/label matches the login page as built: the setup copy lives in the
  * page's `SETUP_COPY`, the sign-in form is the accounts provider's `Sign in` method.
@@ -27,11 +28,6 @@ import { needs, test } from './needs';
 test.describe('', { tag: needs('second-stack') }, () => {
   // Drive the unseeded setup stack, not the seeded one the other specs share.
   test.use({ baseURL: SETUP_URL });
-  // The setup flow initializes the stack exactly once, so run it on one engine.
-  test.skip(
-    ({ browserName }) => browserName !== 'chromium',
-    'The setup stack is initialized once; the login flow runs on chromium only.',
-  );
 
   // The owner created once through the setup door and reused by the later sign-in tests. The
   // password clears the accounts plugin's 10-character minimum; the display name uses the

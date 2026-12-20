@@ -19,9 +19,9 @@ from tai42_e2e.tai_cli import run_tai
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
-from ._claude_support import CLAUDE_CODE, WAY_FIELDS, claude_session
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, WAY_FIELDS, claude_session
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code"), SCRIPTED_LEG]
 
 #: Each way's label, in the order the connector declares them.
 _LABELS = {

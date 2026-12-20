@@ -32,7 +32,6 @@ from tai42_e2e.manifests import (
     shipped_installed_connector,
     shipped_vendor_app,
 )
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:connectors", "setting:shipped-connector-items")
@@ -96,10 +95,7 @@ async def _launch_query(stack: TaiStack, name: str, endpoint: str) -> dict[str, 
 
 # Each launch-URL assertion pins the fixture client_id; under TAI_E2E_REAL=connector-<name> the
 # operator's live vendor app replaces it, so these are the mock legs — the real leg runs under TAI_E2E_REAL.
-@pytest.mark.skipif(
-    HarnessSettings().is_real("connector-google"),
-    reason="fixture client_id is the connector-google mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "connector-google")
 @pytest.mark.needs("setting:vendor-app", "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origin")
 async def test_google_launch_url_shape(shipped_connectors_stack: TaiStack) -> None:
     query = await _launch_query(shipped_connectors_stack, "google", "https://accounts.google.com/o/oauth2/v2/auth")
@@ -108,10 +104,7 @@ async def test_google_launch_url_shape(shipped_connectors_stack: TaiStack) -> No
     assert "https://www.googleapis.com/auth/gmail.readonly" in query["scope"].split(" "), query
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("connector-atlassian"),
-    reason="fixture client_id is the connector-atlassian mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "connector-atlassian")
 @pytest.mark.needs("setting:vendor-app", "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origin")
 async def test_atlassian_launch_url_shape(shipped_connectors_stack: TaiStack) -> None:
     query = await _launch_query(shipped_connectors_stack, "atlassian", "https://auth.atlassian.com/authorize")
@@ -122,10 +115,7 @@ async def test_atlassian_launch_url_shape(shipped_connectors_stack: TaiStack) ->
     assert "read:issue:jira" in query["scope"].split(" "), query
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("connector-slack"),
-    reason="fixture client_id is the connector-slack mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "connector-slack")
 @pytest.mark.needs("setting:vendor-app", "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origin")
 async def test_slack_launch_url_shape(shipped_connectors_stack: TaiStack) -> None:
     query = await _launch_query(shipped_connectors_stack, "slack", "https://slack.com/oauth/v2_user/authorize")
@@ -133,10 +123,7 @@ async def test_slack_launch_url_shape(shipped_connectors_stack: TaiStack) -> Non
     assert "search:read" in query["scope"].split(" "), query
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("connector-github"),
-    reason="fixture client_id is the connector-github mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "connector-github")
 @pytest.mark.needs("setting:vendor-app", "setting:CONNECTORS_REDIRECT_URI_ALLOWLIST=stack-origin")
 async def test_github_launch_url_shape(shipped_connectors_stack: TaiStack) -> None:
     query = await _launch_query(shipped_connectors_stack, "github", "https://github.com/login/oauth/authorize")

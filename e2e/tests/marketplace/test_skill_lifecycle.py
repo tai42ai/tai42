@@ -49,9 +49,10 @@ from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import FAKE_KIND
 
-from ._market_support import plugin_absent, uninstall_complete
+from ._market_support import FIXTURE_INDEX_LEG, plugin_absent, uninstall_complete
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

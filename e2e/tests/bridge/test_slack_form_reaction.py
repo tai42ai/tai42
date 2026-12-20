@@ -17,17 +17,13 @@ import pytest
 from tai42_e2e.channel_stubs import FakeSlack
 from tai42_e2e.manifests import SLACK_ALLOWED_RECIPIENTS
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, post_inbound
 
 pytestmark = [
     pytest.mark.needs("kind:identity", "kind:channels:slack", "helper:slack"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("slack"),
-        reason="the reaction banner leg drives the Slack stub's views.update; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "slack"),
 ]
 
 _SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"

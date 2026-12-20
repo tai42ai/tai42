@@ -36,7 +36,6 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.state_records import declare_state
 from tai42_e2e.waiting import wait_absent_async, wait_for_async
 
@@ -52,10 +51,7 @@ pytestmark = [
         "setting:router:states",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 _ECHO_TOOL = "e2e_echo"

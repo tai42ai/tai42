@@ -11,6 +11,7 @@ import {
   SETUP_PORT,
   UI_PORT,
 } from "./tests/helpers";
+import { FETCH_STREAMS_TAG } from "./tests/engine-tags";
 import { TARGET } from "./tests/target";
 
 /**
@@ -35,6 +36,28 @@ import { TARGET } from "./tests/target";
 // The target (TAI_E2E_TARGET) when the run drives one — no stack is built — else the
 // stack this run boots.
 const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
+
+/** A pattern for each named spec file under `testDir`. */
+function specFiles(...names: string[]): RegExp[] {
+  return names.map((name) => new RegExp(`(^|/)${name}\\.spec\\.ts$`));
+}
+
+/** The opt-in specs whose flag is not `1`: every project leaves them out of the run. */
+const notOptedIn = specFiles(
+  ...(process.env.TAI_E2E_MARKETPLACE === "1" ? [] : ["marketplace"]),
+  ...(process.env.TAI_E2E_MARKETPLACE_SITE === "1"
+    ? []
+    : ["marketplace-web", "viewport-sweep", "a11y-audit"]),
+);
+
+/** The specs the widening browsers leave out: they run on chromium alone. */
+const chromiumOnly = specFiles(
+  "viewport-sweep",
+  "a11y-audit",
+  "left-out-reporter",
+  "project-selection",
+  "login",
+);
 
 export default defineConfig({
   testDir: "./tests",
@@ -72,20 +95,22 @@ export default defineConfig({
   // The specs run on chromium as the PR/default browser; firefox + webkit widen
   // the matrix when the ui suite changed or the CI run is manual (the workflow's
   // `run_browsers` gate). Every project shares the one webServer and the tall
-  // viewport below. The cross-viewport / a11y sweep lives in
-  // `viewport-sweep.spec.ts` and the accessibility audit in `a11y-audit.spec.ts`:
-  // each sets its own per-test viewport/theme and runs chromium-only, so the two
-  // widening browsers `testIgnore` them rather than laying out the whole 320-1920
-  // ladder — and re-running the axe pass — three times over. `left-out-reporter.spec.ts`
-  // drives no browser, so it too runs on chromium alone.
+  // viewport below, and leaves the opt-in specs whose flag is off out of the run.
+  // The cross-viewport / a11y sweep lives in `viewport-sweep.spec.ts` and the
+  // accessibility audit in `a11y-audit.spec.ts`: each sets its own per-test
+  // viewport/theme, so the two widening browsers leave them out rather than laying
+  // out the whole 320-1920 ladder — and re-running the axe pass — three times over.
+  // `left-out-reporter.spec.ts` and `project-selection.spec.ts` drive no browser, so they
+  // too run on chromium alone.
   // `login.spec.ts` drives its OWN stack (the unseeded setup stack on SETUP_URL, via a
-  // file-level `test.use({ baseURL })`) and pins itself to chromium (its setup flow mutates
-  // that stack once, so a second engine would find the deployment already initialized). It is
-  // NOT a `testIgnore` here so the CI `--project=chromium` run — which addresses these
-  // projects by engine name — still runs it; the spec's own `test.skip` gates the engine.
+  // file-level `test.use({ baseURL })`) whose setup flow mutates that stack once, so a
+  // second engine would find the deployment already initialized: the widening browsers
+  // leave it out too. A project's `testIgnore` reaches that project alone, so the CI
+  // `--project=chromium` run still runs every one of these specs.
   projects: [
     {
       name: "chromium",
+      testIgnore: notOptedIn,
       // Override the desktop default's 720px height: the compose/create dialogs
       // grow once a base tool/agent is chosen (they render the tool's input hints),
       // and the modal does not scroll its own body, so a short viewport pushes the
@@ -99,7 +124,7 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      testIgnore: /(viewport-sweep|a11y-audit|left-out-reporter)\.spec\.ts$/,
+      testIgnore: [...notOptedIn, ...chromiumOnly],
       use: {
         ...devices["Desktop Firefox"],
         viewport: { width: 1280, height: 1600 },
@@ -107,7 +132,10 @@ export default defineConfig({
     },
     {
       name: "webkit",
-      testIgnore: /(viewport-sweep|a11y-audit|left-out-reporter)\.spec\.ts$/,
+      testIgnore: [...notOptedIn, ...chromiumOnly],
+      // Linux WebKit delivers fetch-streams unreliably: the tests rendering one are left
+      // out of this engine's run, and chromium + firefox cover the stream path.
+      grepInvert: new RegExp(FETCH_STREAMS_TAG),
       use: {
         ...devices["Desktop Safari"],
         viewport: { width: 1280, height: 1600 },
@@ -162,8 +190,8 @@ export default defineConfig({
           TAI_E2E_UI_IDP_PORT: String(IDP_PORT),
           TAI_E2E_UI_API_KEY: API_KEY,
           // The opt-in marketplace gates + their pinned coordinates. With the first unset
-          // the runner boots nothing marketplace-flavored and the specs skip; the pnpm
-          // site build (only under the second) lands inside the timeout above.
+          // the runner boots nothing marketplace-flavored and the specs are left out of the
+          // run; the pnpm site build (only under the second) lands inside the timeout above.
           TAI_E2E_MARKETPLACE: process.env.TAI_E2E_MARKETPLACE ?? "0",
           TAI_E2E_MARKETPLACE_SITE:
             process.env.TAI_E2E_MARKETPLACE_SITE ?? "0",

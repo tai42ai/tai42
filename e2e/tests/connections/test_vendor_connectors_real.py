@@ -91,10 +91,7 @@ _LEG_TIMEOUT = _SETTINGS.boot_timeout + 2 * _SETTINGS.consent_timeout + 2 * _BIN
 def _vendor(name: str) -> Any:
     return pytest.param(
         name,
-        marks=pytest.mark.skipif(
-            not _SETTINGS.is_real(f"connector-{name}"),
-            reason=f"live-vendor leg: runs with TAI_E2E_REAL=connector-{name}",
-        ),
+        marks=pytest.mark.leg("real", f"connector-{name}"),
         id=name,
     )
 

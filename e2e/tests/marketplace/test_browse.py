@@ -27,8 +27,11 @@ from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 
+from ._market_support import FIXTURE_INDEX_LEG
+
 # The marketplace stack runs no backend worker; skip on non-default backend legs.
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs("helper:registry", "helper:package-index"),
 ]

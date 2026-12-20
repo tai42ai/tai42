@@ -273,7 +273,10 @@ async def test_targeted_deregister_narrows_to_one_serve_worker(fleet_mcp_stack: 
 @pytest.mark.needs(
     "probe-tools", "setting:extension:sync_task", "setting:managed-mcp-server", "setting:manifest:mcp-fleetmcp"
 )
-async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: TaiStack, infra: Infra) -> None:
+@pytest.mark.variants(
+    backend=("arq", "rq"), reason="a celery prefork child never binds the managed stdio MCP tool to deregister"
+)
+async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: TaiStack) -> None:
     """A TARGETED ``deregister_mcp`` of the BACKEND worker removes the detached tool
     from the backend worker's live registry, read back through a REAL task the backend
     runs. The serve workers, not targeted, keep serving the tool.
@@ -285,15 +288,8 @@ async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: T
     answers ``No such tool: fleetmcp_ping`` (whereas every serve worker still binds
     and serves it). The observable here is a detach moving the tool ``present -> absent``
     in the backend's OWN registry; with the tool never present in the prefork child,
-    that observable does not exist on celery, so the celery leg is skipped. The arq/rq
-    fork models keep the tool bound and dispatchable in the runtime, so it runs there."""
-    if infra.variants.backend.name == "celery":
-        pytest.skip(
-            "managed stdio MCP in a celery prefork child: fleetmcp_ping is entirely absent from the backend "
-            "prefork child's live registry (not listed by a backend-run list_tools, dispatch answers 'No such "
-            "tool') because the stdio subprocess connection does not survive the fork, so this present->absent "
-            "deregister observable cannot be read back on celery. arq/rq keep the tool bound and stay covered."
-        )
+    that observable does not exist on celery, so the celery backend leaves it out of the run.
+    The arq/rq fork models keep the tool bound and dispatchable in the runtime, so it runs there."""
     stack = fleet_mcp_stack
     await _normalize(stack)
 

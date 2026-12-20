@@ -29,7 +29,6 @@ import redis as redis_lib
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
@@ -45,10 +44,7 @@ pytestmark = pytest.mark.needs(
     "setting:seeded-access-control",
     "store:redis",
 )
-MOCK_TWILIO_ONLY = pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio inbound is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+MOCK_TWILIO_ONLY = pytest.mark.leg("mock", "twilio")
 
 # A content blob that is not valid JSON: the store's ``_from_hash`` raises decoding it, which is
 # the unreadable-row condition every listing counts and the sweep fails terminally.

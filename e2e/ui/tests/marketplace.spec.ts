@@ -26,11 +26,6 @@ const declared = needs(
 );
 
 test.describe('', { tag: declared }, () => {
-  test.skip(
-    process.env.TAI_E2E_MARKETPLACE !== '1',
-    'marketplace area is opt-in (TAI_E2E_MARKETPLACE=1)',
-  );
-
   const ALPHA_REF = 'tai42/e2e-alpha';
   const BETA_REF = 'tai42/e2e-beta';
   const GAMMA_REF = 'tai42/e2e-gamma';

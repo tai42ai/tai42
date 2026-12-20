@@ -98,7 +98,6 @@ def test_both_credentials_run_every_leg_and_print_no_value(
         "-o",
         "log_cli=true",
         "--junitxml=junit-claude-code-real.xml",
-        "-rs",
         "-m",
         "claude_code_real",
         "tests/agents_claude/test_claude_agent_real_smoke.py",

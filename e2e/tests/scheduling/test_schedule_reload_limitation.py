@@ -14,9 +14,9 @@ separately by ``test_schedule_task.py``.
 
 The reproduction is timing-dependent (the branch only shifts reload timing by a few
 ms, which is enough to make celery's latent restart race deterministic on some
-hosts and not others), so it is SKIPPED by default — the skip reason keeps the
-limitation visible in every run's report without wedging a worker in the gate. Opt in
-to run it (on a host where it reproduces) with:
+hosts and not others), so it is left out of the run by default — the left-out reason
+keeps the limitation visible in every run's summary without wedging a worker in the
+gate. Opt in to run it (on a host where it reproduces) with:
 
     TAI_E2E_PIN_LIMITATIONS=1 TAI_E2E_BACKEND=celery uv run pytest tests/scheduling/test_schedule_reload_limitation.py
 """
@@ -26,12 +26,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
-import os
 from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e import Infra, StackConfig, StackResources, wait_for_async
+from tai42_e2e import StackConfig, StackResources, wait_for_async
 from tai42_e2e.manifests import PROBE_TOOLS_TITLE, build_replicas_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import backend_preset_text, preset_text, serves_preset_text
@@ -42,11 +41,13 @@ from tai42_e2e.variants import Variants
 _WEDGE_DEADLINE = 30.0
 
 pytestmark = [
-    pytest.mark.skipif(
-        not os.environ.get("TAI_E2E_PIN_LIMITATIONS"),
+    pytest.mark.opt_in(
+        "pin_limitations",
         reason="pinned celery-prefork limitation: a schedule_task-branched tool under heavy reload churn can leave the "
-        "worker's re-forked pool unable to dispatch (timing-dependent, tracked for an in-place-reload fix — see this "
-        "module's docstring). Opt in with TAI_E2E_PIN_LIMITATIONS=1 TAI_E2E_BACKEND=celery.",
+        "worker's re-forked pool unable to dispatch",
+    ),
+    pytest.mark.variants(
+        backend=("celery",), reason="the prefork-restart limitation is specific to the celery backend"
     ),
     pytest.mark.needs(
         "kind:backend:celery",
@@ -73,11 +74,8 @@ def _replicas_with_schedule_branch(res: StackResources, variants: Variants) -> S
 
 
 async def test_schedule_branch_plus_reload_churn_wedges_celery_prefork(
-    fresh_stack: Callable[..., TaiStack], infra: Infra, uniq: Callable[[str], str]
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    if infra.variants.backend.name != "celery":
-        pytest.skip("the prefork-restart limitation is specific to the celery backend")
-
     stack = fresh_stack(_replicas_with_schedule_branch)
     api_a = stack.api(port=stack.port_a)
     api_b = stack.api(port=stack.port_b)

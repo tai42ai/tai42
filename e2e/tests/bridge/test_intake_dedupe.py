@@ -15,7 +15,6 @@ from urllib.parse import urlencode
 
 import pytest
 
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
@@ -30,10 +29,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp")),
-        reason="the bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 

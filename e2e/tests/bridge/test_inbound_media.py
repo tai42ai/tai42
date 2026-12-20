@@ -12,7 +12,7 @@ signed webhook → inbound decode → vendor fetch → ``ingest_media`` → ``co
 tool dispatch → the tool records what it received, then the reply is sent.
 
 A tool target dispatches deterministically; the four channels mock
-over their in-process stubs, so any real selection breaks the stubs and the module steps aside.
+over their in-process stubs, so any real selection breaks the stubs and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ from tai42_e2e.manifests import (
 )
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     SLACK_INBOUND_PATH,
@@ -57,10 +56,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 # The start_expr records the bridged turn's text, the media params the tool saw, and the typed

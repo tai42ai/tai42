@@ -56,7 +56,6 @@ from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events_named
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
@@ -73,10 +72,7 @@ from ._bridge_support import (
 # TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs("kind:identity"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp"),
-        reason="FakeWhatsApp is the 'whatsapp' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "whatsapp"),
 ]
 
 

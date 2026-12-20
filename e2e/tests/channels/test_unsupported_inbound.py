@@ -12,7 +12,7 @@ Driven over the live media-bridge stack (all four channels + the hooks manager),
 inbound decode → ``notify_inbound_rejected`` chokepoint → the vendor reply + the platform event.
 
 The channels mock over their in-process stubs; a real selection sends outbound to the live vendor and
-the stub never sees the notice, so the module steps aside on any real channel.
+the stub never sees the notice, so the module is left out of the run on any real channel.
 """
 
 from __future__ import annotations
@@ -28,15 +28,11 @@ from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = [
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
     pytest.mark.needs(
         "kind:identity",
         "probe-tools",

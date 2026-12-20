@@ -30,12 +30,10 @@ pytestmark = [
         "setting:tai42_e2e_fixtures.identity_provider",
         "setting:seeded-access-control",
     ),
+    pytest.mark.variants(
+        identity=("fixture",), reason="the spec reads the fixture identity provider's Postgres records"
+    ),
 ]
-
-
-def _skip_unless_fixture(stack: TaiStack) -> None:
-    if stack.infra.variants.identity.name != "fixture":
-        pytest.skip("fixture-identity spec; runs only on TAI_E2E_IDENTITY=fixture")
 
 
 def _redis_identity_keys(stack: TaiStack) -> list[str]:
@@ -63,7 +61,6 @@ def _pg_identity_user_ids(stack: TaiStack) -> list[str]:
 
 @pytest.mark.needs("store:postgres", "store:redis")
 async def test_identity_records_live_in_pg_not_redis(auth_stack: TaiStack, uniq: Callable[[str], str]) -> None:
-    _skip_unless_fixture(auth_stack)
     user = uniq("user")
     api = auth_stack.api()
 
@@ -84,7 +81,6 @@ async def test_identity_records_live_in_pg_not_redis(auth_stack: TaiStack, uniq:
 
 @pytest.mark.needs("store:redis")
 async def test_absent_key_is_rejected(auth_stack: TaiStack) -> None:
-    _skip_unless_fixture(auth_stack)
     # A token the provider has no record for is rejected at the public surface — the
     # provider did not silently fall back to the redis provider (which has no record
     # either, but the point is the fixture provider owns the deny).
@@ -94,7 +90,6 @@ async def test_absent_key_is_rejected(auth_stack: TaiStack) -> None:
 
 
 async def test_ready_reports_fixture_identity_readiness_target(auth_stack: TaiStack) -> None:
-    _skip_unless_fixture(auth_stack)
     # Core's /ready enumerates the ACTIVE identity provider's readiness targets
     # generically; the fixture provider declares its Postgres store, which pings
     # clean, so the "access_control" check is present and ok.

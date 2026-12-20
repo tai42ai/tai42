@@ -45,9 +45,17 @@ from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, record_install_row
 from tai42_e2e.stack import TaiStack
 
-from ._market_support import compat_block, layer_holds, outcomes_by_ref, run_rebuild, stack_plugins_dir
+from ._market_support import (
+    FIXTURE_INDEX_LEG,
+    compat_block,
+    layer_holds,
+    outcomes_by_ref,
+    run_rebuild,
+    stack_plugins_dir,
+)
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "store:postgres",

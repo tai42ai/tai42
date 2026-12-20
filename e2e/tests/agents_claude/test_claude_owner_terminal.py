@@ -22,6 +22,7 @@ from tai42_e2e.stack import TaiStack
 from ._claude_conversation import CHECKPOINTS, rewound, said
 from ._claude_support import (
     DONE,
+    SCRIPTED_LEG,
     claude_code_pids,
     claude_session,
     kind_events,
@@ -32,7 +33,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 _NEEDS_SIGNIN = (
     "the owner terminal needs the Claude sign-in; this session runs on API key (Remote Control needs the full "

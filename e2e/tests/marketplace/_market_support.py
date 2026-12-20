@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import pytest
 import yaml
 from fastmcp.client.client import CallToolResult
 from packaging.utils import canonicalize_name
@@ -48,6 +49,10 @@ from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.worker_lives import census_lives
+
+#: Every marketplace spec: the mock leg of the ``marketplace-pypi`` seam. The suite's registry is
+#: seeded with forged fixture packages, which real pypi does not hold.
+FIXTURE_INDEX_LEG = pytest.mark.leg("mock", "marketplace-pypi")
 
 
 def probe_payload(result: CallToolResult) -> dict[str, Any]:

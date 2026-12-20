@@ -59,7 +59,7 @@ def test_tests_the_target_cannot_serve_are_left_out(pytester: pytest.Pytester, a
     assert [case.get("name") for case in suite.iter("testcase")] == ["test_met"]
     result.stdout.fnmatch_lines(
         [
-            f"*left out against the e2e target {against_target}*",
+            f"*left out of the run against the e2e target {against_target}*",
             "1 test: needs process (*): only a stack this run builds has it",
             "1 test: no needs declared: built-stack only",
             "2 tests: target does not provide mutable (*)",
@@ -98,7 +98,7 @@ def test_the_count_is_of_the_runs_own_selection(pytester: pytest.Pytester, again
     result.assert_outcomes(passed=1, deselected=3)
     result.stdout.fnmatch_lines(
         [
-            f"*left out against the e2e target {against_target}*",
+            f"*left out of the run against the e2e target {against_target}*",
             "1 test: needs process (*): only a stack this run builds has it",
         ]
     )
@@ -140,4 +140,4 @@ def test_without_a_target_every_test_runs(pytester: pytest.Pytester, monkeypatch
     result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
 
     result.assert_outcomes(passed=5)
-    result.stdout.no_fnmatch_line("*left out against the e2e target*")
+    result.stdout.no_fnmatch_line("*left out*")

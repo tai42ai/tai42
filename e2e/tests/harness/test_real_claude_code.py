@@ -1,5 +1,5 @@
-"""What the real Claude Code legs share, proven with no engine and no credential: the skip outside their own step, the
-model a session runs on, and the check of the engine's release."""
+"""What the real Claude Code legs share, proven with no engine and no credential: the leg they declare, the model a
+session runs on, and the check of the engine's release."""
 
 from __future__ import annotations
 
@@ -11,18 +11,15 @@ import pytest
 
 from tai42_e2e import real_claude_code
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.settings import HarnessSettings
 
 pytestmark = pytest.mark.needs("no-stack")
 
 
-def test_a_leg_is_marked_and_skips_naming_what_it_needs() -> None:
+def test_a_leg_that_calls_anthropic_declares_the_real_leg_of_its_seam() -> None:
     marks = {mark.name: mark for mark in real_claude_code.ANTHROPIC_LEG}
-    assert set(marks) == {"claude_code_real", "timeout", "skipif"}
-    assert marks["skipif"].args == (not HarnessSettings().is_real("claude_agent"),)
-    assert marks["skipif"].kwargs == {
-        "reason": "the Claude Code real legs need TAI_E2E_REAL=claude_agent and the platform's Anthropic API key"
-    }
+    assert set(marks) == {"claude_code_real", "timeout", "leg"}
+    assert marks["leg"].args == ("real", "claude_agent")
+    assert marks["leg"].kwargs == {}
 
 
 @pytest.mark.parametrize(

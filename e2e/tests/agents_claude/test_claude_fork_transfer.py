@@ -29,6 +29,7 @@ from ._claude_home import conversation, copied, copied_entries, kept_entries, le
 from ._claude_support import (
     BASH_ALLOWED,
     CLAUDE_CODE,
+    SCRIPTED_LEG,
     assert_engine_code_written,
     claude_code_running,
     engine_home,
@@ -39,7 +40,7 @@ from ._claude_support import (
     tool_call,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 
 async def test_a_copy_larger_than_the_sandbox_s_output_bound_is_carried_whole_in_pieces(

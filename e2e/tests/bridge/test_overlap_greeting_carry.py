@@ -28,7 +28,6 @@ import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -226,10 +225,7 @@ async def test_greeting_rides_the_successor_on_the_api_door_when_the_first_conta
     assert record["successor_id"] == data2["message_id"]
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "twilio")
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio")
 async def test_greeting_rides_the_successor_on_the_bridge_door_when_the_first_contact_turn_is_cancelled(
     bridge: BridgeHarness, uniq: Callable[[str], str]

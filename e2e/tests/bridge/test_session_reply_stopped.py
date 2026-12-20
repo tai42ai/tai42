@@ -19,7 +19,6 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events_named
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
@@ -43,10 +42,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("whatsapp"),
-        reason="FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg; the real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 # Enough tokens to split a twilio reply (1600 characters a part) into several parts, the marker in every part.

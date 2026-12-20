@@ -17,9 +17,12 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
-from ._claude_support import CLAUDE_CODE, claude_session, signed_in
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_session, signed_in
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "process:restart", "mutable")
+pytestmark = [
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "process:restart", "mutable"),
+    SCRIPTED_LEG,
+]
 
 _FALLBACK = "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL"
 _CONNECTIONS = "TAI_AGENTS_CLAUDE_CONNECTIONS"

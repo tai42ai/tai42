@@ -30,7 +30,6 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
 
@@ -42,10 +41,7 @@ _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "twilio")
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio", "store:redis")
 async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     bridge: BridgeHarness, uniq: Callable[[str], str]

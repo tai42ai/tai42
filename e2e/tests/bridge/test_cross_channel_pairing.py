@@ -26,7 +26,6 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     INVALID_CODE_TEXT,
@@ -54,10 +53,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("whatsapp"),
-        reason="FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _TOOL = "e2e_echo"

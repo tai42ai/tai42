@@ -126,12 +126,6 @@ async def _wait_submits_again(api: ApiClient) -> None:
     await wait_for_async(submits, deadline=20.0, message="stack never recovered after redis was restored")
 
 
-def _skip_unless_backend(infra: Infra, *names: str, reason: str) -> None:
-    backend = infra.variants.backend.name
-    if backend not in names:
-        pytest.skip(f"{backend}: {reason}")
-
-
 async def _run_on_worker(stack: TaiStack, payload: str) -> Any:
     """Run ``e2e_echo(payload)`` on the backend worker and return the call result, bounded."""
     async with stack.mcp() as mcp:
@@ -299,10 +293,12 @@ async def test_postgres_connect_retry_exhausted_fails_loudly(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(
+    backend=("celery",), reason="only the celery variant keeps task results on a Redis result backend"
+)
 async def test_celery_result_backend_retry_is_logged_then_fails_loudly(
-    infra: Infra, relayed_core_stack: Callable[..., RelayedStack]
+    relayed_core_stack: Callable[..., RelayedStack],
 ) -> None:
-    _skip_unless_backend(infra, "celery", reason="only the celery variant keeps task results on a Redis result backend")
     stack, redis_relay, _pg_relay = relayed_core_stack(env_overrides={"CELERY_RESULT_BACKEND_RETRY_ATTEMPTS": "2"})
     assert _echoed(await _run_on_worker(stack, "before")) == "before"
 
@@ -338,12 +334,12 @@ async def test_celery_result_backend_retry_is_logged_then_fails_loudly(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(
+    backend=("arq", "rq"), reason="the celery worker waits on RabbitMQ; the plugin's live test covers a Redis broker"
+)
 async def test_worker_rides_a_redis_restart_while_waiting(
     infra: Infra, relayed_core_stack: Callable[..., RelayedStack]
 ) -> None:
-    _skip_unless_backend(
-        infra, "arq", "rq", reason="the worker waits on RabbitMQ here; the plugin's live test covers a Redis broker"
-    )
     if infra.variants.backend.name == "arq":
         # arq's poll loop has no reconnect: the seam's retry, a window longer than the
         # outage, is what rides it.
@@ -366,8 +362,8 @@ async def test_worker_rides_a_redis_restart_while_waiting(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(backend=("rq",), reason="only the rq variant runs a beat on the stack's Redis")
 async def test_rq_beat_rides_a_redis_restart(infra: Infra, relayed_core_stack: Callable[..., RelayedStack]) -> None:
-    _skip_unless_backend(infra, "rq", reason="only the rq variant runs a beat on the stack's Redis")
     # Thirty retries are a window far longer than the outage; the scheduler's own loop
     # has no reconnect.
     stack, redis_relay, _pg_relay = relayed_core_stack(env_overrides={"RQ_RETRY_ATTEMPTS": "30"})

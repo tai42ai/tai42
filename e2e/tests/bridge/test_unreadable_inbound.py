@@ -9,7 +9,7 @@ The user reads "That message could not be read. Please send it again." once, the
   reply), telegram or slack.
 
 Driven over the live media-bridge stack; the channels mock over their in-process stubs, so any real
-selection breaks the stubs and the module steps aside.
+selection breaks the stubs and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_absent_async
 
 from ._bridge_support import (
@@ -41,10 +40,7 @@ pytestmark = [
     pytest.mark.needs(
         "kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control", "store:redis"
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 # Far enough out that the pending question is answered before it expires.

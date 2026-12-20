@@ -1006,11 +1006,11 @@ jobs:
         working-directory: e2e
         run: scripts/compose-up.sh celery rabbitmq
       - name: Opt into the pinned celery limitation (scheduled celery leg)
-        # tests/scheduling/test_schedule_reload_limitation.py is skipped unless
-        # TAI_E2E_PIN_LIMITATIONS is set (a timing-dependent celery-prefork wedge that
-        # can hang a worker). The weekly scheduled run opts it in on the celery leg —
+        # tests/scheduling/test_schedule_reload_limitation.py is left out of the run
+        # unless TAI_E2E_PIN_LIMITATIONS is set (a timing-dependent celery-prefork wedge
+        # that can hang a worker). The weekly scheduled run opts it in on the celery leg —
         # the only backend it reproduces on — so the tracked limitation is exercised,
-        # not merely reported. PR/push legs leave it skipped.
+        # not merely reported. PR/push legs leave it out.
         if: ${{ github.event_name == 'schedule' && matrix.backend == 'celery' }}
         run: echo "TAI_E2E_PIN_LIMITATIONS=1" >> "$GITHUB_ENV"
       - name: Bring up the monitoring profile (default leg's suite shards only)
@@ -1123,7 +1123,7 @@ jobs:
         # The tests marked claude_code_real, which the suite's step deselects: turns on
         # the real engine, on a vendor credential only this step holds. It runs where the
         # run sees either secret; the script runs the legs whose credential is present,
-        # the others skipping with their reason in pytest's summary.
+        # the others left out of the run with their reason in pytest's summary.
         if: >-
           matrix.sets == 'sandbox-engine'
           && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')

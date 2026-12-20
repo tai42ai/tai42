@@ -45,7 +45,6 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -58,12 +57,9 @@ from ._bridge_support import (
     whatsapp_flow_action_request,
 )
 
-# The FakeWhatsApp legs step aside when the whatsapp seam is selected real; the web + capability
-# legs have no whatsapp seam and run everywhere.
-_whatsapp_mock_leg = pytest.mark.skipif(
-    HarnessSettings().is_real("whatsapp"),
-    reason="FakeWhatsApp is the 'whatsapp' mock leg; real legs under TAI_E2E_REAL",
-)
+# The FakeWhatsApp legs are the whatsapp seam's mock legs; the web + capability legs have no
+# whatsapp seam and run everywhere.
+_whatsapp_mock_leg = pytest.mark.leg("mock", "whatsapp")
 
 # The payload map a form-recording tool route uses: keyed by the submission's own
 # ``topic`` value (each leg sends a unique marker there), recording the rendered

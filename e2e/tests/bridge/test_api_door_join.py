@@ -25,7 +25,6 @@ import pytest
 from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     ECHO_START,
@@ -49,10 +48,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 # The bridge thread namespaces: a route-keyed thread is ``bridge:{route}:{address}``; a

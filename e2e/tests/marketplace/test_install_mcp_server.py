@@ -74,6 +74,7 @@ from tai42_e2e.tool_runs import run_answer
 from tai42_e2e.waiting import wait_for_async
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     api_tool_names,
     assert_mcp_server_not_failed,
     cli_env,
@@ -122,6 +123,7 @@ def _assert_eta_in_its_own_environment(stack: TaiStack) -> None:
 
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

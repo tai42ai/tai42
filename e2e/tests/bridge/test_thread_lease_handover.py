@@ -15,7 +15,6 @@ import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 
 from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_entries, wait_send_to
@@ -33,10 +32,7 @@ pytestmark = [
         "store:redis",
         "topology:replicas",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 # Each turn holds this long, so worker B's turn is provably waiting while worker A's runs.

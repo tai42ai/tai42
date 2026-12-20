@@ -10,6 +10,7 @@
 import { expect, type APIResponse } from '@playwright/test';
 
 import { apiHeaders, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
+import { usesFetchStreams } from './engine-tags';
 import { needs, test } from './needs';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
@@ -19,12 +20,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     properties: { even: { type: 'integer', title: 'Even', multipleOf: 2 } },
   };
 
-  test("a refused answer reads the route's own transport sentence with the door's reason", async ({
+  test("a refused answer reads the route's own transport sentence with the door's reason", usesFetchStreams, async ({
     page,
     request,
-    browserName,
   }) => {
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
     const identity = uniq('wordsite').replace(/_/g, '-');
     const words = { transport: { answer_refused: 'Not this time: {reason}' } };
     const put = await request.put(`/api/channels/web/words/${identity}`, { headers: apiHeaders(), data: words });

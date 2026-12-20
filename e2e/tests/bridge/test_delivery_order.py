@@ -21,7 +21,6 @@ import pytest
 
 from tai42_e2e import wait_absent_async
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID, BRIDGE_WHATSAPP_PHONE_ID_B
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -41,10 +40,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp"),
-        reason="FakeWhatsApp is the 'whatsapp' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "whatsapp"),
 ]
 
 # The deployment's receipt wait: the stack leaves CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS at

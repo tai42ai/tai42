@@ -28,7 +28,6 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID_B,
 )
 from tai42_e2e.session_deadline import SESSION_DEADLINE
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     INVALID_CODE_TEXT,
@@ -53,10 +52,7 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("whatsapp"),
-        reason="the channel stubs are the 'twilio'/'whatsapp' mock leg; the real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _OFF_TOOL = "e2e_echo"

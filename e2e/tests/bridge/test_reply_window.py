@@ -26,7 +26,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -41,10 +40,7 @@ _DAY = timedelta(hours=24)
 
 pytestmark = [
     pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("twilio"),
-        reason="FakeWhatsApp + FakeTwilio is the mock leg; real legs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "whatsapp", "twilio"),
 ]
 
 

@@ -21,7 +21,10 @@ from tai42_e2e.session_setup import account, person
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.names import FAKE_KIND
 
+from ._market_support import FIXTURE_INDEX_LEG
+
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",

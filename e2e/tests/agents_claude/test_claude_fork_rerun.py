@@ -19,11 +19,12 @@ from tai42_e2e.waiting import wait_for_async
 
 from ._claude_conversation import SHORT_LEASES, conversing, long_reply
 from ._claude_home import conversation, copied
-from ._claude_support import engine_home
+from ._claude_support import SCRIPTED_LEG, engine_home
 
-pytestmark = pytest.mark.needs(
-    "kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"
-)
+pytestmark = [
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
+    SCRIPTED_LEG,
+]
 
 
 async def _carrying(home: Path) -> Path:

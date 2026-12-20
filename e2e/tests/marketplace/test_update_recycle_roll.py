@@ -33,13 +33,14 @@ from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.worker_lives import census_lives
 
-from ._market_support import MarketInstaller, probe_pool_url, wait_every_worker_respawned
+from ._market_support import FIXTURE_INDEX_LEG, MarketInstaller, probe_pool_url, wait_every_worker_respawned
 
 # The stack's drain budget: an epoch retire waits this long on a lease of the retired
 # generation before it force-closes it.
 _DRAIN_BUDGET_S = 90
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.needs(
         "kind:marketplace_store",
         "kind:backend",

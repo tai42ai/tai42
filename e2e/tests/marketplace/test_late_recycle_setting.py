@@ -19,9 +19,10 @@ from tai42_e2e.fixture_catalog import LAMBDA_PACKAGE, LAMBDA_POOL_URL_ENV, LAMBD
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.worker_lives import census_lives
 
-from ._market_support import MarketInstaller, probe_pool_url, wait_every_worker_respawned
+from ._market_support import FIXTURE_INDEX_LEG, MarketInstaller, probe_pool_url, wait_every_worker_respawned
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.needs(
         "kind:marketplace_store",
         "kind:backend",

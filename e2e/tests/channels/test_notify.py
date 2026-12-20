@@ -21,7 +21,14 @@ from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
-from ._support import ChannelCase, await_true, count_correlation_keys, post_inbound, tool_content_text
+from ._support import (
+    STUB_DELIVERY_CASES,
+    ChannelCase,
+    await_true,
+    count_correlation_keys,
+    post_inbound,
+    tool_content_text,
+)
 
 pytestmark = pytest.mark.backendless
 
@@ -38,6 +45,7 @@ pytestmark = pytest.mark.backendless
     "setting:channel-allowed-recipients",
     "setting:TAI_PUBLIC_BASE_URL",
 )
+@STUB_DELIVERY_CASES
 async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase, uniq: Callable[[str], str]) -> None:
     case = channel_case
     stack = case.stack

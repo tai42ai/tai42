@@ -40,6 +40,11 @@ from ._checkpoint_support import (  # pyright: ignore[reportMissingImports]
     checkpoint_conn_string,
 )
 
+# A spec on the module-capable checkpoint Redis, in the run where one is configured.
+_ON_THE_CHECKPOINT_REDIS = pytest.mark.opt_in(
+    "checkpoint_redis_url", reason="the redis checkpoint provider needs the module-capable checkpoint Redis"
+)
+
 # A document above the shared-value threshold whose fields are each below it.
 _DOCUMENT = {"title": "document", "a": "a" * (SHARED_VALUE_BYTES // 2), "b": "b" * (SHARED_VALUE_BYTES // 2)}
 
@@ -135,6 +140,7 @@ async def test_sweep_deletes_threads_past_each_horizon(
 
 
 @pytest.mark.needs("store:redis", "setting:LLM_PROVIDER_CHECKPOINT", "setting:checkpoint:redis")
+@_ON_THE_CHECKPOINT_REDIS
 async def test_redis_sweep_deletes_finished_threads_and_leaves_waiting_ones_to_their_ttl(
     redis_checkpoint_stack: TaiStack, uniq: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -211,6 +217,7 @@ async def test_sweep_applies_a_thread_declared_retention(
 
 
 @pytest.mark.needs("store:redis", "setting:LLM_PROVIDER_CHECKPOINT", "setting:checkpoint:redis")
+@_ON_THE_CHECKPOINT_REDIS
 async def test_redis_a_declared_waiting_is_every_key_ttl_and_a_due_mark_is_swept(
     redis_checkpoint_stack: TaiStack, uniq: Callable[[str], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

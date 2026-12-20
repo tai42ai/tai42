@@ -26,6 +26,7 @@ from ._claude_support import (
     BASH_ALLOWED,
     DONE,
     ENGINE_ENDED,
+    SCRIPTED_LEG,
     claude_session,
     engine_daemon,
     kind_events,
@@ -39,7 +40,7 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 _RELAY_KILLED = (
     "the relay's output passed the sandbox exec bound; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under "

@@ -29,7 +29,6 @@ from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.recorded_sends import wait_one_send
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 
 from ._support import post_callback, post_inbound
@@ -38,10 +37,7 @@ pytestmark = [
     pytest.mark.backendless,
     # These legs read the recording stubs; under a real telegram/slack selection the plugin
     # talks to the live vendor and the captures never land.
-    pytest.mark.skipif(
-        HarnessSettings().is_real("telegram") or HarnessSettings().is_real("slack"),
-        reason="form delivery over telegram/slack is a stub-capture leg; the real legs run against the live vendor",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack"),
 ]
 
 _TIME_ORDER = "The end time must be on or after the start time"

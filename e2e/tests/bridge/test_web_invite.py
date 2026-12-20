@@ -28,7 +28,6 @@ import pytest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_CLIENT_B, BRIDGE_TWILIO_FROM, BRIDGE_TWILIO_FROM_B
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -55,10 +54,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 

@@ -10,9 +10,9 @@ import pytest
 
 from tai42_e2e.stack import TaiStack
 
-from ._claude_support import CLAUDE_CODE
+from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code"), SCRIPTED_LEG]
 
 _NEVER_REACH = "under it the engine's questions and plan approvals never reach a person"
 _WAY_FIELD = "a field of the credential's way; the way carries it, never a setting"

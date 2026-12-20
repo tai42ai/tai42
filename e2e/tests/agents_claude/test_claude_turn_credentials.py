@@ -25,13 +25,14 @@ from tai42_e2e.stack import TaiStack
 
 from ._claude_support import (
     CLAUDE_CODE,
+    SCRIPTED_LEG,
     WAY_FIELDS,
     engine_home,
     sent_turn,
     turn_ended,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: The files each way a case connects by places, by their path in the engine's credentials folder.
 _WAY_FILES = {

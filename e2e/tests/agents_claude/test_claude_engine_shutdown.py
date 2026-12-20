@@ -43,6 +43,7 @@ from ._claude_support import (
     EXEC_DEADLINE_SECONDS,
     EXEC_DEADLINE_SETTING,
     RESTARTED_STACK_CASE_TIMEOUT,
+    SCRIPTED_LEG,
     assert_engine_code_written,
     claude_session,
     connected,
@@ -54,7 +55,7 @@ from ._claude_support import (
     wake,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: Sessions that sleep after a few idle seconds.
 _SLEEPY = {

@@ -149,7 +149,7 @@ The langgraph `redis` checkpoint/store provider needs the RediSearch + RedisJSON
 modules, which `redis:7-alpine` does not carry. A second, module-capable Redis is
 compose-gated behind the `checkpoint-redis` profile and pointed at by
 `TAI_E2E_CHECKPOINT_REDIS_URL` (see `.env.example`). When it is unset the
-`checkpoint_providers` redis stack skips loudly with the compose hint, and the
+`checkpoint_providers` redis specs are left out of the run, and the
 `model_call` stacks that allocate a checkpoint DB (`model_call_stack`,
 `model_call_summary_stack`, `model_call_bounds_stack`) error at resource
 allocation; `model_call_memory_stack` needs none. Session start fails loudly if
@@ -256,8 +256,8 @@ dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane
   widens the matrix onto firefox + webkit. With the token it also runs the Studio's
   marketplace spec (`marketplace.spec.ts`) over the registry, under
   `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site
-  (`marketplace-web.spec.ts`, `a11y-audit.spec.ts`, `viewport-sweep.spec.ts`) skip
-  here: they run in `.github/workflows/fleet-e2e.yml` when `tai-marketplace` dispatches
+  (`marketplace-web.spec.ts`, `a11y-audit.spec.ts`, `viewport-sweep.spec.ts`) are left
+  out here: they run in `.github/workflows/fleet-e2e.yml` when `tai-marketplace` dispatches
   it, with the site and the registry at the dispatched commit.
 - `e2e-memory` — the memory suite (`TAI_E2E_MEMORY=1`, see "Memory area" below):
   boots a two-worker serve with the chain extension on the jemalloc allocator
@@ -291,7 +291,7 @@ always targets that checkout's plugin API version.
 ## Marketplace area (opt-in)
 
 `tests/marketplace/` only collects when `TAI_E2E_MARKETPLACE=1`; unset, it is
-skipped at collection like `tests/monitoring/`. When on, the harness installs the
+left out at collection like `tests/monitoring/`. When on, the harness installs the
 `tai42-marketplace` registry out-of-band from its pinned git source at boot and
 boots it — as a harness-managed process (the API server) on an isolated
 Postgres database: **no extra compose profile**; it rides the core
@@ -335,7 +335,7 @@ TAI_E2E_MARKETPLACE_OWNER=<owner> TAI_E2E_MARKETPLACE_REF=<40-hex-sha> TAI_E2E_M
 
 ## Memory area (opt-in)
 
-`tests/memory/` only collects when `TAI_E2E_MEMORY=1`; unset, it is skipped at
+`tests/memory/` only collects when `TAI_E2E_MEMORY=1`; unset, it is left out at
 collection like `tests/monitoring/`. It boots one stack, `memory_stack`: a
 `tai serve --workers 2` with no backend and no metrics process, the chain tool
 extension over the `e2e_document` probe, the default two compute-pool children per

@@ -21,9 +21,10 @@ import { fileURLToPath } from 'node:url';
 import { expect, type APIRequestContext, type APIResponse, type Locator, type Page } from '@playwright/test';
 
 import { apiHeaders, mintKey, resolveWebVisitorId, uniq, WEB_SESSION_COOKIE } from './helpers';
+import { FETCH_STREAMS_TAG } from './engine-tags';
 import { needs, test } from './needs';
 
-test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
+test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'store:redis'), FETCH_STREAMS_TAG] }, () => {
   /** Where the widget shots land: `TAI_E2E_SHOTS_DIR` when set, else a per-suite output
    * dir beside the tests (untracked). */
   const SHOTS_DIR =
@@ -84,12 +85,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   test('a per-send form with data + pages renders in the widget, steps, and resolves with the union', async ({
     page,
     request,
-    browserName,
   }) => {
-    // The widget's SSE feed is a fetch-stream; CI's Linux WebKit delivers those unreliably
-    // (as the interactions inbox spec documents), so this stream-dependent flow flakes only
-    // there. Chromium + Firefox cover the stream path.
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
 
     const identity = uniq('formsite').replace(/_/g, '-');
     const question = uniq('form_q');
@@ -213,11 +209,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   test('a notify_user form with data + pages opens in the widget already filled in and stepped', async ({
     page,
     request,
-    browserName,
   }) => {
-    // The widget's SSE feed is a fetch-stream; CI's Linux WebKit delivers those unreliably, so this
-    // stream-dependent flow flakes only there. Chromium + Firefox cover the stream path.
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
 
     const identity = uniq('notifyformsite').replace(/_/g, '-');
 
@@ -317,9 +309,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a one-page form draws the caller terminal button and field picker placeholder', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('form_q');
       const schema = {
@@ -375,9 +365,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a stepped form draws the caller back button on a later step', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('form_q');
       const notes = uniq('notes');
@@ -436,9 +424,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test("a form field shows the caller's sentence for an answer outside its shape", async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('form_q');
       const schema = {
@@ -487,9 +473,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test("a form field reads the caller's required sentence and a list reads the caller's list words", async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('form_q');
       const tag = uniq('tag');
@@ -556,9 +540,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a confirm question draws the caller decline button', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('confirm_q');
       // The affirmative and negative controls each read their own caller word.
@@ -593,9 +575,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a text question draws the caller send button and input placeholder', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('text_q');
       const answer = uniq('answer');
@@ -633,9 +613,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a select question names its option group and draws the caller countdown + answered badge', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('select_q');
       // A budget under a minute so the card is in its countdown window from first render, and well
@@ -687,9 +665,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test('a question past its deadline draws the caller expired badge', async ({
       page,
       request,
-      browserName,
     }) => {
-      test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
       const { identity, visitorId } = await registerVisitor(page);
       const question = uniq('expire_q');
       const wording = { status: { expired: 'Caducado' } };
@@ -723,9 +699,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       test('an ask-less form card draws the caller terminal button and sent badge', async ({
         page,
         request,
-        browserName,
       }) => {
-        test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
         const { identity, visitorId } = await registerVisitor(page);
 
         // A web channel route for this identity so the submission can bridge into a conversation.
@@ -800,9 +774,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   test('a timed range draws each time after its date in the widget and stops an earlier end time', async ({
     page,
     request,
-    browserName,
   }) => {
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
 
     const identity = uniq('formtimes').replace(/_/g, '-');
     const question = uniq('form_times_q');
@@ -897,9 +869,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   test('a display element placed between two fields draws between them in the widget', async ({
     page,
     request,
-    browserName,
   }) => {
-    test.skip(browserName === 'webkit', 'Linux CI WebKit delivers fetch-streams unreliably');
 
     const identity = uniq('formbetween').replace(/_/g, '-');
     const question = uniq('form_between_q');

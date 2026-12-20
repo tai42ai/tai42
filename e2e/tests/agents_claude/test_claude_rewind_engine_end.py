@@ -36,6 +36,7 @@ from ._claude_conversation import (
 from ._claude_home import conversation, recorded_rewind
 from ._claude_support import (
     ENGINE_ENDED,
+    SCRIPTED_LEG,
     claude_code_pids,
     engine_home,
     model_held,
@@ -44,7 +45,7 @@ from ._claude_support import (
     signal_engine_daemon,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 #: The ``fatal`` of an engine whose Claude Code, connected for the restore of the files, never answered.
 RESTORE_LOST: Final = "Exception: Control request timeout: initialize"

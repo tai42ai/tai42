@@ -47,9 +47,8 @@ def _write_ownerless_record(stack: TaiStack, raw: str, user_id: str) -> None:
         conn.commit()
 
 
+@pytest.mark.variants(identity=("redis",), reason="the ownerless record is written to the redis provider's storage")
 async def test_ownerless_identity_record_is_refused(setup_stack: TaiStack) -> None:
-    if setup_stack.infra.variants.identity.name != "redis":
-        pytest.skip("ownerless-record spec writes the redis provider's storage; runs only on TAI_E2E_IDENTITY=redis")
 
     raw = "sk-ownerless-ghost-record"
     _write_ownerless_record(setup_stack, raw, "ghost")

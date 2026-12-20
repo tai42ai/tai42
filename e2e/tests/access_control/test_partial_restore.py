@@ -243,10 +243,9 @@ async def _prove_export_reimport_remints_orphans(
     assert alpha_now["policy_data"][OWNER_USER_ID_CLAIM] == alpha_export["policy_data"][OWNER_USER_ID_CLAIM]
 
 
+@pytest.mark.variants(identity=("redis",), reason="the partial restore models a Redis identity flush")
 async def test_partial_restore_recovers_the_owner_key_and_re_mints_orphans(setup_backup_stack: TaiStack) -> None:
     stack = setup_backup_stack
-    if stack.infra.variants.identity.name != "redis":
-        pytest.skip("partial-restore spec models a Redis identity flush; runs only on TAI_E2E_IDENTITY=redis")
 
     # Initialize the deployment (owner ``root``, key ``root-key``), then mint an owner-owned
     # key ``alpha`` (a distinct registered scope so the scope round-trip is real) and a plain

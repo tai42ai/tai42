@@ -16,44 +16,46 @@ truth for every template var named below. The loop is always template → dashbo
 Not every seam is asserted the same way when it goes real. Many seams have a leg
 that reads outbound traffic off an in-process stub (scripted `llm_stub`,
 `FakeStripe`, `FakeTwilio`, `FakeWhatsApp`, `FakeSlack`, `FakeTelegram`,
-`FixturePackageIndex`, the fixture connector client_ids). Those
-**mock legs step aside** under real-select via a `skipif(HarnessSettings().is_real(<seam>))`
-guard (or, where a spec is parametrized across channels, a per-param skip), so
-naming that seam real deselects the mock leg rather than running it against a live
-vendor it was never written to reach. The real leg for these runs only where
-`TAI_E2E_REAL` names the seam and its credentials are exported, never in the
-default CI run, the Claude Code legs excepted: a step of the default CI run runs
-the tests marked `claude_code_real` (the Claude Code legs of `claude_agent` and of
-`claude_gateway`) wherever the run holds a vendor credential for them, each leg
-whose credential is absent skipping. The seams that step aside:
+`FixturePackageIndex`, the fixture connector client_ids). Each such test declares
+the leg it is with `@pytest.mark.leg("mock", <seam>)` (a spec parametrized across
+channels declares it per channel), and a real leg declares `leg("real", <seam>)`.
+The harness checks every declared seam against the `TAI_E2E_REAL` vocabulary and
+**leaves out of the run** each leg the selection does not run — a mock leg whose seam
+is real, a real leg whose seam is not — so a mock leg never runs against a live
+vendor it was never written to reach. Every run's summary states, per reason, how
+many tests it left out. The real leg for these runs only where `TAI_E2E_REAL` names
+the seam and its credentials are exported, never in the default CI run, the Claude
+Code legs excepted: a step of the default CI run runs the tests marked
+`claude_code_real` (the Claude Code legs of `claude_agent` and of `claude_gateway`)
+wherever the run holds a vendor credential for them, selecting the seam of each
+credential it holds; a leg whose seam it does not select is left out. The seams
+whose mock legs are left out under real-select:
 
 - `llm`, `embeddings` — scripted-stub determinism legs.
 - `classifier` — the classify determinism leg against the stub's `/v1/systemone`.
 - `stripe` — the `FakeStripe` mint / webhook / reconcile legs.
 - `twilio`, `whatsapp`, `slack`, `telegram` — the channel **round-trip / notify /
   allowlist-delivery** legs (they wait for a send off the stub). Their real-safe
-  negatives, which assert `sends_matching(...) == []`, do NOT step aside — a real
+  negatives, which assert `sends_matching(...) == []`, stay in the run — a real
   send simply never lands. Only `test_callback_origin.py` is a real-aware origin
   unit test; it is not a stub-delivery leg.
 - `connector-google`, `connector-atlassian`, `connector-slack`, `connector-github`
   — the launch-URL-shape legs that pin the fixture `client_id`.
 - `claude_agent` — the Claude Code cases that script the model server.
-- `marketplace-pypi` — steps the **entire** marketplace suite aside (opt-in behind
+- `marketplace-pypi` — leaves the **entire** marketplace suite out (opt-in behind
   `TAI_E2E_MARKETPLACE=1`): the shared `marketplace_service` fixture seeds a forged
   fixture catalog through the real seed+ingest pipeline, which can't resolve those
   packages from real pypi.org, so every module would false-fail at setup.
-- `marketplace-github` — steps aside **only** the github-ingest / webhook leg
+- `marketplace-github` — leaves out **only** the github-ingest / webhook leg
   (`test_webhook_ingest.py`); the pypi override stays set, so the pypi-sourced
   browse siblings still run.
 
-All guards are inert while
-`TAI_E2E_REAL` is empty — the default mock suite collects and runs byte-for-byte
-unchanged.
+While `TAI_E2E_REAL` is empty every mock leg runs and every real leg is left out.
 
 What still carries **real assertions at the test layer** under its own seam: the
 `storage-s3` / `storage-github` round-trips are axis-driven — the *same* test runs
-against the `*-real` backend (selected by `TAI_E2E_STORAGE`) rather than stepping
-aside; and `langfuse` runs against the real Langfuse either way (self-hosted or
+against the `*-real` backend (selected by `TAI_E2E_STORAGE`) rather than being
+left out; and `langfuse` runs against the real Langfuse either way (self-hosted or
 cloud) — no stub, no gate.
 
 ## 0. The public host — do this first

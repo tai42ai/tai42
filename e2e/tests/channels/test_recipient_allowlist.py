@@ -17,7 +17,7 @@ from tai42_e2e.asks import ask_over
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 
-from ._support import ChannelCase, post_inbound, tool_content_text
+from ._support import STUB_DELIVERY_CASES, ChannelCase, post_inbound, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -36,6 +36,7 @@ pytestmark = [
 ]
 
 
+@STUB_DELIVERY_CASES
 async def test_allowlisted_recipient_is_delivered_to(channel_case: ChannelCase, uniq: Callable[[str], str]) -> None:
     case = channel_case
     stack = case.stack

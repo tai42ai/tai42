@@ -26,7 +26,7 @@ from tai42_e2e.engine_home_files import claude_code_projects
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CLAUDE_CODE, CLAUDE_GATEWAY_MODEL
 from tai42_e2e.real_claude_code import (
-    NEEDS_ANTHROPIC_KEY,
+    CALLS_ANTHROPIC,
     REAL_LEG,
     REAL_TURN_DEADLINE,
     anthropic_model,
@@ -36,7 +36,6 @@ from tai42_e2e.real_claude_code import (
 from tai42_e2e.session_files import file_put, session_file
 from tai42_e2e.session_log import engine_turns, event, event_names, events, input_reply, turn_reply
 from tai42_e2e.session_setup import close, person, person_key, template
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
@@ -47,20 +46,13 @@ from ._claude_support import BASH_ALLOWED, claude_session, engine_home, session_
 
 pytestmark = REAL_LEG
 
-#: Skips a leg on the docker provider where the run has not opted into it.
-needs_docker_engine = pytest.mark.skipif(
-    not HarnessSettings().sandbox_docker,
-    reason=(
-        "the Claude Code legs on the docker provider need TAI_E2E_SANDBOX_DOCKER=1 and the compose file's `sandbox` "
-        "engine up"
-    ),
+#: A leg on the docker provider: in the run where it opts into the compose file's `sandbox` engine.
+on_the_docker_engine = pytest.mark.opt_in(
+    "sandbox_docker", reason="the Claude Code legs on the docker provider run on the compose file's `sandbox` engine"
 )
 
-#: Skips the gateway's leg where the run holds no gateway key.
-needs_gateway_key = pytest.mark.skipif(
-    not HarnessSettings().is_real("claude_gateway"),
-    reason="the Claude Code gateway leg needs TAI_E2E_REAL=claude_gateway and the platform's OpenRouter key",
-)
+#: The gateway's leg: the real leg of the ``claude_gateway`` seam.
+through_the_gateway = pytest.mark.leg("real", "claude_gateway")
 
 _ON_THE_FAKE_PROVIDER = ("kind:versioning", "setting:agent-kind:claude_code", "setting:real-credentials", "files")
 _ON_THE_DOCKER_PROVIDER = (
@@ -205,7 +197,7 @@ def _notification_echoed(started: dict[str, Any], ended: dict[str, Any]) -> bool
     return False
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_two_turns_answer_on_one_pinned_engine_that_keeps_one_conversation(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
@@ -219,7 +211,7 @@ async def test_two_turns_answer_on_one_pinned_engine_that_keeps_one_conversation
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER, "probe-tools")
 async def test_the_engine_calls_a_platform_tool_and_one_granted_between_turns_on_the_next_turn(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
@@ -276,7 +268,7 @@ async def test_the_engine_calls_a_platform_tool_and_one_granted_between_turns_on
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_the_binary_refuses_a_write_to_the_home_with_its_own_text(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
@@ -306,7 +298,7 @@ async def test_the_binary_refuses_a_write_to_the_home_with_its_own_text(
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_the_engine_writes_its_auto_memory_under_the_home(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
@@ -331,7 +323,7 @@ async def test_the_engine_writes_its_auto_memory_under_the_home(
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_a_background_task_s_end_opens_the_engine_s_turn_and_the_next_input_opens_its_own(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str], record_property: Callable[[str, object], None]
@@ -362,7 +354,7 @@ async def test_a_background_task_s_end_opens_the_engine_s_turn_and_the_next_inpu
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as_it_stands_or_is_refused(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str], record_property: Callable[[str, object], None]
@@ -416,7 +408,7 @@ async def test_a_fork_sent_at_a_background_task_s_end_copies_the_conversation_as
     await close(api, source)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_a_stop_right_after_an_input_ends_that_turn_once_and_the_next_turn_runs(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str], record_property: Callable[[str, object], None]
@@ -442,7 +434,7 @@ async def test_a_stop_right_after_an_input_ends_that_turn_once_and_the_next_turn
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_a_rewind_before_a_turn_restores_the_file_it_wrote_and_drops_what_it_was_told(
     claude_agent_stack: TaiStack, uniq: Callable[[str], str]
@@ -476,7 +468,7 @@ async def test_a_rewind_before_a_turn_restores_the_file_it_wrote_and_drops_what_
     await close(api, session_id)
 
 
-@NEEDS_ANTHROPIC_KEY
+@CALLS_ANTHROPIC
 @pytest.mark.needs("no-stack", "setting:real-credentials")
 async def test_the_pinned_binary_reports_its_interrupt_capabilities_and_its_idle_state_after_a_result(
     tmp_path: Path,
@@ -499,8 +491,8 @@ async def test_the_pinned_binary_reports_its_interrupt_capabilities_and_its_idle
     assert "idle" in states, states
 
 
-@needs_docker_engine
-@NEEDS_ANTHROPIC_KEY
+@on_the_docker_engine
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_DOCKER_PROVIDER)
 async def test_the_published_image_answers_two_turns_on_one_engine_at_the_pin(
     claude_docker_stack: TaiStack, uniq: Callable[[str], str]
@@ -510,8 +502,8 @@ async def test_the_published_image_answers_two_turns_on_one_engine_at_the_pin(
     await close(api, session_id)
 
 
-@needs_docker_engine
-@NEEDS_ANTHROPIC_KEY
+@on_the_docker_engine
+@CALLS_ANTHROPIC
 @pytest.mark.needs(*_ON_THE_DOCKER_PROVIDER, "probe-tools")
 async def test_a_session_on_no_network_reaches_its_vendor_and_the_platform_s_tools_and_nothing_else(
     claude_docker_stack: TaiStack, uniq: Callable[[str], str]
@@ -558,7 +550,7 @@ async def test_a_session_on_no_network_reaches_its_vendor_and_the_platform_s_too
     await close(api, session_id)
 
 
-@needs_gateway_key
+@through_the_gateway
 @pytest.mark.needs(*_ON_THE_FAKE_PROVIDER)
 async def test_a_turn_answers_through_the_gateway_on_the_model_the_gateway_names(
     claude_gateway_stack: TaiStack, uniq: Callable[[str], str]

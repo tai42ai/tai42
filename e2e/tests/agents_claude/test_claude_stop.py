@@ -20,6 +20,7 @@ from tai42_e2e.waiting import wait_for_async
 from ._claude_support import (
     BASH_ALLOWED,
     DONE,
+    SCRIPTED_LEG,
     asked_texts,
     claude_session,
     error_codes,
@@ -32,7 +33,7 @@ from ._claude_support import (
     turn_started,
 )
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files")
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
 
 
 async def test_a_turn_stopped_while_its_model_answers_ends_stopped_with_no_final(
