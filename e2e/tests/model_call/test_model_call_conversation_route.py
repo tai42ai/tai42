@@ -15,10 +15,12 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tai42_e2e.api_routes import api_route, route_message, route_outcome
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import api_route, person_key, route_message, route_outcome, uploaded_media
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.session_route_targets import served_attachment
+from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_support import (

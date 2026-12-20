@@ -13,7 +13,7 @@ from typing import Any
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.runs_index import listed
-from tai42_e2e.session_driving import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.sse import sse_frames
 from tai42_e2e.waiting import wait_for_async
 

@@ -23,8 +23,8 @@ from tai42_e2e.channel_recordings import wait_channel_acts
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import MODEL_CALL_HORIZON_SECONDS
-from tai42_e2e.pending_asks import pending_ids
-from tai42_e2e.session_driving import left_the_inbox, person
+from tai42_e2e.pending_asks import left_the_inbox, pending_ids
+from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL

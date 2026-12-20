@@ -18,7 +18,8 @@ from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import person, uploaded_media
+from tai42_e2e.media_uploads import uploaded_media
+from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.media_results import PDF_BYTES, PDF_DATA_URL
 

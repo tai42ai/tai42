@@ -18,10 +18,11 @@ import pytest
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.thread_wait import UNHELD_STEP_CAUSE
 
+from tai42_e2e.api_routes import api_route, route_message
 from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.probe_records import record_values
-from tai42_e2e.session_driving import api_route, person, person_key, route_message
+from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay
 from tai42_e2e.waiting import wait_for_async

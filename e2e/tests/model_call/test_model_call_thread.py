@@ -22,7 +22,8 @@ from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import person, person_key, uploaded_media
+from tai42_e2e.media_uploads import uploaded_media
+from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_pause_support import HOLD, held, holding

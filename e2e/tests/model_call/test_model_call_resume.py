@@ -19,7 +19,7 @@ from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_e2e.checkpoint_store import opened_checkpoint_store
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.probe_records import decoded_records
-from tai42_e2e.session_driving import account, person, person_key
+from tai42_e2e.session_setup import account, person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay
 

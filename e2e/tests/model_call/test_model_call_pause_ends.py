@@ -13,8 +13,8 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.pending_asks import pending_items
-from tai42_e2e.session_driving import left_the_inbox, person
+from tai42_e2e.pending_asks import left_the_inbox, pending_items
+from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_pause_support import ASK, asking, entries_on, outcome_on, paused_on, run_subject

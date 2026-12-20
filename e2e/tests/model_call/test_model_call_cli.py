@@ -15,7 +15,8 @@ import pytest
 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import SESSION_DEADLINE, person_key
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, run_tai, running_tai
 from tai42_e2e.waiting import wait_for_async

@@ -20,7 +20,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.pending_asks import pending_items
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.runs_index import listed
-from tai42_e2e.session_driving import SESSION_DEADLINE
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 

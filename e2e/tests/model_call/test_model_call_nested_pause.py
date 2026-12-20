@@ -18,7 +18,8 @@ from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CA
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import left_the_inbox, person
+from tai42_e2e.pending_asks import left_the_inbox
+from tai42_e2e.session_setup import person
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_pause_support import (

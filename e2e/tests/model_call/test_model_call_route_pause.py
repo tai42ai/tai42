@@ -14,11 +14,12 @@ from collections.abc import Callable
 import pytest
 from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CAUSE
 
+from tai42_e2e.api_routes import api_route, route_message, route_outcome
 from tai42_e2e.channel_recordings import channel_acts, post_channel_message, recording_route, wait_channel_acts
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.pending_asks import pending_ids
-from tai42_e2e.session_driving import api_route, left_the_inbox, person_key, route_message, route_outcome
+from tai42_e2e.pending_asks import left_the_inbox, pending_ids
 from tai42_e2e.session_route_targets import operator_sends
+from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 

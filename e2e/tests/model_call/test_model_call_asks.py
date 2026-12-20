@@ -18,7 +18,8 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import close, opened, person, template, turn_reply
+from tai42_e2e.session_log import turn_reply
+from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
 from ._model_call_pause_support import pending_with

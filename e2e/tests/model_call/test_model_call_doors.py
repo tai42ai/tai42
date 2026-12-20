@@ -21,8 +21,9 @@ from tai42_e2e.channel_recordings import post_channel_message, recording_route, 
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.session_driving import person, person_key, uploaded_media
+from tai42_e2e.media_uploads import uploaded_media
 from tai42_e2e.session_route_targets import served_attachment
+from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
 
