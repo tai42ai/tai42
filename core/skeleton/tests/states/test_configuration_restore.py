@@ -257,6 +257,50 @@ async def test_a_template_with_an_uncompilable_inline_body_is_refused_with_the_s
     assert _rows(fresh).attachments == {}
 
 
+@pytest.mark.parametrize(
+    ("row", "refusal"),
+    [
+        (
+            {"path": ["a", ""]},
+            "attach path segment '' must be a non-empty object key (an attach never sits on a list index)",
+        ),
+        ({"parameters": {"cap": 5}}, "attach supplies unknown parameter 'cap' for template 'frag-by-id'"),
+        ({"parameters": {"limit": "x"}}, "attach parameter 'limit' is invalid: 'x' is not of type 'integer'"),
+        (
+            {"declarations": {"count": None}},
+            "attach declarations are invalid under template 'frag-by-id': None is not of type 'integer'",
+        ),
+        (
+            {"declarations": {"count": 6}},
+            "attach declarations rejected by template 'frag-by-id': count exceeds the attach limit",
+        ),
+    ],
+    ids=["path", "unknown-parameter", "parameter-value", "declarations-schema", "declarations-check"],
+)
+async def test_an_attachment_row_breaking_an_attach_rule_is_refused_with_its_state(
+    gated: StatesService, row: dict[str, Any], refusal: str
+) -> None:
+    payload = await _source(gated)
+    payload["templates"][0] = {
+        **payload["templates"][0],
+        "parameters": {"limit": {"schema": {"type": "integer"}, "default": 5}},
+        "declarations": {
+            "schema": {"type": "object", "properties": {"count": {"type": "integer"}}},
+            "check": {"content": 'if .count <= $parameters.limit then true else "count exceeds the attach limit" end'},
+        },
+    }
+    payload["attachments"][0] = {**payload["attachments"][0], **row}
+    fresh = _fresh()
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+    assert report.errors == [
+        "declaration 'alerts': its attachment of 'frag-by-id' is refused",
+        f"attachment 'alerts' ← 'frag-by-id': {refusal}",
+    ]
+    assert _rows(fresh).declarations == {}
+    assert _rows(fresh).attachments == {}
+
+
 async def test_the_binding_restore_attaches_nothing_and_refuses_a_template_not_attached(
     gated: StatesService,
 ) -> None:

@@ -44,6 +44,19 @@ async def test_attach_refuses_a_duplicate(svc: StatesService) -> None:
         await svc.attach("alerts", "m", AttachBody(path=["other"]))
 
 
+async def test_attach_refuses_a_path_segment_that_is_no_object_key(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_template_doc("m"), replace=False)
+    before = await svc.effective_schema_for("alerts")
+    with pytest.raises(AttachConflictError) as excinfo:
+        await svc.attach("alerts", "m", AttachBody(path=["sub", ""]))
+    assert str(excinfo.value) == (
+        "attach path segment '' must be a non-empty object key (an attach never sits on a list index)"
+    )
+    assert await svc.list_attachments("alerts") == []
+    assert await svc.effective_schema_for("alerts") == before
+
+
 async def test_attach_missing_template_raises(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     with pytest.raises(StateNotFoundError, match="no template"):
