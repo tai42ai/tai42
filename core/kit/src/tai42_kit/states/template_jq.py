@@ -35,7 +35,7 @@ TEMPLATE_PROGRAM_PREFIX = "tjq_"
 
 
 def program_variables(purpose: Literal["input", "update"]) -> tuple[str, ...]:
-    """The jq variable names a program of ``purpose`` is compiled and evaluated with.
+    """The jq variable names a program of ``purpose`` is compiled and evaluated with, in the order its values bind.
 
     An input program's declared params ride the single ``$params`` object; an update program
     reads the adapter's input as ``$input``.
@@ -262,11 +262,9 @@ async def evaluate_input_program(program: BoundProgram, args: Mapping[str, Any],
             + (f", got unknown {unknown}" if unknown else "")
         )
     subtree = record_subtree(await record(), program.path)
-    variables: dict[str, Any] = {
-        "parameters": program.parameters,
-        "declarations": program.declarations,
-        "params": dict(args),
-    }
+    variables = dict(
+        zip(program_variables("input"), (program.parameters, program.declarations, dict(args)), strict=True)
+    )
     return await _evaluate(program, subtree, variables)
 
 
@@ -296,11 +294,7 @@ async def derive_update_ops(program: BoundProgram, input_: Any, record: RecordDa
                 + (f", input has undeclared {unknown}" if unknown else "")
             )
     subtree = record_subtree(await record(), program.path)
-    variables: dict[str, Any] = {
-        "parameters": program.parameters,
-        "declarations": program.declarations,
-        "input": input_,
-    }
+    variables = dict(zip(program_variables("update"), (program.parameters, program.declarations, input_), strict=True))
     result = await _evaluate(program, subtree, variables)
     if not isinstance(result, list):
         raise ValueValidationError(

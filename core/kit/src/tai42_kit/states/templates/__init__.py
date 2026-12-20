@@ -1,0 +1,44 @@
+"""The platform state-template document: its model, its validation, and the compile of its programs.
+
+A state TEMPLATE is ONE JSON document an operator attaches to a state: a schema fragment
+with fillable parameters, per-path writer regimes, attach-time declarations, program bodies, and a
+trace switch. This package owns the document SHAPE, the rules a document holds, and the pure
+transforms over it; the states service and any stand-in for it run the same code. The document
+holds only what the platform owns; a consumer keeps its own documents beside the template under
+its own kind (validated through its registered attach validator), and any key outside the platform
+set is refused.
+
+- :func:`~tai42_kit.states.templates.validate.validate_template` parses and checks a raw
+  document against every platform rule, raising
+  :class:`~tai42_contract.states.errors.TemplateValidationError` loudly on the first violation.
+- :func:`~tai42_kit.states.templates.programs.compile_programs` renders and compiles every
+  program body of a validated template (needs the kit's ``jq`` extra).
+- :func:`~tai42_kit.states.templates.parameters.substitute_parameters` replaces
+  ``{"$parameter": "<name>"}`` markers in a fragment with supplied values.
+- :func:`~tai42_kit.states.templates.regimes.regime_for` names the writer regime governing a
+  record path.
+"""
+
+from __future__ import annotations
+
+from tai42_kit.states.templates.model import TEMPLATE_KIND, StateTemplate
+from tai42_kit.states.templates.parameters import substitute_parameters
+from tai42_kit.states.templates.programs import (
+    DECLARATIONS_CHECK_VARIABLES,
+    RECONCILE_JQ_VARIABLES,
+    compile_programs,
+)
+from tai42_kit.states.templates.regimes import REGIMES, regime_for
+from tai42_kit.states.templates.validate import validate_template
+
+__all__ = [
+    "DECLARATIONS_CHECK_VARIABLES",
+    "RECONCILE_JQ_VARIABLES",
+    "REGIMES",
+    "TEMPLATE_KIND",
+    "StateTemplate",
+    "compile_programs",
+    "regime_for",
+    "substitute_parameters",
+    "validate_template",
+]
