@@ -14,6 +14,7 @@ WHICH dispatches enter it (the outermost alone) is covered by
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -38,7 +39,7 @@ from tai42_kit.monitoring import RunTraceRoot
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.monitoring import reset_monitoring
-from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin
+from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin, summed_usage
 from tai42_skeleton.settings.turn import TurnSettings
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.attribution import run_attribution
@@ -549,6 +550,17 @@ async def test_a_run_that_reports_no_usage_writes_none_of_its_figures(wire):
     async with _record("wx", 1, arguments={}) as run:
         run.observe("ok")
     assert store.terminals[0]["usage"] == TokenUsage()
+
+
+def test_a_cost_sum_past_a_float_s_range_is_logged_and_left_out_and_the_tokens_still_summed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = TokenUsage(input_tokens=2, output_tokens=1, cost_usd=1e308)
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs"):
+        usage = summed_usage([report, report])
+    assert usage == TokenUsage(input_tokens=4, output_tokens=2)
+    [record] = caplog.records
+    assert record.getMessage() == "the cost of 2 usage reports overflows; it is left out of their usage"
 
 
 async def test_a_run_that_resumes_nothing_records_an_empty_list(wire):

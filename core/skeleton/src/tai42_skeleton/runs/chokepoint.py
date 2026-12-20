@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -223,12 +224,19 @@ def _summed[N: (int, float)](figures: Sequence[N | None]) -> N | None:
 
 
 def summed_usage(reports: Sequence[TokenUsage]) -> TokenUsage:
-    """The usage ``reports`` add up to, each figure the sum of the reports that gave it, ``None`` where none did."""
+    """The usage ``reports`` add up to, each figure the sum of the reports that gave it, ``None`` where none did.
+
+    A cost sum that overflows is left out, and logged: the usage holds without it.
+    """
+    cost_usd = _summed([report.cost_usd for report in reports])
+    if cost_usd is not None and not math.isfinite(cost_usd):
+        logger.warning("the cost of %d usage reports overflows; it is left out of their usage", len(reports))
+        cost_usd = None
     return TokenUsage(
         input_tokens=_summed([report.input_tokens for report in reports]),
         output_tokens=_summed([report.output_tokens for report in reports]),
         total_tokens=_summed([report.total_tokens for report in reports]),
-        cost_usd=_summed([report.cost_usd for report in reports]),
+        cost_usd=cost_usd,
     )
 
 

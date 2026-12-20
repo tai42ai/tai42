@@ -395,6 +395,24 @@ async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_o
     assert platform.terminal["connections"] == [entry["connection"]]
 
 
+async def test_a_call_whose_costs_add_up_past_a_float_s_range_answers_and_its_entry_and_row_hold_no_cost(
+    platform: _Platform,
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def overspend() -> str:
+        """Report two costs whose sum overflows."""
+        report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+        report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+        return "answered"
+
+    assert await platform.app.tools.run_tool("recover", {"tool": "overspend"}) == "answered"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["result"], entry["cost_usd"]) == ("overspend", True, "answered", None)
+    assert platform.runs.outcomes == ["success"]
+    usage = platform.terminal["usage"]
+    assert (usage.input_tokens, usage.cost_usd) == (4, None)
+
+
 async def test_a_failed_call_s_error_is_recorded_with_the_characters_the_row_refuses_replaced(
     platform: _Platform,
 ) -> None:
