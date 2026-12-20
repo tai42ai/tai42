@@ -171,6 +171,14 @@ class VirtualClockEventLoop(asyncio.SelectorEventLoop):
         """The loop's virtual time, in seconds."""
         return self._clock.now
 
+    async def shutdown_default_executor(self, timeout: float | None = None) -> None:
+        """Join the default executor's threads with no bound on the loop's clock.
+
+        The join is a wait on threads, so a bound on the virtual clock would pass before it ends; ``timeout`` is
+        not read, and the join is bounded on the host clock by the test's own timeout.
+        """
+        await super().shutdown_default_executor(None)
+
 
 def run_on_virtual_clock(scenario: Callable[[], Coroutine[Any, Any, None]]) -> None:
     """Run ``scenario`` to completion on a fresh :class:`VirtualClockEventLoop`."""

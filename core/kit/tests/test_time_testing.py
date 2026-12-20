@@ -158,6 +158,17 @@ def test_the_virtual_clock_serves_ready_work_before_it_jumps() -> None:
     assert order == ["ready", "timer"]
 
 
+def test_a_scenario_that_ran_work_on_the_default_executor_closes_with_its_threads_joined() -> None:
+    ran_on: list[threading.Thread] = []
+
+    async def scenario() -> None:
+        await asyncio.to_thread(lambda: ran_on.append(threading.current_thread()))
+
+    run_on_virtual_clock(scenario)
+
+    assert [thread.is_alive() for thread in ran_on] == [False]
+
+
 def test_in_virtual_time_puts_the_time_module_s_clocks_on_the_loop_and_restores_them() -> None:
     host_time, host_monotonic = time.time, time.monotonic
     seen: dict[str, float] = {}

@@ -13,6 +13,7 @@ import pytest
 from fastmcp.utilities.types import Audio
 from tai42_contract.states import StateContext
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import in_virtual_time
 from tai42_kit.utils.state_context import state_context
 
 import tai42_skeleton.routers.model_call as router
@@ -96,6 +97,7 @@ async def test_a_tool_that_answers_audio_ends_the_call_with_its_name(
     assert [(end["outcome"], end["error"]) for end in runs.terminals] == [("error", refusal)]
 
 
+@in_virtual_time
 @pytest.mark.usefixtures("short_turns")
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
 async def test_a_call_past_the_turns_budget_ends_with_the_budgets_text(

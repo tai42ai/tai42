@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_kit.utils.run_bound import RunBound, bounded_run, hold_cut, run_bound
 
 
@@ -295,7 +296,7 @@ async def test_a_cancel_from_outside_is_not_the_bound_s_cut() -> None:
             await _sleep_past_every_clock()
 
     task = asyncio.create_task(run())
-    await running.wait()
+    await wait_reached(running, "the run")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -427,7 +428,7 @@ async def test_a_cut_run_cancelled_from_outside_while_it_handles_the_cut_says_so
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.utils.run_bound"):
         task = asyncio.create_task(run())
-        await handling.wait()
+        await wait_reached(handling, "the cut's handling")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -565,7 +566,7 @@ async def test_a_task_that_outlived_its_run_holds_nothing() -> None:
     ended = asyncio.Event()
 
     async def outlive() -> bool:
-        await ended.wait()
+        await park_until(ended)
         with hold_cut():
             return True
 
@@ -657,8 +658,7 @@ async def test_the_cut_of_the_run_around_a_tighter_scope_is_no_cancel_from_elsew
         with contextlib.suppress(asyncio.CancelledError):
             await _sleep_past_every_clock()
         with contextlib.suppress(asyncio.CancelledError):
-            while not outer.timed_out():
-                await asyncio.sleep(0.01)
+            await poll_until(outer.timed_out)
         assert (inner.timed_out(), outer.timed_out()) == (True, True)
         assert inner.cancelled_elsewhere() is False
 

@@ -17,6 +17,7 @@ from tai42_contract.app import tai42_app
 
 from tai42_kit.backend.job_run import dispatched_job, run_dispatched_tool
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.time_testing import in_virtual_time
 from tai42_kit.utils.detached_util import in_detached_run
 from tai42_kit.utils.run_bound import run_bound
 
@@ -82,6 +83,7 @@ async def test_every_mark_is_reset_and_the_admission_ended_when_the_job_raises(a
     assert admissions.events == ["enter", "exit"]
 
 
+@in_virtual_time
 async def test_a_job_past_its_cut_fails_ahead_of_its_budget(admissions: _AdmissionLog) -> None:
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="the run exceeded its 2s time budget"):
