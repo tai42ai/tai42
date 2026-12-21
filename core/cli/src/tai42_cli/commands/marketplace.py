@@ -324,8 +324,8 @@ def install(
         list[str] | None,
         typer.Option(
             "--secret",
-            help="Ref only: mark an env KEY secret, masked where the environment is shown (repeatable); only the "
-            "keys given here are marked.",
+            help="Ref only: mark an env KEY secret for display masking (repeatable); only the keys given here are "
+            "marked.",
         ),
     ] = None,
     name: Annotated[
@@ -488,8 +488,7 @@ def update(
         list[str] | None,
         typer.Option(
             "--secret",
-            help="Mark an env KEY secret, masked where the environment is shown (repeatable); only the keys given "
-            "here are marked.",
+            help="Mark an env KEY secret for display masking (repeatable); only the keys given here are marked.",
         ),
     ] = None,
     dry_run: Annotated[
