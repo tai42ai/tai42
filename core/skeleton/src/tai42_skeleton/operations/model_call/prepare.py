@@ -17,7 +17,11 @@ from tai42_contract.presets import PresetSpec
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.llm.call_settings import settings_for_call
-from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError, checkpoint_provider
+from tai42_kit.llm.checkpoint import (
+    UnknownCheckpointProviderError,
+    check_checkpoint_thread_name,
+    checkpoint_provider,
+)
 from tai42_kit.llm.models import get_llm_async
 from tai42_kit.llm.platform_tools import check_unique_tool_names
 from tai42_kit.llm.settings import llm_provider_settings, llm_settings
@@ -148,7 +152,8 @@ async def _resolved_response_format(arguments: ModelCallArguments) -> dict[str, 
 def _call_thread(arguments: ModelCallArguments, pausable: bool) -> tuple[CallThread | None, bool]:
     """The thread the call runs on, and whether the call can pause there.
 
-    The thread is the caller's, else one minted where a tool of the call's reach may pause and the thread can.
+    The thread is the caller's, else one minted where a tool of the call's reach may pause and the thread can. A
+    thread whose name its store cannot keep refuses the call before anything is written.
     """
     provider = arguments.checkpoint_provider or llm_provider_settings().checkpoint
     if arguments.checkpoint_provider is not None:
@@ -173,6 +178,7 @@ def _call_thread(arguments: ModelCallArguments, pausable: bool) -> tuple[CallThr
     can_pause = thread.can_pause() and pause_index_configured()
     if thread.minted and not (pausable and can_pause):
         return None, False
+    check_checkpoint_thread_name(thread.provider, thread.stored_name)
     return thread, can_pause
 
 

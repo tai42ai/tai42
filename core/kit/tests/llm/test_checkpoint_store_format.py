@@ -47,8 +47,8 @@ async def _gate(resource: CheckpointResource) -> None:
     await ensure_store_format(checkpoint_provider(resource.provider), resource)
 
 
-def test_the_generation_is_four():
-    assert CHECKPOINT_STORE_FORMAT_GENERATION == 4
+def test_the_generation_is_five():
+    assert CHECKPOINT_STORE_FORMAT_GENERATION == 5
 
 
 class _FakeStore:
@@ -277,23 +277,27 @@ async def redis_store(monkeypatch) -> AsyncIterator[tuple[Any, CheckpointResourc
     url = real_redis_url()
     from redis.asyncio import Redis as AsyncRedis
 
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
     suffix = uuid.uuid4().hex[:12]
     monkeypatch.setattr(redis_store_mod, "REDIS_FORMAT_KEY", f"tai42:checkpoint:format:{suffix}")
-    client = AsyncRedis.from_url(url)
+    client, search_client = AsyncRedis.from_url(url), AsyncRedis.from_url(url, protocol=3)
     saver = GuardedAsyncRedisSaver(
-        redis_client=client, checkpoint_prefix=f"gate{suffix}", checkpoint_write_prefix=f"gatew{suffix}"
+        redis_client=client,
+        search_client=search_client,
+        checkpoint_prefix=f"gate{suffix}",
+        checkpoint_write_prefix=f"gatew{suffix}",
     )
     cp._guard_saver_serialization(saver, checkpoint_provider("redis"), 65536)
     await saver.asetup()
-    handle = redis_store_mod.RedisHandle(saver, client)
+    handle = redis_store_mod.RedisHandle(saver, client, search_client)
     try:
         yield saver, CheckpointResource("redis", handle, MemoryFinishedThreadLedger(), MemoryCheckpointValueStore())
     finally:
         await client.delete(redis_store_mod.REDIS_FORMAT_KEY)
         await saver.checkpoints_index.delete(drop=True)
         await saver.checkpoint_writes_index.delete(drop=True)
+        await search_client.aclose()
         await client.aclose()
 
 

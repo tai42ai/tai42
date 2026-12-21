@@ -17,10 +17,6 @@ binding's save validation and the attach of its templates live in
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states import (
@@ -44,42 +40,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class DeferredBinding:
-    """The merged binding, the run input it saw, and the door id a parking run carries to its terminal.
-
-    Deposited around the OUTERMOST dispatch (after the binding's injections ran) so a run that
-    PARKS deep inside can capture the exact binding, input and door the live apply would have used
-    — then apply the UPDATES once at its real terminal instead of dropping them on the pause.
-    """
-
-    binding: StateBinding
-    run_input: dict[str, Any]
-    door_id: str
-
-
-_deferred_binding: ContextVar[DeferredBinding | None] = ContextVar("tai42_deferred_binding", default=None)
-
-
-def current_deferred_binding() -> DeferredBinding | None:
-    """The merged binding, run input and door id the outermost dispatch deposited, or ``None`` under no binding."""
-    return _deferred_binding.get()
-
-
-@contextmanager
-def deferred_binding_scope(binding: StateBinding, run_input: dict[str, Any], door_id: str) -> Iterator[None]:
-    """Deposit the merged binding (+ its run input + door id) for the span of the outermost dispatch.
-
-    A nested park captures it from :func:`current_deferred_binding`; the token is reset on exit so it
-    never leaks past the dispatch.
-    """
-    token = _deferred_binding.set(DeferredBinding(binding, run_input, door_id))
-    try:
-        yield
-    finally:
-        _deferred_binding.reset(token)
 
 
 async def render_slot(app: TaiMCP, slot: str, text: TemplatedText) -> str:
@@ -368,12 +328,11 @@ async def apply_binding_updates(
     open, and reads the committed record. The set has one key under its scope, recorded by the
     transaction that writes it: of several deliveries the one whose key lands writes the whole set, and
     the others write nothing, also where their evaluation fails over the record the set has changed. A
-    repeat of a written set evaluates nothing; a set that was not written is evaluated again.
+    repeat of a written set evaluates nothing, and so does a set closed by :func:`close_update_set`; any
+    other set that was not written is evaluated again.
     """
     if idempotency_scope is not None:
-        await _apply_set_once(
-            app, binding, arguments, output, door_id, set_key=f"tai42:park-binding-set:{idempotency_scope}"
-        )
+        await _apply_set_once(app, binding, arguments, output, door_id, set_key=_update_set_key(idempotency_scope))
         return
     attaches = [attach for attach in binding.states if await _scope_engaged(app, attach, arguments)]
     on_result, on_outcome = await _evaluate_updates(app, attaches, arguments, output, door_id)
@@ -382,6 +341,19 @@ async def apply_binding_updates(
         await app.states.enqueue_batch(on_result, on_outcome=on_outcome)
     elif on_result or on_outcome:
         await unit.stage(on_result, on_outcome=on_outcome)
+
+
+def _update_set_key(idempotency_scope: str) -> str:
+    """The ledger key of the one update set applied under ``idempotency_scope``."""
+    return f"tai42:park-binding-set:{idempotency_scope}"
+
+
+async def close_update_set(app: TaiMCP, idempotency_scope: str) -> None:
+    """Close the update set of ``idempotency_scope``: no deferred apply under it writes anything from here on.
+
+    A deferred apply under way either wrote its set before this returns, or writes nothing.
+    """
+    await app.states.record_write_set(_update_set_key(idempotency_scope))
 
 
 async def _evaluate_updates(
@@ -398,7 +370,7 @@ async def _evaluate_updates(
 async def _apply_set_once(
     app: TaiMCP, binding: StateBinding, arguments: dict[str, Any], output: Any, door_id: str, *, set_key: str
 ) -> None:
-    """Write ``binding``'s update set as a save of its own under ``set_key``, unless a delivery has written it.
+    """Write ``binding``'s update set as a save of its own under ``set_key``, unless it is written or closed.
 
     The unit is opened around the evaluation, so ``$record`` is the committed record and nothing a caller's unit has
     staged. A set with no update to make asks the store nothing.
@@ -412,8 +384,10 @@ async def _apply_set_once(
             await unit.stage(on_result, on_outcome=on_outcome)
             await unit.commit(set_key=set_key)
     except Exception as exc:
-        # A recorded key means the whole set is durable: another delivery wrote it meanwhile, and what failed here was
-        # computed over the record that delivery changed.
+        # A recorded key means the set is settled meanwhile: another delivery wrote it whole, and what failed here was
+        # computed over the record that delivery changed, or the end of its run closed it.
         if not await app.states.write_set_recorded(set_key):
             raise
-        logger.info("state binding: update set %s is already written; this evaluation failed: %s", set_key, exc)
+        logger.info(
+            "state binding: update set %s is already written or closed; this evaluation failed: %s", set_key, exc
+        )

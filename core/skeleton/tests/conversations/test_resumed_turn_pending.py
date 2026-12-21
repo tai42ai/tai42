@@ -14,7 +14,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import continuation_frame
+from tai42_skeleton.interactions import continuation_due, continuation_frame
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -39,7 +39,7 @@ def parks(monkeypatch, fake_redis, fake_client_ctx) -> InteractionStore:
     """The interactions store a visit resumes from, on the interactions fake."""
     configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
-    for module in (visit_module, continuation_module, delivery_ladder_module):
+    for module in (visit_module, continuation_module, continuation_due, delivery_ladder_module):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)

@@ -18,9 +18,11 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.interactions import RunEnd
 from tai42_contract.tools import (
     ToolInvocation,
     current_tool_invocation,
+    get_run_delivery_id,
     reset_current_tool_invocation,
     set_current_tool_invocation,
     tool_call_frame,
@@ -69,7 +71,9 @@ class DispatchScope:
         self._door: DoorRun | None = None
 
     def observe(self, result: object) -> None:
-        """Record the in-process ``result`` on the door run and the runs-index row."""
+        """Record the in-process ``result`` on the door run and the runs-index row; a ``RunEnd`` as its output."""
+        if isinstance(result, RunEnd):
+            result = result.result
         if self._door is not None:
             self._door.observe(result)
         if self._run is not None:
@@ -162,7 +166,9 @@ async def dispatch_scope(
     tool target applies the carried door binding alone; a bare preset run applies the preset's
     own binding alone. A NESTED dispatch (the armed guard) applies nothing — a sub-preset's
     own binding never fires, and the door binding is never re-applied. Injections write
-    ``arguments`` (in place) before the dispatch, updates apply after a clean success.
+    ``arguments`` (in place) before the dispatch, updates apply after a clean success. A dispatch
+    that continues a chain starts no run: its updates read its own result alone, and a question
+    asked below it keeps none of them.
 
     The OUTERMOST dispatch opens the door's run (:func:`~tai42_skeleton.tools.door_run.door_run`),
     which applies that binding and opens the run's own empty preset output stage frame stack, so a
@@ -201,7 +207,15 @@ async def dispatch_scope(
                     # failure as it is the door's.
                     async with (
                         _outermost_run(admitted, key, version, arguments, scope),
-                        _outermost_door_run(app, key, arguments, door_binding, scope, outermost=outermost),
+                        _outermost_door_run(
+                            app,
+                            key,
+                            arguments,
+                            door_binding,
+                            scope,
+                            outermost=outermost,
+                            run_delivery_id=None if continues_chain is not None else get_run_delivery_id(),
+                        ),
                     ):
                         with preset_stamp:
                             yield scope
@@ -252,13 +266,15 @@ async def _outermost_door_run(
     scope: DispatchScope,
     *,
     outermost: bool,
+    run_delivery_id: str | None,
 ) -> AsyncIterator[None]:
     """Open an OUTERMOST dispatch's door run on ``scope``, over the door binding merged with the preset's own.
 
     The preset's own binding merges only when this dispatch is the door target and a registered
     preset. The run input is ``arguments`` itself (an empty dict kept by identity, so an in-place
     injection reaches the dispatch) or a fresh ``{}`` when the door carried none, so a dispatch
-    with no arguments never silently skips its injections. A NESTED dispatch opens none.
+    with no arguments never silently skips its injections. ``run_delivery_id`` is the run the dispatch
+    starts, ``None`` where it starts none. A NESTED dispatch opens none.
     """
     if not outermost:
         yield
@@ -266,6 +282,7 @@ async def _outermost_door_run(
     manager = app.preset_manager
     preset_binding = manager.get_spec(key).state_binding if manager.is_registered(key) else None
     merged = merge_bindings(door_binding, preset_binding)
-    async with door_run(app, merged, arguments if arguments is not None else {}, key) as run:
+    run_input = arguments if arguments is not None else {}
+    async with door_run(app, merged, run_input, key, run_delivery_id=run_delivery_id) as run:
         scope._door = run
         yield

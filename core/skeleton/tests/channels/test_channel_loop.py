@@ -31,7 +31,13 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, in_virtual_time, poll_until
 
-from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError, ask, continuation_frame
+from tai42_skeleton.interactions import (
+    InteractionStore,
+    InteractionTimeoutError,
+    ask,
+    continuation_due,
+    continuation_frame,
+)
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import helper as helper_module
@@ -96,8 +102,10 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     # The detached continuation fire clears its durable due-record through the
     # continuation module's own client seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)

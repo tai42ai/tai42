@@ -10,18 +10,20 @@ stranded (no park entry was ever written) — a silent lost-park.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from tai42_contract.interactions import RESUME_BUFFERED_MARKER_KEY, ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import RESUME_BUFFERED_MARKER_KEY, ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.run_value import serialize_tool_result
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, serialize_tool_result, tool_return_value
 
 from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
@@ -60,6 +62,43 @@ def test_preset_path_preserves_resume_buffered():
     assert result.remaining_ids == ["r1", "r2"]
 
 
+def test_a_run_end_keeps_its_type_its_result_reduced_and_checked_as_any_return():
+    end = RunEnd(run_delivery_id="rd-2", result={"at": datetime(2030, 1, 2, tzinfo=UTC)})
+    assert tool_return_value("t", end) == RunEnd(run_delivery_id="rd-2", result={"at": "2030-01-02T00:00:00Z"})
+    with pytest.raises(ToolResultEncodingError, match=r"\$\.result\.text"):
+        tool_return_value("t", RunEnd(run_delivery_id="rd-2", result={"text": "a\ud800b"}))
+
+
+@pytest.mark.parametrize("output_map", [None, "{mapped: .}"], ids=["plain-preset", "mapping-preset"])
+def test_a_run_end_crosses_a_run_tool_and_a_preset_by_type_as_it_was_settled(output_map: str | None):
+    async def go() -> tuple[Any, Any]:
+        await remove_every_surface_tool()
+        async with instance.app.app_context(Manifest.model_validate(_manifest())):
+            await instance.app.preset_manager.register(
+                "run_end_preset", "make_run_end", {}, [], "d", output_map=output_map
+            )
+            tools = instance.app.tools
+            return await tools.run_tool("make_run_end", {}), await tools.run_tool("run_end_preset", {})
+
+    for crossed in asyncio.run(go()):
+        assert isinstance(crossed, RunEnd)
+        assert crossed.run_delivery_id == "rd-2"
+        assert crossed.result["n"] == 1
+        assert isinstance(crossed.result["token"], SecretValue)
+
+
+def test_a_run_end_reaches_an_mcp_caller_as_its_plain_result():
+    async def go() -> Any:
+        await remove_every_surface_tool()
+        async with (
+            instance.app.app_context(Manifest.model_validate(_manifest())),
+            Client(instance.app.fastmcp) as client,
+        ):
+            return await client.call_tool("make_run_end", {})
+
+    assert asyncio.run(go()).structured_content == {"token": "s3cret", "n": 1}
+
+
 def test_serialize_result_still_serializes_plain_values():
     assert serialize_tool_result({"a": 1}) == {"a": 1}
     assert serialize_tool_result("hi") == "hi"
@@ -71,7 +110,14 @@ def _manifest() -> dict:
             {
                 "title": "suspend",
                 "module": _MOD,
-                "include": ["make_suspend", "make_buffered", "make_suspend_payload", "echo_payload", "relay_payload"],
+                "include": [
+                    "make_suspend",
+                    "make_buffered",
+                    "make_run_end",
+                    "make_suspend_payload",
+                    "echo_payload",
+                    "relay_payload",
+                ],
             }
         ]
     }

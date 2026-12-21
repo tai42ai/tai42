@@ -19,6 +19,7 @@ from pydantic import PositiveInt
 from tai42_contract.conversations import current_hand_over_receipt, reset_hand_over_receipt, set_hand_over_receipt
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import UnavailableError
+from tai42_contract.interactions import get_chained_resume
 from tai42_contract.presets import PresetSpec
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.state_context import current_state_context
@@ -103,12 +104,14 @@ async def _driven(prepared: PreparedCall, pause: DrivePause, report: CallReport 
         report.run_id = context.run if context is not None else None
         report.ready.set()
     pause_stands = False
+    routing = get_chained_resume()
     try:
         end = await drive_call(
             prepared.parts,
             thread,
             can_pause=prepared.can_pause,
             pause=pause,
+            dispatched_under=None if routing is None else routing.chain_key,
             messages=prepared.input.messages,
             sink=report.sink if report is not None else None,
             written=receipt.mark if receipt is not None else None,

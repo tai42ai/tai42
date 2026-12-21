@@ -213,9 +213,9 @@ def _bind_validated(
     """Transform ``base`` baking the hidden constants and run ``stage`` over every result."""
 
     async def _apply_stage(**kwargs: Any) -> Any:
-        with stage_frame(stage) as frame:
+        with stage_frame(stage):
             result = await forward(**kwargs)
-        return await apply_output_stage_live(frame, result)
+        return await apply_output_stage_live(stage, result)
 
     return Tool.from_tool(
         base,
@@ -309,9 +309,9 @@ def _bind_mapped_input(
         arguments = merge_fixed(mapped, fixed_kwargs, preset=name)
         if stage is None:
             return await forward_raw(**arguments)
-        with stage_frame(stage) as frame:
+        with stage_frame(stage):
             result = await forward_raw(**arguments)
-        return await apply_output_stage_live(frame, result)
+        return await apply_output_stage_live(stage, result)
 
     tool = SchemaInputTool.from_tool(
         base,
@@ -473,9 +473,9 @@ def _bind_with_input_schema(
             arguments = {payload_arg: caller_object, **fixed_kwargs}
         if stage is None:
             return await forward_raw(**arguments)
-        with stage_frame(stage) as frame:
+        with stage_frame(stage):
             result = await forward_raw(**arguments)
-        return await apply_output_stage_live(frame, result)
+        return await apply_output_stage_live(stage, result)
 
     tool = SchemaInputTool.from_tool(
         base,

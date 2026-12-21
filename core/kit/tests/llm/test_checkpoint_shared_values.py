@@ -438,12 +438,15 @@ async def test_a_view_stamps_its_own_waiting_on_the_values_it_writes(redis_store
 async def test_the_values_expire_with_the_threads_retention(redis_store: Store) -> None:
     from tai42_kit.llm.checkpoint import checkpoint as cp
     from tai42_kit.llm.checkpoint import checkpoint_provider
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
     from tai42_kit.llm.checkpoint.stores.redis import RedisCheckpointValueStore
 
     thread_id = f"expiry-{uuid.uuid4().hex}"
-    client = redis_store.resource.handle.client
-    library = GuardedAsyncRedisSaver(redis_client=client, ttl={"default_ttl": 0.05, "refresh_on_read": False})
+    handle = redis_store.resource.handle
+    client = handle.client
+    library = GuardedAsyncRedisSaver(
+        redis_client=client, search_client=handle.search_client, ttl={"default_ttl": 0.05, "refresh_on_read": False}
+    )
     await library.asetup()
     # A saver whose writes, values included, carry a three-second waiting.
     short = cp._apply_features(checkpoint_provider("redis"), library, RedisCheckpointValueStore(client, 3))

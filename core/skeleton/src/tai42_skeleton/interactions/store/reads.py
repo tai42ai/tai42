@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     InteractionState,
+    RunDoor,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
@@ -32,7 +33,6 @@ from .pending_order import PendingPosition, PendingQuestion
 from .records import (
     KillDue,
     KillTarget,
-    decode_chain_keys,
     decode_kill_due,
     subjects_descriptor,
 )
@@ -242,7 +242,8 @@ class _StoreReads(_StoreKeys):
 
         Priority: the state hash (a pending park → ``"park"``, an answered/resuming entry →
         ``"running"``), then the waiting-outcome hash (``"outcome"``, a completed run's result),
-        then the continuation-due record (``"running"``, an entry whose state hash aged out). Returns
+        then the continuation-due record (``"running"``, an entry whose state hash aged out), then the
+        door of the run that waits under this id (``"waiter"``, a chained call's key). Returns
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
         self-contained so the kill's durable record, the keys it fires and its terminal delivery
@@ -263,7 +264,6 @@ class _StoreReads(_StoreKeys):
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
                 subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-                chain_keys=decode_chain_keys(fields),
                 continuation_tool=request.continuation_tool,
                 identity=fields.get("continuation_identity"),
                 fingerprint=fields.get("continuation_fingerprint"),
@@ -302,11 +302,24 @@ class _StoreReads(_StoreKeys):
                     if due_context is not None and (due_subjects := due_context.addressed_subjects()) is not None
                     else None
                 ),
-                chain_keys=decode_chain_keys(fields),
                 continuation_tool=fields.get("tool"),
                 identity=fields.get("identity"),
                 fingerprint=fields.get("fingerprint"),
                 state_context=due_context,
+            )
+        raw_door = await cast("Awaitable[str | bytes | None]", r.hget(self.waiter_door_key(interaction_id), "door"))
+        if raw_door is not None:
+            door = RunDoor.model_validate_json(serde.as_str(raw_door))
+            about = None if door.state_context is None else door.state_context.addressed_subjects()
+            return KillTarget(
+                kind="waiter",
+                group_id=None,
+                delivery=door.delivery,
+                run_delivery_id=door.run_delivery_id,
+                subjects=None if about is None else subjects_descriptor(about),
+                identity=door.identity,
+                fingerprint=door.fingerprint,
+                state_context=door.state_context,
             )
         return None
 
@@ -402,6 +415,18 @@ class _StoreReads(_StoreKeys):
         """Whether ``interaction_id`` is still pending: one read of its state's status."""
         status = await cast("Awaitable[str | bytes | None]", r.hget(self.state_key(interaction_id), "status"))
         return serde.as_str(status) == "pending"
+
+    async def open_caller_questions(self, r: Redis, interaction_ids: Sequence[str]) -> list[str]:
+        """Those of ``interaction_ids`` still pending and addressed to the caller, in the order given."""
+        async with r.pipeline() as pipe:
+            for interaction_id in interaction_ids:
+                pipe.hmget(self.state_key(interaction_id), ["status", "to"])
+            asked = await pipe.execute()
+        return [
+            interaction_id
+            for interaction_id, (status, to) in zip(interaction_ids, asked, strict=True)
+            if (serde.as_str(status), serde.as_str(to)) == ("pending", "caller")
+        ]
 
     async def withdrawn_mark(self, r: Redis, interaction_id: str) -> str | None:
         """The cause of ``interaction_id``'s withdrawn mark while the mark stands; ``None`` where none does."""

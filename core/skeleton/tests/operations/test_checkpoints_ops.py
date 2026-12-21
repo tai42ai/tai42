@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 from prometheus_client import REGISTRY
+from redis.asyncio import Redis as AsyncRedis
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence
 from tai42_contract.manifest import ApiToolsConfig
@@ -36,6 +37,8 @@ from tai42_kit.llm.checkpoint import (
     register_live_thread_filter,
 )
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
+from tai42_kit.llm.checkpoint.redis_search import CheckpointSearchIncompleteError
 from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, MemoryFinishedThreadLedger
 from tai42_kit.settings import reset_all_settings
 
@@ -257,7 +260,7 @@ class _Ledger:
         return list(self.stale)
 
 
-def _install_store(monkeypatch: pytest.MonkeyPatch, store_env: Any, provider: str, store: _Store, ledger: _Ledger):
+def _install_store(monkeypatch: pytest.MonkeyPatch, store_env: Any, provider: str, store: Any, ledger: _Ledger):
     store_env(provider)
     resource = SimpleNamespace(provider=provider, ledger=ledger)
 
@@ -329,6 +332,25 @@ async def test_a_thread_that_survives_every_delete_round_raises(monkeypatch, sto
         await checkpoints_ops.sweep_checkpoints()
     assert len(store.deletes) == 100
     assert ledger.forgotten == []
+
+
+class _FullServer(AsyncRedis):
+    """A RESP3 client whose every command is answered as a Redis over its memory limit answers a search."""
+
+    async def execute_command(self, *args: Any, **options: Any) -> Any:
+        warning = b"Coordinator failed to execute the query due to insufficient memory"
+        return {b"attributes": [], b"format": b"STRING", b"results": [], b"total_results": 0, b"warning": [warning]}
+
+
+async def test_a_redis_that_answers_no_search_fails_the_sweep_and_keeps_the_thread_due(monkeypatch, store_env) -> None:
+    unreachable = AsyncRedis(host="127.0.0.1", port=1)
+    saver = GuardedAsyncRedisSaver(redis_client=unreachable, search_client=_FullServer(protocol=3))
+    ledger = _Ledger(["done"])
+    _install_store(monkeypatch, store_env, "redis", saver, ledger)
+
+    with pytest.raises(CheckpointSearchIncompleteError, match="insufficient memory"):
+        await checkpoints_ops.sweep_checkpoints()
+    assert ledger.finished == ["done"]
 
 
 # --------------------------------------------------------------------------- #

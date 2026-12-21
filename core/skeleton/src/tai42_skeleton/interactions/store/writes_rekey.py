@@ -1,7 +1,7 @@
 """Subject re-keying across every denormalized copy — the person merge.
 
 Move every entry addressed to one subject key onto another, rewriting each denormalized subject copy
-(state hash, continuation-due, kill-due, outcome hash) so every later leg addresses the new key.
+(state hash, continuation-due, kill-due, outcome hash, waiting run's door) so every later leg addresses the new key.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import cast
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.conversation_target import ConversationTargetKind
-from tai42_contract.interactions import InteractionRequest
+from tai42_contract.interactions import InteractionRequest, RunDoor
 from tai42_contract.states import THREAD_KIND, StateContext
 
 from . import serde
@@ -32,10 +32,10 @@ class _StoreRekeyWrites(_StoreKeys):
         to the new one, and rewrites every denormalized subject copy of the entry — its state hash
         (``subjects``, ``request``, ``continuation_state_context``), its durable continuation-due
         record (``state_context``) and kill-due record (``subjects``) the detached redelivery legs
-        read, and its outcome hash (``subjects``) — so a later re-park, a continuation/kill
-        redelivery and any subsequent index-leave all address the NEW key. The old scopes set is
-        folded into the new one. Returns the ids moved. Idempotent: re-running finds the old sets
-        drained.
+        read, its outcome hash (``subjects``) and the door of the run that waits under it — so a later
+        re-park, a continuation/kill redelivery and any subsequent index-leave all address the NEW key.
+        The old scopes set is folded into the new one. Returns the ids moved. Idempotent: re-running
+        finds the old sets drained.
         """
         if old_key == new_key:
             return []
@@ -117,7 +117,9 @@ class _StoreRekeyWrites(_StoreKeys):
           subject-track the resumed run's outcome;
         * the kill-due record's ``subjects`` and ``state_context`` copies, which a crash-redelivery reads
           to subject-track the killed run's terminal and to deposit its continuation frame;
-        * the outcome hash (a waiting outcome: ``subjects``).
+        * the outcome hash (a waiting outcome: ``subjects``);
+        * the door of the run that waits under the member, a chain key (its ``state_context``), which the end of
+          that run is delivered by.
 
         Each is a guarded read-modify-write (:meth:`_rewrite_hash`), a no-op when the record is absent
         or already names the new key, so a re-park, a continuation redelivery, a kill redelivery and an
@@ -136,6 +138,9 @@ class _StoreRekeyWrites(_StoreKeys):
         )
         await self._rewrite_hash(
             r, self.outcome_key(member), lambda fields: self._rekey_subjects_field(fields, kind, old_key, new_key)
+        )
+        await self._rewrite_hash(
+            r, self.waiter_door_key(member), lambda fields: self._rekey_waiter_door(fields, kind, old_key, new_key)
         )
 
     @staticmethod
@@ -192,6 +197,13 @@ class _StoreRekeyWrites(_StoreKeys):
             **cls._rekey_subjects_field(fields, kind, old_key, new_key),
             **cls._rekey_continuation_due_fields(fields, kind, old_key, new_key),
         }
+
+    @classmethod
+    def _rekey_waiter_door(cls, fields: dict[str, str], kind: str, old_key: str, new_key: str) -> dict[str, str]:
+        """The waiting run's door with its ``state_context`` re-keyed."""
+        door = RunDoor.model_validate_json(fields["door"])
+        new_ctx = cls._rekey_context(door.state_context, kind, old_key, new_key)
+        return {} if new_ctx is None else {"door": door.model_copy(update={"state_context": new_ctx}).model_dump_json()}
 
     @staticmethod
     def _rekey_subjects_field(fields: dict[str, str], kind: str, old_key: str, new_key: str) -> dict[str, str]:

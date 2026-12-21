@@ -156,6 +156,9 @@ class FakeStates(_SubjectMixin):
     async def write_set_recorded(self, set_key: str) -> bool:
         return set_key in self._recorded_sets
 
+    async def record_write_set(self, set_key: str) -> None:
+        self._recorded_sets.add(set_key)
+
     def open_unit(self) -> AbstractAsyncContextManager[FakeSetUnit]:
         return FakeSetUnit.opened(self._recorded_sets, self.enqueue_batch)
 

@@ -33,10 +33,10 @@ from tai42_skeleton.interactions.continuation_dispatch import (
     dispatch_continuation,
     redeliver_continuation,
 )
-from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup, fire_and_deliver_resume_at_bound
+from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
 from tai42_skeleton.interactions.kill import (
     EXPIRY_KILL_REASON,
-    fire_and_deliver_kill_at_bound,
+    kill_and_deliver_at_bound,
     kill_park,
     redeliver_kill,
 )
@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 ASK_EXPIRED_UNANSWERED_EVENT_TOPIC = "interactions_ask_expired_unanswered"
 
 # The platform-event topic emitted ONCE when a kill whose attempts never completed is closed at its
-# bound — the lineage fired and the terminal delivered by the platform — or when its record aged out
+# bound — the park killed and the terminal delivered by the platform — or when its record aged out
 # first (nothing delivered, ``run_delivery_id`` null). Best-effort, like the expiry event.
 KILL_ABANDONED_EVENT_TOPIC = "interactions_kill_abandoned"
 
@@ -254,8 +254,8 @@ async def redeliver_due_continuations_once() -> int:
     ``deadline_ms`` its resume is redelivered (``redeliver_continuation``). Past it, the give-up stage
     opens once (``giveup_since``, the backoff restarting at its base) and :func:`deliver_park_giveup`
     is attempted off the record: a live drive (``DriveInProgressError``) moves the deadline and
-    nothing else happens; any other raise is logged. Then, the record standing and now at or past
-    its deadline plus one horizon, the resume's dead letter closes it (:func:`_close_resume_at_bound`).
+    nothing else happens; any other raise is logged. At or past its deadline plus one horizon the
+    give-up is made at the bound instead, which closes the record (:func:`_close_resume_at_bound`).
     A record that aged out (``CONTINUATION_DROPPED``) is logged at error and stated once as
     ``interactions_resume_abandoned`` with no run id. A no-op (returns 0) when the interactions
     store is unconfigured.
@@ -303,43 +303,46 @@ async def _redeliver_one_continuation(r: Redis, store: InteractionStore, interac
         return True
     if due.giveup_since is None:
         await store.open_continuation_giveup(r, interaction_id, now_ms + backoff_base_ms)
+    if now_ms >= due.deadline_ms + horizon_ms:
+        await _close_resume_at_bound(r, store, due)
+        return False
     try:
-        await deliver_park_giveup(store, due)
+        await deliver_park_giveup(store, due, at_bound=False)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
-        return False
     except Exception:
         logger.error(
             "give-up of interaction %s failed; its record stands for the next attempt", interaction_id, exc_info=True
         )
-    if await store.continuation_due_present(r, interaction_id) and ttl.now_ms() >= due.deadline_ms + horizon_ms:
-        await _close_resume_at_bound(r, store, due)
     return False
 
 
 async def _close_resume_at_bound(r: Redis, store: InteractionStore, due: ContinuationDue) -> None:
-    """Close the resume at its bound: its dead letter (:func:`fire_and_deliver_resume_at_bound`), its event, its clear.
+    """Close the resume at its bound: its give-up with the answer abandoned, its event, its clear.
 
-    A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
-    moves and nothing else happens this pass. Then ``interactions_resume_abandoned`` is emitted, an
-    error line is logged and the record is cleared. A raise at or after the delivery makes the record
-    due at once, so the next pass repeats the close, and propagates.
+    A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline moves and nothing else
+    happens this pass. A give-up that raises delivers nothing under any id and is logged. Either way
+    ``interactions_resume_abandoned`` is then emitted, an error line logged and the record cleared.
     """
     try:
-        await fire_and_deliver_resume_at_bound(store, due)
-        await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
-        logger.error(
-            "resume for interaction %s (run %s) abandoned at its bound: it was never driven and its give-up never "
-            "completed; the platform closed it",
-            due.interaction_id,
-            due.run_delivery_id,
-        )
-        await store.clear_continuation_due(r, due.interaction_id)
+        await deliver_park_giveup(store, due, at_bound=True)
     except DriveInProgressError:
         await _move_record_deadline(r, store, due)
+        return
     except Exception:
-        await store.make_owed_record_due_now(r, due)
-        raise
+        logger.error(
+            "resume for interaction %s (run %s): its give-up at the bound raised; nothing is delivered",
+            due.interaction_id,
+            due.run_delivery_id,
+            exc_info=True,
+        )
+    await _emit_resume_abandoned(due.interaction_id, due.run_delivery_id)
+    logger.error(
+        "resume for interaction %s (run %s) abandoned at its bound: never driven in time; the platform closed it",
+        due.interaction_id,
+        due.run_delivery_id,
+    )
+    await store.clear_continuation_due(r, due.interaction_id)
 
 
 async def _emit_resume_abandoned(interaction_id: str, run_delivery_id: str | None) -> None:
@@ -431,7 +434,7 @@ async def _redeliver_one_kill(r: Redis, store: InteractionStore, interaction_id:
 
 
 async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) -> None:
-    """Close the kill at its bound: its dead letter (:func:`fire_and_deliver_kill_at_bound`), its event, its clear.
+    """Close the kill at its bound: its dead letter (:func:`kill_and_deliver_at_bound`), its event, its clear.
 
     A live drive (``DriveInProgressError``) stops the close as it stops an attempt: the deadline
     moves and nothing else happens this pass. Then ``interactions_kill_abandoned`` is emitted, an
@@ -439,14 +442,14 @@ async def _close_kill_at_bound(r: Redis, store: InteractionStore, due: KillDue) 
     due at once, so the next pass repeats the close, and propagates.
     """
     try:
-        await fire_and_deliver_kill_at_bound(store, due)
+        await kill_and_deliver_at_bound(store, due)
         await _emit_kill_abandoned(due.interaction_id, due.run_delivery_id)
         logger.error(
             "whole-run kill for interaction %s (run %s) closed at its bound: its attempts never completed; the "
-            "platform fired its lineage and delivered its %s terminal",
+            "platform killed its park and delivered %s",
             due.interaction_id,
             due.run_delivery_id,
-            due.terminal,
+            "no terminal, its step alone aborted" if due.terminal is None else f"its {due.terminal} terminal",
         )
         await store.clear_kill_due(r, due.interaction_id)
     except DriveInProgressError:

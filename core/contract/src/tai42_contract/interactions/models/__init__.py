@@ -12,6 +12,7 @@ location models, and the per-send form models sit beside them.
 
 from __future__ import annotations
 
+from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.interactions.models.form_dates import (
     DATE_CONSTRAINT_KEYS,
     FORM_WEEKDAYS,
@@ -87,6 +88,7 @@ from tai42_contract.interactions.models.response import (
     RunFailed,
     SuspendedInteraction,
 )
+from tai42_contract.interactions.models.run_end import RunEnd, RunEndRecord
 from tai42_contract.interactions.models.wording import (
     REJECTION_NOTICE_MAX_CHARS,
     AnswerPageWording,
@@ -133,6 +135,7 @@ __all__ = [
     "AskAnswer",
     "ChoiceWording",
     "CountdownWording",
+    "DeferredBinding",
     "DisplayBlock",
     "FieldChangedEvent",
     "FieldElement",
@@ -164,6 +167,8 @@ __all__ = [
     "PageCopy",
     "PrincipalMediaOrigin",
     "ResumeBuffered",
+    "RunEnd",
+    "RunEndRecord",
     "RunFailed",
     "StatusWording",
     "StoredMedia",

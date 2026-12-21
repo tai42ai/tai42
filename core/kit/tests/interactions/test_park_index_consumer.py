@@ -41,6 +41,7 @@ class _ProbeDriver:
             step=step,
             entries={ask: {"step": label} for ask in asks},
             expected=dict.fromkeys(asks, label),
+            deadlines=dict.fromkeys(asks),
             entry_ttl={ask: entry_ttl_seconds(None) for ask in asks},
             barrier_ttl=entry_ttl_seconds(None),
         )
@@ -116,7 +117,7 @@ async def test_a_re_park_resolves_the_old_step_suspended_and_parks_a_new_one(dri
         await index.finalize(lease, member_ids=["ask-a"], resolution="suspended", value=re_park)
     second = await driver.park(["ask-c"], "s2")
 
-    assert await index.read_resolution(RUN, first) == ResolutionRecord("suspended", re_park)
+    assert await index.read_resolution(RUN, first) == ResolutionRecord(RUN, first, "suspended", re_park)
     assert await index.threads_with_live_barriers([RUN]) == {RUN}
     assert await index.read_barrier(RUN, second) is not None
 
@@ -132,7 +133,7 @@ async def test_a_kill_is_refused_while_a_drive_holds_the_lease_and_lands_after(d
     await driver.kill("ask-a")
 
     record = await index.read_resolution(RUN, step)
-    assert record == ResolutionRecord("aborted", RunFailed(outcome={"status": "killed"}))
+    assert record == ResolutionRecord(RUN, step, "aborted", RunFailed(outcome={"status": "killed"}))
     assert await index.read_barrier(RUN, step) is None
     assert await index.threads_with_live_barriers([RUN]) == set()
 

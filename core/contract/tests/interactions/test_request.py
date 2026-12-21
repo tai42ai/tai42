@@ -1,5 +1,5 @@
 """Validator tests for the durable ``InteractionRequest`` — per-answer-format payload,
-the async park discipline, ``SuspendedInteraction``, the ``check_ask_timing`` guard and the
+the async park discipline, ``SuspendedInteraction``, ``ResumeBuffered``, the ``check_ask_timing`` guard and the
 ``Ask`` signature, plus naive-datetime rejection."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from tai42_contract.interactions.models import (
     QUESTION_MAX_CHARS,
     AnswerFormat,
     InteractionRequest,
+    ResumeBuffered,
     SuspendedInteraction,
 )
 
@@ -455,6 +456,25 @@ def test_suspended_interaction_constructs_and_json_round_trips():
     restored = SuspendedInteraction.model_validate_json(s.model_dump_json())
     assert restored.interaction_id == "i1"
     assert restored.expiry_at == s.expiry_at
+
+
+def test_resume_buffered_json_round_trips_with_who_resumes_the_step_and_its_deadline():
+    paris = timezone(timedelta(hours=1))
+    given = datetime(2030, 1, 2, 13, 0, tzinfo=paris)
+    buffered = ResumeBuffered(remaining_ids=["i2"], resume_owner="resume_probe", expiry_at=given)
+    assert buffered.expiry_at is not None
+    assert (buffered.expiry_at, buffered.expiry_at.tzinfo) == (given, UTC)
+    assert ResumeBuffered.model_validate_json(buffered.model_dump_json()) == buffered
+
+
+def test_resume_buffered_names_no_owner_and_no_deadline_by_default():
+    buffered = ResumeBuffered(remaining_ids=["i2"])
+    assert (buffered.resume_owner, buffered.expiry_at) == (None, None)
+
+
+def test_resume_buffered_rejects_a_naive_deadline():
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        ResumeBuffered(remaining_ids=["i2"], expiry_at=datetime(2030, 1, 2))
 
 
 def test_suspended_interaction_expiry_defaults_none():

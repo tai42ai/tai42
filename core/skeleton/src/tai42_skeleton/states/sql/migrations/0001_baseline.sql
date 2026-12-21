@@ -105,9 +105,9 @@ CREATE INDEX IF NOT EXISTS state_subject_aliases_canonical_idx
     ON state_subject_aliases (state, target_kind, target_name, canonical_kind, canonical_key);
 
 -- The idempotency ledger: an `apply` carrying an op_id inserts here first, and so does the
--- save of an update set written once per run, under the set's key; a replayed id returns
--- without touching the record. The retention sweep prunes rows older than the op-retention
--- window.
+-- save of an update set written once per run, under the set's key, and the end of a run
+-- that closes its set to every later save; a replayed id returns without touching the
+-- record. The retention sweep prunes rows older than the op-retention window.
 CREATE TABLE IF NOT EXISTS state_applied_ops (
     op_id      TEXT PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT now()

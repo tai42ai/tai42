@@ -434,11 +434,18 @@ class StatesFacet(_Facet):
         return await self._app._states_service.enqueue_batch(items, on_outcome=on_outcome)
 
     async def write_set_recorded(self, set_key: str) -> bool:
-        """Whether the write set ``set_key`` names is recorded as written.
+        """Whether the write set ``set_key`` names is recorded, as written or as closed.
 
         Skeleton-only, off the ``AppStates`` protocol.
         """
         return await self._app._states_service.write_set_recorded(set_key)
+
+    async def record_write_set(self, set_key: str) -> None:
+        """Close the write set ``set_key`` names: no later commit under the key writes anything.
+
+        Skeleton-only, off the ``AppStates`` protocol.
+        """
+        await self._app._states_service.record_write_set(set_key)
 
     def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]:
         """Open a unit of work over the states facet, bound to the caller's scope for the ``async with`` block.

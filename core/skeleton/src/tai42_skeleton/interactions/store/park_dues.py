@@ -149,5 +149,11 @@ class _StoreParkDues(_StoreWritesBase):
 
     async def make_owed_record_due_now(self, r: Redis, due: ContinuationDue | KillDue) -> None:
         """Make ``due``'s record due at once in its due index; a member already cleared is never re-added."""
-        index_key = self.kill_due_index_key if isinstance(due, KillDue) else self.continuation_due_index_key
-        await r.zadd(index_key, {due.interaction_id: ttl.now_ms()}, xx=True)
+        if isinstance(due, KillDue):
+            await r.zadd(self.kill_due_index_key, {due.interaction_id: ttl.now_ms()}, xx=True)
+        else:
+            await self.make_resume_due_now(r, due.interaction_id)
+
+    async def make_resume_due_now(self, r: Redis, interaction_id: str) -> None:
+        """Make ``interaction_id``'s continuation-due record due at once; one already cleared is never re-added."""
+        await r.zadd(self.continuation_due_index_key, {interaction_id: ttl.now_ms()}, xx=True)

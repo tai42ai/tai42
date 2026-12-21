@@ -5,14 +5,15 @@ a caller ask declares whether such an ask has a path back: an answer mapped to t
 resume of the parked run. A run that holds another run and takes that run's caller questions itself
 declares, around the held run, that a caller ask lands with it; a holder that lets the question go
 up declares nothing, and its door's declaration reaches the held run. The declaration in force is
-that of whoever waits for the run's outcome at that moment: the holder's while one stands, the
-door's otherwise. A declaration of ``None`` makes no claim and nothing is refused on its account.
+that of whoever waits for the run's outcome: a resumer that waits inline is judged by its own, as a
+holder where it holds the run, else its door's; a run nobody receives inline goes on under the one
+its holder made as it started to wait, else its own door's. A declaration of ``None`` makes no claim
+and nothing is refused on its account.
 
 The ask park seam judges a caller ask by the declaration in force — a caller ask about to park where
 landing is declared ABSENT would park nowhere, so the seam fails the run loudly with
 :class:`CallerAskNoLanding` instead of persisting a question nothing can resolve. A park stores the
-door's declaration alone, never a holder's: a holder stands only while it waits around the run, so
-a resume with nobody waiting goes on under the door's.
+door's declaration alone, never a holder's: whoever waits for the parked run keeps its own beside it.
 
 Door-agnostic by construction: the value carries only whether a caller ask can land and a label for
 the refusal message; it names no route field, no tool, and no engine.
@@ -141,9 +142,30 @@ def declare_holder_caller_ask_landing(landing: CallerAskLanding | None) -> Gener
         _holder_caller_ask_landing.reset(token)
 
 
+@contextmanager
+def restore_caller_ask_landing(landing: CallerAskLanding | None) -> Generator[None]:
+    """Put a stored run's own door's landing back in force where the run goes on, no holder standing around it.
+
+    For whoever wakes a run inside another run's drive: a holder around that drive waits for the other run, never for
+    this one. The door's and the holder's declarations of the surrounding context are restored on exit.
+    """
+    holder = _holder_caller_ask_landing.set(None)
+    try:
+        with declare_caller_ask_landing(landing):
+            yield
+    finally:
+        _holder_caller_ask_landing.reset(holder)
+
+
 def door_caller_ask_landing() -> CallerAskLanding | None:
     """The door's caller-ask landing around the current run, whatever a holder declared, or ``None``."""
     return _door_caller_ask_landing.get()
+
+
+def holder_caller_ask_landing() -> CallerAskLanding | None:
+    """The declaration of the holder that stands around the current run, or ``None`` where none makes one."""
+    holder = _holder_caller_ask_landing.get()
+    return None if holder is None else holder[0]
 
 
 def current_caller_ask_landing() -> CallerAskLanding | None:

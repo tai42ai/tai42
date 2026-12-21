@@ -54,7 +54,7 @@ async def bind_input(app: TaiMCP, binding: StateBinding, context: StateContext, 
     run_input: dict[str, Any] = written.model_dump(mode="json")
     try:
         with state_context(context):
-            async with door_run(app, binding, run_input, _binding_door(context)) as run:
+            async with door_run(app, binding, run_input, _binding_door(context), run_delivery_id=None) as run:
                 run.observe_park()
     except InputBindingError:
         raise

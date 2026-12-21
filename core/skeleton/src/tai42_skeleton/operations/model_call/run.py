@@ -14,11 +14,10 @@ from typing import Any
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.messages import BaseMessage
 from pydantic_core import to_jsonable_python
+from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CallerAskNoLanding,
     SuspendedInteraction,
-    door_caller_ask_landing,
-    get_chained_resume,
 )
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.llm.loop import LoopThread, ModelLoop, build_model_loop
@@ -94,15 +93,15 @@ def _answer(parts: LoopParts, text: str, structured: Any) -> Any:
     return to_jsonable_python(validate_structured_output(structured, response_format))
 
 
-def pause_identity(parts: LoopParts, thread: CallThread) -> PauseIdentity:
-    """What a pause of this drive records: the loop's fields, the thread, the chain, the door's declaration."""
+def pause_identity(parts: LoopParts, thread: CallThread, dispatched_under: str | None) -> PauseIdentity:
+    """What a pause of this drive records: the loop's fields, the thread, the chain key and the run's end record."""
     return PauseIdentity(
         provider=thread.provider,
         stored_name=thread.stored_name,
         call=parts.fields.model_dump(mode="json"),
         run_delivery_id=get_run_delivery_id(),
-        chain=get_chained_resume(),
-        caller_ask_landing=door_caller_ask_landing(),
+        end_record=tai42_app.interactions.capture_run_end_record(),
+        dispatched_under=dispatched_under,
         retention_bound=thread.retention_bound(),
         minted=thread.minted,
     )
@@ -165,6 +164,7 @@ async def drive_call(
     *,
     can_pause: bool,
     pause: DrivePause,
+    dispatched_under: str | None,
     messages: Sequence[BaseMessage] = (),
     resume: Any = None,
     sink: EventSink | None = None,
@@ -175,7 +175,8 @@ async def drive_call(
     The write of ``messages`` ends each pause left in the thread; what those pauses marked is then taken down by the
     takedown's rule, inside the thread's hold: no live step of the thread can stand there, since the hold is given only
     once none stands and a step is persisted only by a drive holding the thread. A resume of a thread whose run has
-    ended asks the model nothing and ends with the answer the thread holds. ``pause`` is the caller's, and holds what
+    ended asks the model nothing and ends with the answer the thread holds. ``dispatched_under`` is the chain key the
+    call was dispatched under, kept with its pause. ``pause`` is the caller's, and holds what
     the drive came to of its pause; a drive that raises takes nothing down, its caller does where the raise ends the
     run.
     """
@@ -195,7 +196,7 @@ async def drive_call(
                 text, structured = await _driven(loop, parts, messages, resume, sink)
                 usage = _usage(loop)
                 if can_pause and thread is not None:
-                    identity = pause_identity(parts, thread)
+                    identity = pause_identity(parts, thread, dispatched_under)
                     paused = await pending_pause(loop.graph, loop.config, identity, pause)
                     if paused is not None:
                         return CallEnd(usage=usage, pause=paused)

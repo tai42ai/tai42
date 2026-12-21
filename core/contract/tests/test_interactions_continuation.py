@@ -24,9 +24,11 @@ from tai42_contract.interactions import (
     reset_chained_resume,
     reset_park_completion,
     reset_resume_continuation_tool,
+    reset_resumed_lineage,
     set_chained_resume,
     set_park_completion,
     set_resume_continuation_tool,
+    set_resumed_lineage,
 )
 
 
@@ -256,6 +258,31 @@ def test_re_binding_the_innermost_routing_does_not_repeat_its_key():
         assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
 
 
+def test_binding_under_a_key_already_in_the_lineage_returns_to_that_call():
+    # A caller is woken inside the drive of the run it waited on: it is nested under none of its own calls.
+    with _nested_run("tai42:chained-park:outer"), _nested_run("tai42:chained-park:inner"):
+        with _nested_run("tai42:chained-park:outer"):
+            assert chained_lineage() == ("tai42:chained-park:outer",)
+            with _nested_run("tai42:chained-park:new"):
+                assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:new")
+        assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+
+
+def test_a_resumed_run_binds_under_every_chained_call_it_is_nested_in():
+    with _nested_run("tai42:chained-park:the-resumers"):
+        resumed = set_resumed_lineage(["tai42:chained-park:outer", "tai42:chained-park:inner"])
+        try:
+            assert get_chained_resume() is None
+            assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+            # Its driver binds the one routing it captured.
+            with _nested_run("tai42:chained-park:inner"):
+                assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+        finally:
+            reset_resumed_lineage(resumed)
+        assert get_chained_resume() == _routing("tai42:chained-park:the-resumers")
+        assert chained_lineage() == ("tai42:chained-park:the-resumers",)
+
+
 def test_the_chained_lineage_is_isolated_per_task():
     async def _nested(key: str) -> tuple[str, ...]:
         with _nested_run(key):
@@ -291,11 +318,10 @@ def test_run_failed_is_exported_beside_resume_buffered():
     assert InteractionsRunFailed is ModelsRunFailed
 
 
-def test_the_withdrawn_terminal_is_its_own_exported_value():
+def test_the_completion_statuses_are_distinct_exported_values():
     import tai42_contract.interactions as interactions
     from tai42_contract.interactions import (
         PARK_COMPLETION_FAILED,
-        PARK_COMPLETION_REPARKED,
         PARK_COMPLETION_SUCCEEDED,
         PARK_COMPLETION_WITHDRAWN,
     )
@@ -305,7 +331,6 @@ def test_the_withdrawn_terminal_is_its_own_exported_value():
     vocabulary = {
         PARK_COMPLETION_SUCCEEDED,
         PARK_COMPLETION_FAILED,
-        PARK_COMPLETION_REPARKED,
         PARK_COMPLETION_WITHDRAWN,
     }
-    assert len(vocabulary) == 4
+    assert len(vocabulary) == 3

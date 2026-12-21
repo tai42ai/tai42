@@ -347,7 +347,7 @@ class LLMProviderSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Minutes a checkpoint thread that may still continue (a parked run, an open conversation) is kept "
-            "after its last write."
+            "after its last write; longer where its run waits for longer."
         ),
     )
     checkpoint_retention_finished_minutes: int = Field(

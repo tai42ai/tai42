@@ -426,11 +426,11 @@ async def test_the_postgres_delta_history_resolves_only_what_it_announced(monkey
 def _redis_saver(threshold: int | None, values: Any = None) -> Any:
     from redis.asyncio import Redis as AsyncRedis
 
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
     from tai42_kit.llm.checkpoint.stores.redis import RedisHandle
 
     client = AsyncRedis.from_url("redis://127.0.0.1:1/0")
-    handle = RedisHandle(GuardedAsyncRedisSaver(redis_client=client), client)
+    handle = RedisHandle(GuardedAsyncRedisSaver(redis_client=client, search_client=client), client, client)
     return _saver(
         "redis", handle, threshold, _ThreadValues(values) if not isinstance(values, _NoValueStore) else values
     )

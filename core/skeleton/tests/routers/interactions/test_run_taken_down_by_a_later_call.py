@@ -11,8 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
-from tai42_kit.interactions import park_kill as kit_park_kill
-from tai42_kit.interactions.park_kill import register_park_kill_handler
+from tai42_kit.interactions import park_drivers
 
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import kill as kill_module
@@ -21,6 +20,7 @@ from tai42_skeleton.operations.model_call.pause.thread_wait import LATER_CALL_CA
 from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_error
+from ...interactions._neutral_driver import neutral_driver
 from ._harness import _async_park, make_request
 
 _RUN = "rd-later"
@@ -29,22 +29,19 @@ _WITHDRAWN = "ask q1 was withdrawn (a later call on the thread went on before th
 
 @pytest.fixture
 def run(wired: Any, fake_client_ctx: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """The interactions store served to the kill, whose one driver owns every key of the run."""
+    """The interactions store served to the kill, and the one driver holding each question of the run."""
     for module in (kill_module, delivery_ladder_module):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
-    monkeypatch.setattr(kit_park_kill, "_park_kill_handlers", [])
-
-    async def owns(_key: str, _reason: str) -> bool:
-        return True
-
-    register_park_kill_handler(owns, continuation_tool="resume_tool")
+    monkeypatch.setattr(park_drivers, "_park_drivers", [])
+    wired.driver = neutral_driver()
     return wired
 
 
 async def _ask(run: SimpleNamespace, iid: str = "q1") -> None:
     request = _async_park(run.store, iid=iid).model_copy(update={"run_delivery_id": _RUN})
     await run.store.add(run.fake, request, idle_ttl=86400, ticket=f"T-{iid}", ticket_ttl=86400, run_delivery_id=_RUN)
+    await run.driver.park(iid)
 
 
 async def _a_later_call_goes_on() -> bool:

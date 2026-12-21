@@ -17,7 +17,7 @@ from tai42_contract.interactions import (
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import continuation_frame
+from tai42_skeleton.interactions import continuation_due, continuation_frame
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -57,7 +57,7 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
     install_store(monkeypatch, records)
     install_run_target(monkeypatch)
     settings = InteractionsSettings()
-    for module in (visit_module, continuation_module):
+    for module in (visit_module, continuation_module, continuation_due):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 

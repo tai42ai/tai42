@@ -215,6 +215,10 @@ class _StoreKeys:
         """
         return f"{self._p}run-parks:{run_delivery_id}"
 
+    def waiter_door_key(self, chain_key: str) -> str:
+        """HASH of the door of the run that waits on the chained call ``chain_key``, as JSON in ``door``."""
+        return f"{self._p}waiter:{chain_key}"
+
     def run_killed_key(self, run_delivery_id: str) -> str:
         """The mark a kill writes once per run.
 

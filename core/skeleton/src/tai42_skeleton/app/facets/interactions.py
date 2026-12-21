@@ -5,11 +5,14 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.interactions import PARK_COMPLETION_FAILED
+
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Collection, Mapping
-    from contextlib import AbstractAsyncContextManager
+    from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
+    from datetime import datetime
 
     from tai42_contract.interactions import (
         Ask,
@@ -18,6 +21,9 @@ if TYPE_CHECKING:
         ParkedEntry,
         QuestionFormat,
         RunAnswer,
+        RunDoor,
+        RunEndRecord,
+        RunIdentityUnboundError,
         SettleVisitClaim,
         ToolHandOver,
         Visit,
@@ -109,6 +115,109 @@ class InteractionsFacet(_Facet):
 
         await assert_resume_authorized(interaction_id)
 
+    def chain_keys_admitted(self, chain_keys: Sequence[str]) -> AbstractContextManager[None]:
+        """Admit, inside the platform's own drive, a fire towards the chained calls ``chain_keys``, outermost first.
+
+        Delegates to :func:`tai42_skeleton.interactions.park_lineage.chain_keys_admitted`.
+        """
+        from tai42_skeleton.interactions.park_lineage import chain_keys_admitted
+
+        return chain_keys_admitted(chain_keys)
+
+    async def caller_questions(self, interaction_ids: Sequence[str]) -> list[str]:
+        """Those of ``interaction_ids`` that are open now and asked of the caller, in the order given.
+
+        Delegates to :func:`tai42_skeleton.interactions.caller_questions.caller_questions`.
+        """
+        from tai42_skeleton.interactions.caller_questions import caller_questions
+
+        return await caller_questions(interaction_ids)
+
+    async def kill_park(self, interaction_id: str, *, reason: str, terminal: str = PARK_COMPLETION_FAILED) -> bool:
+        """Take down the run parked on ``interaction_id``; whether one was.
+
+        Delegates to :func:`tai42_skeleton.interactions.kill.kill_parked_run`.
+        """
+        from tai42_skeleton.interactions.kill import kill_parked_run
+
+        return await kill_parked_run(interaction_id, reason=reason, terminal=terminal)
+
+    async def kill_run_if_pending(
+        self, run_delivery_id: str, *, reason: str, terminal: str = PARK_COMPLETION_FAILED
+    ) -> bool:
+        """Take down the run ``run_delivery_id`` where it stands parked; whether it did.
+
+        Delegates to :func:`tai42_skeleton.interactions.kill.kill_run_if_pending`.
+        """
+        from tai42_skeleton.interactions.kill import kill_run_if_pending
+
+        return await kill_run_if_pending(run_delivery_id, reason=reason, terminal=terminal)
+
+    async def abort_parked_step(self, interaction_id: str, *, reason: str) -> bool:
+        """End the one step parked on ``interaction_id``, telling every run that waits for it; whether one was.
+
+        Delegates to :func:`tai42_skeleton.interactions.kill.abort_parked_step`.
+        """
+        from tai42_skeleton.interactions.kill import abort_parked_step
+
+        return await abort_parked_step(interaction_id, reason=reason)
+
+    async def record_waiter(self, chain_key: str, door: RunDoor, *, until: datetime | None) -> None:
+        """Keep ``door``, that of the run that waits under ``chain_key``, for as long as a wait to ``until`` may last.
+
+        Delegates to :func:`tai42_skeleton.interactions.waiter_doors.record_waiter`.
+        """
+        from tai42_skeleton.interactions.waiter_doors import record_waiter
+
+        await record_waiter(chain_key, door, until=until)
+
+    async def keep_waiter(self, chain_key: str, *, until: datetime | None) -> None:
+        """Keep the door held under ``chain_key`` as long as a wait to ``until`` may last.
+
+        Delegates to :func:`tai42_skeleton.interactions.waiter_doors.keep_waiter`.
+        """
+        from tai42_skeleton.interactions.waiter_doors import keep_waiter
+
+        await keep_waiter(chain_key, until=until)
+
+    async def forget_waiter(self, chain_key: str) -> None:
+        """Drop the door held under ``chain_key``.
+
+        Delegates to :func:`tai42_skeleton.interactions.waiter_doors.forget_waiter`.
+        """
+        from tai42_skeleton.interactions.waiter_doors import forget_waiter
+
+        await forget_waiter(chain_key)
+
+    def owe_delivery(self) -> None:
+        """Keep the answer driven now owed: it leaves a waiting run untold.
+
+        Delegates to :func:`tai42_skeleton.interactions.owed_delivery.owe_delivery`.
+        """
+        from tai42_skeleton.interactions.owed_delivery import owe_delivery
+
+        owe_delivery()
+
+    def waiter_frame(self, chain_key: str, *, unbound: bool = False) -> AbstractAsyncContextManager[None]:
+        """An ``async with`` going on as the run that waits under ``chain_key``, under the door held for it.
+
+        Delegates to :func:`tai42_skeleton.interactions.waiter_frame.waiter_frame`.
+        """
+        from tai42_skeleton.interactions.waiter_frame import waiter_frame
+
+        return waiter_frame(chain_key, unbound=unbound)
+
+    async def deliver_run_end(
+        self, end: Any, chain_key: str, *, refusal: RunIdentityUnboundError | None = None
+    ) -> None:
+        """Deliver ``end``, the own end of the run that waited under ``chain_key``, to the door held for it.
+
+        Delegates to :func:`tai42_skeleton.interactions.door_delivery.deliver_run_end`.
+        """
+        from tai42_skeleton.interactions.door_delivery import deliver_run_end
+
+        await deliver_run_end(end, chain_key, refusal=refusal)
+
     async def settle_chained_terminal(self, chain_key: str, result: Any) -> Any:
         """``result`` with the chained stages the current drive holds under ``chain_key`` applied.
 
@@ -118,6 +227,34 @@ class InteractionsFacet(_Facet):
         from tai42_skeleton.tools.stage_frames import settle_chained_terminal
 
         return await settle_chained_terminal(chain_key, result)
+
+    def capture_run_end_record(self) -> RunEndRecord:
+        """The end record of the run that parks here.
+
+        Delegates to :func:`tai42_skeleton.interactions.run_end.capture_run_end_record`.
+        """
+        from tai42_skeleton.interactions.run_end import capture_run_end_record
+
+        return capture_run_end_record()
+
+    def run_end_record_bound(self, record: RunEndRecord) -> AbstractContextManager[None]:
+        """Bind ``record`` around the drive of its run.
+
+        Delegates to :func:`tai42_skeleton.interactions.run_end.run_end_record_bound`.
+        """
+        from tai42_skeleton.interactions.run_end import run_end_record_bound
+
+        return run_end_record_bound(record)
+
+    async def settle_run_end(self, result: Any) -> Any:
+        """``result``, the end of the run in force, shaped by that run's own output stages.
+
+        Delegates to :func:`tai42_skeleton.interactions.run_end.settle_run_end`: a stage's refusal is
+        returned as the preset's ``RunFailed``; a ``RunFailed`` and a pause pass through.
+        """
+        from tai42_skeleton.interactions.run_end import settle_run_end
+
+        return await settle_run_end(result)
 
     def assert_delivery_authorized(self, completion_id: str | None) -> None:
         """Authorise a door delivery-address tool to fire for ``completion_id`` — or raise.

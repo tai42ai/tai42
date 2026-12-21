@@ -209,29 +209,27 @@ async def _paused_on_a_nested_caller_ask(platform: AskingPlatform) -> str:
     return question
 
 
-async def test_a_call_re_entered_by_a_run_resumed_where_no_question_lands_is_refused_its_caller_ask(
+async def test_a_call_told_its_nested_runs_end_is_refused_its_caller_ask_at_its_own_door(
     platform: AskingPlatform,
 ) -> None:
     question = await _paused_on_a_nested_caller_ask(platform)
-    with declare_caller_ask_landing(_CANNOT_LAND), pytest.raises(RunTerminalFailed) as raised:
-        await platform.resume(question, "blue")
-    assert raised.value.outcome == _REFUSED_END
+    with declare_caller_ask_landing(_CANNOT_LAND):
+        outcome = await platform.resume(question, "blue")
+    assert (outcome.kind, outcome.result) == ("result", "nested done")
     assert platform.tool_lines("t") == ["nested done"]
     assert await platform.questions() == [question]
+    assert await platform.waiting_outcomes() == [("failed", _REFUSED_END)]
 
 
-async def test_a_call_re_entered_by_a_run_whose_resumer_takes_the_question_hands_it_its_ask(
+async def test_a_call_told_its_nested_runs_end_is_judged_by_its_own_door_and_not_by_the_resumer(
     platform: AskingPlatform,
 ) -> None:
     question = await _paused_on_a_nested_caller_ask(platform)
     with declare_caller_ask_landing(_CANNOT_LAND), declare_holder_caller_ask_landing(_LANDS):
         outcome = await platform.resume(question, "blue")
-    [_first, second] = await platform.questions()
-    assert outcome.kind == "asks"
-    assert [ask.id for ask in outcome.asks] == [second]
-    state = await platform.store.get_state(platform.redis, second)
-    assert state is not None
-    assert state.request.caller_ask_landing == _CANNOT_LAND
+    assert (outcome.kind, outcome.result) == ("result", "nested done")
+    assert await platform.questions() == [question]
+    assert await platform.waiting_outcomes() == [("failed", _REFUSED_END)]
 
 
 @pytest.mark.parametrize("stored", [None, _CANNOT_LAND], ids=["the door claimed nothing", "the door cannot land"])

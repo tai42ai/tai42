@@ -52,11 +52,11 @@ def _no_store_side_effects(monkeypatch):
 
 def _use_fake_redis_saver(monkeypatch, saver_cls):
     """Build the redis checkpoint on ``saver_cls`` in place of the kit's guarded Redis saver."""
-    from tai42_kit.llm.checkpoint import codec
+    from tai42_kit.llm.checkpoint import redis_saver
 
     if not hasattr(saver_cls, "serde"):
         saver_cls.serde = None
-    monkeypatch.setattr(codec, "GuardedAsyncRedisSaver", saver_cls)
+    monkeypatch.setattr(redis_saver, "GuardedAsyncRedisSaver", saver_cls)
 
 
 # --------------------------------------------------------------------------- #
@@ -123,7 +123,7 @@ async def test_redis_none_conn_string_resolves_from_tai_default(monkeypatch):
     class _FakeSaver:
         # Keyword-only ``redis_client``, no ``redis_url``: a kit that went back to
         # handing over a URL would not construct.
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             self.redis_client = redis_client
 
         async def asetup(self):
@@ -175,7 +175,7 @@ async def test_redis_resource_setup_called(monkeypatch):
     setups = []
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             self.redis_client = redis_client
             self.ttl = ttl
             self.closed = False
@@ -201,7 +201,7 @@ def _capture_redis_saver(monkeypatch) -> list[Any]:
     clients: list[Any] = []
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             clients.append(redis_client)
 
         async def asetup(self):
@@ -304,22 +304,22 @@ async def test_postgres_checkpoint_on_its_own_dsn_tries_once_with_no_options(mon
     assert len(attempts) == 1
 
 
-async def test_a_saver_with_its_own_waiting_shares_the_stores_client(monkeypatch):
+async def test_a_saver_with_its_own_waiting_shares_the_stores_clients(monkeypatch):
     built = []
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
-            built.append((redis_client, ttl))
+        def __init__(self, *, redis_client, search_client, ttl=None):
+            built.append((redis_client, search_client, ttl))
 
         async def asetup(self):
             pass
 
     _use_fake_redis_saver(monkeypatch, _FakeSaver)
-    client = object()
-    handle = redis_store_mod.RedisHandle(cast("Any", object()), cast("Any", client))
+    client, search_client = object(), object()
+    handle = redis_store_mod.RedisHandle(cast("Any", object()), cast("Any", client), cast("Any", search_client))
     resource = cp.CheckpointResource("redis", handle, ledger=cast("Any", object()), values=cast("Any", object()))
     _view, values = await checkpoint_provider("redis").saver_with_waiting(resource, 2)
-    assert built == [(client, {"default_ttl": 2, "refresh_on_read": False})]
+    assert built == [(client, search_client, {"default_ttl": 2, "refresh_on_read": False})]
     # The view's values carry its own waiting over the same key space.
     assert isinstance(values, redis_store_mod.RedisCheckpointValueStore)
     assert values._ttl == 120
@@ -328,7 +328,7 @@ async def test_a_saver_with_its_own_waiting_shares_the_stores_client(monkeypatch
 
 async def test_redis_setup_ignores_already_exists(monkeypatch):
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
@@ -344,7 +344,7 @@ async def test_redis_setup_reraises_other_errors(monkeypatch):
     closed = []
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
@@ -364,8 +364,8 @@ async def test_redis_setup_reraises_other_errors(monkeypatch):
 # --------------------------------------------------------------------------- #
 # redis client injection + ownership
 # --------------------------------------------------------------------------- #
-async def test_redis_saver_is_handed_a_client_built_from_the_resolved_url(monkeypatch):
-    # The kit resolves the URL and injects the CLIENT. Nothing downstream is left
+async def test_redis_saver_is_handed_clients_built_from_the_resolved_url(monkeypatch):
+    # The kit resolves the URL and injects the CLIENTS. Nothing downstream is left
     # to re-resolve a connection from the bare ``REDIS_URL`` env var, which is
     # absent here — only the conn string names the target.
     captured: dict[str, Any] = {}
@@ -385,22 +385,26 @@ async def test_redis_saver_is_handed_a_client_built_from_the_resolved_url(monkey
     assert "REDIS_URL" not in os.environ
     await cp.create_checkpoint_resource("redis", "rediss://user:pw@vault:6380/3")
 
-    # A client, never a URL — and no ``connection_args``, which the saver reads
+    # Clients, never a URL — and no ``connection_args``, which the saver reads
     # only while building a client of its own.
-    assert set(captured) == {"redis_client", "ttl"}
+    assert set(captured) == {"redis_client", "search_client", "ttl"}
     from redis.asyncio import Redis as AsyncRedis
     from redis.asyncio.connection import SSLConnection
 
-    client = captured["redis_client"]
-    assert isinstance(client, AsyncRedis)
-    assert client_target(client) == "vault:6380/3"
-    # The WHOLE url survives the hand-off, not just the endpoint: ``rediss://``
-    # selects a TLS connection class (the plain TCP one is not an ``SSLConnection``)
-    # and the credentials ride along with it.
-    pool = client.connection_pool
-    assert issubclass(pool.connection_class, SSLConnection)
-    assert pool.connection_kwargs["username"] == "user"
-    assert pool.connection_kwargs["password"] == "pw"
+    for client in (captured["redis_client"], captured["search_client"]):
+        assert isinstance(client, AsyncRedis)
+        assert client_target(client) == "vault:6380/3"
+        # The WHOLE url survives the hand-off, not just the endpoint: ``rediss://``
+        # selects a TLS connection class (the plain TCP one is not an ``SSLConnection``)
+        # and the credentials ride along with it.
+        pool = client.connection_pool
+        assert issubclass(pool.connection_class, SSLConnection)
+        assert pool.connection_kwargs["username"] == "user"
+        assert pool.connection_kwargs["password"] == "pw"
+    # The searches alone are read on RESP3.
+    search_kwargs = dict(captured["search_client"].connection_pool.connection_kwargs)
+    assert search_kwargs.pop("protocol") == 3
+    assert search_kwargs.keys() == captured["redis_client"].connection_pool.connection_kwargs.keys()
 
 
 async def test_real_redis_saver_never_closes_an_injected_client():
@@ -423,12 +427,12 @@ async def test_real_redis_saver_never_closes_an_injected_client():
     assert closes == []
 
 
-async def test_redis_closer_closes_the_injected_client_exactly_once(monkeypatch):
+async def test_redis_closer_closes_each_injected_client_exactly_once(monkeypatch):
     built = install_spy_client(monkeypatch)
     exits = []
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
@@ -440,21 +444,20 @@ async def test_redis_closer_closes_the_injected_client_exactly_once(monkeypatch)
     _use_fake_redis_saver(monkeypatch, _FakeSaver)
 
     _resource, closer = await cp.create_checkpoint_resource("redis", "redis://h/0")
-    assert len(built) == 1
-    assert built[0].closes == 0  # nothing closes the live resource
+    assert [client.closes for client in built] == [0, 0]  # nothing closes the live resource
 
     await closer()
-    # One cleanup path: the saver's teardown runs, then the kit closes the client
+    # One cleanup path: the saver's teardown runs, then the kit closes the clients
     # it built — once, never twice.
     assert exits == [True]
-    assert built[0].closes == 1
+    assert [client.closes for client in built] == [1, 1]
 
 
-async def test_redis_setup_failure_closes_the_injected_client(monkeypatch):
+async def test_redis_setup_failure_closes_the_injected_clients(monkeypatch):
     built = install_spy_client(monkeypatch)
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
@@ -467,16 +470,16 @@ async def test_redis_setup_failure_closes_the_injected_client(monkeypatch):
 
     with pytest.raises(RuntimeError, match="connection refused"):
         await cp.create_checkpoint_resource("redis", "redis://h/0")
-    # No cleanup fn is returned on this path, so the client the kit built must be
-    # closed here or it leaks.
-    assert built[0].closes == 1
+    # No cleanup fn is returned on this path, so the clients the kit built must be
+    # closed here or they leak.
+    assert [client.closes for client in built] == [1, 1]
 
 
-async def test_redis_client_closes_even_when_saver_teardown_raises(monkeypatch):
+async def test_redis_clients_close_even_when_saver_teardown_raises(monkeypatch):
     built = install_spy_client(monkeypatch)
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
@@ -490,7 +493,22 @@ async def test_redis_client_closes_even_when_saver_teardown_raises(monkeypatch):
     _resource, closer = await cp.create_checkpoint_resource("redis", "redis://h/0")
     with pytest.raises(RuntimeError, match="teardown blew up"):
         await closer()
-    assert built[0].closes == 1
+    assert [client.closes for client in built] == [1, 1]
+
+
+async def test_the_redis_client_closes_even_when_the_search_clients_close_raises(monkeypatch):
+    built = install_spy_client(monkeypatch)
+    _install_fake_redis_saver(monkeypatch)
+    _resource, closer = await cp.create_checkpoint_resource("redis", "redis://h/0")
+    client, search_client = built
+
+    async def _raises() -> None:
+        raise RuntimeError("the search client's close blew up")
+
+    monkeypatch.setattr(search_client, "aclose", _raises)
+    with pytest.raises(RuntimeError, match="the search client's close blew up"):
+        await closer()
+    assert client.closes == 1
 
 
 def _install_fake_redis_saver(monkeypatch) -> dict[str, Any]:
@@ -498,7 +516,7 @@ def _install_fake_redis_saver(monkeypatch) -> dict[str, Any]:
     captured: dict[str, Any] = {}
 
     class _FakeSaver:
-        def __init__(self, *, redis_client, ttl=None):
+        def __init__(self, *, redis_client, search_client, ttl=None):
             captured["ttl"] = ttl
 
         async def asetup(self):
@@ -703,7 +721,10 @@ def test_the_redis_store_hands_its_own_saver_with_the_faithful_codec():
 
     saver = _FakeSaver()
     out: Any = cp.get_saver_from_resource(
-        "redis", _resource("redis", redis_store_mod.RedisHandle(cast("Any", saver), cast("Any", object())))
+        "redis",
+        _resource(
+            "redis", redis_store_mod.RedisHandle(cast("Any", saver), cast("Any", object()), cast("Any", object()))
+        ),
     )
     assert _shared(out).inner is saver
     serde: Any = saver.serde
@@ -773,7 +794,7 @@ async def test_the_saver_is_built_with_the_resolved_threshold(
     shared_values_switch(switch)
     handle: Any = _FakeSaver()
     if provider == "redis":
-        handle = redis_store_mod.RedisHandle(handle, cast("Any", object()))
+        handle = redis_store_mod.RedisHandle(handle, cast("Any", object()), cast("Any", object()))
     elif provider == "postgres":
         handle = "pool"
     out: Any = cp.get_saver_from_resource(provider, _resource(provider, handle))

@@ -369,6 +369,9 @@ async def test_a_waiting_view_writes_its_values_through_its_own_value_store(rest
             waited.append(waiting_minutes)
             return InMemorySaver(), view_values
 
+        async def keep_thread(self, resource: Any, thread_id: str, until: Any) -> None:
+            raise NotImplementedError
+
     register_checkpoint_provider(Keyed)
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", str(THRESHOLD))
     reset_all_settings()

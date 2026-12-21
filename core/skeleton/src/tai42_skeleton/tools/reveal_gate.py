@@ -11,12 +11,12 @@ dispatch's caller BY VALUE rather than being flattened into a ``ToolResult``:
   preset's output-schema guard reads the same stowed value so it validates the
   REVEALED result rather than the masked projection that flows back through the
   transform;
-* a park signal (a ``SuspendedInteraction``, or a ``ResumeBuffered`` that left sibling asks
-  open), which the turn engine recognizes by TYPE — ``convert_result`` stows it on the park
-  slot so the dispatch returns the object unflattened, exactly as the direct-run path
-  preserves it, and a later answer is never stranded on a lost park. While the gate is
-  armed the park slot is the only place a park is read: a result that merely looks like a
-  park marker is the tool's output.
+* a return its reader recognizes by TYPE — a park signal (a ``SuspendedInteraction``, or a
+  ``ResumeBuffered`` that left sibling asks open) or a ``RunEnd`` — ``convert_result`` stows it
+  on the typed-return slot so the dispatch returns the object unflattened, exactly as the
+  direct-run path preserves it: a later answer is never stranded on a lost park, nor a run's end
+  shaped as another's. While the gate is armed that slot is the only place such a return is read:
+  a result that merely looks like a park marker is the tool's output.
 """
 
 from __future__ import annotations
@@ -26,16 +26,16 @@ from typing import Any
 
 
 class InprocessRevealGate:
-    """The armed in-process dispatch's carry-out slots: a secret reveal payload and an async-park sentinel."""
+    """The armed in-process dispatch's carry-out slots: a secret reveal payload and a return read by type."""
 
-    __slots__ = ("has_park", "has_payload", "park", "payload")
+    __slots__ = ("has_payload", "has_typed_return", "payload", "typed_return")
 
     def __init__(self) -> None:
-        """Start with both carry-out slots empty (no payload, no park)."""
+        """Start with both carry-out slots empty (no payload, no typed return)."""
         self.payload: Any = None
         self.has_payload = False
-        self.park: Any = None
-        self.has_park = False
+        self.typed_return: Any = None
+        self.has_typed_return = False
 
 
 # Armed only inside a preset dispatch. ``None`` (the default) is the genuine-MCP-call
@@ -55,16 +55,16 @@ def stowed_reveal_payload() -> tuple[bool, Any]:
     return True, gate.payload
 
 
-def stowed_park() -> tuple[bool, Any]:
-    """The current gate's stowed async-park sentinel as ``(has_park, park)``.
+def stowed_typed_return() -> tuple[bool, Any]:
+    """The current gate's stowed return read by type as ``(has_typed_return, typed_return)``.
 
-    ``(False, None)`` when the gate is unarmed or the dispatch carried no park — the
+    ``(False, None)`` when the gate is unarmed or the dispatch carried none — the
     caller then treats the return as an ordinary tool result.
     """
     gate = inprocess_reveal_gate.get()
-    if gate is None or not gate.has_park:
+    if gate is None or not gate.has_typed_return:
         return False, None
-    return True, gate.park
+    return True, gate.typed_return
 
 
 # Set when an UNARMED MCP-edge reveal exposed a secret in this task's result; read by

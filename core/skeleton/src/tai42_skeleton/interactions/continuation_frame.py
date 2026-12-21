@@ -13,7 +13,9 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.interactions import (
     CallerAskLanding,
     declare_caller_ask_landing,
+    reset_chained_resume,
     reset_drive_redelivery,
+    set_chained_resume,
     set_drive_redelivery,
 )
 from tai42_contract.states import StateContext
@@ -91,12 +93,16 @@ async def continuation_scope(
     outcome, so a resumer that waits declares its own over this one, and a resume with nobody waiting
     goes on under the door's.
 
-    ``receives_outcome`` says a resumer waits for the work's outcome. Without one the work is flagged
+    ``receives_outcome`` says a resumer waits for the work's outcome. With one the frame stays the
+    resumer's, whose routing and nesting are what the run it answers records of it; without one nothing
+    waits, so no chain routing and no nesting of the surrounding context is in force. Where the resumed
+    run is nested is its driver's to name. Without one the work is also flagged
     detached, so a set synchronous turn budget never cancels a legitimately long out-of-band resume, and
     the driver is told the platform redelivers it (:func:`~tai42_contract.interactions.drive_is_redelivered`);
     with one it is told nobody does.
     """
     detached_token = None if receives_outcome else mark_detached_run()
+    routing_token = None if receives_outcome else set_chained_resume(None)
     redelivery_token = set_drive_redelivery(not receives_outcome)
     try:
         async with continuation_frame(identity, fingerprint, park_context):
@@ -108,6 +114,8 @@ async def continuation_scope(
                 yield
     finally:
         reset_drive_redelivery(redelivery_token)
+        if routing_token is not None:
+            reset_chained_resume(routing_token)
         if detached_token is not None:
             reset_detached_run(detached_token)
 

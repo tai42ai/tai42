@@ -132,6 +132,10 @@ async def test_two_calls_whose_tools_call_each_others_threads_are_ended_by_the_b
     await platform.saved_call("on_t", thread="t", checkpoint_provider=DURABLE)
     await platform.saved_call("on_u", thread="u", checkpoint_provider=DURABLE)
     runs = []
+
+    async def started() -> bool:
+        return not platform.stores.models
+
     for mine, other in (("t", "on_u"), ("u", "on_t")):
         platform.stores.script(
             step(tool_call("meet")), step(tool_call(other, "c2", input={"text": "nested"})), answer(f"{mine} went on")
@@ -141,6 +145,7 @@ async def test_two_calls_whose_tools_call_each_others_threads_are_ended_by_the_b
                 platform.run(input={"text": "go"}, thread=mine, checkpoint_provider=DURABLE, tools=["meet", other])
             )
         )
+        await poll_until(started)
     for _ in runs:
         platform.stores.script(answer("nested answer"))
 

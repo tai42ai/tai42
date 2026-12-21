@@ -25,6 +25,7 @@ from tai42_contract.interactions import (
     declare_caller_ask_landing,
     declare_holder_caller_ask_landing,
     door_caller_ask_landing,
+    restore_caller_ask_landing,
 )
 
 
@@ -158,3 +159,20 @@ def test_nested_holders_restore_the_outer_holder_then_the_door():
         assert current_caller_ask_landing() == outer
     assert current_caller_ask_landing() is None
     assert door_caller_ask_landing() is None
+
+
+def test_a_restored_doors_declaration_is_in_force_past_any_holder_and_a_holder_inside_outranks_it_again():
+    door, holder, inner = (CallerAskLanding(can_land=lands, label=lands_as) for lands, lands_as in _THREE)
+    with declare_caller_ask_landing(None), declare_holder_caller_ask_landing(holder):
+        with restore_caller_ask_landing(door):
+            assert current_caller_ask_landing() == door
+            assert door_caller_ask_landing() == door
+            with declare_holder_caller_ask_landing(inner):
+                assert current_caller_ask_landing() == inner
+        with restore_caller_ask_landing(None):
+            assert current_caller_ask_landing() is None
+        assert current_caller_ask_landing() == holder
+        assert door_caller_ask_landing() is None
+
+
+_THREE = ((True, "door"), (False, "holder"), (True, "inner"))

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
 from tai42_contract.interactions.continuation import DeliveryAddress
+from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.interactions.models.form_dates import check_form_date_rules
 from tai42_contract.interactions.models.form_reactions import FormReactions
 from tai42_contract.interactions.models.formats import AnswerFormat, AnswerMismatchPolicy
@@ -29,7 +30,7 @@ from tai42_contract.interactions.models.forms import (
 from tai42_contract.interactions.models.media import MediaItem, check_media_list
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
 from tai42_contract.preset_stages import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext
+from tai42_contract.states import StateContext
 
 # Cap on the question text stored verbatim into the interaction state hash and the
 # per-group stream — a prompt authored by a server tool, so a few KB is generous.
@@ -351,31 +352,20 @@ class InteractionRequest(BaseModel):
     # that STARTED the run bound as its completion, captured from the ambient run-delivery
     # context at park time. A PER-RUN fact: every ask of the run (``to="user"`` and
     # ``to="caller"``, nested included) stores the SAME address, so whichever ask drives
-    # the run to its single terminal delivers the outcome to the run's address once. None
+    # the run to its end delivers the outcome to the run's address. None
     # when the run started at a receiver-less door (a hook, schedule, background job, or
     # direct run) — then the outcome falls to the subject rung.
     delivery: DeliveryAddress | None = None
-    # The RUN's single delivery identity (a uuid4 minted once at the outermost run start),
-    # shared by every ask, sibling branch and re-park of the run so its one terminal
-    # delivers exactly once. Captured with ``delivery`` at park time. None for a sync ask
-    # (never parked); an async park always carries it (the persist raises without one).
+    # The delivery identity in force where the run asked: the run's own, a uuid4 minted once at
+    # the outermost run start, or that of the run that answered it live and waits for it. A nested
+    # run asks under the id of the run that started it. An end is delivered under this id unless
+    # its driver names the run it is the end of. Captured with ``delivery`` at park time. None for
+    # a sync ask (never parked); an async park always carries it (the persist raises without one).
     run_delivery_id: str | None = None
-    # The door's MERGED state binding (the door's own binding merged with the dispatched
-    # preset's), captured at park time so the deferred binding UPDATES apply once at the run's
-    # real terminal output rather than being dropped on the pause. A PER-RUN snapshot like the
-    # delivery address: every ask of the run carries the same one. None when the run started
-    # under no state binding. Applied at the terminal, keyed on the run's delivery identity so a
-    # redelivery applies once.
-    deferred_binding: StateBinding | None = None
-    # The run input the merged binding saw at the outermost dispatch (after the binding's own
-    # injections ran), captured at park time so the deferred update jqs evaluate ``$input`` over
-    # the same input the live apply would. None when the run carried no state binding. May hold
-    # person data; it leaves with the park record a person erase tears down.
-    run_input: dict[str, Any] | None = None
-    # The dispatched door/definition id the merged binding applied under, captured at park time so
-    # a deferred custom update writes as the same door-scoped writer the live apply would. None when
-    # the run carried no state binding.
-    door_id: str | None = None
+    # The state binding of the door that started the run, captured at park time so its UPDATES apply
+    # once at the run's real terminal output rather than being dropped on the pause. Every ask of the
+    # run carries the same one. None when the run started under no state binding.
+    deferred_binding: DeferredBinding | None = None
     # The output stages of the preset dispatches this park sits under, captured at park time and
     # applied where each preset's result reappears after the resume: the answer, the resumed
     # drive's terminal, or a chained run's terminal. None when the park sits under no preset stage.

@@ -106,12 +106,10 @@ def build_request(
         # binding is empty); every ask of a run stores the SAME pair, no ``to`` branch.
         run_delivery_id=park_binding.run_delivery_id,
         delivery=park_binding.delivery,
-        # The door's merged binding + the run input it saw + the door id, captured at park time so
-        # the deferred UPDATES apply once at the run's real terminal. All None when the run carried
-        # no state binding (and for a sync ask, whose binding is empty).
+        # The state binding of the door that started the run, so its UPDATES apply once at the run's
+        # real terminal. None when the run carried no state binding (and for a sync ask, whose
+        # binding is empty).
         deferred_binding=park_binding.deferred_binding,
-        run_input=park_binding.run_input,
-        door_id=park_binding.door_id,
         # The chained calls the parking run is nested under (empty for a sync ask, whose binding is
         # empty), so the platform admits the run's chain re-entry from inside its drive of this park.
         chain_keys=list(park_binding.chain_keys),

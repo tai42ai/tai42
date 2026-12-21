@@ -3,29 +3,22 @@
 stamps the generic continuation (tool + identity + fingerprint + expiry) onto the
 persisted question, and refuses an async ask with no resuming driver, no execution identity, no
 ``expiry_at``, or an ``expiry_at`` on a sync ask. Plus the per-interaction expiry
-index the reaper keys on — populated for an async park, empty for a sync question, and
-the re-park horizon notice a bound chain routing (and only a chained dispatch) receives
-so a caller suspended on this run can move its inherited deadline with it.
+index the reaper keys on — populated for an async park, empty for a sync question.
 """
 
 from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 from tai42_contract.interactions import (
-    PARK_COMPLETION_REPARKED,
     AnswerFormat,
-    ChainedResume,
     DeliveryAddress,
     InteractionRequest,
     SuspendedInteraction,
-    reset_chained_resume,
     reset_park_completion,
     reset_resume_continuation_tool,
-    set_chained_resume,
     set_park_completion,
     set_resume_continuation_tool,
 )
@@ -35,13 +28,9 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
-from tai42_skeleton.interactions.ask import park as park_module
-from tai42_skeleton.interactions.helper import InteractionTimeoutError
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.runs.chokepoint import resume_lineage
 
 from .._interactions_store import configure_interactions_store
 
@@ -179,121 +168,6 @@ async def test_async_park_past_expiry_is_not_sync_pruned_in_pending(fake_redis):
     assert state is not None
     assert state.status == "pending"  # not pruned
     assert await store.due_expiries(fake_redis, datetime.now(UTC)) == ["ap1"]
-
-
-# --- the chained caller's re-park horizon notice -------------------------------------------
-
-
-@pytest.fixture
-def repark_fires(monkeypatch):
-    """Capture every tool the async-park path fires, faking ONLY the tool-registry seam."""
-    fired: list[tuple[str, dict]] = []
-
-    async def _fake_run_tool(tool, arguments):
-        fired.append((tool, arguments))
-        return {"ok": True}
-
-    monkeypatch.setattr(park_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_fake_run_tool)))
-    return fired
-
-
-async def test_a_re_park_under_a_chained_binding_notifies_the_new_horizon(
-    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires
-):
-    _wire(monkeypatch, fake_client_ctx)
-    expiry = datetime.now(UTC) + timedelta(hours=3)
-    completion = set_chained_resume(
-        ChainedResume(delivery_tool="deliver_chained_park", chain_key="tai42:chained-park:k1", asked_by=("main",))
-    )
-    try:
-        # A resume drive of a park nested under the chained call: the call's key is in the lineage driven.
-        with resume_lineage(("tai42:chained-park:k1",)):
-            result = await ask("proceed?", mode="async", expiry_at=expiry)
-    finally:
-        reset_chained_resume(completion)
-    assert isinstance(result, SuspendedInteraction)
-    # A run that re-parks moves its chained caller's inherited horizon with it: one notice,
-    # carrying the chained key, the NEW deadline, and the non-terminal status.
-    assert len(repark_fires) == 1
-    tool, payload = repark_fires[0]
-    assert tool == "deliver_chained_park"
-    assert payload["chain_token"] == "tai42:chained-park:k1"
-    assert payload["expiry_at"] == expiry.isoformat()
-    assert payload["status"] == PARK_COMPLETION_REPARKED
-    # The park itself is persisted exactly as any other — the notice is beside it, never
-    # instead of it.
-    store = InteractionStore("interactions:")
-    assert await store.get_state(fake_redis, result.interaction_id) is not None
-
-
-async def test_a_first_park_under_a_chained_routing_notifies_nothing(
-    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires, caplog
-):
-    _wire(monkeypatch, fake_client_ctx)
-    # No drive of a park on the chained call: nothing the caller waits on has a horizon to move yet.
-    completion = set_chained_resume(
-        ChainedResume(delivery_tool="deliver_chained_park", chain_key="tai42:chained-park:k1", asked_by=("main",))
-    )
-    try:
-        result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
-    finally:
-        reset_chained_resume(completion)
-    assert isinstance(result, SuspendedInteraction)
-    assert repark_fires == []
-    assert "re-park horizon notice" not in caplog.text
-
-
-async def test_a_park_under_a_plain_delivery_binding_notifies_nothing(
-    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires
-):
-    _wire(monkeypatch, fake_client_ctx)
-    # The conversation door's own binding is not a chain: its delivery tool has no horizon to
-    # refresh, so it is never fired with a notice it cannot answer.
-    completion = set_park_completion(DELIVER_TOOL_COMPLETION_NAME)
-    try:
-        await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
-    finally:
-        reset_park_completion(completion)
-    assert repark_fires == []
-
-
-async def test_a_sync_ask_notifies_nothing(monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, repark_fires):
-    settings = _wire(monkeypatch, fake_client_ctx)
-    # Only a PARK moves a chained caller's horizon; a sync question never parks at all.
-    completion = set_chained_resume(
-        ChainedResume(delivery_tool="deliver_chained_park", chain_key="tai42:chained-park:k1", asked_by=("main",))
-    )
-    try:
-        with pytest.raises(InteractionTimeoutError):
-            await ask("proceed?", timeout=0.01)
-    finally:
-        reset_chained_resume(completion)
-    assert settings is not None
-    assert repark_fires == []
-
-
-async def test_a_failing_notice_never_fails_the_park(
-    monkeypatch, fake_redis, fake_client_ctx, parkable_tool_call, caplog
-):
-    _wire(monkeypatch, fake_client_ctx)
-
-    async def _boom(tool, arguments):
-        raise RuntimeError("delivery tool is down")
-
-    monkeypatch.setattr(park_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_boom)))
-    completion = set_chained_resume(
-        ChainedResume(delivery_tool="deliver_chained_park", chain_key="tai42:chained-park:k1", asked_by=("main",))
-    )
-    try:
-        # The notice refreshes a horizon, it never carries an answer: a persisted park must not
-        # be turned into a failed ask by a notifier that is down. The caller simply keeps the
-        # horizon it already had, and the failure is announced.
-        with resume_lineage(("tai42:chained-park:k1",)):
-            result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
-    finally:
-        reset_chained_resume(completion)
-    assert isinstance(result, SuspendedInteraction)
-    assert "re-park horizon notice" in caplog.text
 
 
 # === the run-delivery capture =========================================

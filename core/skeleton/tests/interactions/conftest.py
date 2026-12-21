@@ -1,28 +1,36 @@
-"""Fixtures shared by the interactions suites: the isolated park give-up handler registry, the reader of the store's
-removal events, and a plain text request."""
+"""Fixtures shared by the interactions suites: the interactions facet every ask reads, the isolated park driver
+registry, the reader of the store's removal events, and a plain text request."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     AnswerFormat,
     InteractionRequest,
 )
-from tai42_kit.interactions import park_giveup
+from tai42_kit.interactions import park_drivers
 
+from tai42_skeleton.app.instance import app
 from tai42_skeleton.interactions import InteractionStore
 
 
+@pytest.fixture(autouse=True)
+def interactions_facet() -> Iterator[None]:
+    """Serve the app's own interactions facet, which an ask reads its run's identity by; a test that binds an app of
+    its own replaces it."""
+    with tai42_app.bound(SimpleNamespace(interactions=app.interactions)):
+        yield
+
+
 @pytest.fixture
-def park_giveup_handlers_isolated() -> Iterator[None]:
-    """Run with no park give-up handler registered; the process-global registry is restored after."""
-    saved = list(park_giveup._park_giveup_handlers)
-    park_giveup._park_giveup_handlers.clear()
-    yield
-    park_giveup._park_giveup_handlers[:] = saved
+def park_drivers_isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run with no park driver registered; the process-global registry is restored after."""
+    monkeypatch.setattr(park_drivers, "_park_drivers", [])
 
 
 async def removed_interaction_ids(fake_redis, store: InteractionStore) -> list[str]:

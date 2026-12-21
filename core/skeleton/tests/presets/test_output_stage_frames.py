@@ -3,7 +3,7 @@
 Each preset dispatch with an output stage pushes a frame for the duration of its forward. The ask
 that parks reads the stack: a frame of the asking run is an answer stage, a frame at the door is a
 terminal stage, a frame below which a driver crossed the frame's routing is a chained stage, and
-any other frame is adopted by its parent's driver and stores nothing. Inside a drive the park
+a frame around a nested run is no stage of that run's question. Inside a drive the park
 inherits the drive's terminal stages and the chained stages whose keys it is still nested under.
 """
 
@@ -84,15 +84,14 @@ def test_a_frame_whose_routing_a_driver_crossed_below_it_is_a_chained_stage() ->
     assert stages == PresetParkStages(chained={KEY: [_stage("p")]})
 
 
-def test_a_frame_of_a_nested_run_resuming_through_its_parent_is_adopted_and_stores_nothing() -> None:
-    with run_stage_scope(), _bound("parent"), stage_frame(_stage("p")) as frame:
+def test_a_frame_around_a_nested_run_is_no_stage_of_the_nested_runs_question() -> None:
+    with run_stage_scope(), _bound("parent"), stage_frame(_stage("p")):
         token = open_nested_run_face()
         try:
             stages = capture_park_stages(())
         finally:
             reset_resume_continuation_tool(token)
     assert stages is None
-    assert frame.adopted is True
 
 
 def test_frames_are_listed_innermost_first() -> None:

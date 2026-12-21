@@ -146,12 +146,14 @@ async def _register_session_answer_tool() -> None:
 
 
 async def _register_model_call_tools() -> None:
-    """Register the model call's hidden resume and chain delivery tools, and its pause handlers with them."""
+    """Register the model call's hidden resume and chain delivery tools, and its park driver with the kit."""
     from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
+    from tai42_skeleton.operations.model_call.pause.driver import register_model_call_driver
     from tai42_skeleton.operations.model_call.pause.resume_tool import register_model_call_resume_tool
 
     register_model_call_resume_tool()
     register_model_call_chain_tool()
+    register_model_call_driver()
 
 
 def connectors_in_use() -> bool:

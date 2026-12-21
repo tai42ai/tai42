@@ -8,7 +8,7 @@ import logging
 import math
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -16,9 +16,9 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import ChainedResume, ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, RunFailed, SuspendedInteraction
 
-from tai42_kit.interactions import park_index
+from tai42_kit.interactions import park_lease
 from tai42_kit.interactions.park_index import (
     ENTRY_TTL_FLOOR_SECONDS,
     RESOLVED_FIELD,
@@ -39,13 +39,20 @@ from tai42_kit.interactions.park_index import (
 )
 from tai42_kit.time_testing import in_virtual_time
 
+from ._park_support import stored
 from .conftest import REDELIVERY_HORIZON_SECONDS
 
 THREAD = "thread-1"
 
 
 async def _park(
-    index: ParkIndex, members: list[str], *, thread: str = THREAD, fields: dict[str, str] | None = None
+    index: ParkIndex,
+    members: list[str],
+    *,
+    thread: str = THREAD,
+    fields: dict[str, str] | None = None,
+    deadlines: dict[str, datetime | None] | None = None,
+    barrier_ttl: int = 2000,
 ) -> str:
     step = step_id(members)
     await index.persist(
@@ -53,9 +60,10 @@ async def _park(
         step=step,
         entries={m: {"owner": "probe", "member": m} for m in members},
         expected=dict.fromkeys(members),
+        deadlines=deadlines or dict.fromkeys(members),
         barrier_fields=fields,
         entry_ttl=dict.fromkeys(members, 1000),
-        barrier_ttl=2000,
+        barrier_ttl=barrier_ttl,
     )
     return step
 
@@ -112,6 +120,31 @@ async def test_persist_writes_entries_barrier_and_live_set_atomically(make_index
     assert await index.read_barrier(THREAD, "nope") is None
 
 
+@pytest.mark.parametrize("name", ["expected", "deadlines", "output:a", ""])
+async def test_a_park_refuses_a_field_the_index_owns_or_that_has_no_name(
+    make_index: Any, fake_redis: Any, name: str
+) -> None:
+    index = make_index("probe:park")
+    with pytest.raises(ValueError, match=r"owned by the park index|needs a name"):
+        await _park(index, ["a"], fields={name: "{}"})
+    assert await fake_redis.keys("*") == []
+
+
+async def test_a_shorter_park_never_shortens_its_threads_live_set(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    await _park(index, ["a"])
+    shorter = await _park(index, ["b"], barrier_ttl=1000)
+    assert await fake_redis.ttl(index.barrier_key(THREAD, shorter)) <= 1000
+    assert 1990 <= await fake_redis.ttl(index.live_set_key(THREAD)) <= 2000
+
+
+async def test_a_longer_park_extends_its_threads_live_set(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    await _park(index, ["a"])
+    await _park(index, ["b"], barrier_ttl=5000)
+    assert 4990 <= await fake_redis.ttl(index.live_set_key(THREAD)) <= 5000
+
+
 async def test_two_namespaces_on_one_redis_never_collide(make_index: Any) -> None:
     first, second = make_index("probe:park"), make_index("other:park")
     await _park(first, ["a"])
@@ -147,16 +180,54 @@ async def test_a_buffered_contract_answer_keeps_its_type(make_index: Any) -> Non
     assert barrier.outputs == {"a": RunFailed(outcome={"why": "down"})}
 
 
-async def test_a_buffer_racing_the_finalize_deletes_the_resurrected_key(make_index: Any, fake_redis: Any) -> None:
+def _after_the_command_naming(redis: Any, field: str, act: Callable[[], Awaitable[None]]) -> None:
+    """Run ``act`` whole, once, between the first command that names ``field`` and the command after it."""
+    execute, acted = redis.execute_command, False
+
+    async def _execute(*args: Any, **options: Any) -> Any:
+        nonlocal acted
+        reply = await execute(*args, **options)
+        if field in args and not acted:
+            acted = True
+            await act()
+        return reply
+
+    redis.execute_command = _execute
+
+
+@pytest.mark.parametrize(
+    ("other_lands_after", "last"),
+    [("expected", "a"), ("output:a", "b")],
+    ids=["before-its-write", "after-its-write"],
+)
+async def test_of_two_answers_given_at_the_same_moment_only_the_last_written_completes_the_step(
+    make_index: Any, fake_redis: Any, other_lands_after: str, last: str
+) -> None:
     index = make_index("probe:park")
     step = await _park(index, ["a", "b"])
-    real_hsetnx = fake_redis.hsetnx
+    seen: dict[str, list[str]] = {}
 
-    async def finalize_then_write(key: str, field: str, value: str) -> int:
-        await fake_redis.delete(key)
-        return await real_hsetnx(key, field, value)
+    async def _other() -> None:
+        seen["b"] = (await index.buffer(THREAD, step, "b", 2)).remaining
 
-    fake_redis.hsetnx = finalize_then_write
+    _after_the_command_naming(fake_redis, other_lands_after, _other)
+    seen["a"] = (await index.buffer(THREAD, step, "a", 1)).remaining
+
+    first = "a" if last == "b" else "b"
+    assert seen == {first: [last], last: []}
+    barrier = await index.read_barrier(THREAD, step)
+    assert barrier is not None
+    assert barrier.outputs == {"a": 1, "b": 2}
+
+
+async def test_a_buffer_racing_the_finalize_writes_nothing(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a", "b"])
+
+    async def _finalized() -> None:
+        await fake_redis.delete(index.barrier_key(THREAD, step))
+
+    _after_the_command_naming(fake_redis, "expected", _finalized)
     with pytest.raises(StepAlreadyResolvedError):
         await index.buffer(THREAD, step, "a", 1)
     assert not await fake_redis.exists(index.barrier_key(THREAD, step))
@@ -175,6 +246,8 @@ async def test_set_barrier_fields_writes_a_live_barrier_and_never_resurrects(mak
     assert not await fake_redis.exists(index.barrier_key(THREAD, step))
     with pytest.raises(ValueError, match="owned"):
         await index.set_barrier_fields(THREAD, step, {"expected": "{}"})
+    with pytest.raises(ValueError, match="owned"):
+        await index.set_barrier_fields(THREAD, step, {"deadlines": "{}"})
 
 
 async def test_claim_is_won_once_and_released_on_exit(make_index: Any, fake_redis: Any) -> None:
@@ -243,7 +316,7 @@ async def test_finalize_tombstones_records_and_clears_under_the_lease(make_index
         assert index.tombstone_kind(entry) == "resolved"
         assert index.tombstone_coordinates(entry) == (THREAD, step)
         assert await fake_redis.ttl(index.entry_key(member)) == 2 * REDELIVERY_HORIZON_SECONDS
-    assert await index.read_resolution(THREAD, step) == ResolutionRecord("terminal", {"done": True})
+    assert await index.read_resolution(THREAD, step) == ResolutionRecord(THREAD, step, "terminal", {"done": True})
     assert await index.read_barrier(THREAD, step) is None
     assert not await fake_redis.exists(index.lease_key(THREAD, step))
     assert await fake_redis.smembers(index.live_set_key(THREAD)) == set()
@@ -251,30 +324,18 @@ async def test_finalize_tombstones_records_and_clears_under_the_lease(make_index
     assert await index.threads_with_live_barriers([THREAD]) == set()
 
 
-async def test_finalize_records_the_chain_the_end_is_still_to_be_fired_along(make_index: Any) -> None:
+async def test_finalize_never_shortens_the_life_of_a_members_key(make_index: Any, fake_redis: Any) -> None:
     index = make_index("probe:park")
-    chain = ChainedResume(delivery_tool="holder_deliver", chain_key="chain-1", asked_by=("outer", "holder"))
-    step = await _park(index, ["a"])
+    step = await _park(index, ["long", "short"])
+    lives = {"long": 30 * REDELIVERY_HORIZON_SECONDS, "short": REDELIVERY_HORIZON_SECONDS}
+    for member, seconds in lives.items():
+        await fake_redis.expire(index.entry_key(member), seconds)
     async with index.claim(THREAD, step) as lease:
-        await index.finalize(lease, member_ids=["a"], resolution="terminal", value="done", chain=chain)
+        await index.finalize(lease, member_ids=["long", "short"], resolution="terminal", value="done")
 
-    record = await index.read_resolution(THREAD, step)
-    assert record == ResolutionRecord("terminal", "done", chain)
-    assert isinstance(record.chain, ChainedResume)
-    entry = await index.read_entry("a")
-    assert entry is not None
-    assert await index.read_tombstone_resolution(entry) == record
-
-
-async def test_finalize_without_a_chain_records_none(make_index: Any) -> None:
-    index = make_index("probe:park")
-    step = await _park(index, ["a"])
-    async with index.claim(THREAD, step) as lease:
-        await index.finalize(lease, member_ids=["a"], resolution="terminal", value="done")
-
-    record = await index.read_resolution(THREAD, step)
-    assert record is not None
-    assert record.chain is None
+    assert await fake_redis.ttl(index.entry_key("long")) == lives["long"]
+    assert await fake_redis.ttl(index.entry_key("short")) == 2 * REDELIVERY_HORIZON_SECONDS
+    assert await fake_redis.ttl(index.resolution_key(THREAD, step)) == 2 * REDELIVERY_HORIZON_SECONDS
 
 
 async def test_a_stale_token_cannot_finalize(make_index: Any, fake_redis: Any) -> None:
@@ -308,8 +369,9 @@ async def test_finalize_refuses_an_unknown_resolution_and_an_unstorable_value(ma
     async with index.claim(THREAD, step) as lease:
         with pytest.raises(ParkIndexCorruptError):
             await index.finalize(lease, member_ids=["a"], resolution="maybe", value=1)  # type: ignore[arg-type]
-        with pytest.raises(ParkValueCodecError):
-            await index.finalize(lease, member_ids=["a"], resolution="terminal", value=object())
+        for unstorable in (object(), RunEnd(run_delivery_id="rd-1", result=object())):
+            with pytest.raises(ParkValueCodecError):
+                await index.finalize(lease, member_ids=["a"], resolution="terminal", value=unstorable)
         assert await lease.holds()
 
 
@@ -317,7 +379,7 @@ async def test_finalize_refuses_an_unknown_resolution_and_an_unstorable_value(ma
 async def test_a_finalize_under_a_handed_lease_consumes_it(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(park_index, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(park_lease, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
     index = make_index("probe:park")
     step = await _park(index, ["a"])
     released: list[str] = []
@@ -345,7 +407,7 @@ async def test_a_finalize_under_a_handed_lease_consumes_it(
 async def test_the_heartbeat_renews_and_detects_a_stolen_lease(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(park_index, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(park_lease, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
     index = make_index("probe:park")
     step = await _park(index, ["a"])
     key = index.lease_key(THREAD, step)
@@ -366,7 +428,7 @@ async def test_the_heartbeat_renews_and_detects_a_stolen_lease(
 async def test_a_heartbeat_that_cannot_reach_redis_marks_the_lease_lost(
     make_index: Any, fake_redis: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(park_index, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(park_lease, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.01)
     index = make_index("probe:park")
     step = await _park(index, ["a"])
     lease = await index.claim(THREAD, step).acquire()
@@ -391,7 +453,9 @@ async def test_a_resolved_tombstone_replays_its_record_and_a_missing_record_rais
         await index.finalize(lease, member_ids=["a"], resolution="aborted", value=RunFailed(outcome={"r": "kill"}))
     entry = await index.read_entry("a")
     assert entry is not None
-    assert await index.read_tombstone_resolution(entry) == ResolutionRecord("aborted", RunFailed(outcome={"r": "kill"}))
+    assert await index.read_tombstone_resolution(entry) == ResolutionRecord(
+        THREAD, step, "aborted", RunFailed(outcome={"r": "kill"})
+    )
 
     await fake_redis.delete(index.resolution_key(THREAD, step))
     with pytest.raises(ResolutionMissingError):
@@ -467,17 +531,17 @@ async def test_extend_horizon_returns_false_for_a_non_dict_entry(make_index: Any
 
 async def test_a_corrupt_record_or_entry_raises(make_index: Any, fake_redis: Any) -> None:
     index = make_index("probe:park")
+    value = json.dumps(encode_value(1))
     for malformed, said in (
-        ({"resolution": "won", "value": encode_value(1), "chain": None}, "unknown park resolution 'won'"),
-        ({"resolution": "terminal", "value": encode_value(1)}, "is malformed"),
-        ({"resolution": "terminal", "value": encode_value(1), "chain": {"chain_key": "k"}}, "malformed chain"),
+        ({"resolution": "won", "value": value, "waiters": "[]"}, "unknown park resolution 'won'"),
+        ({"resolution": "terminal", "waiters": "[]"}, "is malformed"),
+        ({"resolution": "terminal", "value": value}, "lists no waiters"),
+        ({"resolution": "terminal", "value": value, "waiters": json.dumps(['{"routing": {}}'])}, "malformed waiter"),
     ):
-        await fake_redis.set(index.resolution_key(THREAD, "s"), json.dumps(malformed))
+        await fake_redis.delete(index.resolution_key(THREAD, "s"))
+        await fake_redis.hset(index.resolution_key(THREAD, "s"), mapping=malformed)
         with pytest.raises(ParkIndexCorruptError, match=said):
             await index.read_resolution(THREAD, "s")
-    await fake_redis.set(index.resolution_key(THREAD, "s"), json.dumps({"resolution": "terminal"}))
-    with pytest.raises(ParkIndexCorruptError):
-        await index.read_resolution(THREAD, "s")
     await fake_redis.set(index.entry_key("x"), "[1]")
     with pytest.raises(ParkIndexCorruptError):
         await index.read_entry("x")
@@ -562,11 +626,119 @@ async def test_extend_horizon_only_grows_a_live_park(make_index: Any, fake_redis
     assert await index.extend_horizon("a", far) is False
 
 
+async def test_extend_step_grows_the_steps_barrier_and_its_threads_live_set(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    sibling = await _park(index, ["b"])
+
+    assert await index.extend_step(THREAD, step, 5000) is True
+
+    for key in (index.barrier_key(THREAD, step), index.live_set_key(THREAD)):
+        assert 4990 <= await fake_redis.ttl(key) <= 5000
+    assert await fake_redis.ttl(index.barrier_key(THREAD, sibling)) <= 2000
+    assert await fake_redis.ttl(index.entry_key("a")) <= 1000
+
+
+@pytest.mark.parametrize("ttl_seconds", [1500, 0, -5])
+async def test_extend_step_never_shrinks_a_life(make_index: Any, fake_redis: Any, ttl_seconds: int) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    before = await stored(fake_redis)
+    assert await index.extend_step(THREAD, step, ttl_seconds) is True
+    assert await stored(fake_redis) == before
+
+
+async def test_extend_step_grows_a_barrier_that_lapses_before_its_threads_live_set(
+    make_index: Any, fake_redis: Any
+) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"], barrier_ttl=1000)
+    await _park(index, ["b"], barrier_ttl=5000)
+    assert await index.extend_step(THREAD, step, 3000) is True
+    assert 2990 <= await fake_redis.ttl(index.barrier_key(THREAD, step)) <= 3000
+    assert 4990 <= await fake_redis.ttl(index.live_set_key(THREAD)) <= 5000
+
+
+async def test_extend_step_answers_false_for_a_gone_step_and_writes_nothing(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    await _park(index, ["b"])
+    before = await stored(fake_redis)
+    assert await index.extend_step(THREAD, "never", 5000) is False
+    assert await stored(fake_redis) == before
+
+
 async def test_extend_horizon_refuses_an_entry_without_coordinates(make_index: Any, fake_redis: Any) -> None:
     index = make_index("probe:park")
     await fake_redis.set(index.entry_key("odd"), json.dumps({"owner": "someone"}))
     with pytest.raises(ParkIndexCorruptError):
         await index.extend_horizon("odd", None)
+
+
+_SOON = datetime(2030, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
+_LATER = _SOON + timedelta(microseconds=1)
+
+
+async def test_an_answer_reports_the_deadline_each_entry_stands_to(make_index: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a", "b", "c"], deadlines={"a": _LATER, "b": _SOON, "c": None})
+
+    progress = await index.buffer(THREAD, step, "a", 1)
+
+    assert progress.deadlines == {"a": _LATER, "b": _SOON, "c": None}
+    assert progress.latest_deadline(progress.remaining) == _SOON
+    assert progress.latest_deadline(["a", "b"]) == _LATER
+    assert progress.latest_deadline(["c"]) is None
+    assert progress.latest_deadline([]) is None
+    barrier = await index.read_barrier(THREAD, step)
+    assert barrier is not None
+    assert (barrier.deadlines, barrier.fields) == (progress.deadlines, {})
+
+
+async def test_a_barrier_without_deadlines_is_refused(make_index: Any, fake_redis: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a"])
+    await fake_redis.hdel(index.barrier_key(THREAD, step), "deadlines")
+
+    with pytest.raises(ParkIndexCorruptError, match="no deadlines"):
+        await index.read_barrier(THREAD, step)
+    with pytest.raises(ParkIndexCorruptError, match="no deadlines"):
+        await index.buffer(THREAD, step, "a", 1)
+
+
+async def test_extending_an_entry_moves_its_deadline_alone_and_never_earlier(make_index: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a", "b", "c"], deadlines={"a": _SOON, "b": _SOON, "c": None})
+
+    for wanted in (_LATER, _SOON, None):
+        assert await index.extend_horizon("b", wanted) is True
+    assert await index.extend_horizon("c", _SOON) is True
+
+    barrier = await index.read_barrier(THREAD, step)
+    assert barrier is not None
+    assert barrier.deadlines == {"a": _SOON, "b": _LATER, "c": _SOON}
+    assert (await index.buffer(THREAD, step, "a", 1)).deadlines == barrier.deadlines
+
+
+async def test_an_answer_reports_the_deadlines_though_the_step_ends_once_it_is_written(
+    make_index: Any, fake_redis: Any
+) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a", "b"], deadlines={"a": _SOON, "b": _LATER})
+
+    async def _ended() -> None:
+        await fake_redis.delete(index.barrier_key(THREAD, step))
+
+    _after_the_command_naming(fake_redis, "output:a", _ended)
+    progress = await index.buffer(THREAD, step, "a", 1)
+
+    assert (progress.remaining, progress.latest_deadline(progress.remaining)) == (["b"], _LATER)
+
+
+async def test_a_step_is_parked_with_the_deadline_of_every_entry(make_index: Any) -> None:
+    index = make_index("probe:park")
+    with pytest.raises(ValueError, match=r"no deadline given for \['b'\]"):
+        await _park(index, ["a", "b"], deadlines={"a": None})
+    assert await index.read_entry("a") is None
 
 
 class _Foreign(BaseModel):
@@ -578,7 +750,9 @@ class _Foreign(BaseModel):
     [
         SuspendedInteraction(interaction_id="i-1"),
         ResumeBuffered(remaining_ids=["i-2"]),
+        ResumeBuffered(remaining_ids=["i-2"], resume_owner="probe_resume", expiry_at=_SOON),
         RunFailed(outcome={"status": "error"}),
+        RunEnd(run_delivery_id="rd-1", result={"plain": [1, "two", None]}),
         {"plain": [1, "two", None]},
         None,
         "text",
@@ -652,7 +826,7 @@ async def test_a_consumed_lease_stops_its_heartbeat_before_a_renew(
     step = await _park(index, ["a"])
     lease = await index.claim(THREAD, step).acquire()
     lease.consumed = True
-    monkeypatch.setattr(park_index, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.0)
+    monkeypatch.setattr(park_lease, "DRIVE_LEASE_HEARTBEAT_SECONDS", 0.0)
     await lease._beat()
     assert not lease.lost
     await lease.close()

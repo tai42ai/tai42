@@ -11,6 +11,7 @@ from langchain_core.messages.content import create_image_block
 from pydantic import ValidationError
 from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
 from tai42_contract.template import TemplatedText
+from tai42_kit.llm.checkpoint.redis_thread_name import MAX_STORED_NAME_BYTES, CheckpointThreadNameError
 
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
@@ -118,6 +119,16 @@ async def test_a_checkpoint_of_another_thread_is_refused_and_the_thread_stands_a
     assert (raised.value.status, raised.value.message) == (400, refusal)
     assert model.sent == []
     assert list(saver.list(None)) == stood
+
+
+async def test_a_thread_name_its_store_cannot_find_again_is_refused_before_any_model_request_or_save(rig: Rig) -> None:
+    model = rig.script(answer("never"))
+
+    with pytest.raises(CheckpointThreadNameError):
+        await rig.call(input={"text": "hi"}, thread="x" * MAX_STORED_NAME_BYTES, checkpoint_provider=DURABLE)
+
+    assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in rig.savers.values())
 
 
 async def test_a_name_two_tools_would_bind_is_refused(rig: Rig) -> None:

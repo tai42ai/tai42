@@ -2,8 +2,8 @@
 
 One entry per question of the step, keyed by its interaction id (or the chain key of a nested run's pause), and the
 step's barrier the answers converge on, written in one transaction. An entry holds the thread's identity, the step and
-the interrupt its answer targets, the call's fields the rebuilt loop reads, the chain the run answers to, the door's
-caller-ask declaration the run goes on under and the run's identity.
+the interrupt its answer targets, the call's fields the rebuilt loop reads, the chain key the call was dispatched under,
+the run its questions are stored under and its own run's end record. Who waits for the step's end is the index's.
 """
 
 from __future__ import annotations
@@ -13,9 +13,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tai42_contract.interactions import CallerAskLanding, ChainedResume
+from tai42_contract.interactions import RunEndRecord
 from tai42_kit.interactions.park_adoption import attach_chained_park, is_chained_park_key
-from tai42_kit.interactions.park_index import barrier_ttl_seconds, entry_ttl_seconds
+from tai42_kit.interactions.park_index import (
+    ReplacedStep,
+    StepFields,
+    Waiter,
+    barrier_ttl_seconds,
+    entry_ttl_seconds,
+)
+from tai42_kit.interactions.park_waited import waited_deadline, waited_step
 
 from tai42_skeleton.operations.model_call.names import thread_key
 from tai42_skeleton.operations.model_call.pause.errors import PauseExpiryExceedsRetentionError
@@ -25,20 +32,21 @@ from tai42_skeleton.settings.model_call import model_call_settings
 
 @dataclass(frozen=True)
 class PauseIdentity:
-    """Everything a paused step records to be resumed on any worker.
+    """What a step pauses as: what it records to be resumed on any worker, and how long its questions may wait.
 
-    ``call`` is the call's fields the rebuilt loop reads, JSON. ``chain`` is the routing of the run that holds this
-    one across a chained call, ``None`` where the call is the outermost or its holder bound no chain.
-    ``caller_ask_landing`` is the door's declaration the run goes on under. ``retention_bound`` is the latest deadline
-    the thread's store can serve, ``None`` for a store kept forever. ``minted`` says the thread was minted for the run.
+    ``call`` is the call's fields the rebuilt loop reads, JSON. ``run_delivery_id`` is the run its questions are stored
+    under, ``end_record`` what the end of the call's own run is settled by. ``dispatched_under`` is the chain key the
+    call was dispatched under, whoever waits for it since: the output stages of the presets it was dispatched through
+    are kept for that key. ``retention_bound`` is the latest deadline a pause taken now on the thread's store can serve,
+    ``None`` for a store kept forever, and is recorded nowhere. ``minted`` says the thread was minted for the run.
     """
 
     provider: str
     stored_name: str
     call: dict[str, Any]
     run_delivery_id: str | None
-    chain: ChainedResume | None
-    caller_ask_landing: CallerAskLanding | None
+    end_record: RunEndRecord
+    dispatched_under: str | None
     retention_bound: datetime | None
     minted: bool
 
@@ -46,22 +54,6 @@ class PauseIdentity:
     def thread_key(self) -> str:
         """The pause index's key of the thread."""
         return thread_key(self.provider, self.stored_name)
-
-
-def chain_from_entry(entry: Mapping[str, Any]) -> ChainedResume | None:
-    """The chain routing an entry recorded, or ``None`` where the run answers to no chain."""
-    chain = entry["chain"]
-    if chain is None:
-        return None
-    return ChainedResume(
-        delivery_tool=chain["delivery_tool"], chain_key=chain["chain_key"], asked_by=tuple(chain["asked_by"])
-    )
-
-
-def landing_from_entry(entry: Mapping[str, Any]) -> CallerAskLanding | None:
-    """The door's caller-ask declaration an entry recorded, or ``None`` where the door declared nothing."""
-    landing = entry["caller_ask_landing"]
-    return None if landing is None else CallerAskLanding.model_validate(landing)
 
 
 def chained_pause_horizon(inherited: str | None, retention_bound: datetime | None) -> str:
@@ -90,27 +82,68 @@ def _refuse_outliving_questions(retention_bound: datetime | None, deadlines: Map
             raise PauseExpiryExceedsRetentionError(interaction_id, expiry, retention_bound)
 
 
-async def persist_pause(
-    identity: PauseIdentity, step: str, parks: list[tuple[str, dict[str, str | None]]]
-) -> dict[str, Any]:
-    """Index the paused step ``step``: one entry per question, and the step's barrier; return the deadlines written.
+def pause_deadlines(identity: PauseIdentity, parks: list[tuple[str, dict[str, str | None]]]) -> dict[str, str | None]:
+    """The deadline each question of a step is recorded under; a question the store would not outlive refuses the step.
 
     ``parks`` is each pause interrupt of the step as ``(interrupt_id, {interaction_id: expiry})``. A chained key's
-    deadline is clamped (:func:`chained_pause_horizon`); a question the store would not outlive refuses the whole step
-    before anything is written. Each chained key written is attached in the drive's claims ledger.
+    deadline is clamped (:func:`chained_pause_horizon`).
     """
-    interrupt_of: dict[str, str] = {}
-    deadlines: dict[str, str | None] = {}
-    for interrupt_id, interactions in parks:
-        for interaction_id, expiry in interactions.items():
-            deadlines[interaction_id] = (
-                chained_pause_horizon(expiry, identity.retention_bound)
-                if is_chained_park_key(interaction_id)
-                else expiry
-            )
-            interrupt_of[interaction_id] = interrupt_id
+    deadlines = {
+        interaction_id: chained_pause_horizon(expiry, identity.retention_bound)
+        if is_chained_park_key(interaction_id)
+        else expiry
+        for _interrupt_id, interactions in parks
+        for interaction_id, expiry in interactions.items()
+    }
     _refuse_outliving_questions(identity.retention_bound, deadlines)
-    chain = identity.chain
+    return deadlines
+
+
+async def _behind_calls(
+    identity: PauseIdentity, expiries: dict[str, datetime | None], own_steps: set[tuple[str, str]]
+) -> tuple[StepFields, ...]:
+    """Take the deadline of each chained call a pause waits on from the step it waits for, the store's bound its latest.
+
+    A step of this index is read as the pause is written: each such is returned. One of another index is read here,
+    into ``expiries``. A call with no step standing keeps the deadline it was given.
+    """
+    index = pause_index()
+    bound = datetime.fromisoformat(chained_pause_horizon(None, identity.retention_bound))
+    read_in_the_write = []
+    for key, given in expiries.items():
+        waited = await waited_step(key) if is_chained_park_key(key) else None
+        if waited is None or (waited.index is index and (waited.thread_id, waited.step) in own_steps):
+            continue
+        if waited.index is index:
+            read_in_the_write.append(
+                StepFields(waited.thread_id, waited.step, {}, must_stand=False, deadline_for=key, at_most=bound)
+            )
+            continue
+        deadline = await waited_deadline(key, given)
+        expiries[key] = bound if deadline is None else min(deadline, bound)
+    return tuple(read_in_the_write)
+
+
+async def persist_pause(
+    identity: PauseIdentity,
+    step: str,
+    parks: list[tuple[str, dict[str, str | None]]],
+    deadlines: dict[str, str | None],
+    *,
+    waiter: Waiter | None,
+    replaces: ReplacedStep | None,
+) -> None:
+    """Index the paused step ``step``: one entry per question under its ``deadlines``, and the step's barrier.
+
+    ``waiter`` is the run that waits for the step's end; ``replaces`` the step the run leaves for this one, whose
+    waiters this one takes. Each chained key written is attached in the drive's claims ledger.
+
+    Raises:
+        LeaseLostError: The lease of ``replaces`` no longer holds its step.
+    """
+    interrupt_of = {
+        interaction_id: interrupt_id for interrupt_id, interactions in parks for interaction_id in interactions
+    }
     entries = {
         interaction_id: {
             "thread_key": identity.thread_key,
@@ -120,35 +153,37 @@ async def persist_pause(
             "interrupt_id": interrupt_of[interaction_id],
             "call": identity.call,
             "run_delivery_id": identity.run_delivery_id,
-            "chain": None
-            if chain is None
-            else {"delivery_tool": chain.delivery_tool, "chain_key": chain.chain_key, "asked_by": list(chain.asked_by)},
-            "caller_ask_landing": None
-            if identity.caller_ask_landing is None
-            else identity.caller_ask_landing.model_dump(mode="json"),
-            "retention_bound": identity.retention_bound.isoformat() if identity.retention_bound else None,
+            "end_record": identity.end_record.model_dump(mode="json"),
+            "dispatched_under": identity.dispatched_under,
             "minted": identity.minted,
         }
         for interaction_id in deadlines
     }
     expiries = {key: datetime.fromisoformat(value) if value is not None else None for key, value in deadlines.items()}
+    own_steps = {(identity.thread_key, step)}
+    if replaces is not None:
+        own_steps.add((replaces.lease.thread_id, replaces.lease.step))
+    waited_for = await _behind_calls(identity, expiries, own_steps)
     await pause_index().persist(
         thread_id=identity.thread_key,
         step=step,
         entries=entries,
-        expected=dict(deadlines),
+        expected=dict.fromkeys(deadlines),
+        deadlines=expiries,
         entry_ttl={key: entry_ttl_seconds(expiry) for key, expiry in expiries.items()},
         barrier_ttl=barrier_ttl_seconds(expiries.values()),
+        replaces=replaces,
+        waiter=waiter,
+        under=identity.dispatched_under,
+        other_steps=waited_for,
     )
     for interaction_id in deadlines:
         attach_chained_park(interaction_id)
-    return deadlines
 
 
 __all__ = [
     "PauseIdentity",
-    "chain_from_entry",
     "chained_pause_horizon",
-    "landing_from_entry",
+    "pause_deadlines",
     "persist_pause",
 ]

@@ -23,7 +23,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.interactions import InteractionStore, continuation_frame
+from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
@@ -478,8 +478,10 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
     # The detached fire clears its durable due-record through the continuation seam.
     monkeypatch.setattr(continuation_module, "client_ctx", _ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", _ctx)
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", _ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
 

@@ -41,11 +41,11 @@ from tai42_kit.llm.checkpoint.codec import (
     CODEC_KINDS,
     CheckpointedException,
     FaithfulRedisSerializer,
-    GuardedAsyncRedisSaver,
     RedisFaithfulCodec,
     exception_record,
 )
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
 from .conftest import NodeFailureError
 
@@ -130,7 +130,8 @@ def _document_saver(serde: Any) -> GuardedAsyncRedisSaver:
     """The kit's Redis saver over ``serde``; building it does no I/O, and its document walk needs no server."""
     from redis.asyncio import Redis as AsyncRedis
 
-    saver = GuardedAsyncRedisSaver(redis_client=AsyncRedis.from_url("redis://127.0.0.1:1/0"))
+    client = AsyncRedis.from_url("redis://127.0.0.1:1/0")
+    saver = GuardedAsyncRedisSaver(redis_client=client, search_client=client)
     saver.serde = serde
     return saver
 

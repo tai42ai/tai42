@@ -25,7 +25,7 @@ from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.tools.state_binding import apply_binding_updates
+from tai42_skeleton.tools.state_binding import apply_binding_updates, close_update_set
 
 from ..._held_door import held_door
 from .._update_sets import (
@@ -378,6 +378,41 @@ async def test_a_set_the_schema_refuses_is_evaluated_again(store: _Store, scope:
     assert (await store.record(), len(await store.keys(scope))) == ({"closed": True}, 1)
 
 
+async def test_a_closed_set_is_written_by_no_delivery(store: _Store, scope: str) -> None:
+    await close_update_set(binding_app(store.svc), scope)
+
+    await _apply(store, closing(store.state), scope)
+
+    assert (await store.record(), await store.statuses(), len(await store.keys(scope))) == (None, [], 1)
+
+
+async def test_a_set_closed_while_a_delivery_is_under_way_is_not_written(
+    store: _Store, scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overtake_next_check(store, monkeypatch, lambda: close_update_set(binding_app(store.svc), scope))
+    await _apply(store, closing(store.state), scope)
+
+    assert (await store.record(), await store.statuses(), len(await store.keys(scope))) == (None, [], 1)
+
+
+async def test_closing_a_written_set_leaves_it_as_it_is(store: _Store, scope: str) -> None:
+    await _apply(store, closing(store.state), scope)
+
+    await close_update_set(binding_app(store.svc), scope)
+
+    assert (await store.record(), await store.writes(), len(await store.keys(scope))) == ({"closed": True}, 1, 1)
+
+
+async def test_a_set_closed_inside_a_unit_stays_closed_though_the_unit_is_discarded(store: _Store, scope: str) -> None:
+    async with store.svc.open_unit() as unit:
+        await close_update_set(binding_app(store.svc), scope)
+        await unit.discard()
+
+    await _apply(store, closing(store.state), scope)
+
+    assert (await store.record(), len(await store.keys(scope))) == (None, 1)
+
+
 async def _until_blocked_on_the_ledger() -> None:
     """Wait until a ledger insert waits for another transaction."""
 
@@ -420,3 +455,33 @@ async def test_a_delivery_waits_for_the_transaction_that_holds_its_key(
 
     assert isinstance(outcome, ConnectionError) is not committed
     assert await store.record() == (None if committed else {"closed": True})
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("committed", [True, False])
+async def test_a_closing_waits_for_the_delivery_that_holds_the_key(
+    on_postgres: _Store, scope: str, monkeypatch: pytest.MonkeyPatch, committed: bool
+) -> None:
+    store = on_postgres
+    recorded, end = asyncio.Event(), asyncio.Event()
+    insert = store.svc._store.outbox_insert
+
+    async def _held(**kwargs: Any) -> int:
+        recorded.set()
+        await park_until(end)
+        if not committed:
+            raise ConnectionError("the save is refused")
+        return await insert(**kwargs)
+
+    monkeypatch.setattr(store.svc._store, "outbox_insert", _held)
+    delivery = asyncio.create_task(_apply(store, closing(store.state), scope))
+    await wait_reached(recorded, "the delivery's hold of the key")
+    closes = asyncio.create_task(close_update_set(binding_app(store.svc), scope))
+    await _until_blocked_on_the_ledger()
+    end.set()
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        _, closed = await asyncio.gather(delivery, closes, return_exceptions=True)
+
+    assert closed is None
+    assert await store.record() == ({"closed": True} if committed else None)
+    assert len(await store.keys(scope)) == 1

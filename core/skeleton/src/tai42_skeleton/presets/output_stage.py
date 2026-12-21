@@ -12,7 +12,7 @@ from typing import Any
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.presets import PresetOutputStage
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
 from tai42_kit.presets import PresetOutputError, run_output_stage
@@ -20,60 +20,44 @@ from tai42_kit.presets import PresetOutputError, run_output_stage
 from tai42_skeleton.tools.reveal_gate import (
     inprocess_reveal_gate,
     secret_was_revealed,
-    stowed_park,
     stowed_reveal_payload,
+    stowed_typed_return,
 )
 from tai42_skeleton.tools.run_value import _tool_result_value
-from tai42_skeleton.tools.stage_frames import StageFrame
 
 
-def _is_park(result: Any) -> bool:
-    """Whether a preset's forwarded ``result`` is a park signal rather than the tool's output.
+def _passes_the_stage(result: Any) -> bool:
+    """Whether a preset's forwarded ``result`` is a park signal or a ``RunEnd`` rather than the tool's output.
 
     In process the dispatch's reveal gate is armed: it stows the park object (a
-    ``SuspendedInteraction`` or a ``ResumeBuffered``) and ``result`` is only its flattened
-    projection, so the park is read off the gate by TYPE alone, and a result that merely looks
-    like a marker is the tool's output. On the MCP edge no gate is armed and the park rides
-    ``result.structured_content`` as its reserved marker. A park passes through unvalidated here;
-    the preset's output stage is captured when the park is raised and applied to the result that
-    reappears after the resume: the answer, the run's terminal, a chained run's terminal, or a
-    nested run's cascade.
+    ``SuspendedInteraction`` or a ``ResumeBuffered``) or the ``RunEnd``, whose own stages shaped it
+    already, and ``result`` is only its flattened projection, so it is read off the gate by TYPE
+    alone, and a result that merely looks like a marker is the tool's output. On the MCP edge no
+    gate is armed and the park rides ``result.structured_content`` as its reserved marker. A park
+    passes through unvalidated here; the preset's output stage is captured when the park is raised
+    and applied to the result that reappears after the resume: the answer, the run's terminal, a
+    chained run's terminal, or a nested run's end.
     """
     if inprocess_reveal_gate.get() is not None:
-        has_park, park = stowed_park()
-        return has_park and isinstance(park, (SuspendedInteraction, ResumeBuffered))
+        has_typed_return, typed_return = stowed_typed_return()
+        return has_typed_return and isinstance(typed_return, (SuspendedInteraction, ResumeBuffered, RunEnd))
     structured = getattr(result, "structured_content", None)
     return (
         read_suspended_interaction_marker(structured) is not None or read_resume_buffered_marker(structured) is not None
     )
 
 
-def _file_adopted_stage(stage: PresetOutputStage) -> None:
-    """Append ``stage`` to the in-process park object the dispatch stowed, for the driver that adopts it."""
-    if inprocess_reveal_gate.get() is None:
-        return
-    has_park, park = stowed_park()
-    if has_park and isinstance(park, SuspendedInteraction):
-        park.output_stages.append(stage)
+async def apply_output_stage_live(stage: PresetOutputStage, result: ToolResult) -> ToolResult:
+    """Run ``stage`` over a preset's forwarded ``result`` and return what the preset answers.
 
-
-async def apply_output_stage_live(frame: StageFrame, result: ToolResult) -> ToolResult:
-    """Run ``frame``'s stage over a preset's forwarded ``result`` and return what the preset answers.
-
-    A park and an error result pass through untouched; a park raised under an adopted frame carries
-    the frame's stage on the in-process park object (the MCP marker never carries stages). Under
-    the armed in-process gate a stowed secret-bearing payload is judged as it is (a map over it is
-    refused) and ``result`` is returned. Otherwise the stage runs on the value an in-process
-    caller receives; with an output map the mapped value is returned as a new result (an object
-    as structured content, any other JSON value in the wrap form). A refusal raises
-    :class:`~fastmcp.exceptions.ToolError` carrying the stage's text with nothing chained.
+    A park, a ``RunEnd`` and an error result pass through untouched. Under the armed in-process gate a
+    stowed secret-bearing payload is judged as it is (a map over it is refused) and ``result`` is
+    returned. Otherwise the stage runs on the value an in-process caller receives; with an output map
+    the mapped value is returned as a new result (an object as structured content, any other JSON
+    value in the wrap form). A refusal raises :class:`~fastmcp.exceptions.ToolError` carrying the
+    stage's text with nothing chained.
     """
-    stage = frame.stage
-    if _is_park(result):
-        if frame.adopted:
-            _file_adopted_stage(stage)
-        return result
-    if result.is_error:
+    if _passes_the_stage(result) or result.is_error:
         return result
     has_payload, payload = stowed_reveal_payload()
     text: str | None = None

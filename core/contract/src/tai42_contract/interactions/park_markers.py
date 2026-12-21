@@ -64,10 +64,11 @@ class MalformedParkMarkerError(ValueError):
     """
 
 
-# The reserved key the wire form of a :class:`~tai42_contract.interactions.models.ResumeBuffered`
-# carries: a resume that left sibling asks of the same step open, serialized where the object
-# itself cannot travel (an MCP ``tools/call`` result). Like the suspended-interaction marker it is a
-# non-terminal park signal, never the tool's output.
+# The reserved key the wire form of a
+# :class:`~tai42_contract.interactions.models.ResumeBuffered` carries: a resume that left
+# questions its run waits on open, the run's own or those of the runs nested in it, serialized
+# where the object itself cannot travel (an MCP ``tools/call`` result). Like the
+# suspended-interaction marker it is a non-terminal park signal, never the tool's output.
 RESUME_BUFFERED_MARKER_KEY: Final[str] = "tai42:resume_buffered"
 
 

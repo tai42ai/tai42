@@ -16,6 +16,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from tai42_kit.llm.checkpoint import (
     delete_checkpoint_thread,
     durable_checkpoint_providers,
+    keep_checkpoint_thread,
     latest_park_deadline,
     mark_threads_active,
     mark_threads_finished,
@@ -37,6 +38,11 @@ async def thread_saver(provider: str) -> BaseCheckpointSaver[Any]:
     return await checkpoint_registry().get_checkpointer(
         provider=provider, conn_string=llm_provider_settings().checkpoint_conn_string
     )
+
+
+def retention_bound(provider: str) -> datetime | None:
+    """The latest question deadline a pause kept from now on the store ``provider`` names can serve."""
+    return latest_park_deadline(provider)
 
 
 @dataclass(frozen=True)
@@ -72,7 +78,7 @@ class CallThread:
 
     def retention_bound(self) -> datetime | None:
         """The latest question deadline a pause taken now on the thread can serve."""
-        return latest_park_deadline(self.provider)
+        return retention_bound(self.provider)
 
 
 async def refuse_foreign_checkpoint(thread: CallThread) -> None:
@@ -89,6 +95,11 @@ async def refuse_foreign_checkpoint(thread: CallThread) -> None:
 async def mark_thread_active(thread: CallThread) -> None:
     """Take the thread out of the finished ledger as the call starts on it."""
     await mark_threads_active([thread.stored_name], provider=thread.provider)
+
+
+async def keep_thread_until(provider: str, stored_name: str, until: datetime) -> None:
+    """Keep a paused call's thread until ``until``."""
+    await keep_checkpoint_thread(stored_name, until=until, provider=provider)
 
 
 async def mark_minted_thread_finished(provider: str, stored_name: str) -> None:
@@ -134,9 +145,11 @@ async def delete_call_thread(thread: CallThread) -> None:
 __all__ = [
     "CallThread",
     "delete_call_thread",
+    "keep_thread_until",
     "mark_minted_thread_finished",
     "mark_thread_active",
     "refuse_foreign_checkpoint",
+    "retention_bound",
     "target_thread",
     "thread_saver",
 ]

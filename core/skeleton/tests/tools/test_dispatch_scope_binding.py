@@ -19,7 +19,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.states import (
     StateAttach,
     StateBinding,
@@ -248,6 +248,30 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
             assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", "i-inproc")]
 
     asyncio.run(run())
+
+
+def test_a_run_end_is_recorded_a_success_and_the_updates_read_its_plain_result(
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
+) -> None:
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
+    update = StateUpdate(jq=TemplatedText(content='[{op: "set", path: ["last"], value: .ok}]'))
+
+    async def run() -> Any:
+        async with app.app_context(Manifest.model_validate({})):
+            fake.patch_onto(app._states_facet, monkeypatch)
+
+            @app.tools.tool(force=True)
+            async def ending(x: int) -> RunEnd:
+                """Probe tool: the end of a run other than the one answered."""
+                return RunEnd(run_delivery_id="rd-2", result={"ok": x})
+
+            binding = StateBinding(states=[_attach(updates=[update])])
+            await app.preset_manager.register("ep", "ending", {}, [], "d", state_binding=binding, version=1)
+            return await app.tools.run_tool("ep", {"x": 5})
+
+    assert asyncio.run(run()) == RunEnd(run_delivery_id="rd-2", result={"ok": 5})
+    assert ("__custom__", [{"op": "set", "path": ["last"], "value": 5}]) in fake.applies
+    assert [t["outcome"] for t in runs.terminals] == ["success"]
 
 
 async def _register_buffering_preset(seen: dict[str, Any]) -> None:

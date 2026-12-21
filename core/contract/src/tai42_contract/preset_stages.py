@@ -25,7 +25,7 @@ class PresetParkStages(BaseModel):
     """The output stages of the preset dispatches a park sits under, by where each one's result reappears.
 
     ``answer``: applied to the park's answer before the driver's continuation receives it.
-    ``terminal``: applied to the resumed drive's terminal result.
+    ``terminal``: applied to the end of the run that asked.
     ``chained``: applied to a chained run's terminal before it fires along the routing with that chain key.
     Each list is ordered innermost preset first.
     """

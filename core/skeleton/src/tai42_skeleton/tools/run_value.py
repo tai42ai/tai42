@@ -12,7 +12,7 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Audio, File, Image
 from mcp.types import TextContent
 from pydantic_core import PydanticSerializationError, to_jsonable_python
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_kit.media import MediaBlock
 
@@ -250,12 +250,17 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
     """
     if isinstance(result, (SuspendedInteraction, ResumeBuffered)):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume
-        # that leaves sibling asks of the same step still open returns a ``ResumeBuffered``.
+        # that leaves questions its run waits on open, its own or a nested run's, returns a
+        # ``ResumeBuffered``.
         # Both are non-terminal park signals: keep the object through the direct-run seam (never
         # flattened to a plain dict) so the delivery chokepoint and the turn engine recognize the
         # still-parked run by TYPE rather than mistaking it for a terminal result. Each edge door
         # that serializes for the wire does so at its own boundary.
         return result
+    if isinstance(result, RunEnd):
+        # The platform reads whose end this is by type; only the output it holds is reduced.
+        output = _return_value(result.result, _child_path(path, "result"))
+        return RunEnd(run_delivery_id=result.run_delivery_id, result=output)
     if isinstance(result, ToolResult):
         return _tool_result_value(result)
     return _jsonable_or_keep_walkable(_media_as_content(result), path)
@@ -279,6 +284,8 @@ def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
     """
     if isinstance(value, (SuspendedInteraction, ResumeBuffered)):
         return
+    if isinstance(value, RunEnd):
+        value, path = value.result, _child_path(path, "result")
     offending_path = find_lone_surrogate(value, path)
     if offending_path is not None:
         raise ToolResultEncodingError(tool_name, offending_path)
@@ -306,6 +313,15 @@ def _holds_media_item(result: Any) -> bool:
     return isinstance(result, (list, tuple)) and any(issubclass(kind, MediaBlock) for kind in set(map(type, result)))
 
 
+def _return_value(result: Any, path: str) -> Any:
+    """``result``, a callable body's whole return standing at ``path``, reduced: a list holding media item by item."""
+    if not _holds_media_item(result):
+        return serialize_tool_result(result, path)
+    return [
+        _jsonable_or_keep_walkable(_media_as_content(item), f"{path}[{index}]") for index, item in enumerate(result)
+    ]
+
+
 def tool_return_value(tool_name: str, result: Any) -> Any:
     """The value ``run_tool`` returns for ``tool_name`` when its callable body's whole return is ``result``.
 
@@ -314,11 +330,7 @@ def tool_return_value(tool_name: str, result: Any) -> Any:
     ``SecretValue`` kept wrapped. Any other return is :func:`tool_run_value`'s. A media object nested
     deeper is refused with the :class:`ToolResultEncodingError` naming its path.
     """
-    if not _holds_media_item(result):
-        return tool_run_value(tool_name, result)
     with naming_unencodable_leaf(tool_name):
-        value = [
-            _jsonable_or_keep_walkable(_media_as_content(item), f"$[{index}]") for index, item in enumerate(result)
-        ]
+        value = _return_value(result, "$")
     refuse_unencodable(tool_name, value)
     return value

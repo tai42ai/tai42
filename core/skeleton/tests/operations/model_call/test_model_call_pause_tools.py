@@ -8,13 +8,9 @@ from typing import Any
 
 import pytest
 from tai42_contract.interactions import (
-    CallerAskLanding,
-    ChainedResume,
     RunFailed,
     RunTerminalFailed,
     SuspendedInteraction,
-    current_caller_ask_landing,
-    declare_holder_caller_ask_landing,
 )
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
@@ -27,7 +23,6 @@ from tai42_skeleton.operations.model_call.names import (
 from tai42_skeleton.operations.model_call.operation import model_call
 from tai42_skeleton.operations.model_call.pause import chain, resume_tool
 from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
-from tai42_skeleton.operations.model_call.pause.resume import tell_superseded_holder
 from tai42_skeleton.operations.model_call.pause.resume_tool import RESUME_TOOL_META, register_model_call_resume_tool
 from tai42_skeleton.operations.projection import _face_meta
 
@@ -107,7 +102,9 @@ async def test_a_nested_runs_end_is_handed_to_the_call_it_was_nested_in(
 async def test_the_chain_delivery_tool_raises_a_failed_end_as_the_terminal_failure(
     monkeypatch: pytest.MonkeyPatch, rig: Rig
 ) -> None:
-    ends: list[Any] = [RunFailed(outcome={"why": "no such record"}, reply="Sorry, that did not work.")]
+    ends: list[Any] = [
+        RunFailed(outcome={"why": "no such record"}, reply="Sorry, that did not work.", run_delivery_id="rd-2")
+    ]
 
     async def _resume(_interaction_id: str, _answer: Any) -> Any:
         return ends.pop()
@@ -116,6 +113,7 @@ async def test_the_chain_delivery_tool_raises_a_failed_end_as_the_terminal_failu
     with pytest.raises(RunTerminalFailed) as raised:
         await chain.model_call_deliver_chained("chain-1", "succeeded", "done")
     assert (raised.value.outcome, raised.value.reply) == ({"why": "no such record"}, "Sorry, that did not work.")
+    assert raised.value.run_delivery_id == "rd-2"
 
     for end in (SuspendedInteraction(interaction_id="q1"), {"outcome": "a value of the run's own"}, None):
         ends.append(end)
@@ -125,28 +123,3 @@ async def test_the_chain_delivery_tool_raises_a_failed_end_as_the_terminal_failu
 async def test_an_unknown_chain_status_raises(rig: Rig) -> None:
     with pytest.raises(ValueError, match="unknown chain status 'lost'"):
         await chain.model_call_deliver_chained("chain-1", "lost")
-
-
-@pytest.mark.parametrize("resumers", [None, CallerAskLanding(can_land=False, label="resumer")])
-async def test_a_superseded_holder_is_told_under_the_landing_the_pause_kept(
-    rig: Rig, resumers: CallerAskLanding | None
-) -> None:
-    told: list[tuple[str, dict[str, Any], Any, CallerAskLanding | None]] = []
-
-    async def _run_tool(tool: str, payload: dict[str, Any], *, continues_chain: Any = None) -> None:
-        told.append((tool, payload, continues_chain, current_caller_ask_landing()))
-
-    rig.tools.run_tool = _run_tool  # type: ignore[attr-defined]
-    landing = CallerAskLanding(can_land=True, label="route-a")
-    routing = ChainedResume(delivery_tool="holder_delivery", chain_key="chain-1", asked_by=("outer",))
-
-    with declare_holder_caller_ask_landing(resumers):
-        await tell_superseded_holder(routing, {"caller_ask_landing": landing.model_dump(mode="json")})
-        assert current_caller_ask_landing() == resumers
-
-    [(tool, payload, continues_chain, declared)] = told
-    assert tool == "holder_delivery"
-    assert payload["chain_token"] == "chain-1"
-    assert continues_chain == ("outer",)
-    assert declared == landing
-    assert current_caller_ask_landing() is None

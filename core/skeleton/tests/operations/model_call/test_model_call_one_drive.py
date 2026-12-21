@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import SuspendedInteraction, reset_drive_redelivery, set_drive_redelivery
 from tai42_kit.interactions.park_index import LeaseLostError
+from tai42_kit.interactions.park_wait import WaiterNotParkedError
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.operations.model_call import thread_lease
@@ -276,7 +277,7 @@ async def test_a_resume_that_loses_its_thread_leaves_its_chained_call_for_the_re
 
     platform.stores.script(answer("nested done"))
     if nested_ends_first:
-        with pytest.raises(Exception, match="no model call pause entry"):
+        with pytest.raises(WaiterNotParkedError, match="has not parked yet"):
             await platform.answer(question, "red")
         platform.stores.script()
         await platform.redeliver_resume(first)

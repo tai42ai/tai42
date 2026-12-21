@@ -14,9 +14,9 @@ from datetime import datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from tai42_contract.interactions import CallerAskLanding, DeliveryAddress
+from tai42_contract.interactions import CallerAskLanding, DeferredBinding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext
+from tai42_contract.states import StateContext
 
 from . import scripts, serde, ttl
 from .keys import _StoreKeys
@@ -119,7 +119,6 @@ class _StoreReaperDues(_StoreKeys):
         raw_delivery = fields.get("delivery")
         raw_landing = fields.get("caller_ask_landing")
         raw_binding = fields.get("deferred_binding")
-        raw_run_input = fields.get("run_input")
         raw_params = fields.get("params")
         raw_stages = fields.get("deferred_output_stages")
         raw_giveup_since = fields.get("giveup_since")
@@ -138,9 +137,7 @@ class _StoreReaperDues(_StoreKeys):
             delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
             run_delivery_id=fields.get("run_delivery_id"),
             caller_ask_landing=CallerAskLanding.model_validate_json(raw_landing) if raw_landing is not None else None,
-            deferred_binding=StateBinding.model_validate_json(raw_binding) if raw_binding is not None else None,
-            run_input=json.loads(raw_run_input) if raw_run_input is not None else None,
-            door_id=fields.get("door_id"),
+            deferred_binding=DeferredBinding.model_validate_json(raw_binding) if raw_binding is not None else None,
             chain_keys=decode_chain_keys(fields),
             reply_to_medium_message_id=fields.get("reply_to_medium_message_id"),
             params=json.loads(raw_params) if raw_params is not None else None,

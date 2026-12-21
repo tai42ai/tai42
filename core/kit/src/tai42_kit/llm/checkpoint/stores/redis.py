@@ -1,15 +1,17 @@
-"""The ``redis`` checkpoint store: the kit's Redis saver over a client the kit builds, threads kept by key TTL.
+"""The ``redis`` checkpoint store: the kit's Redis saver over clients the kit builds, threads kept by key TTL.
 
-The saver stores each checkpoint as one JSON document with its channel values inline, so a store that
-copies every channel into every checkpoint. Every key a write stamps carries the thread's waiting
-retention as its TTL; a thread whose owner declared another waiting is written through a saver with
-that TTL. The finished-thread ledger is a sorted set on the same client, the shared values are keys
-with the same TTL, and the store-format marker is one key.
+The saver stores each checkpoint as one JSON document with its channel values inline, so a store
+that copies every channel into every checkpoint. Every key a write stamps carries the thread's
+waiting retention as its TTL; a thread whose owner declared another waiting is written through a
+saver with that TTL, and a thread kept for a longer wait has every key's TTL lengthened. The
+finished-thread ledger is a sorted set on the same server, the shared values are keys with the same
+TTL, and the store-format marker is one key.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Awaitable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
@@ -27,15 +29,15 @@ from tai42_kit.llm.settings import llm_checkpoint_connection_options, llm_provid
 from tai42_kit.settings import NotConfiguredError, not_configured_message
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
     from datetime import datetime
 
     from langgraph.checkpoint.base import BaseCheckpointSaver, ChannelVersions, Checkpoint
     from redis.asyncio import Redis as AsyncRedis
 
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
     from tai42_kit.llm.checkpoint.envelope import CheckpointCodec
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
     from tai42_kit.llm.checkpoint.redis_values import RedisJsonValueEncoding
     from tai42_kit.llm.checkpoint.retention import ThreadRetention
     from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore
@@ -63,16 +65,18 @@ REDIS_FINISHED_THREADS_KEY: Final = "tai42:checkpoint:finished"
 REDIS_VALUE_KEY_PREFIX: Final = "tai42:checkpoint:value:"
 REDIS_VALUE_INDEX_PREFIX: Final = "tai42:checkpoint:values:"
 
-# Digests deleted per DEL command when a thread is deleted.
-_DELETE_BATCH: Final = 500
+# Digests per command or pipeline over a thread's values.
+_DIGEST_BATCH: Final = 500
 
 
 @dataclass(frozen=True)
 class RedisHandle:
-    """What the Redis store's savers are built on: the store's own saver and the client the kit built."""
+    """What the Redis store's savers are built on: the store's own saver and the two clients the kit built."""
 
     saver: GuardedAsyncRedisSaver
     client: AsyncRedis
+    #: The RESP3 client the savers search through.
+    search_client: AsyncRedis
 
 
 class RedisFinishedThreadLedger:
@@ -126,7 +130,7 @@ class RedisFinishedThreadLedger:
     async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
         """Always empty: every key a write stamps carries the thread's waiting retention as its TTL.
 
-        So no thread past its waiting horizon remains in this store.
+        So a thread past its waiting horizon remains in this store only where it was kept for a longer wait.
         """
         as_utc(now)
         return []
@@ -214,22 +218,27 @@ class RedisCheckpointValueStore:
         members = await cast("Awaitable[set[Any]]", self._client.smembers(self.index_key(thread_id)))
         return {member.decode() if isinstance(member, bytes) else str(member) for member in members}
 
+    async def thread_key_pages(self, thread_id: str) -> AsyncIterator[list[str]]:
+        """Every key the store holds for ``thread_id``, in pages: the index and the values it lists."""
+        yield [self.index_key(thread_id)]
+        digests = sorted(await self.held_digests(thread_id))
+        for start in range(0, len(digests), _DIGEST_BATCH):
+            yield [self.value_key(thread_id, digest) for digest in digests[start : start + _DIGEST_BATCH]]
+
     async def delete_thread(self, thread_id: str) -> None:
         """Delete every value the index lists, then the index."""
         index = self.index_key(thread_id)
-        members = await cast("Awaitable[set[Any]]", self._client.smembers(index))
-        digests = sorted(member.decode() if isinstance(member, bytes) else str(member) for member in members)
-        for start in range(0, len(digests), _DELETE_BATCH):
-            batch = digests[start : start + _DELETE_BATCH]
+        digests = sorted(await self.held_digests(thread_id))
+        for start in range(0, len(digests), _DIGEST_BATCH):
+            batch = digests[start : start + _DIGEST_BATCH]
             await self._client.delete(*(self.value_key(thread_id, digest) for digest in batch))
         await self._client.delete(index)
 
 
 def _ttl_config(waiting_minutes: int) -> dict[str, Any]:
-    # Every key a write stamps carries the waiting retention, and a read never re-arms it: a
-    # thread lives that long after its last write. A parked run's last write is its park
-    # checkpoint, which carries its channel values inline or references shared values that
-    # same write re-armed, so older checkpoints expiring first never breaks a resume.
+    # Every key a write stamps carries the waiting retention, and a read never re-arms it: each
+    # key lives that long after its own last write. A park keeps the whole thread, every key of
+    # it, for as long as its ask can be answered.
     return {"default_ttl": waiting_minutes, "refresh_on_read": False}
 
 
@@ -246,7 +255,7 @@ async def _setup(saver: Any) -> None:
 
 @register_checkpoint_provider
 class RedisCheckpointProvider(CheckpointProvider):
-    """The kit's Redis saver (LangGraph's ``AsyncRedisSaver``) over a client the kit builds and injects."""
+    """The kit's Redis saver (LangGraph's ``AsyncRedisSaver``) over clients the kit builds and injects."""
 
     name: ClassVar[str] = "redis"
     facts: ClassVar[CheckpointProviderFacts] = CheckpointProviderFacts(
@@ -254,7 +263,7 @@ class RedisCheckpointProvider(CheckpointProvider):
     )
 
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
-        """Build the client, the saver stamping the platform's waiting retention, and set up its indexes.
+        """Build the clients, the saver stamping the platform's waiting retention, and set up its indexes.
 
         ``None`` opens the base Redis namespace (its retry and timeouts included); with none
         configured it raises :data:`REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE`. A set conn string is
@@ -280,36 +289,43 @@ class RedisCheckpointProvider(CheckpointProvider):
             raise NotConfiguredError(REDIS_CHECKPOINT_NOT_CONFIGURED_MESSAGE)
 
         from tai42_kit.clients.impl.redis import async_redis_from_url, redis_from_url_kwargs
-        from tai42_kit.llm.checkpoint import codec
+        from tai42_kit.llm.checkpoint import redis_saver
         from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
 
         waiting = llm_provider_settings().checkpoint_retention_waiting_minutes
-        # The client is injected, never left to the saver: handed a URL, the saver builds its own
+        # The clients are injected, never left to the saver: handed a URL, the saver builds its own
         # client, marks itself the owner, and its teardown then clears the redisvl search indexes'
         # client reference — after which those indexes re-resolve a connection from the BARE
         # ``REDIS_URL`` environment variable, blind to the URL resolved above. Injecting the client
         # keeps the saver a non-owner, so that fallback is unreachable. ``connection_args`` is not
         # passed: the saver consults it only while building a client of its own.
-        client = async_redis_from_url(**redis_from_url_kwargs(kwargs, label=label))
-        saver = codec.GuardedAsyncRedisSaver(redis_client=client, ttl=_ttl_config(waiting))
+        connection = redis_from_url_kwargs(kwargs, label=label)
+        client = async_redis_from_url(**connection)
+        search_client = async_redis_from_url(**connection, protocol=3)
+        saver = redis_saver.GuardedAsyncRedisSaver(
+            redis_client=client, search_client=search_client, ttl=_ttl_config(waiting)
+        )
 
         async def close() -> None:
-            # The kit built the client, so the kit closes it. The saver's teardown runs first — for a
-            # non-owner it releases nothing — and the client closes even if that teardown raises.
+            # The kit built the clients, so the kit closes them. The saver's teardown runs first — for a
+            # non-owner it releases nothing — and each client closes even if what ran before it raises.
             try:
                 await saver.__aexit__(None, None, None)
             finally:
-                await client.aclose()
+                try:
+                    await search_client.aclose()
+                finally:
+                    await client.aclose()
 
         try:
             await _setup(saver)
         except BaseException:
-            # No cleanup function is returned on this path: release the saver and the client.
+            # No cleanup function is returned on this path: release the saver and the clients.
             await close()
             raise
         resource = CheckpointResource(
             self.name,
-            RedisHandle(saver, client),
+            RedisHandle(saver, client, search_client),
             RedisFinishedThreadLedger(client),
             RedisCheckpointValueStore(client, waiting * 60),
         )
@@ -322,16 +338,38 @@ class RedisCheckpointProvider(CheckpointProvider):
     async def saver_with_waiting(
         self, resource: CheckpointResource, waiting_minutes: int
     ) -> tuple[BaseCheckpointSaver, CheckpointValueStore]:
-        """A saver and a value store over the store's client and key space, their writes carrying ``waiting_minutes``.
+        """A saver and a value store of the store's key space, their writes carrying ``waiting_minutes``.
 
-        They own no client: the resource's cleanup closes the client.
+        They use the store's clients and own neither: the resource's cleanup closes both.
         """
-        from tai42_kit.llm.checkpoint import codec
+        from tai42_kit.llm.checkpoint import redis_saver
 
         client = resource.handle.client
-        view = codec.GuardedAsyncRedisSaver(redis_client=client, ttl=_ttl_config(waiting_minutes))
+        view = redis_saver.GuardedAsyncRedisSaver(
+            redis_client=client, search_client=resource.handle.search_client, ttl=_ttl_config(waiting_minutes)
+        )
         await _setup(view)
         return view, RedisCheckpointValueStore(client, waiting_minutes * 60)
+
+    def check_thread_name(self, name: str) -> None:
+        """Raise :class:`~tai42_kit.llm.checkpoint.redis_thread_name.CheckpointThreadNameError` for a name too long."""
+        from tai42_kit.llm.checkpoint.redis_thread_name import encode_thread_name_for_write
+
+        encode_thread_name_for_write(name)
+
+    async def keep_thread(self, resource: CheckpointResource, thread_id: str, until: datetime) -> None:
+        """``EXPIREAT … GT`` on every key the saver and the value store hold for ``thread_id``."""
+        client = resource.handle.client
+        at = math.ceil(until.timestamp())
+        for pages in (
+            resource.handle.saver.thread_key_pages(thread_id),
+            cast("RedisCheckpointValueStore", resource.values).thread_key_pages(thread_id),
+        ):
+            async for keys in pages:
+                pipeline = client.pipeline(transaction=False)
+                for key in keys:
+                    pipeline.expireat(key, at, gt=True)
+                await pipeline.execute()
 
     def serializer(
         self, saver: BaseCheckpointSaver, compress_threshold: int | None

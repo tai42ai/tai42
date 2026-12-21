@@ -1,11 +1,11 @@
-"""The platform's give-up of an abandoned park: the parking driver tells the waiter it captured.
+"""The platform's give-up of an abandoned park: the kit gives it up through its driver and tells the run waiting.
 
-Past a continuation-due record's deadline the reaper gives the park up off the record: the platform first
-asks the registered give-up handlers to end the park, in the frame a receiver-less drive of the park
-runs in, and delivers the outermost outcome a handler returns; with no handler owning the park it
-delivers the run's FAILED itself. A neutral test-only driver below keeps its own captured routing per
-interaction and fires it through the kit's terminal chain notice to a test-only delivery tool — no
-real driver's code takes part. At the give-up's bound the platform closes the park itself.
+Past a continuation-due record's deadline the reaper gives the park up off the record: the kit gives the park up
+through the driver whose index holds it, in the frame a receiver-less drive of the park runs in, and tells each run
+waiting for the step; the platform delivers the outermost outcome that comes back. With no driver holding the park
+the platform delivers the run's FAILED itself. A neutral test-only driver parks the step with a waiting run whose
+end a test-only delivery tool returns; no real driver's code takes part. At the give-up's bound the platform closes
+the park itself.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastmcp.utilities.types import Image
-from pydantic_core import to_jsonable_python
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
@@ -27,18 +25,19 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
     ChainedResume,
+    DeferredBinding,
     DeliveryAddress,
     InteractionRequest,
     ResumeBuffered,
+    RunDoor,
     RunFailed,
+    current_deferred_binding,
 )
 from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import get_run_delivery, get_run_delivery_id
-from tai42_kit.interactions import park_giveup, park_kill
-from tai42_kit.interactions.park_adoption import terminal_chain_notice
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
-from tai42_kit.interactions.park_index import DriveInProgressError
+from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
+from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import (
@@ -47,7 +46,7 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.interactions import continuation_frame, giveup_delivery
+from tai42_skeleton.interactions import continuation_frame, giveup_delivery, waiter_doors
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
@@ -55,12 +54,12 @@ from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.runs.chokepoint import get_resume_origin
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.state_binding import current_deferred_binding
 
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._interactions_store import configure_interactions_store
 from ..states.conftest import FakeStatesPg
 from ._continuation_support import make_wired, owe_continuation
+from ._neutral_driver import NeutralDriver, neutral_driver, park_seams
 from ._owed_record_time import age_owed_record, now_ms, use_one_minute_horizon
 from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
@@ -76,10 +75,10 @@ _CAPTURED = StateContext(
 _GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
 
 
-pytestmark = pytest.mark.usefixtures("park_giveup_handlers_isolated")
+pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
 
 
-def _abandoned(interaction_id: str) -> ParkGiveUpFailure:
+def _abandoned(interaction_id: str, *, at_bound: bool = False) -> ParkGiveUpFailure:
     return ParkGiveUpFailure(
         ABANDONED,
         f"Resume of interaction '{interaction_id}' was abandoned: its answer was never driven within the "
@@ -87,6 +86,7 @@ def _abandoned(interaction_id: str) -> ParkGiveUpFailure:
         "ResumeAbandoned",
         ErrorKind.UNAVAILABLE,
         True,
+        answer_abandoned=at_bound,
     )
 
 
@@ -140,7 +140,7 @@ def binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 def _wire_tools(monkeypatch: pytest.MonkeyPatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools(handlers)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams()))
     return tools
 
 
@@ -178,45 +178,68 @@ def _door_fires(tools: _Tools) -> list[dict[str, Any]]:
     return [call["arguments"] for call in tools.calls if call["key"] == "door_address"]
 
 
-class _ProbeDriver:
-    """A neutral driver: it records the routing it captured for each park and ends a park it owns by firing it."""
-
-    def __init__(self) -> None:
-        self.routing: dict[str, ChainedResume] = {}
-        self.calls: list[dict[str, Any]] = []
-
-    async def give_up(self, interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
-        routing = self.routing.get(interaction_id)
-        if routing is None:
-            return None
-        self.calls.append(
-            {
-                "interaction_id": interaction_id,
-                "failure": failure,
-                "identity": getattr(get_execution_identity(), "user_id", None),
-                "origin": get_resume_origin(),
-                "run_delivery_id": get_run_delivery_id(),
-                "run_delivery": get_run_delivery(),
-                "state_context": current_state_context(),
-            }
-        )
-        tool, payload = terminal_chain_notice(routing, RunFailed(outcome=dict(failure.outcome)))
-        return ParkGiveUpOutcome(await tai42_app.tools.run_tool(tool, payload, continues_chain=routing.asked_by))
+#: The run that waits for the probe's park, and the tool its end is delivered to.
+_CALLER = ChainedResume(delivery_tool="probe_chain_deliver", chain_key="probe-caller-key", asked_by=("caller",))
 
 
-def _probe(reply: Any) -> tuple[_ProbeDriver, dict[str, Any]]:
-    driver = _ProbeDriver()
-    driver.routing["iid-g"] = ChainedResume(
-        delivery_tool="probe_chain_deliver", chain_key="probe-caller-key", asked_by=("caller",)
+@dataclass
+class _Probe:
+    """A neutral driver holding the park ``iid-g`` that a run of the park's door waits for; each give-up's frame, and
+    what the waiting run was fired."""
+
+    driver: NeutralDriver
+    calls: list[dict[str, Any]]
+    fired: dict[str, Any]
+
+
+async def _gave_up_in_frame(calls: list[dict[str, Any]], interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
+    calls.append(
+        {
+            "interaction_id": interaction_id,
+            "failure": failure,
+            "identity": getattr(get_execution_identity(), "user_id", None),
+            "origin": get_resume_origin(),
+            "run_delivery_id": get_run_delivery_id(),
+            "run_delivery": get_run_delivery(),
+            "state_context": current_state_context(),
+            "deferred_binding": current_deferred_binding(),
+        }
     )
-    register_park_giveup_handler(driver.give_up)
+    return RunFailed(outcome=dict(failure.outcome))
+
+
+def _door(**over: Any) -> RunDoor:
+    """The door of the run that waits for the probe's park: the one the park's own run was started at."""
+    delivery = DeliveryAddress(tool="door_address", context=None)
+    return RunDoor(
+        run_delivery_id="rd-g",
+        delivery=delivery,
+        identity=None,
+        fingerprint=None,
+        deferred_binding=None,
+        state_context=None,
+        caller_ask_landing=None,
+    ).model_copy(update=over)
+
+
+async def _probe(tools: _Tools, reply: Any, **door: Any) -> _Probe:
+    """Park ``iid-g`` on a neutral driver with a waiting run whose delivery tool, on ``tools``, comes to ``reply``."""
+    calls: list[dict[str, Any]] = []
     fired: dict[str, Any] = {}
+
+    async def _give_up(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
+        return await _gave_up_in_frame(calls, interaction_id, failure)
 
     def probe_chain_deliver(arguments: dict[str, Any]) -> Any:
         fired.update(arguments)
         return reply
 
-    return driver, {"probe_chain_deliver": probe_chain_deliver, "fired": fired}
+    tools.handlers[_CALLER.delivery_tool] = probe_chain_deliver
+    driver = neutral_driver(give_up_with=_give_up)
+    await driver.park(_CALLER.chain_key)
+    await driver.park("iid-g", waiter=Waiter(_CALLER, "rd-g"))
+    await waiter_doors.record_waiter(_CALLER.chain_key, _door(**door), until=None)
+    return _Probe(driver, calls, fired)
 
 
 async def test_a_give_up_off_its_record_with_the_state_gone_delivers_the_runs_failed_and_clears_it(
@@ -226,7 +249,7 @@ async def test_a_give_up_off_its_record_with_the_state_gone_delivers_the_runs_fa
     due = await owe_continuation(wired, _request(), fingerprint="fp-g")
     assert await wired.store.get_state(wired.fake, "iid-g") is None
 
-    await giveup_delivery.deliver_park_giveup(wired.store, due)
+    await giveup_delivery.deliver_park_giveup(wired.store, due, at_bound=False)
 
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
@@ -236,14 +259,14 @@ async def test_a_give_up_off_its_record_with_the_state_gone_delivers_the_runs_fa
 
 
 async def test_the_owning_driver_tells_its_captured_caller_inside_the_parks_frame(wired, monkeypatch, binds) -> None:
-    driver, wiring = _probe(RunFailed(outcome={"caller": "failed too"}))
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+    tools = _wire_tools(monkeypatch, {})
+    probe = await _probe(tools, RunFailed(outcome={"caller": "failed too"}))
 
     await giveup_delivery.deliver_park_giveup(
-        wired.store, await owe_continuation(wired, _request(), fingerprint="fp-g")
+        wired.store, await owe_continuation(wired, _request(), fingerprint="fp-g"), at_bound=False
     )
 
-    (call,) = driver.calls
+    (call,) = probe.calls
     assert call["interaction_id"] == "iid-g"
     assert call["failure"] == _abandoned("iid-g")
     assert call["identity"] == "svc-key"
@@ -251,12 +274,12 @@ async def test_the_owning_driver_tells_its_captured_caller_inside_the_parks_fram
     assert call["origin"] == "iid-g"
     assert call["run_delivery_id"] == "rd-g"
     assert call["run_delivery"] == DeliveryAddress(tool="door_address", context=None)
-    # The stored caller is told, with the routing the driver captured.
-    assert wiring["fired"]["chain_token"] == "probe-caller-key"
-    assert wiring["fired"]["status"] == PARK_COMPLETION_FAILED
+    # The waiting run is told, along the routing it waits under.
+    assert probe.fired["chain_token"] == "probe-caller-key"
+    assert probe.fired["status"] == PARK_COMPLETION_FAILED
     probe_call = next(c for c in tools.calls if c["key"] == "probe_chain_deliver")
     assert probe_call["continues_chain"] == ("caller",)
-    # The handler's RunFailed reaches the run's address as FAILED with its outcome.
+    # The waiting run's RunFailed reaches the run's address as FAILED with its outcome.
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
     assert fire["result"] == {"caller": "failed too"}
@@ -265,76 +288,58 @@ async def test_the_owning_driver_tells_its_captured_caller_inside_the_parks_fram
 async def test_a_handled_answer_is_delivered_succeeded_with_the_deferred_binding_applied(
     wired, monkeypatch, binds
 ) -> None:
-    _driver, wiring = _probe("the caller's on_error answer")
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
-    applied: list[dict[str, Any]] = []
-    seen_binding: list[Any] = []
+    tools = _wire_tools(monkeypatch, {})
+    applied: list[tuple[Any, Any]] = []
 
-    async def _apply(**kwargs: Any) -> None:
-        applied.append(kwargs)
+    async def _apply(deferred: Any, output: Any) -> None:
+        applied.append((deferred, output))
 
-    real_give_up = _driver.give_up
-
-    async def _give_up(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
-        seen_binding.append(current_deferred_binding())
-        return await real_give_up(interaction_id, failure)
-
-    park_giveup._park_giveup_handlers[:] = [_give_up]
     monkeypatch.setattr(delivery_ladder_module, "apply_deferred_binding", _apply)
     binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
-    request = _request(deferred_binding=binding, run_input={"k": "v"}, door_id="door-1")
+    request = _request(
+        deferred_binding=DeferredBinding(
+            binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g"
+        )
+    )
+    probe = await _probe(tools, "the caller's on_error answer", deferred_binding=request.deferred_binding)
 
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request), at_bound=False)
 
-    assert seen_binding[0] is not None
-    assert seen_binding[0].binding == binding
-    assert applied == [
-        {
-            "deferred_binding": binding,
-            "run_input": {"k": "v"},
-            "door_id": "door-1",
-            "output": "the caller's on_error answer",
-            "run_delivery_id": "rd-g",
-        }
+    seen_binding = [call["deferred_binding"] for call in probe.calls]
+    assert seen_binding == [
+        DeferredBinding(binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-g")
     ]
+    assert applied == [(seen_binding[0], "the caller's on_error answer")]
     (fire,) = _door_fires(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == "the caller's on_error answer"
 
 
-async def test_a_handled_list_of_an_image_is_delivered_as_the_list_of_its_blocks_json(
-    wired, monkeypatch, binds
-) -> None:
-    image = Image(data=b"image-bytes", format="png")
-    _driver, wiring = _probe([image])
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
-
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request()))
-
-    (fire,) = _door_fires(tools)
-    assert fire["status"] == PARK_COMPLETION_SUCCEEDED
-    assert fire["result"] == [to_jsonable_python(image.to_image_content())]
-
-
-async def test_the_handler_and_the_runs_delivery_run_as_the_parks_run(wired, monkeypatch, binds) -> None:
-    driver, wiring = _probe(RunFailed(outcome={"caller": "failed too"}))
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+async def test_the_driver_and_the_runs_delivery_run_as_the_parks_run(wired, monkeypatch, binds) -> None:
+    tools = _wire_tools(monkeypatch, {})
+    probe = await _probe(tools, RunFailed(outcome={"caller": "failed too"}), state_context=_CAPTURED)
 
     await giveup_delivery.deliver_park_giveup(
-        wired.store, await owe_continuation(wired, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g")
+        wired.store,
+        await owe_continuation(wired, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g"),
+        at_bound=False,
     )
 
-    assert [call["state_context"] for call in driver.calls] == [_GIVEN_UP]
+    assert [call["state_context"] for call in probe.calls] == [_GIVEN_UP]
     assert [(call["key"], call["state_context"]) for call in tools.calls] == [
         ("probe_chain_deliver", _GIVEN_UP),
         ("door_address", _GIVEN_UP),
     ]
 
 
-async def test_with_no_owning_handler_the_run_failed_is_delivered_as_the_parks_run(wired, monkeypatch, binds) -> None:
+async def test_with_no_driver_holding_the_park_the_run_failed_is_delivered_as_the_parks_run(
+    wired, monkeypatch, binds
+) -> None:
     tools = _wire_tools(monkeypatch, {})
     await giveup_delivery.deliver_park_giveup(
-        wired.store, await owe_continuation(wired, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g")
+        wired.store,
+        await owe_continuation(wired, _request(continuation_state_context=_CAPTURED), fingerprint="fp-g"),
+        at_bound=False,
     )
     assert [(call["key"], call["state_context"]) for call in tools.calls] == [("door_address", _GIVEN_UP)]
 
@@ -346,38 +351,41 @@ async def test_a_handled_answers_deferred_binding_writes_through_the_states_chok
     states_pg: FakeStatesPg,
 ) -> None:
     await serve_states_chokepoint(monkeypatch, states_pg)
-    _driver, wiring = _probe({"ok": 7})
-    _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
     request = _request(
-        continuation_state_context=_CAPTURED, deferred_binding=door_binding(), run_input={}, door_id="door-1"
+        continuation_state_context=_CAPTURED,
+        deferred_binding=DeferredBinding(
+            binding=door_binding(), run_input={}, door_id="door-1", run_delivery_id="rd-g"
+        ),
     )
+    door = {"deferred_binding": request.deferred_binding, "state_context": _CAPTURED}
+    await _probe(_wire_tools(monkeypatch, {}), {"ok": 7}, **door)
 
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request), at_bound=False)
 
     assert [(origin["door"], origin["actor"]) for origin in completed_origins(states_pg)] == [
         (continuation_frame.CONTINUATION_DOOR.name, "alice")
     ]
 
 
-async def test_a_re_park_returned_by_the_handler_delivers_nothing(wired, monkeypatch, binds) -> None:
-    _driver, wiring = _probe(ResumeBuffered(remaining_ids=["sibling"]))
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request()))
+async def test_a_re_park_the_waiting_run_comes_to_delivers_nothing(wired, monkeypatch, binds) -> None:
+    tools = _wire_tools(monkeypatch, {})
+    await _probe(tools, ResumeBuffered(remaining_ids=["sibling"]))
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request()), at_bound=False)
     assert _door_fires(tools) == []
 
 
-async def test_a_raising_handler_delivers_nothing_the_record_stands_and_the_next_pass_delivers_once(
+async def test_a_raising_give_up_delivers_nothing_the_record_stands_and_the_next_pass_delivers_once(
     wired, monkeypatch, binds, caplog
 ) -> None:
     tools = _wire_tools(monkeypatch, {})
     raising = {"on": True}
 
-    async def broken(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
+    async def broken(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
         if raising["on"]:
             raise RuntimeError("lease held")
-        return None
+        return RunFailed(outcome=dict(failure.outcome))
 
-    register_park_giveup_handler(broken)
+    await neutral_driver(give_up_with=broken).park("iid-g")
     _serve_reaper(monkeypatch, wired)
     past = now_ms() - 1000
     await owe_continuation(wired, _request(), fingerprint="fp-g", deadline_ms=past)
@@ -401,25 +409,25 @@ async def test_a_raising_handler_delivers_nothing_the_record_stands_and_the_next
     assert not await _owed_still(wired, "iid-g")
 
 
-@dataclass
-class _Leaf:
-    keyed: dict[str, int]
-
-
 @pytest.mark.parametrize(
     ("value", "path"),
     [
         pytest.param({"text": "a\ud800b"}, "$.text", id="lone surrogate"),
-        pytest.param({"leaf": _Leaf({"\ud800": 1})}, "$.leaf", id="leaf the reduction cannot render"),
     ],
 )
 async def test_a_handled_value_a_drive_would_refuse_is_raised_with_nothing_delivered(
     wired, monkeypatch, binds, value, path
 ) -> None:
-    _driver, wiring = _probe(value)
-    tools = _wire_tools(monkeypatch, {"probe_chain_deliver": wiring["probe_chain_deliver"]})
+    tools = _wire_tools(monkeypatch, {})
+
+    async def _give_up(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return value
+
+    await neutral_driver(give_up_with=_give_up).park("iid-g")
     with pytest.raises(ToolResultEncodingError) as raised:
-        await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request()))
+        await giveup_delivery.deliver_park_giveup(
+            wired.store, await owe_continuation(wired, _request()), at_bound=False
+        )
     assert (raised.value.tool_name, raised.value.json_path) == ("resume_tool", path)
     assert _door_fires(tools) == []
     assert await _owed_still(wired, "iid-g")
@@ -428,31 +436,17 @@ async def test_a_handled_value_a_drive_would_refuse_is_raised_with_nothing_deliv
 async def test_the_reaper_gives_up_off_the_record_past_its_deadline(wired, monkeypatch) -> None:
     await owe_continuation(wired, _request("iid-r"), fingerprint="fp-stored", deadline_ms=now_ms() - 1000)
     _serve_reaper(monkeypatch, wired)
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, str | None, bool]] = []
 
-    async def _giveup(store: Any, due: ContinuationDue) -> None:
-        seen.append((due.interaction_id, due.fingerprint))
+    async def _giveup(store: Any, due: ContinuationDue, *, at_bound: bool) -> None:
+        seen.append((due.interaction_id, due.fingerprint, at_bound))
 
     monkeypatch.setattr(reaper_module, "deliver_park_giveup", _giveup)
     assert await reaper_module.redeliver_due_continuations_once() == 0
-    assert seen == [("iid-r", "fp-stored")]
+    assert seen == [("iid-r", "fp-stored", False)]
 
 
 # --- the give-up's bound: the resume's dead letter ------------------------------------------
-
-
-@pytest.fixture
-def kill_seam(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
-    """An isolated kill seam whose one driver owns every key it is fired on, recording each fire."""
-    fired: list[tuple[str, str]] = []
-    monkeypatch.setattr(park_kill, "_park_kill_handlers", [])
-
-    async def _owner(key: str, reason: str) -> bool:
-        fired.append((key, reason))
-        return True
-
-    park_kill.register_park_kill_handler(_owner, continuation_tool="resume_tool")
-    return fired
 
 
 @pytest.fixture
@@ -467,30 +461,25 @@ def _past_the_bound(wired: SimpleNamespace) -> int:
     return now_ms() - wired.settings.idle_ttl_seconds * 1000 - 1000
 
 
-async def test_at_the_give_ups_bound_the_parks_keys_fire_with_the_abandonment_reason_before_the_failed(
-    wired, monkeypatch, binds, kill_seam, events, caplog
+async def test_at_the_give_ups_bound_the_answer_is_abandoned_and_a_raising_give_up_closes_with_nothing_delivered(
+    wired, monkeypatch, binds, events, caplog
 ) -> None:
-    ledger: list[str] = []
-    tools = _wire_tools(
-        monkeypatch, {"door_address": lambda arguments: ledger.append(f"failed after {len(kill_seam)}")}
-    )
+    tools = _wire_tools(monkeypatch, {})
+    given: list[ParkGiveUpFailure] = []
 
-    async def _never(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
-        ledger.append("give-up")
+    async def _never(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
+        given.append(failure)
         raise RuntimeError("the give-up never completes")
 
-    register_park_giveup_handler(_never)
+    await neutral_driver(give_up_with=_never).park("iid-g")
     _serve_reaper(monkeypatch, wired)
-    await owe_continuation(wired, _request(chain_keys=["tai42:chained-park:k1"]), deadline_ms=_past_the_bound(wired))
+    await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
     caplog.set_level(logging.ERROR)
 
     await reaper_module.redeliver_due_continuations_once()
 
-    reason = giveup_delivery.RESUME_ABANDONED_REASON
-    assert kill_seam == [("iid-g", reason), ("tai42:chained-park:k1", reason)]
-    assert ledger == ["give-up", "failed after 2"]
-    (fire,) = _door_fires(tools)
-    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
+    assert given == [_abandoned("iid-g", at_bound=True)]
+    assert _door_fires(tools) == []
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
     ]
@@ -499,8 +488,23 @@ async def test_at_the_give_ups_bound_the_parks_keys_fire_with_the_abandonment_re
     assert "iid-g" not in await wired.store.run_members(wired.fake, "rd-g")
 
 
+async def test_at_the_give_ups_bound_a_park_no_driver_holds_delivers_the_runs_failed_once_and_closes(
+    wired, monkeypatch, binds, events
+) -> None:
+    tools = _wire_tools(monkeypatch, {})
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
+
+    await reaper_module.redeliver_due_continuations_once()
+
+    (fire,) = _door_fires(tools)
+    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
+    assert len(events.events) == 1
+    assert not await _owed_still(wired, "iid-g")
+
+
 async def test_a_park_with_no_run_stands_through_every_give_up_and_closes_at_its_bound(
-    wired, monkeypatch, binds, kill_seam, events, caplog
+    wired, monkeypatch, binds, events, caplog
 ) -> None:
     tools = _wire_tools(monkeypatch, {})
     _serve_reaper(monkeypatch, wired)
@@ -541,29 +545,19 @@ async def _resume_deadline(wired: SimpleNamespace) -> int:
     return int(await wired.fake.hget(wired.store.continuation_due_key("iid-g"), "deadline_ms"))
 
 
-async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_move_is_repeated_at_the_next_pass(
-    wired, monkeypatch, binds, kill_seam, events, caplog
+async def test_a_live_drive_moves_the_resume_deadline_and_the_give_up_at_the_bound_closes_it_once(
+    wired, monkeypatch, binds, events, caplog
 ) -> None:
     use_one_minute_horizon(monkeypatch, wired)
     tools = _wire_tools(monkeypatch, {})
     holding = {"on": True}
 
-    async def _held_then_failing(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None:
+    async def _held_then_failing(interaction_id: str, failure: ParkGiveUpFailure) -> RunFailed:
         if holding["on"]:
             raise DriveInProgressError("thread-1", interaction_id)
         raise RuntimeError("the give-up never completes")
 
-    register_park_giveup_handler(_held_then_failing)
-    deliver_terminal = giveup_delivery.deliver_terminal
-    raised = {"once": False}
-
-    async def _deliver_raising_once(*args: Any, **kwargs: Any) -> None:
-        if not raised["once"]:
-            raised["once"] = True
-            raise RuntimeError("the store is unreachable")
-        await deliver_terminal(*args, **kwargs)
-
-    monkeypatch.setattr(giveup_delivery, "deliver_terminal", _deliver_raising_once)
+    await neutral_driver(give_up_with=_held_then_failing).park("iid-g")
     _serve_reaper(monkeypatch, wired)
     await owe_continuation(wired, _request())
     caplog.set_level(logging.ERROR)
@@ -574,20 +568,15 @@ async def test_a_resume_dead_letter_raising_at_its_delivery_after_a_deadline_mov
     await reaper_module.redeliver_due_continuations_once()
     assert await _resume_deadline(wired) > first_deadline
 
-    # The give-up opens again past the moved deadline and fails; past the bound the dead letter's delivery raises.
+    # The give-up opens again past the moved deadline and fails; past the bound it fails again and the resume closes.
     holding["on"] = False
     await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
+    assert await _owed_still(wired, "iid-g")
     await _age_resume_past_one_horizon(wired)
     await reaper_module.redeliver_due_continuations_once()
-    assert raised["once"]
-    assert _door_fires(tools) == []
-    assert await _owed_still(wired, "iid-g")
 
-    # The next pass repeats the dead letter and delivers the run's FAILED.
-    await reaper_module.redeliver_due_continuations_once()
-    (fire,) = _door_fires(tools)
-    assert (fire["status"], fire["result"]) == (PARK_COMPLETION_FAILED, ABANDONED)
+    assert _door_fires(tools) == []
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
     ]
@@ -610,7 +599,7 @@ async def test_the_identity_refusal_at_the_give_up_clears_the_record_and_the_mem
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refuse)
     due = await owe_continuation(wired, _request())
 
-    await giveup_delivery.deliver_park_giveup(wired.store, due)
+    await giveup_delivery.deliver_park_giveup(wired.store, due, at_bound=False)
 
     assert _door_fires(tools) == []
     assert not await _owed_still(wired, "iid-g")

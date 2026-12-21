@@ -19,7 +19,7 @@ from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.interactions import kill, reaper
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
-from tai42_skeleton.operations.model_call.pause import resume_tool, takedown, thread_wait
+from tai42_skeleton.operations.model_call.pause import driver, resume_tool, takedown, thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.tools import turn_budget
 
@@ -254,18 +254,18 @@ async def test_a_nested_run_that_pauses_again_while_waited_for_is_taken_down_at_
 async def test_a_give_up_that_failed_once_is_waited_for_and_its_cause_stands_in_the_questions_place(
     platform: AskingPlatform, waits: asyncio.Event, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record_end, gave_up = resume_tool.record_end, []
+    write_member_ends, gave_up = driver.write_member_ends, []
 
-    async def _fails_once(*arguments: Any, **named: Any) -> Any:
-        gave_up.append(named["withdrawn_for"])
+    async def _fails_once(thread_key: str, barrier: Any, cause: str) -> Any:
+        gave_up.append(cause)
         if len(gave_up) == 1:
             raise ConnectionError("the thread's store is out of reach")
-        return await record_end(*arguments, **named)
+        return await write_member_ends(thread_key, barrier, cause)
 
     async def _never_driven(_interaction_id: str, _value: Any) -> Any:
         raise ConnectionError("the pause index is out of reach")
 
-    monkeypatch.setattr(resume_tool, "record_end", _fails_once)
+    monkeypatch.setattr(driver, "write_member_ends", _fails_once)
     monkeypatch.setattr(resume_tool, "resume_model_call", _never_driven)
     question = await _paused_on_a_question(platform)
     with pytest.raises(ConnectionError, match="the pause index is out of reach"):
@@ -390,7 +390,7 @@ async def test_a_step_that_ends_between_the_waits_reads_is_a_step_that_ended(
     async def _taken_down() -> None:
         [standing] = await pause_index().live_steps(_THREAD_KEY)
         async with pause_index().claim(_THREAD_KEY, standing) as lease:
-            await takedown.end_step(lease, thread_wait.LATER_CALL_CAUSE, entry=None)
+            await takedown.abort_step(lease, thread_wait.LATER_CALL_CAUSE, entry=None)
 
     ends: dict[str, Callable[[], Awaitable[None]]] = {
         "answered": _answered,

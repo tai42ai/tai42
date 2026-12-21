@@ -1,9 +1,12 @@
 """A fixture tool that returns the async-park sentinel, for the dispatch-path
 preservation of a ``SuspendedInteraction`` through a preset (``TransformedTool``)."""
 
+from typing import Any
+
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction, get_resume_continuation_tool
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction, get_resume_continuation_tool
 from tai42_contract.presets import PresetInputSchemaSupport
+from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
 
 
@@ -19,6 +22,12 @@ def make_suspend() -> SuspendedInteraction:
 def make_buffered() -> ResumeBuffered:
     """Return a ``ResumeBuffered`` partial — the non-terminal a resume of one sibling produces."""
     return ResumeBuffered(remaining_ids=["r1", "r2"])
+
+
+@tai42_app.tools.tool
+def make_run_end() -> Any:
+    """Return the end of a run other than the one answered, a wrapped secret in its result."""
+    return RunEnd(run_delivery_id="rd-2", result={"token": SecretValue("s3cret"), "n": 1})
 
 
 @tai42_app.tools.tool(meta={TOOL_META_PAUSES: True})

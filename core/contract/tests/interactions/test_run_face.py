@@ -9,10 +9,13 @@ from tai42_contract.interactions import (
     get_chained_resume,
     get_resume_continuation_tool,
     open_nested_run_face,
+    outer_run_face,
     reset_chained_resume,
     reset_resume_continuation_tool,
+    reset_resumed_lineage,
     set_chained_resume,
     set_resume_continuation_tool,
+    set_resumed_lineage,
 )
 
 
@@ -91,3 +94,30 @@ def test_each_nested_run_face_is_distinct():
         assert current_run_face() is not face_one
     finally:
         reset_resume_continuation_tool(second)
+
+
+def test_a_nested_run_face_knows_the_face_it_was_opened_in():
+    assert outer_run_face() is None
+    driver = set_resume_continuation_tool("driver_a")
+    outer = current_run_face()
+    assert outer_run_face() is None
+    nested = open_nested_run_face()
+    nested_face = current_run_face()
+    assert outer_run_face() is outer
+    for routing in (_routing("tai42:chained-park:k1"), None):
+        bound = set_chained_resume(routing)
+        assert outer_run_face() is outer
+        reset_chained_resume(bound)
+    deeper = open_nested_run_face()
+    assert outer_run_face() is nested_face
+    reset_resume_continuation_tool(deeper)
+    own = set_resume_continuation_tool("driver_b")
+    assert outer_run_face() is None
+    reset_resume_continuation_tool(own)
+    resumed = set_resumed_lineage(())
+    assert outer_run_face() is None
+    reset_resumed_lineage(resumed)
+    assert outer_run_face() is outer
+    reset_resume_continuation_tool(nested)
+    assert outer_run_face() is None
+    reset_resume_continuation_tool(driver)

@@ -42,6 +42,7 @@ from .records import (
 )
 from .serde import as_str
 from .settle_dues import _StoreSettleDues
+from .waiter_doors import _StoreWaiterDoors
 from .writes import AskWithdrawnError, PruneResult, _StoreWrites
 from .writes_answers import _StoreAnswerWrites
 from .writes_kills import KILL_ACT_ON_ANY, KILL_ACT_ON_PENDING, KillEnqueueResult, _StoreKillWrites
@@ -55,6 +56,7 @@ class InteractionStore(
     _StoreKillWrites,
     _StoreOutcomeWrites,
     _StoreRekeyWrites,
+    _StoreWaiterDoors,
     _StoreParkDues,
     _StoreReads,
     _StoreReaperDues,
@@ -64,7 +66,7 @@ class InteractionStore(
 
     Reassembled over the shared Redis key contract into the one class every ``store.<method>`` call
     site uses. The lifecycle mutations are split across cohesive write mixins (add/slot/prune,
-    answers, kills, outcomes, re-keying), all sharing the addressing primitives in
+    answers, kills, outcomes, re-keying, waiting runs' doors), all sharing the addressing primitives in
     ``_StoreWritesBase``.
     """
 

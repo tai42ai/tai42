@@ -63,8 +63,8 @@ async def run_transformed_tool_with_result(
 
     The transform validates the arguments, applies its hidden constants and refuses a caller that
     passes one. The in-process reveal gate is armed for the run, so the value of a secret-bearing
-    return is that return wrapper-intact (the ``ToolResult`` holding it masked) and a park's is the
-    park object itself; any other result's is its reduction by
+    return is that return wrapper-intact (the ``ToolResult`` holding it masked) and a park's or a
+    ``RunEnd``'s is the object itself; any other result's is its reduction by
     :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per call: a failed
     attempt's gate state never leaks into the next.
     """
@@ -76,8 +76,8 @@ async def run_transformed_tool_with_result(
             result = await tool.run(dict(arguments))
     finally:
         inprocess_reveal_gate.reset(token)
-    if gate.has_park:
-        return TransformedRun(result, gate.park)
+    if gate.has_typed_return:
+        return TransformedRun(result, gate.typed_return)
     if gate.has_payload:
         return TransformedRun(result, gate.payload)
     return TransformedRun(result, _tool_result_value(result))

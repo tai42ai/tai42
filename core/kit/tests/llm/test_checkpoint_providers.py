@@ -12,6 +12,7 @@ from tai42_kit.llm.checkpoint import (
     CheckpointProvider,
     CheckpointProviderFacts,
     UnknownCheckpointProviderError,
+    checkpoint_needed_until,
     checkpoint_park_horizon,
     checkpoint_provider,
     checkpoint_provider_facts,
@@ -207,21 +208,22 @@ def test_facts_that_are_not_a_facts_row_are_refused(restored_checkpoint_provider
         register_checkpoint_provider(Loose)
 
 
-def test_a_store_kept_by_its_keys_ttl_needs_a_saver_with_its_own_waiting(restored_checkpoint_providers):
+@pytest.mark.parametrize("missing", ["saver_with_waiting", "keep_thread"])
+def test_a_store_kept_by_its_keys_ttl_needs_the_hooks_that_set_their_life(restored_checkpoint_providers, missing):
+    async def _hook(self: Any, *args: Any) -> Any:
+        raise NotImplementedError
+
     class Keyed(_Hooks):
         name: ClassVar[str] = "keyed-store"
         facts: ClassVar[CheckpointProviderFacts] = _facts(retention="native_ttl")
 
-    with pytest.raises(
-        ValueError, match=r"'keyed-store' keeps threads by its keys' TTL .* defines no saver_with_waiting"
-    ):
+    for hook in {"saver_with_waiting", "keep_thread"} - {missing}:
+        setattr(Keyed, hook, _hook)
+    with pytest.raises(ValueError, match=rf"'keyed-store' keeps threads by its keys' TTL .* defines no {missing}$"):
         register_checkpoint_provider(Keyed)
 
-    class KeyedWithWaiting(Keyed):
-        async def saver_with_waiting(self, resource: Any, waiting_minutes: int) -> Any:
-            raise NotImplementedError
-
-    register_checkpoint_provider(KeyedWithWaiting)
+    setattr(Keyed, missing, _hook)
+    register_checkpoint_provider(Keyed)
     assert checkpoint_provider_facts("keyed-store").retention == "native_ttl"
 
 
@@ -315,6 +317,15 @@ def test_latest_park_deadline_leaves_the_redelivery_horizon_inside_the_waiting_r
         after = datetime.now(UTC)
     assert deadline is not None
     assert before + keep <= deadline <= after + keep
+
+
+def test_a_checkpoint_is_needed_a_redelivery_horizon_past_the_deadline():
+    from tai42_contract.app import tai42_app
+
+    deadline = datetime(2031, 1, 2, tzinfo=UTC)
+    app = SimpleNamespace(interactions=SimpleNamespace(redelivery_horizon_seconds=lambda: 3600))
+    with tai42_app.bound(app):
+        assert checkpoint_needed_until(deadline) == deadline + timedelta(hours=1)
 
 
 @pytest.mark.parametrize("provider", ["sqlite", "memory"])

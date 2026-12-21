@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_due
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -38,8 +38,10 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
     # The detached fire's own client (the clear of the durable due-record) opens
     # through the continuation module's seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)

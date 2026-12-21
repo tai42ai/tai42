@@ -403,7 +403,7 @@ async def ask(
     park_binding = park.resolve_async_continuation(to) if mode == "async" else park.AsyncParkBinding()
 
     # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
-    # kind (no callback ticket, no external link, no channel delivery, no re-park notice). Its
+    # kind (no callback ticket, no external link, no channel delivery). Its
     # question fields are shape-validated above but not acted on; its answer is handed back by
     # the run that resolves it.
     caller_addressed = to == "caller"
@@ -443,13 +443,6 @@ async def ask(
         # answer (either door) or the expiry reaper resumes work by running the stored
         # generic continuation as the stored identity.
         if mode == "async":
-            # A CHAINED caller waiting on this run inherited ITS horizon from the run's
-            # previous ask, so tell it this park's deadline. Fired only for a re-park of a run
-            # a chained caller waits on (a first park and the dispatcher's own park notify
-            # nothing) and only once the park is persisted — never for a caller-addressed ask,
-            # which performs no send of any kind.
-            if not caller_addressed:
-                await park.notify_repark(expiry_at, interaction_id=interaction_id)
             # The sentinel names the resume continuation this park was stamped with, so a
             # caller that would adopt the park as its OWN suspended state can check it owns
             # it instead of parking behind a resume fired elsewhere. ``caller_interaction_ids``

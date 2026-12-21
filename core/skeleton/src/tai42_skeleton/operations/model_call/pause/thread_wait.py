@@ -23,7 +23,7 @@ from tai42_skeleton.interactions.kill import kill_run_if_pending
 from tai42_skeleton.interactions.parked_runs import open_run_parks
 from tai42_skeleton.operations.model_call.errors import OwnRunsPauseError
 from tai42_skeleton.operations.model_call.pause.index import pause_index, pause_index_configured
-from tai42_skeleton.operations.model_call.pause.takedown import end_step
+from tai42_skeleton.operations.model_call.pause.takedown import abort_step
 from tai42_skeleton.operations.model_call.thread_lease import WaitBound, held_for_drive, refuse_own_calls_thread
 from tai42_skeleton.operations.model_call.thread_store import CallThread
 
@@ -49,7 +49,7 @@ async def _end_unheld_step(thread_key: str, step: str, entry: dict | None) -> No
         return
     try:
         if await index.read_barrier(thread_key, step) is not None:
-            await end_step(lease, UNHELD_STEP_CAUSE, entry=entry)
+            await abort_step(lease, UNHELD_STEP_CAUSE, entry=entry)
     finally:
         await lease.close()
 

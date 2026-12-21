@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
     from tai42_kit.llm.checkpoint.providers import CheckpointProvider
 
-CHECKPOINT_STORE_FORMAT_GENERATION: Final[int] = 4
+CHECKPOINT_STORE_FORMAT_GENERATION: Final[int] = 5
 
 
 class CheckpointStoreFormatError(RuntimeError):

@@ -303,11 +303,11 @@ class _StoreWrites(_StoreWritesBase):
         without re-reading the request; a kill copies ``chain_keys`` onto its kill-due record.
         ``run_delivery_id`` also indexes the park under its run (``run_parks_key``), so a kill
         of any park of the run reaches every other.
-        ``deferred_binding`` (the door's merged binding, JSON), ``run_input`` (the input it saw,
-        JSON) and ``door_id`` are copied the same way, so the reaper's redelivery applies the
-        deferred UPDATES at the run's real terminal, and ``deferred_output_stages`` (JSON) so it
-        applies the captured preset output stages. ``session`` (a session's ask) is copied the same way,
-        so every drive of its continuation knows the park names a session, not a run.
+        ``deferred_binding`` (the door's state binding with what its updates read, JSON) is copied the
+        same way, so the reaper's redelivery applies the deferred UPDATES at the run's real terminal, and
+        ``deferred_output_stages`` (JSON) so it applies the captured preset output stages. ``session``
+        (a session's ask) is copied the same way, so every drive of its continuation knows the park
+        names a session, not a run.
         """
         if to != "user":
             state_mapping["to"] = to
@@ -322,10 +322,10 @@ class _StoreWrites(_StoreWritesBase):
             "delivery": delivery.model_dump_json() if delivery is not None else None,
             "run_delivery_id": run_delivery_id,
             "deferred_binding": (
-                request.deferred_binding.model_dump_json() if request.deferred_binding is not None else None
+                # ``json.dumps`` refuses a date or a set in the run input; the model's own dump would store it
+                # as text or a list, and the updates would read that.
+                json.dumps(request.deferred_binding.model_dump()) if request.deferred_binding is not None else None
             ),
-            "run_input": json.dumps(request.run_input) if request.run_input is not None else None,
-            "door_id": request.door_id,
             "session": request.session,
             "deferred_output_stages": (
                 request.deferred_output_stages.model_dump_json() if request.deferred_output_stages is not None else None

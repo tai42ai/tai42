@@ -20,6 +20,7 @@ import pytest
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import (
     AnswerFormat,
+    DeferredBinding,
     InteractionRequest,
     RunTerminalFailed,
     SuspendedInteraction,
@@ -45,7 +46,7 @@ from tai42_kit.time_testing import park_until
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_due
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import helper as helper_module
@@ -96,7 +97,7 @@ def _wire(monkeypatch, fake: FakeRedis) -> SimpleNamespace:
 
     _ctx = client_ctx_yielding(fake)
 
-    for module in (ops, helper_module, continuation_module, kill_module):
+    for module in (ops, helper_module, continuation_module, continuation_due, kill_module):
         monkeypatch.setattr(module, "client_ctx", _ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     # The bound execution identity would otherwise drive run_tool through the real access-control
@@ -174,10 +175,11 @@ async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypa
             # The park captured the door's merged binding + run input + door id.
             state = await wired.store.get_state(wired.fake, iid)
             assert state is not None
-            assert state.request.deferred_binding is not None
-            assert state.request.run_input is not None
-            assert state.request.run_input["x"] == 5
-            assert state.request.door_id == "pp"
+            deferred = state.request.deferred_binding
+            assert deferred is not None
+            assert deferred.run_input["x"] == 5
+            assert deferred.door_id == "pp"
+            assert deferred.run_delivery_id == state.request.run_delivery_id
 
             # The run reaches its real terminal with a clean output; the deferred update now applies.
             monkeypatch.setattr(continuation_module, "_run_continuation", _terminal_stub({"ok": 7}))
@@ -292,9 +294,9 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
         expiry_at=deadline,
         on_expiry="resume",
         run_delivery_id="rd-1",
-        deferred_binding=binding,
-        run_input={"x": 5, "n": 4},
-        door_id="pp",
+        deferred_binding=DeferredBinding(
+            binding=binding, run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-1"
+        ),
     )
     await wired.store.add(wired.fake, req, idle_ttl=86400, continuation_fingerprint="fp-1", run_delivery_id="rd-1")
     # Block the fire so the continuation-due record stands to be inspected before it is cleared.
@@ -312,9 +314,7 @@ async def test_answer_copies_deferred_binding_into_the_continuation_due(monkeypa
         wired.fake, "d1", now + timedelta(hours=2), backoff_base_ms=1000, backoff_cap_ms=10000
     )
     assert isinstance(due, ContinuationDue)
-    assert due.deferred_binding is not None
-    assert due.run_input == {"x": 5, "n": 4}
-    assert due.door_id == "pp"
+    assert due.deferred_binding == req.deferred_binding
     release.set()
     await await_continuation_tasks()
 
@@ -344,9 +344,9 @@ async def test_reaper_redelivery_applies_the_deferred_binding(monkeypatch, fake_
                 attempts=0,
                 deadline_ms=0,
                 run_delivery_id="rd-9",
-                deferred_binding=_door_binding(),
-                run_input={"x": 5, "n": 4},
-                door_id="pp",
+                deferred_binding=DeferredBinding(
+                    binding=_door_binding(), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-9"
+                ),
             )
             await _seed_ticket(wired, "rd1")
             continuation_dispatch_module.redeliver_continuation(wired.store, due)
@@ -379,9 +379,9 @@ async def test_failed_terminal_applies_no_deferred_updates(monkeypatch, fake_red
                 attempts=0,
                 deadline_ms=0,
                 run_delivery_id="rd-f",
-                deferred_binding=_door_binding(),
-                run_input={"x": 5, "n": 4},
-                door_id="pp",
+                deferred_binding=DeferredBinding(
+                    binding=_door_binding(), run_input={"x": 5, "n": 4}, door_id="pp", run_delivery_id="rd-f"
+                ),
             )
             continuation_dispatch_module.redeliver_continuation(wired.store, due)
             await await_continuation_tasks()
@@ -415,9 +415,9 @@ async def test_person_erase_scrubs_the_stored_run_input(monkeypatch, fake_redis)
         on_expiry="resume",
         run_delivery_id="rd-pe",
         continuation_state_context=ctx,
-        deferred_binding=_door_binding(),
-        run_input={"ssn": "secret-person-data"},
-        door_id="pp",
+        deferred_binding=DeferredBinding(
+            binding=_door_binding(), run_input={"ssn": "secret-person-data"}, door_id="pp", run_delivery_id="rd-pe"
+        ),
     )
     await wired.store.add(
         wired.fake,
@@ -430,9 +430,9 @@ async def test_person_erase_scrubs_the_stored_run_input(monkeypatch, fake_redis)
     # The run input is stored on the state hash before the erase.
     state = await wired.store.get_state(wired.fake, "pe1")
     assert state is not None
-    assert state.request.run_input == {"ssn": "secret-person-data"}
-    raw = await wired.fake.hget(wired.store.state_key("pe1"), "run_input")
-    assert raw is not None
+    assert state.request == req
+    raw = await wired.fake.hget(wired.store.state_key("pe1"), "deferred_binding")
+    assert "secret-person-data" in raw
 
     reached = await helper_module.cancel_parks_for_thread(
         "bridge:@person:alice", also_subjects=[("person", "alice")], reason="person_erased"
@@ -440,7 +440,7 @@ async def test_person_erase_scrubs_the_stored_run_input(monkeypatch, fake_redis)
     assert "pe1" in reached
     # The state hash is gone — the run input left with it.
     assert await wired.store.get_state(wired.fake, "pe1") is None
-    assert await wired.fake.hget(wired.store.state_key("pe1"), "run_input") is None
+    assert await wired.fake.hget(wired.store.state_key("pe1"), "deferred_binding") is None
 
 
 async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkeypatch, fake_redis):
@@ -497,18 +497,18 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                     run_delivery_id="rd-rp",
                     candidates=None,
                     receives_outcome=False,
-                    deferred_binding=binding,
-                    run_input={"x": 5},
-                    door_id="pp",
+                    deferred_binding=DeferredBinding(
+                        binding=binding, run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
+                    ),
                 )
                 assert isinstance(park_b, SuspendedInteraction)
                 # The re-park carried the per-run binding forward, keyed on the SAME run delivery
                 # identity (so the final apply dedups across the re-park).
                 state_b = await wired.store.get_state(wired.fake, park_b.interaction_id)
                 assert state_b is not None
-                assert state_b.request.deferred_binding is not None
-                assert state_b.request.run_input == {"x": 5}
-                assert state_b.request.door_id == "pp"
+                assert state_b.request.deferred_binding == DeferredBinding(
+                    binding=binding, run_input={"x": 5}, door_id="pp", run_delivery_id="rd-rp"
+                )
                 assert state_b.request.run_delivery_id == "rd-rp"
 
                 # Drive the second park to its clean terminal, off its OWN stored fields — the door
@@ -532,8 +532,6 @@ async def test_re_park_carries_the_deferred_binding_to_the_final_terminal(monkey
                     candidates=None,
                     receives_outcome=False,
                     deferred_binding=state_b.request.deferred_binding,
-                    run_input=state_b.request.run_input,
-                    door_id=state_b.request.door_id,
                 )
             finally:
                 _unbind_driver(tokens)

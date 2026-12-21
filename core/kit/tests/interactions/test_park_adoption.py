@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
@@ -18,7 +19,6 @@ from tai42_contract.interactions import (
     CHAINED_PARK_KEY_PREFIX,
     CHAINED_PARK_TOKEN_KEY,
     PARK_COMPLETION_FAILED,
-    PARK_COMPLETION_REPARKED,
     PARK_COMPLETION_SUCCEEDED,
     ChainedResume,
     NestedParkOwnershipError,
@@ -34,15 +34,12 @@ from tai42_contract.interactions import (
 )
 
 from tai42_kit.interactions.park_adoption import (
-    PARK_SUPERSEDED_OUTCOME,
     assert_park_adoptable,
     attach_chained_park,
     chained_park_claims,
     is_chained_park_key,
     new_chained_park_key,
-    repark_notice,
     resolve_park_adoption,
-    supersede_chain_notice,
     terminal_chain_notice,
 )
 
@@ -225,15 +222,14 @@ def test_an_unchained_dispatch_still_refuses_a_nested_runs_park():
     assert error_kind(caught.value) is ErrorKind.CONFLICT
 
 
-def test_a_bound_door_completion_without_chain_routing_neither_chains_nor_notifies():
+def test_a_bound_door_completion_without_chain_routing_does_not_chain():
     # A door's own delivery binding is not a chain: with no chain routing bound, a nested run's
-    # park is refused exactly as with nothing bound, and a re-park raises no horizon notice.
+    # park is refused exactly as with nothing bound.
     resume = set_resume_continuation_tool("agent_resume")
     completion = set_park_completion("conversation_deliver", {"route_name": "chat"})
     try:
         with pytest.raises(NestedParkOwnershipError):
             resolve_park_adoption("nested_driver_resume", interaction_id="i1", tool_name="run_target", expiry_at=None)
-        assert repark_notice(datetime(2030, 1, 1, tzinfo=UTC)) is None
     finally:
         reset_park_completion(completion)
         reset_resume_continuation_tool(resume)
@@ -363,38 +359,6 @@ def test_the_claims_ledger_is_closed_outside_a_drive():
         reset_resume_continuation_tool(resume)
 
 
-def test_a_repark_notice_is_none_with_no_chain_routing_bound():
-    # Nothing bound: no chain routing, so no horizon notice fires.
-    assert repark_notice(datetime(2030, 1, 1, tzinfo=UTC)) is None
-
-
-def test_a_repark_notice_carries_the_chain_key_the_new_deadline_and_the_status():
-    deadline = datetime(2030, 1, 1, tzinfo=UTC)
-    completion = _chain("tai42:chained-park:k1")
-    try:
-        notice = repark_notice(deadline)
-    finally:
-        reset_chained_resume(completion)
-    assert notice is not None
-    tool, payload = notice
-    assert tool == _CHAIN_TOOL
-    assert payload[CHAINED_PARK_TOKEN_KEY] == "tai42:chained-park:k1"
-    assert payload["expiry_at"] == deadline.isoformat()
-    # The one NON-terminal status: the run did not finish, it re-parked on a new ask.
-    assert payload["status"] == PARK_COMPLETION_REPARKED
-    assert PARK_COMPLETION_REPARKED not in {PARK_COMPLETION_SUCCEEDED, PARK_COMPLETION_FAILED}
-
-
-def test_a_repark_notice_renders_a_deadline_less_park_as_none():
-    completion = _chain("tai42:chained-park:k1")
-    try:
-        notice = repark_notice(None)
-    finally:
-        reset_chained_resume(completion)
-    assert notice is not None
-    assert notice[1]["expiry_at"] is None
-
-
 def test_attaching_a_claim_drops_it_from_the_ledger():
     resume = set_resume_continuation_tool("agent_resume")
     try:
@@ -443,13 +407,13 @@ def test_a_failed_terminal_carries_its_outcome_under_the_failed_status() -> None
     assert payload["status"] == PARK_COMPLETION_FAILED
 
 
-def test_a_superseded_routing_ends_failed_with_the_take_over_outcome() -> None:
-    tool, payload = supersede_chain_notice(_ROUTING)
+@pytest.mark.parametrize("end", [{"answer": 1}, RunFailed(outcome={"error": "down"})], ids=["succeeded", "failed"])
+def test_the_notes_of_an_end_ride_beside_it(end: Any) -> None:
+    _tool, bare = terminal_chain_notice(_ROUTING, end)
 
-    assert tool == "probe_chain_deliver"
-    assert set(payload) == {CHAINED_PARK_TOKEN_KEY, "result", "status"}
-    assert payload["result"] == PARK_SUPERSEDED_OUTCOME
-    assert payload["status"] == PARK_COMPLETION_FAILED
+    _tool, payload = terminal_chain_notice(_ROUTING, end, ["n"])
+
+    assert payload == {**bare, "notes": ["n"]}
 
 
 # --- a neutral driver exercising adopt, chain and refuse through one nested dispatch ----------
@@ -496,18 +460,10 @@ def test_a_driver_adopts_its_own_park_chains_a_nested_one_and_refuses_an_unchain
     assert chained == routing.chain_key
     assert driver.parks == {"i-own": "probe_resume", routing.chain_key: "probe_resume"}
 
-    # The nested run, still under the chain routing, re-parks and then terminates: both fires carry
-    # the chain key the driver's park is recorded under, so the delivery tool reverses them to it.
-    token = set_chained_resume(routing)
-    try:
-        notice = repark_notice(datetime(2030, 1, 1, tzinfo=UTC))
-    finally:
-        reset_chained_resume(token)
-    assert notice is not None
-    terminal = terminal_chain_notice(routing, {"done": True})
-    for tool, payload in (notice, terminal):
-        assert tool == "probe_chain_deliver"
-        assert payload[CHAINED_PARK_TOKEN_KEY] in driver.parks
-    assert set(notice[1]) == {CHAINED_PARK_TOKEN_KEY, "expiry_at", "status"}
-    assert set(terminal[1]) == {CHAINED_PARK_TOKEN_KEY, "result", "status"}
+    # The nested run's end fires with the chain key the driver's park is recorded under, so the delivery tool
+    # reverses it to that park.
+    tool, payload = terminal_chain_notice(routing, {"done": True})
+    assert tool == "probe_chain_deliver"
+    assert payload[CHAINED_PARK_TOKEN_KEY] in driver.parks
+    assert set(payload) == {CHAINED_PARK_TOKEN_KEY, "result", "status"}
     assert get_resume_continuation_tool() is None

@@ -55,6 +55,7 @@ from ._continuation_support import (
     owe_continuation,
     seed_due,
 )
+from ._neutral_driver import park_seams
 from ._states_chokepoint import completed_origins, door_binding, serve_states_chokepoint
 
 # A park that captured a subject and an actor, and the context its run resumes under.
@@ -112,7 +113,7 @@ class _Tools:
 
 def _wire_tools(monkeypatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools(handlers)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams()))
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return tools
 
@@ -884,7 +885,7 @@ async def test_permanent_giveup_delivers_failed_off_the_stored_delivery(wired, m
         run_delivery_id="rd-g",
         delivery=DeliveryAddress(tool="deliver_tool", context=None),
     )
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request))
+    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, request), at_bound=False)
     fire = next(c for c in tools.calls if c["key"] == "deliver_tool")
     assert fire["arguments"]["status"] == PARK_COMPLETION_FAILED
     assert fire["arguments"]["completion_id"] == run_completion_id("rd-g")

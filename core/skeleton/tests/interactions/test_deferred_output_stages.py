@@ -1,7 +1,7 @@
 """The output stages a park captured, applied where each preset's result reappears after the resume.
 
 An answer stage maps the answer before the driver's continuation receives it; its refusal ends the
-park through the driver's give-up handler, or FAILED with none. A terminal stage maps the resumed
+park through the give-up of the driver holding it, or FAILED with none. A terminal stage maps the resumed
 drive's terminal before the deferred binding reads it and before it is delivered; its refusal is
 the run's FAILED. A chained stage settles a chained run's terminal before it fires along its
 routing. The stages ride the stored request, the answer claim and the continuation-due record, so
@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
@@ -23,6 +22,7 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     AnswerFormat,
+    DeferredBinding,
     DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
@@ -34,7 +34,7 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure, ParkGiveUpOutcome, register_park_giveup_handler
+from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -59,21 +59,14 @@ from ._continuation_support import (
     owe_continuation,
     seed_due,
 )
-
-
-class _TypedOutcome(BaseModel):
-    """A typed outcome a give-up handler answers with."""
-
-    kind: str = "typed_outcome"
-    limit: int
-
+from ._neutral_driver import neutral_driver, park_seams
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
 ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 
 
-pytestmark = pytest.mark.usefixtures("park_giveup_handlers_isolated")
+pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
 
 
 def _failing(preset: str = "p") -> PresetOutputStage:
@@ -114,7 +107,7 @@ class _Tools:
 
 def _wire_tools(monkeypatch: pytest.MonkeyPatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools({"deliver_tool": lambda _a: None, **handlers})
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=park_seams()))
     return tools
 
 
@@ -122,8 +115,8 @@ def _wire_tools(monkeypatch: pytest.MonkeyPatch, handlers: dict[str, Any]) -> _T
 def applied(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
-    async def _apply(**kwargs: Any) -> None:
-        calls.append(kwargs)
+    async def _apply(deferred: Any, output: Any) -> None:
+        calls.append({"deferred": deferred, "output": output})
 
     monkeypatch.setattr(continuation_module, "apply_deferred_binding", _apply)
     monkeypatch.setattr(delivery_ladder_module, "apply_deferred_binding", _apply)
@@ -186,7 +179,7 @@ async def test_an_answer_stage_skips_the_expiry_answer(wired, monkeypatch) -> No
     }
 
 
-async def test_an_answer_stage_refusal_with_no_handler_delivers_failed(wired, monkeypatch) -> None:
+async def test_an_answer_stage_refusal_with_no_driver_holding_the_park_delivers_failed(wired, monkeypatch) -> None:
     tools = _wire_tools(monkeypatch, {"resume_tool": lambda a: "never"})
     await _drive(wired, PresetParkStages(answer=[_failing()]))
     assert tools.arguments_of("resume_tool") == []
@@ -196,15 +189,15 @@ async def test_an_answer_stage_refusal_with_no_handler_delivers_failed(wired, mo
     assert "reply" not in fire
 
 
-async def test_an_answer_stage_refusal_hands_the_handler_the_typed_failure(wired, monkeypatch) -> None:
+async def test_an_answer_stage_refusal_hands_the_driver_the_typed_failure(wired, monkeypatch) -> None:
     _wire_tools(monkeypatch, {})
     seen: list[ParkGiveUpFailure] = []
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
         seen.append(failure)
-        return ParkGiveUpOutcome(RunFailed(outcome=dict(failure.outcome)))
+        return RunFailed(outcome=dict(failure.outcome))
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-1")
     await _drive(wired, PresetParkStages(answer=[_failing()]))
     assert seen == [
         ParkGiveUpFailure(
@@ -213,22 +206,23 @@ async def test_an_answer_stage_refusal_hands_the_handler_the_typed_failure(wired
             "PresetOutputError",
             ErrorKind.UPSTREAM_ERROR,
             False,
+            answer_abandoned=False,
         )
     ]
 
 
-def _replying_handler() -> None:
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome(RunFailed(outcome={"handled": True}, reply="The run could not go on."))
+async def _replying_driver() -> None:
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return RunFailed(outcome={"handled": True}, reply="The run could not go on.")
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-1")
 
 
-async def test_a_handlers_failure_reaches_a_live_receiver_with_its_reply_and_no_deferred_binding(
+async def test_a_drivers_failure_reaches_a_live_receiver_with_its_reply_and_no_deferred_binding(
     wired, monkeypatch, applied
 ) -> None:
     _wire_tools(monkeypatch, {})
-    _replying_handler()
+    await _replying_driver()
     with pytest.raises(RunTerminalFailed) as raised:
         await _drive(wired, PresetParkStages(answer=[_failing()]), receives_outcome=True)
     assert raised.value.outcome == {"handled": True}
@@ -236,11 +230,11 @@ async def test_a_handlers_failure_reaches_a_live_receiver_with_its_reply_and_no_
     assert applied == []
 
 
-async def test_a_handlers_failure_is_delivered_failed_with_its_reply_without_a_receiver(
+async def test_a_drivers_failure_is_delivered_failed_with_its_reply_without_a_receiver(
     wired, monkeypatch, applied
 ) -> None:
     tools = _wire_tools(monkeypatch, {})
-    _replying_handler()
+    await _replying_driver()
     await _drive(wired, PresetParkStages(answer=[_failing()]))
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
@@ -249,32 +243,17 @@ async def test_a_handlers_failure_is_delivered_failed_with_its_reply_without_a_r
     assert applied == []
 
 
-async def test_a_handlers_success_after_an_answer_stage_refusal_passes_the_terminal_stage(wired, monkeypatch) -> None:
+async def test_a_drivers_success_after_an_answer_stage_refusal_passes_the_terminal_stage(wired, monkeypatch) -> None:
     tools = _wire_tools(monkeypatch, {})
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome("recovered")
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return "recovered"
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-1")
     await _drive(wired, PresetParkStages(answer=[_failing()], terminal=[_mapping("{v: .}", "door")]))
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == {"v": "recovered"}
-
-
-async def test_a_handlers_typed_outcome_after_an_answer_stage_refusal_reaches_the_terminal_stage_as_json(
-    wired, monkeypatch
-) -> None:
-    tools = _wire_tools(monkeypatch, {})
-
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome(_TypedOutcome(limit=25))
-
-    register_park_giveup_handler(_handler)
-    await _drive(wired, PresetParkStages(answer=[_failing()], terminal=[_mapping("{v: .limit}", "door")]))
-    fire = _delivered(tools)
-    assert fire["status"] == PARK_COMPLETION_SUCCEEDED
-    assert fire["result"] == {"v": 25}
 
 
 async def _ending_of(wired: SimpleNamespace, tools: _Tools, stages: PresetParkStages, receives_outcome: bool) -> Any:
@@ -286,7 +265,7 @@ async def _ending_of(wired: SimpleNamespace, tools: _Tools, stages: PresetParkSt
 
 
 @pytest.mark.parametrize("receives_outcome", [False, True], ids=["receiver-less", "live receiver"])
-async def test_a_handlers_value_a_drive_would_refuse_ends_the_park_as_the_refused_drive_does(
+async def test_a_drivers_value_a_drive_would_refuse_ends_the_park_as_the_refused_drive_does(
     wired, monkeypatch, receives_outcome
 ) -> None:
     def _refused_drive(_arguments: dict[str, Any]) -> Any:
@@ -295,10 +274,10 @@ async def test_a_handlers_value_a_drive_would_refuse_ends_the_park_as_the_refuse
     drive_tools = _wire_tools(monkeypatch, {"resume_tool": _refused_drive})
     refused_drive = await _ending_of(wired, drive_tools, PresetParkStages(), receives_outcome)
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome({"text": "a\ud800b"})
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return {"text": "a\ud800b"}
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-1")
     giveup_tools = _wire_tools(monkeypatch, {})
     refused_giveup = await _ending_of(wired, giveup_tools, PresetParkStages(answer=[_failing()]), receives_outcome)
 
@@ -333,9 +312,9 @@ async def test_a_mapped_terminal_reaches_the_deferred_binding_and_the_delivery(w
         run_delivery_id="rd-1",
         candidates=None,
         receives_outcome=False,
-        deferred_binding=binding,
-        run_input={"k": "v"},
-        door_id="door-1",
+        deferred_binding=DeferredBinding(
+            binding=binding, run_input={"k": "v"}, door_id="door-1", run_delivery_id="rd-1"
+        ),
         output_stages=PresetParkStages(terminal=[_mapping("{mapped: .raw}")]),
     )
     assert [call["output"] for call in applied] == [{"mapped": 3}]
@@ -434,12 +413,14 @@ def _request(stages: PresetParkStages | None) -> InteractionRequest:
 async def test_a_give_up_success_passes_the_terminal_stage(wired, monkeypatch) -> None:
     tools = _wire_tools(monkeypatch, {})
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome("the caller's answer")
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return "the caller's answer"
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-g")
     stages = PresetParkStages(terminal=[_mapping("{v: .}")])
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request(stages)))
+    await giveup_delivery.deliver_park_giveup(
+        wired.store, await owe_continuation(wired, _request(stages)), at_bound=False
+    )
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_SUCCEEDED
     assert fire["result"] == {"v": "the caller's answer"}
@@ -448,29 +429,31 @@ async def test_a_give_up_success_passes_the_terminal_stage(wired, monkeypatch) -
 async def test_a_give_up_success_the_terminal_stage_refuses_is_delivered_failed(wired, monkeypatch) -> None:
     tools = _wire_tools(monkeypatch, {})
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
-        return ParkGiveUpOutcome("the caller's answer")
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
+        return "the caller's answer"
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-g")
     await giveup_delivery.deliver_park_giveup(
-        wired.store, await owe_continuation(wired, _request(PresetParkStages(terminal=[_failing()])))
+        wired.store, await owe_continuation(wired, _request(PresetParkStages(terminal=[_failing()]))), at_bound=False
     )
     fire = _delivered(tools)
     assert fire["status"] == PARK_COMPLETION_FAILED
     assert fire["result"] == preset_output_failed_outcome("p", MAP_FAILED)
 
 
-async def test_a_give_up_handler_reads_the_chained_stages_of_the_park(wired, monkeypatch) -> None:
+async def test_a_drivers_give_up_reads_the_chained_stages_of_the_park(wired, monkeypatch) -> None:
     _wire_tools(monkeypatch, {})
     seen: list[Any] = []
 
-    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome:
+    async def _handler(interaction_id: str, failure: ParkGiveUpFailure) -> Any:
         seen.append(await settle_chained_terminal(KEY, RunFailed(outcome=dict(failure.outcome))))
-        return ParkGiveUpOutcome(seen[-1])
+        return seen[-1]
 
-    register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-g")
     stages = PresetParkStages(chained={KEY: [_mapping("{v: .}")]})
-    await giveup_delivery.deliver_park_giveup(wired.store, await owe_continuation(wired, _request(stages)))
+    await giveup_delivery.deliver_park_giveup(
+        wired.store, await owe_continuation(wired, _request(stages)), at_bound=False
+    )
     assert seen == [RunFailed(outcome={"tai42:resume_abandoned": True})]
 
 

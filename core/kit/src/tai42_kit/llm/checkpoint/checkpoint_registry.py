@@ -11,6 +11,7 @@ from tai42_kit.llm.checkpoint.checkpoint import (
 )
 from tai42_kit.llm.checkpoint.ledger import FinishedThreadLedger
 from tai42_kit.llm.checkpoint.retention import ThreadRetention
+from tai42_kit.llm.settings import llm_provider_settings
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 
 
@@ -52,6 +53,15 @@ class CheckpointRegistry(ResourceRegistry):
     async def ledger(self, provider: str, conn_string: str | None) -> FinishedThreadLedger:
         """Return the finished-thread ledger of the ``provider::conn_string`` store."""
         return (await self.resource(provider, conn_string)).ledger
+
+
+def configured_store(provider: str | None, conn_string: str | None) -> tuple[str, str | None]:
+    """The provider and connection string of the store a caller names, each ``None`` the deployment's configured one."""
+    settings = llm_provider_settings()
+    return (
+        settings.checkpoint if provider is None else provider,
+        settings.checkpoint_conn_string if conn_string is None else conn_string,
+    )
 
 
 _registries: LoopRegistryMap[CheckpointRegistry] = LoopRegistryMap(CheckpointRegistry)

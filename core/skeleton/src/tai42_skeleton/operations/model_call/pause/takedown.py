@@ -1,13 +1,14 @@
-"""Ending one paused step of one run without resuming it: its thread written, then the step finalized.
+"""Ending one paused step of one run without resuming it: its thread written, and the step's end.
 
 Before a step is ended, each member's tool call place in the thread is written with the answer the step buffered for
 it, as the resume would have put it, else ``withdrawn: <cause>``; so no thread keeps a pause marker after a takedown.
-A thread that no longer holds the step is written nothing, and the step is ended all the same. The kill handler, the
-give-up handler, a later call on the thread and a drive that left its own step end a step through this one module.
+A thread that no longer holds the step is written nothing, and the step is ended all the same. A kill and a give-up of
+the step, a later call on the thread and a drive that left its own step end a step through this one module.
 
 What the thread's latest step holds marked beyond the members is what a lost drive of the run left: it is read with the
-members' places and taken down once the step's end is recorded, beside what a drive that raised kept of its own. A
-later call that ends the pauses a thread was left with takes down what they marked by the same rule.
+members' places and taken down beside what a drive that raised kept of its own: once the step's end is recorded where
+this module records it, before where the kit records it after the driver's act. A later call that ends the pauses a
+thread was left with takes down what they marked by the same rule.
 """
 
 from __future__ import annotations
@@ -157,7 +158,7 @@ async def _end_left_step(paused: PausedStep) -> None:
         if await index.read_barrier(paused.thread_key, paused.step) is None:
             return
         async with index.claim(paused.thread_key, paused.step) as lease:
-            await end_step(lease, LEFT_STEP_CAUSE, entry=None)
+            await abort_step(lease, LEFT_STEP_CAUSE, entry=None)
     except (DriveInProgressError, PauseBarrierNotFoundError):
         return
     except Exception:
@@ -187,12 +188,23 @@ async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
         await mark_minted_thread_finished(entry["provider"], entry["stored_name"])
 
 
-async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> RunFailed:
-    """End the one step ``lease`` holds as a takedown: its thread written, the step aborted.
+async def end_step(lease: DriveLease, barrier: Barrier, cause: str, *, entry: Mapping[str, Any]) -> RunFailed:
+    """End the one step ``lease`` holds as a takedown, its end left to its caller to record; return that end.
+
+    Its thread is written, the thread minted for the run marked finished, and what the thread held marked beyond the
+    step taken down. ``entry`` is an entry of the step.
+    """
+    left = await write_member_ends(lease.thread_id, barrier, cause)
+    await finish_minted_thread(entry)
+    await end_left((), DrivePause(), left)
+    return aborted_outcome(cause)
+
+
+async def abort_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | None) -> None:
+    """End the one step ``lease`` holds as a takedown, with no run told: its thread written, the step aborted.
 
     What its thread held marked beyond the step is taken down after. ``entry`` is an entry of the step, by which a
-    thread minted for the run is marked finished; ``None`` where none is left, or where the run's own end marks the
-    thread. Returns the step's end.
+    thread minted for the run is marked finished; ``None`` where none is left.
     """
     index = pause_index()
     barrier = await index.read_barrier(lease.thread_id, lease.step)
@@ -200,16 +212,22 @@ async def end_step(lease: DriveLease, cause: str, *, entry: Mapping[str, Any] | 
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
     left = await write_member_ends(lease.thread_id, barrier, cause)
     ended = aborted_outcome(cause)
-    await index.finalize(lease, member_ids=list(barrier.expected), resolution="aborted", value=ended)
+    await index.finalize(
+        lease,
+        member_ids=list(barrier.expected),
+        resolution="aborted",
+        value=ended,
+        fields_read=barrier.fields_read(),
+    )
     if entry is not None:
         await finish_minted_thread(entry)
     await end_left((), DrivePause(), left)
-    return ended
 
 
 __all__ = [
     "LEFT_STEP_CAUSE",
     "ThreadLeft",
+    "abort_step",
     "aborted_outcome",
     "end_left",
     "end_step",

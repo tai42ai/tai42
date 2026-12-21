@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import DeliveryAddress
+from tai42_contract.interactions import DeferredBinding, DeliveryAddress
 from tai42_contract.states import (
     AttachBody,
     StateBinding,
@@ -101,6 +101,10 @@ async def _apply(svc: StatesService, binding: StateBinding, *, scope: str | None
     await apply_binding_updates(binding_app(svc), binding, {}, "done", "door-1", idempotency_scope=scope)
 
 
+def _in_force(binding: StateBinding) -> DeferredBinding:
+    return DeferredBinding(binding=binding, run_input={}, door_id="door-1", run_delivery_id="rd-1")
+
+
 class _AddressDownOnce:
     """The tools facet of an address that fails its first fire and takes every later one."""
 
@@ -123,9 +127,7 @@ async def _deliver(binding: StateBinding) -> None:
         delivery=DeliveryAddress(tool="deliver_tool", context=None),
         run_delivery_id="rd-1",
         candidates=None,
-        deferred_binding=binding,
-        run_input={},
-        door_id="door-1",
+        deferred_binding=_in_force(binding),
     )
 
 

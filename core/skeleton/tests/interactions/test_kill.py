@@ -1,8 +1,8 @@
 """The kill: the one seam every withdrawal door routes through, and it ends the whole run.
 
 A kill revokes the named park and every other park of its run (prune, ticket, channel, kill-due)
-before any driver is told, then fires every driver's handler on each key of the run and delivers
-the run's single terminal once through the platform ladder — durably, so whatever is not ready is
+before any driver is told, then kills each park through the driver holding it, and every run waiting
+for it, and delivers the run's single terminal once through the platform ladder — durably, so whatever is not ready is
 finished by the reaper and the door never fails once its own park is revoked. The four
 conversation teardown doors (thread/person/route delete, person merge), the cancel doors and the
 expiry reaper's ``on_expiry="kill"`` branch all reach it.
@@ -10,6 +10,7 @@ expiry reaper's ``on_expiry="kill"`` branch all reach it.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -20,14 +21,14 @@ from tai42_contract.channels import ChannelSettlement, SendOutcome
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     AnswerFormat,
+    ChainedResume,
     DeliveryAddress,
     InteractionRequest,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.interactions import park_kill as kit_park_kill
-from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.interactions.park_kill import ParkKillNotReadyError, register_park_kill_handler
+from tai42_kit.interactions.park_drivers import ParkKillNotReadyError
+from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.interactions import authorization, continuation_frame
@@ -43,6 +44,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, drive_resumed_run, make_wired, record_frame_binds
+from ._neutral_driver import NeutralDriver, neutral_driver, park_seams
 from ._owed_record_time import age_owed_record, now_ms, use_one_minute_horizon
 
 
@@ -67,11 +69,15 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
 
 
 @pytest.fixture
-def kill_handlers(monkeypatch):
-    # A fresh, isolated handler list per test (the seam is a process-global registry).
-    handlers: list[Any] = []
-    monkeypatch.setattr(kit_park_kill, "_park_kill_handlers", handlers)
-    return handlers
+def kill_handlers(park_drivers_isolated) -> Iterator[dict[str, NeutralDriver]]:
+    """The neutral drivers of the test, by the continuation tool each binds; each park added with one is held by it."""
+    yield _drivers
+    _drivers.clear()
+    _owned.clear()
+
+
+#: The neutral drivers of the running test, by continuation tool.
+_drivers: dict[str, NeutralDriver] = {}
 
 
 class _Tools:
@@ -100,7 +106,7 @@ class _Tools:
 
 def _wire_tools(monkeypatch, handlers: dict[str, Any], channels: Any = None) -> _Tools:
     tools = _Tools(handlers)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, channels=channels))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, channels=channels, interactions=park_seams()))
     return tools
 
 
@@ -171,6 +177,7 @@ async def _add_park(
     if channel is not None:
         # The channel's delivery of the ask has ended.
         await wired.store.mark_delivery_over(wired.fake, iid, int(deadline.timestamp() * 1000))
+    await _held(iid, continuation_tool, chain_keys or [], run_delivery_id)
     return request
 
 
@@ -196,8 +203,35 @@ def _recording_handler(record: list[tuple[str, str]]):
 
 
 def _register(handler: Any, tool: str = "resume_tool") -> None:
-    """Register ``handler`` as the driver that binds the ``tool`` continuation (the parks it owns carry it)."""
-    register_park_kill_handler(handler, continuation_tool=tool)
+    """Register a neutral driver binding the ``tool`` continuation that tells ``handler`` of each step it ends."""
+    _drivers[tool] = neutral_driver(tool, namespace=f"neutral:{tool.replace('_', '-')}:park", on_end=handler)
+    _owned[tool] = getattr(handler, "owned", None)
+
+
+#: The keys each neutral driver of the running test holds, by continuation tool; ``None``: every key of its parks.
+_owned: dict[str, set[str] | None] = {}
+
+
+def _holder_of(key: str, continuation_tool: str) -> NeutralDriver | None:
+    """The driver that holds ``key``: the one owning it by name, else the parks' own driver where it owns every key."""
+    for tool, owned in _owned.items():
+        if owned is not None and key in owned:
+            return _drivers[tool]
+    return _drivers.get(continuation_tool) if _owned.get(continuation_tool, set()) is None else None
+
+
+async def _held(iid: str, continuation_tool: str, chain_keys: list[str], run_delivery_id: str | None) -> None:
+    """Hold ``iid`` and each chain key, innermost first a run waiting for the step before it, on its holder.
+
+    Every one is of the run ``run_delivery_id``.
+    """
+    keys = [iid, *reversed(chain_keys)]
+    for waited_on, waiting in zip(keys, [*keys[1:], None], strict=True):
+        driver = _holder_of(waited_on, continuation_tool)
+        if driver is None:
+            continue
+        routing = None if waiting is None else ChainedResume("deliver_chained", waiting, ("a",))
+        await driver.park(waited_on, waiter=None if routing is None else Waiter(routing, run_delivery_id))
 
 
 async def _kill_due_present(wired, iid: str) -> bool:
@@ -308,7 +342,7 @@ async def test_receiver_less_kill_subject_tracks_a_failed_outcome(wired, monkeyp
     assert outcome.status == "failed"
 
 
-async def test_receiver_less_kill_enters_no_frame(wired, monkeypatch, kill_handlers):
+async def test_a_receiver_less_kill_runs_as_the_parks_run(wired, monkeypatch, kill_handlers):
     _wire_tools(monkeypatch, {})
     _register(_recording_handler([]))
     ambient: list[StateContext | None] = []
@@ -323,9 +357,11 @@ async def test_receiver_less_kill_enters_no_frame(wired, monkeypatch, kill_handl
 
     await kill_park(wired.fake, wired.store, "rn", "kg", reason="cancelled")
 
-    # The terminal is delivered with no identity rebound and no ``continuation`` context deposited.
-    assert ambient == [None]
-    assert wired.bound_identities == []
+    # The kill, the terminal's delivery in it, runs under the park's own identity at the ``continuation`` door.
+    [context] = ambient
+    assert context is not None
+    assert context.door == CONTINUATION_DOOR.name
+    assert wired.bound_identities == [("svc-key", "fp-1")]
 
 
 async def test_kill_clears_a_buffered_siblings_due_record_even_when_answered(wired, monkeypatch, kill_handlers):
@@ -441,8 +477,8 @@ async def test_a_transient_handler_raise_keeps_the_kill_due_and_the_reaper_redel
     assert redelivered == 1
     assert any(c["key"] == "deliver_tool" for c in tools.calls)
     assert not await _kill_due_present(wired, "tr")
-    # The record the kill wrote off the state hash carries the park's identity and fingerprint.
-    assert wired.bound_identities == [("svc-key", "fp-1")]
+    # The record the kill wrote off the state hash carries the park's identity and fingerprint; each attempt runs as it.
+    assert wired.bound_identities == [("svc-key", "fp-1")] * 2
 
 
 async def test_kill_first_retry_waits_the_redelivery_delay_not_the_reaper_interval(
@@ -483,6 +519,7 @@ async def test_kill_due_redelivered_after_a_simulated_crash(wired, monkeypatch, 
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     record: list[tuple[str, str]] = []
     _register(_recording_handler(record))
+    await kill_handlers["resume_tool"].park("crash")
     # Seed a durable kill-due record + due index member (the shape ``enqueue_kill`` commits).
     await wired.fake.hset(
         wired.store.kill_due_key("crash"),
@@ -515,6 +552,7 @@ async def test_a_kill_redelivered_off_its_record_delivers_the_terminal_as_the_pa
 ):
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     _register(_recording_handler([]))
+    await kill_handlers["resume_tool"].park("rk")
     await wired.fake.hset(
         wired.store.kill_due_key("rk"),
         mapping={
@@ -563,7 +601,7 @@ async def _past_its_deadline(wired, iid: str) -> None:
     await wired.fake.zadd(wired.store.kill_due_index_key, {iid: 0})
 
 
-async def test_past_its_deadline_a_kill_fires_every_key_once_more_and_delivers_its_terminal(
+async def test_past_its_deadline_a_kill_closes_past_a_waiter_that_cannot_end_and_delivers_its_terminal(
     wired, monkeypatch, kill_handlers, events, caplog
 ):
     import logging
@@ -593,9 +631,10 @@ async def test_past_its_deadline_a_kill_fires_every_key_once_more_and_delivers_i
     with caplog.at_level(logging.ERROR):
         assert await reaper_module.redeliver_due_kills_once() == 1
 
-    # The attempt fires bd, then K1 raises; the close at the bound fires every key once more.
-    assert seen == ["bd", _K1, "bd", _K1, _K2]
-    assert any(_K1 in rec.getMessage() and "the close goes on" in rec.getMessage() for rec in caplog.records)
+    # The attempt ends bd, then K1, the run waiting for it, raises; the close at the bound finds bd ended and tries
+    # K1 once more, which raises again: the close goes on without K2.
+    assert seen == ["bd", _K1, _K1]
+    assert any("bd" in rec.getMessage() and "the close goes on" in rec.getMessage() for rec in caplog.records)
     assert _deliver_statuses(tools) == [PARK_COMPLETION_FAILED]
     assert [(e.topic, e.payload) for e in events.events] == [
         (reaper_module.KILL_ABANDONED_EVENT_TOPIC, {"interaction_id": "bd", "run_delivery_id": "rd-bd"})
@@ -918,6 +957,7 @@ async def test_expiry_kill_tears_the_run_down_and_fires_the_door_failed(wired, m
     tools = _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     record: list[tuple[str, str]] = []
     _register(_recording_handler(record))
+    await kill_handlers["resume_tool"].park("ek")
     past = datetime.now(UTC) - timedelta(seconds=1)
     request = InteractionRequest(
         interaction_id="ek",
@@ -1757,6 +1797,7 @@ def _owning_handler(owned: set[str], seen: list[str], *, not_ready: set[str] | N
             raise ParkKillNotReadyError(key, "a drive holds it")
         return key in owned
 
+    _handler.owned = owned  # type: ignore[attr-defined]
     return _handler
 
 
@@ -1963,6 +2004,7 @@ async def test_a_kill_of_a_nested_park_takes_the_runs_own_ask_down_and_resumes_n
     tools = _ledger_tools(monkeypatch, ledger, _channels(stub=stub))
     seen: list[str] = []
     _register(_owning_handler({"p1", _K1}, seen), tool="agent_resume")
+    _register(_owning_handler({"A"}, seen), tool="child_resume")
     # p1 is the run's own ask; A is the ask of the run nested under the call p1's run waits on (K1).
     p1 = await _add_park(
         wired,
@@ -2092,6 +2134,7 @@ async def test_a_chained_call_nobody_owns_keeps_the_parks_record_until_it_is_own
     # The caller's driver records its wait on the call: now it owns the key.
     owner_seen: list[str] = []
     _register(_owning_handler({_K1}, owner_seen), tool="caller_resume")
+    await kill_handlers["caller_resume"].park(_K1)
     assert await _redeliver(wired, "A") == 1
 
     assert _K1 in owner_seen
@@ -2147,6 +2190,7 @@ async def test_a_kill_of_a_park_adopted_by_the_run_that_minted_the_routing_compl
     iid = await _park_own_ask_under_its_own_routing(wired)
     seen: list[str] = []
     _register(_owning_handler({iid}, seen))
+    await kill_handlers["resume_tool"].park(iid)
 
     if door == "cancel":
         await kill_park(wired.fake, wired.store, iid, None, reason="cancelled", terminal=PARK_COMPLETION_WITHDRAWN)
@@ -2187,8 +2231,9 @@ async def test_a_park_whose_driver_has_not_persisted_keeps_its_record(wired, mon
     assert await _kill_due_present(wired, "A")
     assert any(rec.levelno == logging.WARNING and "'A'" in rec.getMessage() for rec in caplog.records)
 
-    # The driver's persist lands: it owns the park now.
+    # The driver's persist lands: it holds the park now.
     owned.add("A")
+    await kill_handlers["resume_tool"].park("A")
     assert await _redeliver(wired, "A") == 1
     assert _deliver_statuses(tools) == [PARK_COMPLETION_WITHDRAWN]
     assert not await _kill_due_present(wired, "A")
@@ -2283,7 +2328,6 @@ async def test_kill_due_redelivery_walks_the_run_index(wired, monkeypatch, kill_
         delivery=_ADDRESS,
         run_delivery_id="rd-rd",
         subjects=None,
-        chain_keys=[],
         reason="cancelled",
         horizon=3600,
         first_attempt_at_ms=0,
@@ -2332,14 +2376,16 @@ async def test_expiry_kill_takes_down_the_whole_run_with_the_failed_terminal(wir
     assert await wired.store.claim_outcome(wired.fake, run_completion_id("rd-ex")) is None
 
 
-async def test_lineage_keys_are_fired_once_per_kill_and_again_on_redelivery(wired, monkeypatch, kill_handlers):
+async def test_a_run_waiting_on_two_steps_is_ended_once_and_a_redelivery_leaves_it_ended(
+    wired, monkeypatch, kill_handlers
+):
     from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN
 
     _wire_tools(monkeypatch, {"deliver_tool": lambda a: None})
     seen: list[str] = []
     not_ready = {"b1"}
     _register(_owning_handler({"a1", "b1", _K1}, seen, not_ready=not_ready))
-    # Two asks of the run nested under the same call: they share the lineage key.
+    # Two asks of the run nested under the same call: the run waiting on the call waits on both.
     await _add_park(wired, iid="a1", delivery=_ADDRESS, run_delivery_id="rd-lk", chain_keys=[_K1])
     await _add_park(wired, iid="b1", delivery=_ADDRESS, run_delivery_id="rd-lk", chain_keys=[_K1])
 
@@ -2351,7 +2397,7 @@ async def test_lineage_keys_are_fired_once_per_kill_and_again_on_redelivery(wire
     not_ready.clear()
     assert await _redeliver(wired, "b1") == 1
 
-    assert seen == ["a1", _K1, "b1", "b1", _K1]
+    assert seen == ["a1", _K1, "b1", "b1"]
     assert not await _kill_due_present(wired, "b1")
 
 

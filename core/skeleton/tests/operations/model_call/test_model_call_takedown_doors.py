@@ -22,8 +22,6 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
-from tai42_kit.interactions import park_kill as kit_park_kill
-from tai42_kit.interactions.park_kill import register_park_kill_handler
 from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 
 from tai42_skeleton.interactions import kill as kill_module
@@ -31,7 +29,6 @@ from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.pause.index import pause_index
-from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_kill_handler
 
 from ..._fakes.scripted_chat import call
 from ..._interactions_store import configure_interactions_store
@@ -52,9 +49,6 @@ def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> SimpleNamespace:
     configure_interactions_store(monkeypatch)
-    handlers: list[Any] = []
-    monkeypatch.setattr(kit_park_kill, "_park_kill_handlers", handlers)
-    register_park_kill_handler(model_call_kill_handler, continuation_tool=MODEL_CALL_RESUME_TOOL)
     return make_wired(monkeypatch, fake_redis, fake_client_ctx)
 
 

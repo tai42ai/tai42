@@ -49,7 +49,9 @@ async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) ->
             resume_owner=get_resume_continuation_tool(),
         )
     if kind == "buffered":
-        return ResumeBuffered(remaining_ids=answer["remaining"])
+        return ResumeBuffered(
+            remaining_ids=answer["remaining"], resume_owner=answer.get("owner"), expiry_at=answer.get("expiry_at")
+        )
     if kind == "park_failed":
         raise RunTerminalFailed({"status": "failed", "reason": answer.get("reason", "aborted")})
     if kind == "boom":
@@ -77,11 +79,13 @@ def _outcome_context() -> dict[str, Any]:
     Reads both through the platform's own seams: the outcome hold's turn gate (which refuses off a
     conversation turn) and the park's capture of the ambient state context.
     """
-    from tai42_skeleton.interactions.continuation import _current_state_context_for_park
+    from tai42_contract.interactions import current_run_door
+
     from tai42_skeleton.states.service.outcome_hold import _turn_context
 
     held, turn_id = _turn_context("write")
-    repark = _current_state_context_for_park()
+    door = current_run_door()
+    repark = None if door is None else door.state_context
     return {
         "status": "success",
         "held_turn": turn_id,

@@ -31,8 +31,6 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, run_delivery
-from tai42_kit.interactions import park_giveup, park_kill
-from tai42_kit.interactions.park_kill import register_park_kill_handler
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
@@ -56,6 +54,7 @@ from .._interactions_store import configure_interactions_store
 from ..access_control.conftest import FakeAccessControlPg, install_access_control_stores
 from ..access_control.conftest import FakeRedis as AccessControlRedis
 from ._continuation_support import make_wired, owe_continuation, seed_due
+from ._neutral_driver import neutral_driver, park_seams
 
 _OWNER = "acct-owner"
 _KEY = "svc-key"
@@ -71,10 +70,7 @@ def _interactions_store_configured(monkeypatch):
     configure_interactions_store(monkeypatch)
 
 
-@pytest.fixture(autouse=True)
-def _isolated_handlers(monkeypatch):
-    monkeypatch.setattr(park_kill, "_park_kill_handlers", [])
-    monkeypatch.setattr(park_giveup, "_park_giveup_handlers", [])
+pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
 
 
 @pytest.fixture
@@ -131,7 +127,7 @@ class _Tools:
 
 def _wire_tools(monkeypatch, handlers: dict[str, Any]) -> _Tools:
     tools = _Tools(handlers)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, channels=None))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, channels=None, interactions=park_seams()))
     return tools
 
 
@@ -213,11 +209,8 @@ async def _answered_addressed_park(wired, iid: str, run_delivery_id: str) -> Non
     )
 
 
-def _register_kill_driver() -> None:
-    async def _owns(_node: str, _reason: str) -> bool:
-        return True
-
-    register_park_kill_handler(_owns, continuation_tool="resume_tool")
+async def _hold_on_a_driver(iid: str) -> None:
+    await neutral_driver().park(iid)
 
 
 def _parks_key(wired) -> str:
@@ -249,13 +242,12 @@ async def test_a_kill_of_an_addressed_run_and_its_redelivery_fire_as_the_parks_p
     tools = _wire_tools(monkeypatch, {})
     calls = {"n": 0}
 
-    async def _not_ready_once(_node: str, _reason: str) -> bool:
+    async def _not_ready_once(_node: str, _reason: str) -> None:
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("not torn down yet")
-        return True
 
-    register_park_kill_handler(_not_ready_once, continuation_tool="resume_tool")
+    await neutral_driver(on_end=_not_ready_once).park("k1")
     await _answered_addressed_park(wired, "k1", "rd-k1")
 
     await kill_park(wired.fake, wired.store, "k1", "kg", reason="cancelled")
@@ -270,7 +262,7 @@ async def test_a_kill_of_an_addressed_run_and_its_redelivery_fire_as_the_parks_p
 
 async def test_a_direct_kill_of_an_addressed_run_fires_as_the_parks_pair(wired, monkeypatch, keys):
     tools = _wire_tools(monkeypatch, {})
-    _register_kill_driver()
+    await _hold_on_a_driver("k2")
     await _answered_addressed_park(wired, "k2", "rd-k2")
 
     await kill_park(wired.fake, wired.store, "k2", "kg", reason="cancelled")
@@ -282,7 +274,9 @@ async def test_a_direct_kill_of_an_addressed_run_fires_as_the_parks_pair(wired, 
 
 async def test_the_give_up_fires_as_the_parks_pair(wired, monkeypatch, keys):
     tools = _wire_tools(monkeypatch, {})
-    await deliver_park_giveup(wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT))
+    await deliver_park_giveup(
+        wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT), at_bound=False
+    )
     assert [(c["key"], c["principal"], c["pair"]) for c in tools.calls] == [
         ("deliver_tool", _OWNER, (_KEY, _FINGERPRINT))
     ]
@@ -321,7 +315,7 @@ async def test_a_refused_inline_drive_propagates_the_text_and_clears_the_due_rec
     assert await _continuation_due_gone(wired, "iid-1")
 
 
-async def test_a_refused_give_up_asks_no_handler_and_ends_failed_on_its_subject(wired, monkeypatch, keys):
+async def test_a_refused_give_up_asks_no_driver_and_ends_failed_on_its_subject(wired, monkeypatch, keys):
     keys.refusal = _disabled_key()
     tools = _wire_tools(monkeypatch, {})
     asked: list[str] = []
@@ -329,9 +323,11 @@ async def test_a_refused_give_up_asks_no_handler_and_ends_failed_on_its_subject(
     async def _handler(interaction_id, _failure):
         asked.append(interaction_id)
 
-    park_giveup.register_park_giveup_handler(_handler)
+    await neutral_driver(give_up_with=_handler).park("iid-g")
 
-    await deliver_park_giveup(wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT))
+    await deliver_park_giveup(
+        wired.store, await owe_continuation(wired, _giveup_request(), fingerprint=_FINGERPRINT), at_bound=False
+    )
 
     assert asked == []
     assert tools.calls == []
@@ -350,7 +346,7 @@ async def test_a_refused_kill_tells_nothing_leaves_the_subject_and_is_never_rede
 ):
     keys.refusal = _disabled_key()
     tools = _wire_tools(monkeypatch, {})
-    _register_kill_driver()
+    await _hold_on_a_driver("kr")
     await _answered_addressed_park(wired, "kr", "rd-kr")
     assert await wired.fake.smembers(_parks_key(wired))
 
@@ -370,7 +366,7 @@ async def test_a_refused_kill_tells_nothing_leaves_the_subject_and_is_never_rede
 async def test_a_transient_bind_fault_at_a_kill_keeps_the_record_for_the_reaper(wired, monkeypatch, keys):
     keys.refusal = ConnectionError("policy store unreachable")
     tools = _wire_tools(monkeypatch, {})
-    _register_kill_driver()
+    await _hold_on_a_driver("kt")
     await _answered_addressed_park(wired, "kt", "rd-kt")
 
     await kill_park(wired.fake, wired.store, "kt", "kg", reason="cancelled")

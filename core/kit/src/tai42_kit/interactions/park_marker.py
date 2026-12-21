@@ -115,7 +115,7 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
 def resume_buffered_marker(remaining_ids: list[str]) -> dict[str, Any]:
     """Build the reserved marker dict a ``ResumeBuffered`` travels as on a serialized wire.
 
-    ``remaining_ids`` are the still-unanswered asks of the resumed step.
+    ``remaining_ids`` are the questions the waiting run still has open.
     """
     return {RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": list(remaining_ids)}}
 

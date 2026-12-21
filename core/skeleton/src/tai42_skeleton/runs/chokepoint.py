@@ -113,9 +113,10 @@ def resume_origin(interaction_id: str) -> Iterator[None]:
 
 # The ambient resume-lineage deposit, laid beside the resume origin: the chain keys of the
 # chained calls the interaction the platform is currently driving is nested under (the
-# ``chain_keys`` its park recorded), outermost first. Deposited only by the platform's own
-# drives — a resume, a kill teardown, a give-up — so the resume authorization reads only what
-# the platform itself bound. Empty outside a drive and for a park nested under no chained call.
+# ``chain_keys`` its park recorded), outermost first, then those its driver admits for one fire.
+# Deposited only by the platform's own drives — a resume, a kill teardown, a give-up — and by the
+# in-process driver that fires inside one, so the resume authorization reads nothing a caller
+# passed. Empty outside a drive and for a park nested under no chained call.
 _resume_lineage: ContextVar[tuple[str, ...]] = ContextVar("tai42_runs_resume_lineage", default=())
 
 

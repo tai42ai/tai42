@@ -18,8 +18,18 @@ import pytest
 from fakeredis import aioredis
 from langgraph.checkpoint.memory import InMemorySaver
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import SuspendedInteraction, get_resume_continuation_tool
+from tai42_contract.interactions import (
+    RunDoor,
+    RunEndRecord,
+    SuspendedInteraction,
+    get_resume_continuation_tool,
+    reset_drive_redelivery,
+    set_drive_redelivery,
+)
+from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext
+from tai42_contract.tools import get_run_delivery_id
+from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
@@ -34,6 +44,7 @@ from tai42_skeleton.operations.model_call.input import ModelCallArguments
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import index as pause_index_module
+from tai42_skeleton.operations.model_call.pause.driver import register_model_call_driver
 from tai42_skeleton.settings.model_call import ModelCallRedisSettings
 from tai42_skeleton.utils import redis_lease
 
@@ -103,7 +114,8 @@ class RigTools:
 
 
 class RigInteractions:
-    """The interactions facet a pause's resume reads: every resume admitted, a chained end settled as it is."""
+    """The interactions facet a pause and its resume read: every resume admitted, a chained end settled as it is, no
+    identity bound, and no waiting run's door held."""
 
     async def assert_resume_authorized(self, interaction_id: str) -> None:
         return None
@@ -111,8 +123,29 @@ class RigInteractions:
     async def settle_chained_terminal(self, chain_key: str, result: Any) -> Any:
         return result
 
+    def capture_run_end_record(self) -> RunEndRecord:
+        return RunEndRecord(run_delivery_id=get_run_delivery_id(), nested=False, stages=PresetParkStages())
+
+    def run_end_record_bound(self, _record: RunEndRecord) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
+    async def settle_run_end(self, result: Any) -> Any:
+        return result
+
     def redelivery_horizon_seconds(self) -> int:
         return 60
+
+    def current_fire_identity(self) -> None:
+        return None
+
+    async def record_waiter(self, chain_key: str, door: RunDoor, *, until: datetime | None) -> None:
+        return None
+
+    async def keep_waiter(self, chain_key: str, *, until: datetime | None) -> None:
+        return None
+
+    async def forget_waiter(self, chain_key: str) -> None:
+        return None
 
 
 class _LeaseRedis:
@@ -129,13 +162,15 @@ class _LeaseRedis:
 @dataclass
 class RigStores:
     """The model call's stores of one test: one in-process saver per checkpoint provider, the pause Redis, the threads
-    marked active and finished, and the model each call is built with; each call runs under the app bound."""
+    marked active and finished and kept longer, and the model each call is built with; each call runs under the app
+    bound."""
 
     savers: dict[str, InMemorySaver] = field(default_factory=dict)
     redis: Any = field(default_factory=lambda: aioredis.FakeRedis(decode_responses=True))
     models: list[ScriptedChatModel] = field(default_factory=list)
     active: list[tuple[str, str]] = field(default_factory=list)
     finished: list[tuple[str, str]] = field(default_factory=list)
+    kept: list[tuple[str, str, datetime]] = field(default_factory=list)
 
     def script(self, *steps: Any) -> ScriptedChatModel:
         """The model the next call is built with, answering ``steps`` in turn."""
@@ -209,6 +244,9 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     async def _finished(names: list[str], *, provider: str) -> None:
         stores.finished.extend((provider, name) for name in names)
 
+    async def _kept(name: str, *, until: datetime, provider: str) -> None:
+        stores.kept.append((provider, name, until))
+
     @contextlib.asynccontextmanager
     async def _lease_redis() -> AsyncIterator[Any]:
         yield _LeaseRedis(stores.redis)
@@ -223,6 +261,7 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     settings = ModelCallRedisSettings(redis_url="redis://rig")
     monkeypatch.setattr(thread_store, "mark_threads_active", _active)
     monkeypatch.setattr(thread_store, "mark_threads_finished", _finished)
+    monkeypatch.setattr(thread_store, "keep_checkpoint_thread", _kept)
     monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
     monkeypatch.setattr(thread_store, "durable_checkpoint_providers", lambda: frozenset({DURABLE}))
     monkeypatch.setattr(prepare, "get_llm_async", _model)
@@ -233,6 +272,16 @@ def bind_rig_stores(monkeypatch: pytest.MonkeyPatch, stores: RigStores) -> None:
     monkeypatch.setattr(thread_lease, "model_call_redis_settings", lambda: settings)
     monkeypatch.setattr(thread_lease, "_choice", None)
     thread_lease.choose_thread_drive_lease(redis_configured=True, workers=1, execution_backend=False)
+    monkeypatch.setattr(park_drivers, "_park_drivers", [])
+    register_model_call_driver()
+
+
+class _UnreachedIndex(ParkIndex):
+    """A pause index with no Redis configured, whose client fails the test where it is reached."""
+
+    @property
+    def reachable(self) -> bool:
+        return False
 
 
 def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,7 +295,7 @@ def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
         yield
 
     monkeypatch.setattr(pause_index_module, "model_call_redis_settings", lambda: settings)
-    monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(ParkIndex, client=_none))
+    monkeypatch.setattr(pause_index_module, "ParkIndex", functools.partial(_UnreachedIndex, client=_none))
     monkeypatch.setattr(pause_index_module, "_index", None)
     monkeypatch.setattr(thread_lease, "_choice", None)
     thread_lease.choose_thread_drive_lease(redis_configured=False, workers=1, execution_backend=False)
@@ -254,7 +303,8 @@ def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @contextlib.contextmanager
 def rig_bound(monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None = None) -> Iterator[Rig]:
-    """Bind the rig for one test, its app serving the ``stored`` texts by their ids."""
+    """Bind the rig for one test, its app serving the ``stored`` texts by their ids; a resume inside is driven with
+    nobody waiting for it, as one the platform delivers itself."""
     rig = Rig()
 
     async def _in_reach(app: Any, selected: Any) -> list[str]:
@@ -268,8 +318,12 @@ def rig_bound(monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None 
         monitoring=SimpleNamespace(active=NoOpMonitoring()),
         storage=SimpleNamespace(resource_manager=resource_manager_holding(dict(stored or {}))),
     )
-    with tai42_app.bound(app):
-        yield rig
+    redelivery = set_drive_redelivery(True)
+    try:
+        with tai42_app.bound(app):
+            yield rig
+    finally:
+        reset_drive_redelivery(redelivery)
 
 
 @contextlib.asynccontextmanager

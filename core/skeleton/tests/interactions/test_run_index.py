@@ -86,7 +86,6 @@ async def _enqueue_kill(fake_redis, store: InteractionStore, iid: str, *, horizo
         delivery=None,
         run_delivery_id=_RID,
         subjects=None,
-        chain_keys=[],
         reason="cancelled",
         horizon=horizon,
         first_attempt_at_ms=now_ms,

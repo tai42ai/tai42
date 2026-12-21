@@ -23,18 +23,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any, Final
 
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
     CallerAskLanding,
+    DeferredBinding,
     DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
 )
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
@@ -112,9 +113,7 @@ def _spawn_detached_delivery(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
-    deferred_binding: StateBinding | None = None,
-    run_input: Mapping[str, Any] | None = None,
-    door_id: str | None = None,
+    deferred_binding: DeferredBinding | None = None,
     output_stages: PresetParkStages | None = None,
     session: str | None = None,
 ) -> None:
@@ -146,8 +145,6 @@ def _spawn_detached_delivery(
             candidates=candidates,
             receives_outcome=False,
             deferred_binding=deferred_binding,
-            run_input=run_input,
-            door_id=door_id,
             output_stages=output_stages,
             session=session,
         ),
@@ -216,8 +213,6 @@ def dispatch_continuation(
         run_delivery_id=request.run_delivery_id,
         candidates=candidates,
         deferred_binding=request.deferred_binding,
-        run_input=request.run_input,
-        door_id=request.door_id,
         output_stages=request.deferred_output_stages,
         session=request.session,
     )
@@ -253,8 +248,6 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         run_delivery_id=due.run_delivery_id,
         candidates=candidates,
         deferred_binding=due.deferred_binding,
-        run_input=due.run_input,
-        door_id=due.door_id,
         output_stages=due.deferred_output_stages,
         session=due.session,
     )

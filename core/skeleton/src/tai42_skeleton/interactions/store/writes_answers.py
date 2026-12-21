@@ -35,8 +35,6 @@ _ANSWER_CLAIM_FIELDS = (
     "delivery",
     "run_delivery_id",
     "deferred_binding",
-    "run_input",
-    "door_id",
     "session",
     "deferred_output_stages",
     "continuation_tool",
@@ -75,8 +73,6 @@ class _AnswerClaim:
     continuation_state_context: str | None
     caller_ask_landing: str | None
     deferred_binding: str | None
-    run_input: str | None
-    door_id: str | None
     session: str | None
     deferred_output_stages: str | None
     channel: str | None
@@ -342,12 +338,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
         chain_keys = state["chain_keys"]
         delivery = state["delivery"]
         run_delivery_id = state["run_delivery_id"]
-        # The door's merged binding + the run input it saw + the door id, denormalized at add time:
-        # the continuation-due record copies all three so the reaper's detached redelivery applies
-        # the deferred UPDATES at the run's real terminal without re-reading the request.
+        # The door's state binding with what its updates read (JSON), copied onto the continuation-due
+        # record so the reaper's detached redelivery applies the deferred UPDATES at the run's real
+        # terminal without re-reading the request.
         deferred_binding = state["deferred_binding"]
-        run_input = state["run_input"]
-        door_id = state["door_id"]
         # The captured preset output stages (JSON), copied the same way so the redelivery applies them.
         deferred_output_stages = state["deferred_output_stages"]
         # An async park carries a denormalized continuation tool + identity (+
@@ -390,8 +384,6 @@ class _StoreAnswerWrites(_StoreWritesBase):
             continuation_state_context=continuation_state_context,
             caller_ask_landing=caller_ask_landing,
             deferred_binding=deferred_binding,
-            run_input=run_input,
-            door_id=door_id,
             session=state["session"],
             deferred_output_stages=deferred_output_stages,
             channel=state["channel"],
@@ -535,8 +527,6 @@ class _StoreAnswerWrites(_StoreWritesBase):
             claim.run_delivery_id,
             claim.caller_ask_landing,
             claim.deferred_binding,
-            claim.run_input,
-            claim.door_id,
             claim.chain_keys,
             response.reply_to_medium_message_id,
             response.params,

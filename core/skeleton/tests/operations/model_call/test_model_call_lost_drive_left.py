@@ -19,10 +19,9 @@ from tai42_skeleton.interactions import reaper
 from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.model_call import operation
 from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL
-from tai42_skeleton.operations.model_call.pause import drive, resume, takedown
+from tai42_skeleton.operations.model_call.pause import drive, resume
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import LEFT_PAUSE_END
-from tai42_skeleton.operations.model_call.pause.persist import chain_from_entry
 
 from ..._fakes.scripted_chat import answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
@@ -103,10 +102,7 @@ async def _lost_with_a_chained_call(platform: AskingPlatform) -> tuple[str, str,
     platform.stores.script(step(ask_call("n1")))
     await lost_while_a_tool_runs(platform, resumed, held)
     [question] = await platform.standing()
-    entry = await pause_index().read_entry(question)
-    assert entry is not None
-    chain = chain_from_entry(entry)
-    assert chain is not None
+    [chain] = await platform.waiting_on(question)
     assert await pause_index().read_entry(chain.chain_key) is None
     return first, question, chain.chain_key
 
@@ -129,7 +125,8 @@ async def test_a_redelivery_that_fails_before_it_pauses_detaches_the_chained_cal
     await platform.answer(question, "red")
     [nested_end] = await platform.ends("n")
     assert (nested_end.resolution, nested_end.value) == ("terminal", "nested done")
-    assert await platform.waiting_outcomes() == [("failed", _FAILED)]
+    outcomes = await platform.waiting_outcomes()
+    assert sorted(outcomes, key=lambda outcome: outcome[0]) == [("failed", _FAILED), ("finished", "nested done")]
 
 
 async def _lost_once_indexed(platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
@@ -139,7 +136,7 @@ async def _lost_once_indexed(platform: AskingPlatform, monkeypatch: pytest.Monke
     with pytest.raises(Exception, match="lost its hold on thread"):
         await resumed
     [second] = await platform.standing()
-    assert len(await platform.live_steps("t")) == 2
+    assert len(await platform.live_steps("t")) == 1
     return first, second
 
 
@@ -208,7 +205,7 @@ async def test_a_first_call_that_loses_its_thread_once_its_pause_is_indexed_leav
 async def test_the_next_call_withdraws_the_question_a_first_call_lost_before_its_step_was_indexed_left(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _worker_gone(*_arguments: Any) -> None:
+    async def _worker_gone(*_arguments: Any, **_named: Any) -> None:
         raise ConnectionError("the worker is gone")
 
     async def _nothing_runs_after(*_arguments: Any) -> None:
@@ -230,23 +227,6 @@ async def test_the_next_call_withdraws_the_question_a_first_call_lost_before_its
     assert await platform.standing() == []
     with pytest.raises(NotFoundError):
         await platform.answer(question, "red")
-
-
-async def test_a_redelivery_that_fails_before_it_pauses_ends_the_step_the_lost_drive_indexed(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    first, _second = await _lost_once_indexed(platform, monkeypatch)
-
-    await _redelivery_fails(platform, monkeypatch, first)
-
-    assert await platform.standing() == []
-    assert await platform.live_steps("t") == []
-    ended = {end.resolution: end.value for end in await platform.ends("t")}
-    assert ended == {
-        "terminal": RunFailed(outcome=_FAILED),
-        "aborted": takedown.aborted_outcome(takedown.LEFT_STEP_CAUSE),
-    }
-    assert f"withdrawn: {takedown.LEFT_STEP_CAUSE}" in platform.tool_lines("t")
 
 
 async def test_a_run_taken_down_detaches_the_chained_call_its_lost_drive_left(platform: AskingPlatform) -> None:

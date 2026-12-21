@@ -33,7 +33,7 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import completion_delivery
-from tai42_skeleton.interactions import InteractionStore, continuation_frame
+from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -130,7 +130,7 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
     configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
-    for module in (helper_module, _router(), continuation_module, interaction_ops):
+    for module in (helper_module, _router(), continuation_module, continuation_due, interaction_ops):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 

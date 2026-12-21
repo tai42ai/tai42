@@ -16,9 +16,9 @@ from typing import Any, Final, Literal
 
 from tai42_contract.channels import SettlementEnd, is_settlement_end
 from tai42_contract.conversation_target import ConversationTargetKind
-from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding, DeliveryAddress
+from tai42_contract.interactions import PARK_COMPLETION_FAILED, CallerAskLanding, DeferredBinding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_contract.states import StateContext, SubjectCandidates
 
 from tai42_skeleton.utils.finite_json import finite_json
 
@@ -92,13 +92,10 @@ class ContinuationDue:
     # reaper's detached redelivery so a caller re-ask during that re-drive is judged by the same
     # declaration the park captured. None for a park the door declared nothing around.
     caller_ask_landing: CallerAskLanding | None = None
-    # The door's MERGED state binding, the run input it saw, and the door id — self-contained copies
-    # of the park's stored fields so the reaper's detached redelivery applies the deferred UPDATES at
-    # the run's real terminal without re-reading the request. All ``None`` for a park that carried no
-    # state binding.
-    deferred_binding: StateBinding | None = None
-    run_input: dict[str, Any] | None = None
-    door_id: str | None = None
+    # The state binding of the door that started the run, a self-contained copy of the park's stored
+    # field so the reaper's detached redelivery applies the deferred UPDATES at the run's real
+    # terminal without re-reading the request. ``None`` for a park that carried no state binding.
+    deferred_binding: DeferredBinding | None = None
     # The chained calls the park is nested under (``InteractionRequest.chain_keys``), deposited
     # around the reaper's redelivery as the drive's resume lineage. Empty when nested under none.
     chain_keys: list[str] = field(default_factory=list)
@@ -174,8 +171,6 @@ def _continuation_due_mapping(
     run_delivery_id: str | None = None,
     caller_ask_landing: str | None = None,
     deferred_binding: str | None = None,
-    run_input: str | None = None,
-    door_id: str | None = None,
     chain_keys: str | None = None,
     reply_to_medium_message_id: str | None = None,
     params: dict[str, str] | None = None,
@@ -221,8 +216,6 @@ def _continuation_due_mapping(
         "run_delivery_id": run_delivery_id,
         "caller_ask_landing": caller_ask_landing,
         "deferred_binding": deferred_binding,
-        "run_input": run_input,
-        "door_id": door_id,
         "chain_keys": chain_keys,
         "reply_to_medium_message_id": reply_to_medium_message_id,
         "params": None if params is None else json.dumps(params),
@@ -238,17 +231,16 @@ class KillTarget:
     """What a whole-run kill reads off the surviving record to tear a run down.
 
     ``kind`` is ``"park"`` (a pending ask), ``"running"`` (an answered/resuming entry — its state
-    hash retained or only its continuation-due record left), or ``"outcome"`` (a completed run's
-    waiting result). ``group_id`` is the pending park's group (for the prune's count cleanup),
+    hash retained or only its continuation-due record left), ``"waiter"`` (a run that waits on a
+    chained call, its door the record), or ``"outcome"`` (a completed run's waiting result).
+    ``group_id`` is the pending park's group (for the prune's count cleanup),
     ``None`` for the other kinds. ``delivery`` (the run's out-of-band address),
     ``run_delivery_id`` and ``subjects`` (the descriptor) are the run's delivery identity the kill
     copies onto its durable record and delivers its terminal under — ``None`` when the run
-    carried none (a receiver-less door, no subject). ``chain_keys`` are the chained calls the
-    interaction is nested under, copied onto the kill-due record so the kill fires every one of
-    them — empty when nested under none (and for an outcome). ``continuation_tool`` is the
+    carried none (a receiver-less door, no subject). ``continuation_tool`` is the
     tool the park's continuation resumes through (the state hash's request, or the
     continuation-due record's ``tool``), copied onto the kill-due record so the kill knows which
-    driver must own the park — ``None`` for an outcome or a park with no continuation.
+    driver must own the park — ``None`` for an outcome, a waiting run or a park with no continuation.
     ``identity``,
     ``fingerprint`` and ``state_context`` are the park's continuation identity, its key fingerprint
     and its captured context, copied so the terminal's delivery runs in the park's continuation
@@ -256,12 +248,11 @@ class KillTarget:
     outcome or a park that captured none.
     """
 
-    kind: Literal["park", "running", "outcome"]
+    kind: Literal["park", "running", "waiter", "outcome"]
     group_id: str | None
     delivery: DeliveryAddress | None
     run_delivery_id: str | None
     subjects: dict[str, Any] | None
-    chain_keys: list[str] = field(default_factory=list)
     continuation_tool: str | None = None
     identity: str | None = None
     fingerprint: str | None = None
@@ -272,13 +263,12 @@ class KillTarget:
 class KillDue:
     """A durable kill-due record read back for redelivery — the whole-run kill's outbox.
 
-    Written in the kill's teardown MULTI and cleared only when its park id and every chain key were
-    fired and owned AND the platform's terminal delivery for the killed run committed. The settle a
+    Written in the kill's teardown MULTI and cleared only when its park was killed AND the platform's
+    terminal delivery for the killed run committed. The settle a
     pruned park owes its channel is a record of its own (:class:`SettleDue`), never a condition of
     the terminal. Carries the killed run's OWN copied ``delivery`` address and
     ``run_delivery_id`` (so the terminal delivery and its dedup id survive the prune and a
-    redelivery), the ``chain_keys`` the killed interaction is nested under (each fired
-    by the kill), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
+    redelivery), the ``continuation_tool`` its park resumes through, the subject descriptor it subject-tracks a
     receiver-less terminal under, the removal ``reason``, the ``terminal`` the door named, the
     park's continuation ``identity``, ``fingerprint`` and ``state_context`` (so a redelivery
     delivers the terminal in the same continuation frame and finishes the same turn's held
@@ -286,6 +276,9 @@ class KillDue:
     (``marks_withdrawn``, so a question a redelivery revokes is marked as the door's own are), and the
     ``deadline_ms`` the kill is owed by (moved only by an attempt that met a live drive), past which the
     reaper closes it. It carries no consumer-specific data.
+
+    ``terminal`` is ``None`` where the kill ends the park's step alone: the run goes on in whoever waits
+    for the step, so no terminal of it is delivered.
     """
 
     interaction_id: str
@@ -295,8 +288,7 @@ class KillDue:
     delivery: DeliveryAddress | None = None
     run_delivery_id: str | None = None
     subjects: dict[str, Any] | None = None
-    chain_keys: list[str] = field(default_factory=list)
-    terminal: str = PARK_COMPLETION_FAILED
+    terminal: str | None = PARK_COMPLETION_FAILED
     continuation_tool: str | None = None
     identity: str | None = None
     fingerprint: str | None = None
@@ -310,9 +302,8 @@ def _kill_due_mapping(
     delivery: str | None = None,
     run_delivery_id: str | None = None,
     subjects: str | None = None,
-    chain_keys: str | None = None,
     *,
-    terminal: str = PARK_COMPLETION_FAILED,
+    terminal: str | None = PARK_COMPLETION_FAILED,
     continuation_tool: str | None = None,
     identity: str | None = None,
     fingerprint: str | None = None,
@@ -321,13 +312,12 @@ def _kill_due_mapping(
 ) -> dict[str, str]:
     """The kill-due record fields.
 
-    The removal ``reason``, the ``terminal`` the door named (always written), a zeroed attempt
+    The removal ``reason``, the ``terminal`` the door named (always written, empty for none), a zeroed attempt
     count, the ``deadline_ms`` (the revoke plus one horizon) past which the reaper closes the kill,
     and — when the killed run carried them — the run's ``delivery`` address (JSON), its
-    ``run_delivery_id``, its subject descriptor (JSON), the ``chain_keys`` the interaction is
-    nested under (JSON), its ``continuation_tool`` and the park's continuation ``identity``,
-    ``fingerprint`` and ``state_context`` (JSON), and ``marks_withdrawn`` (``"1"``, absent when
-    false), so a detached redelivery fires the same keys, delivers the same terminal and marks the
+    ``run_delivery_id``, its subject descriptor (JSON), its ``continuation_tool`` and the park's
+    continuation ``identity``, ``fingerprint`` and ``state_context`` (JSON), and ``marks_withdrawn``
+    (``"1"``, absent when false), so a detached redelivery kills the same park, delivers the same terminal and marks the
     same way without re-reading a state hash the kill already pruned. Written
     into the kill's teardown MULTI, so the outbox enqueue commits atomically with the prune.
     """
@@ -335,14 +325,13 @@ def _kill_due_mapping(
         "delivery": delivery,
         "run_delivery_id": run_delivery_id,
         "subjects": subjects,
-        "chain_keys": chain_keys,
         "continuation_tool": continuation_tool,
         "identity": identity,
         "fingerprint": fingerprint,
         "state_context": state_context,
         "marks_withdrawn": "1" if marks_withdrawn else None,
     }
-    mapping = {"reason": reason, "terminal": terminal, "attempts": "0", "deadline_ms": str(deadline_ms)}
+    mapping = {"reason": reason, "terminal": terminal or "", "attempts": "0", "deadline_ms": str(deadline_ms)}
     mapping.update({name: value for name, value in optional.items() if value is not None})
     return mapping
 
@@ -357,11 +346,10 @@ def decode_kill_due(interaction_id: str, fields: dict[str, str]) -> KillDue:
         reason=fields.get("reason", ""),
         attempts=int(fields["attempts"]),
         deadline_ms=int(fields["deadline_ms"]),
-        terminal=fields["terminal"],
+        terminal=fields["terminal"] or None,
         delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
         run_delivery_id=fields.get("run_delivery_id"),
         subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-        chain_keys=decode_chain_keys(fields),
         continuation_tool=fields.get("continuation_tool"),
         identity=fields.get("identity"),
         fingerprint=fields.get("fingerprint"),

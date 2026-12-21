@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint
 
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
     from tai42_kit.llm.checkpoint.providers import CheckpointWrite
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
 # The type tags of a shared value's blob in the Redis value store.
 JSON_BLOB_TYPE: Final = "json"
@@ -202,9 +202,7 @@ async def _parent_channels(
     candidates = [name for name in checkpoint["channel_values"] if name not in new_versions]
     if not parent_id or parent_id == checkpoint["id"] or not candidates:
         return {}
-    key = saver._make_redis_checkpoint_key_cached(
-        configurable["thread_id"], configurable.get("checkpoint_ns", ""), parent_id
-    )
+    key = saver.checkpoint_key(configurable["thread_id"], configurable.get("checkpoint_ns", ""), parent_id)
     stored = await saver._redis.json().get(  # pyright: ignore[reportGeneralTypeIssues]
         key, "$.checkpoint.channel_values", "$.checkpoint.channel_versions"
     )

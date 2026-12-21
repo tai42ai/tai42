@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
-from tai42_contract.interactions import ResumeItem, VisitOutcome
+from tai42_contract.interactions import ChainedResume, ResumeItem, VisitOutcome
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import tool_call_frame
+from tai42_contract.tools import get_run_delivery_id, tool_call_frame
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.interactions.park_index import ResolutionRecord
+from tai42_kit.interactions.park_index import ParkIndex, ResolutionRecord
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -115,6 +115,10 @@ class AskingPlatform:
         """Let an answered question's owed resume stand just past the time the platform redelivers it for."""
         await self._age_resume(interaction_id, self.settings.idle_ttl_seconds + 1)
 
+    async def let_resume_reach_its_bound(self, interaction_id: str) -> None:
+        """Let an answered question's owed resume stand past its deadline and one horizon more, where it is given up."""
+        await self._age_resume(interaction_id, self.settings.idle_ttl_seconds * 2 + 1)
+
     async def let_give_up_retry(self, interaction_id: str) -> None:
         """Let the time the platform leaves before it tries a failed give-up again pass."""
         await self._age_resume(interaction_id, self.settings.redelivery_delay_seconds * 2 + 1)
@@ -122,6 +126,11 @@ class AskingPlatform:
     async def redeliver_resume(self, interaction_id: str) -> None:
         """Let the platform redeliver an answered question's owed resume, and let the resume end."""
         await self._age_resume(interaction_id, self.settings.redelivery_delay_seconds * 2 + 1)
+        await reaper.redeliver_due_continuations_once()
+        await await_continuation_tasks()
+
+    async def redeliver_due(self) -> None:
+        """Let the platform make one pass over the answers it owes a run and whose time has come, each to its end."""
         await reaper.redeliver_due_continuations_once()
         await await_continuation_tasks()
 
@@ -136,7 +145,7 @@ class AskingPlatform:
 
     async def resume(self, interaction_id: str, payload: Any) -> VisitOutcome:
         """Answer a caller's question as a run that resumes it and waits for its outcome."""
-        with subject_context(), tool_call_frame():
+        with its_run():
             return await visit_module.visit(
                 target_name="model_call",
                 cancel=[],
@@ -166,6 +175,14 @@ class AskingPlatform:
         records = [await pause_index().read_resolution(key, step) for step in await pause_index().run_resolutions(key)]
         return [record for record in records if record is not None]
 
+    async def waiting_on(self, question: str) -> tuple[ChainedResume, ...]:
+        """The routings of the runs waiting for the end of the step that asked ``question``, in the order they came."""
+        entry = await pause_index().read_entry(question)
+        assert entry is not None
+        barrier = await pause_index().read_barrier(*ParkIndex.entry_coordinates(entry))
+        assert barrier is not None
+        return tuple(waiter.routing for waiter in barrier.waiters)
+
     def tool_lines(self, thread: str) -> list[str]:
         """What stands in the tool calls' places of ``alice``'s thread ``thread``, in order."""
         saver = self.stores.savers[DURABLE]
@@ -181,6 +198,13 @@ def subject_context(**over: Any) -> Iterator[None]:
     candidates = SubjectCandidates(target_kind="tool", target_name="model_call", by_kind={"person": PERSON})
     context = StateContext(door="api:tools", candidates=candidates, thread=None, actor="alice")
     with execution_identity_scope(ALICE), state_context(context.model_copy(update=over)):
+        yield
+
+
+@contextlib.contextmanager
+def its_run() -> Iterator[None]:
+    """A run on the person's subject, started at the door in force; inside a run, that run."""
+    with subject_context(), tool_call_frame() if get_run_delivery_id() is None else contextlib.nullcontext():
         yield
 
 
@@ -223,6 +247,7 @@ __all__ = [
     "ask_call",
     "asking_platform",
     "bound_as_alice",
+    "its_run",
     "step",
     "subject_context",
     "tool_call",

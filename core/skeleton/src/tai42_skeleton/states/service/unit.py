@@ -487,9 +487,18 @@ class _UnitMixin(_StatesServiceBase):
         return _open_unit(self)
 
     async def write_set_recorded(self, set_key: str) -> bool:
-        """Whether the write set ``set_key`` names is recorded in the ledger."""
+        """Whether the write set ``set_key`` names is recorded in the ledger, as written or as closed."""
         self._ensure_available()
         return await self._store.op_applied(set_key)
+
+    async def record_write_set(self, set_key: str) -> None:
+        """Close the write set ``set_key`` names: record it in the ledger in a transaction of its own, writing nothing.
+
+        A commit under ``set_key`` that is under way ends first; where it wrote the set, the set stays written.
+        """
+        self._ensure_available()
+        async with self._store.begin() as conn:
+            await self._store.record_write_set(set_key, conn=conn)
 
     async def enqueue_batch(
         self, items: Sequence[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()

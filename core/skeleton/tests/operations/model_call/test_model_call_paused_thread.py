@@ -1,26 +1,26 @@
 """A call on a thread whose run is paused: the waiting run is ended, out loud, before the call writes anything.
 
 The platform's side of a run's questions — which are pending, the run's take-down and its end — is the rig's stand-in;
-the model call's own side — its pause index, its thread and its kill handler — runs as it is.
+the model call's own side — its pause index, its thread and its driver, killed through the kit — runs as it is.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import PARK_COMPLETION_WITHDRAWN, RunFailed, SuspendedInteraction
 from tai42_contract.tools import get_run_delivery_id, tool_call_frame
+from tai42_kit.interactions.park_wait import kill
 
 from tai42_skeleton.operations.model_call.input import ModelCallArguments
-from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.names import MODEL_CALL_RESUME_TOOL, stored_thread_name, thread_key
 from tai42_skeleton.operations.model_call.operation import run_model_call
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
-from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_kill_handler
 
 from ..._fakes.scripted_chat import answer, call
 from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
@@ -31,13 +31,11 @@ class RigPlatform:
 
     def __init__(self) -> None:
         self.pending: dict[str, list[str]] = {}
-        self.chains: dict[str, list[str]] = {}
         self.ends: dict[str, str] = {}
 
-    def asked(self, run_delivery_id: str, interaction_id: str, *, chain_keys: Sequence[str] = ()) -> None:
-        """A question of the run, asked by a run nested under the calls ``chain_keys`` name, innermost first."""
+    def asked(self, run_delivery_id: str, interaction_id: str) -> None:
+        """A question of the run."""
         self.pending.setdefault(run_delivery_id, []).append(interaction_id)
-        self.chains[interaction_id] = list(chain_keys)
 
     def answered(self, interaction_id: str) -> None:
         for members in self.pending.values():
@@ -49,8 +47,7 @@ class RigPlatform:
         if not members:
             return False
         for member in members:
-            for node in (member, *self.chains.get(member, ())):
-                await model_call_kill_handler(node, reason)
+            await kill(member, reason, continuation_tool=MODEL_CALL_RESUME_TOOL, run_delivery_id=run_delivery_id)
         self.ends[run_delivery_id] = terminal
         return True
 
@@ -197,7 +194,7 @@ async def test_a_call_on_a_thread_paused_through_a_nested_model_call_withdraws_t
     assert barrier is not None
     [chain_key] = barrier.expected
     assert chain_key != "q1"
-    platform.asked(run_delivery_id, "q1", chain_keys=[chain_key])
+    platform.asked(run_delivery_id, "q1")
     second = rig.script(answer("went on without it"))
 
     assert await rig.call(input={"text": "never mind"}, thread="t", checkpoint_provider=DURABLE) == (

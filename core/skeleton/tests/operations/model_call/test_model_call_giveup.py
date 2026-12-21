@@ -10,15 +10,16 @@ import pytest
 from langchain_core.messages import ToolMessage
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_kit.interactions import park_wait
 from tai42_kit.interactions.outcome_text import failed_outcome_text
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
+from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
+from tai42_kit.interactions.park_wait import give_up
 
 from tai42_skeleton.interactions import reaper
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
-from tai42_skeleton.operations.model_call.pause import resume, resume_tool
+from tai42_skeleton.operations.model_call.pause import resume_tool
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
-from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
 
 from ..._fakes.scripted_chat import answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
@@ -30,6 +31,7 @@ _FAILURE = ParkGiveUpFailure(
     error_type="ResumeAbandoned",
     kind=ErrorKind.UNAVAILABLE,
     transport=True,
+    answer_abandoned=True,
 )
 
 
@@ -48,16 +50,17 @@ async def _paused_on_two(rig: Rig) -> None:
     )
     paused = await rig.call(input={"text": "two"}, thread="t", checkpoint_provider=DURABLE, tools=["ask", "ask_again"])
     assert isinstance(paused, SuspendedInteraction)
-    assert await resume_model_call("q1", "blue") == ResumeBuffered(remaining_ids=["q2"])
+    waiting = await resume_model_call("q1", "blue")
+    assert isinstance(waiting, ResumeBuffered)
+    assert waiting.remaining_ids == ["q2"]
 
 
 async def test_the_given_answer_and_the_cause_stand_in_the_members_places(rig: Rig) -> None:
     await _paused_on_two(rig)
 
-    given_up = await model_call_giveup_handler("q2", _FAILURE)
+    given_up = await give_up("q2", _FAILURE)
 
-    assert given_up is not None
-    assert given_up.result == RunFailed(outcome={"tai42:resume_abandoned": True})
+    assert given_up == RunFailed(outcome={"tai42:resume_abandoned": True})
     stored_name = stored_thread_name("alice", "t")
     latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": stored_name}})
     assert latest is not None
@@ -71,16 +74,15 @@ async def test_the_given_answer_and_the_cause_stand_in_the_members_places(rig: R
 
 async def test_a_step_given_up_ends_once_and_answers_a_redelivery_with_its_end(rig: Rig) -> None:
     await _paused_on_two(rig)
-    first = await model_call_giveup_handler("q2", _FAILURE)
-    again = await model_call_giveup_handler("q1", _FAILURE._replace(outcome={"another": "failure"}))
-    assert first is not None
-    assert again is not None
-    assert again.result == first.result
-    assert await resume_model_call("q2", "late") == first.result
+    first = await give_up("q2", _FAILURE)
+    again = await give_up("q1", _FAILURE._replace(outcome={"another": "failure"}))
+    assert isinstance(first, RunFailed)
+    assert again == first
+    assert await resume_model_call("q2", "late") == first
 
 
-async def test_a_question_of_another_driver_is_not_the_model_calls_to_end(rig: Rig) -> None:
-    assert await model_call_giveup_handler("unknown", _FAILURE) is None
+async def test_a_question_no_driver_holds_is_given_up_by_none(rig: Rig) -> None:
+    assert await give_up("unknown", _FAILURE) is None
 
 
 @pytest.fixture
@@ -112,7 +114,7 @@ async def test_a_give_up_on_a_resolved_chained_step_delivers_its_recorded_end_to
     question = await _holding_a_nested_question(platform)
     platform.stores.script(answer("nested done"))
     with monkeypatch.context() as patched:
-        patched.setattr(resume, "fire_terminal_chain", _out_of_reach)
+        patched.setattr(park_wait, "fire_terminal_chain", _out_of_reach)
         with pytest.raises(ConnectionError):
             await platform.answer(question, "blue")
     platform.stores.script(answer("outer done"))
@@ -139,7 +141,7 @@ async def test_a_give_up_on_a_live_chained_step_records_its_failure_and_tells_it
 
     [given_up] = await platform.ends("n")
     assert (given_up.resolution, given_up.value) == ("terminal", RunFailed(outcome=dict(_FAILURE.outcome)))
-    assert given_up.chain is not None
+    assert [waiter.chain_key for waiter in given_up.waiters] == [*given_up.served]
     assert await platform.live_steps("n") == []
     assert platform.tool_lines("t") == [failed_outcome_text(_FAILURE.outcome)]
     assert await platform.waiting_outcomes() == [("finished", "went on without it")]

@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 195 (sub-protocol, member) pairs over 188
+# The frozen facade surface: the 209 (sub-protocol, member) pairs over 202
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
@@ -148,7 +148,21 @@ EXPECTED_FACADE = {
     "assert_delivery_authorized",
     "redelivery_horizon_seconds",
     "callback_url_prefix",
+    "chain_keys_admitted",
     "settle_chained_terminal",
+    "capture_run_end_record",
+    "run_end_record_bound",
+    "settle_run_end",
+    "record_waiter",
+    "keep_waiter",
+    "forget_waiter",
+    "owe_delivery",
+    "waiter_frame",
+    "deliver_run_end",
+    "caller_questions",
+    "kill_park",
+    "kill_run_if_pending",
+    "abort_parked_step",
     # extensions (2)
     "extension",
     "available_extensions",
@@ -397,12 +411,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 195 (sub-protocol, member) pairs over 188 distinct names — ``store`` is exposed
+    # 209 (sub-protocol, member) pairs over 202 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 188, f"union={len(union)}"
-    assert total == 195 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 202, f"union={len(union)}"
+    assert total == 209 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():

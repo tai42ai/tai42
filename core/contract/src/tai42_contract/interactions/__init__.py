@@ -7,7 +7,9 @@ models a question may carry; ``asker`` holds the ``Ask`` callable Protocol
 the engine-agnostic helper satisfies and the ``check_ask_timing`` guard;
 ``continuation`` holds the generic driver-continuation context an async ask reads, the
 :class:`DeliveryAddress` a run's deferred answer is delivered to, and the chained-park
-vocabulary a caller that parks on a nested CALL routes through; ``park_markers`` holds the
+vocabulary a caller that parks on a nested CALL routes through; ``binding_in_force`` holds the
+deferred state binding around a run and ``run_door`` the door a run was started at, read as one
+value by whoever stores the run; ``park_markers`` holds the
 park markers' reserved keys, their JSON Schemas and the malformed-marker error;
 ``door_contract`` holds the parkable-door jq mixin and the pure parsers that turn its
 cancel/resume jq results into ``visit`` arguments; ``visit`` holds the ``Visit`` Protocol
@@ -21,6 +23,12 @@ from __future__ import annotations
 
 from tai42_contract.interactions.answer_check import AnswerMismatchError, QuestionFormat
 from tai42_contract.interactions.asker import Ask, check_ask_timing
+from tai42_contract.interactions.binding_in_force import (
+    BindingInForce,
+    current_deferred_binding,
+    deferred_binding_scope,
+    take_deferred_binding,
+)
 from tai42_contract.interactions.caller_ask_landing import (
     CALLER_ASK_TOOL,
     CallerAskLanding,
@@ -31,13 +39,13 @@ from tai42_contract.interactions.caller_ask_landing import (
     declare_caller_ask_landing,
     declare_holder_caller_ask_landing,
     door_caller_ask_landing,
+    restore_caller_ask_landing,
 )
 from tai42_contract.interactions.continuation import (
     CHAINED_PARK_KEY_PREFIX,
     CHAINED_PARK_TOKEN_KEY,
     EXPIRY_ANSWER,
     PARK_COMPLETION_FAILED,
-    PARK_COMPLETION_REPARKED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
     ChainedResume,
@@ -46,7 +54,10 @@ from tai42_contract.interactions.continuation import (
     ParkDeliveryUnauthorizedError,
     ParkResumeUnauthorizedError,
     ParkRunTakenDownError,
+    RunIdentityUnboundError,
     RunTerminalFailed,
+    chained_door,
+    chained_holder_landing,
     chained_lineage,
     current_run_face,
     drive_is_redelivered,
@@ -54,14 +65,17 @@ from tai42_contract.interactions.continuation import (
     get_park_completion,
     get_resume_continuation_tool,
     open_nested_run_face,
+    outer_run_face,
     reset_chained_resume,
     reset_drive_redelivery,
     reset_park_completion,
     reset_resume_continuation_tool,
+    reset_resumed_lineage,
     set_chained_resume,
     set_drive_redelivery,
     set_park_completion,
     set_resume_continuation_tool,
+    set_resumed_lineage,
 )
 from tai42_contract.interactions.door_contract import (
     DoorCancelExpr,
@@ -101,6 +115,7 @@ from tai42_contract.interactions.models import (
     AskAnswer,
     ChoiceWording,
     CountdownWording,
+    DeferredBinding,
     DisplayBlock,
     FieldChangedEvent,
     FieldElement,
@@ -132,6 +147,8 @@ from tai42_contract.interactions.models import (
     PageCopy,
     PrincipalMediaOrigin,
     ResumeBuffered,
+    RunEnd,
+    RunEndRecord,
     RunFailed,
     StatusWording,
     StoredMedia,
@@ -175,6 +192,7 @@ from tai42_contract.interactions.reply_text import (
     ReplyText,
     validate_reply_text,
 )
+from tai42_contract.interactions.run_door import RunDoor, current_run_door
 from tai42_contract.interactions.visit import (
     NO_RUN_RESULT,
     NoRunResult,
@@ -220,7 +238,6 @@ __all__ = [
     "NON_BLANK_PATTERN",
     "NO_RUN_RESULT",
     "PARK_COMPLETION_FAILED",
-    "PARK_COMPLETION_REPARKED",
     "PARK_COMPLETION_SUCCEEDED",
     "PARK_COMPLETION_WITHDRAWN",
     "REJECTION_NOTICE_MAX_CHARS",
@@ -238,11 +255,13 @@ __all__ = [
     "AnswerWording",
     "Ask",
     "AskAnswer",
+    "BindingInForce",
     "CallerAskLanding",
     "CallerAskNoLanding",
     "ChainedResume",
     "ChoiceWording",
     "CountdownWording",
+    "DeferredBinding",
     "DeliveryAddress",
     "DisplayBlock",
     "DoorCancelExpr",
@@ -306,7 +325,11 @@ __all__ = [
     "ResumeItem",
     "RunAnswer",
     "RunAsksAnswer",
+    "RunDoor",
+    "RunEnd",
+    "RunEndRecord",
     "RunFailed",
+    "RunIdentityUnboundError",
     "RunNoneAnswer",
     "RunParkedAnswer",
     "RunResultAnswer",
@@ -326,6 +349,8 @@ __all__ = [
     "Wording",
     "binds_caller_ask",
     "caller_ask_no_landing_outcome",
+    "chained_door",
+    "chained_holder_landing",
     "chained_lineage",
     "check_addressing",
     "check_ask_timing",
@@ -335,26 +360,34 @@ __all__ = [
     "check_wording_for_ask",
     "check_wording_for_notification",
     "current_caller_ask_landing",
+    "current_deferred_binding",
+    "current_run_door",
     "current_run_face",
     "declare_caller_ask_landing",
     "declare_holder_caller_ask_landing",
+    "deferred_binding_scope",
     "door_caller_ask_landing",
     "drive_is_redelivered",
     "get_chained_resume",
     "get_park_completion",
     "get_resume_continuation_tool",
     "open_nested_run_face",
+    "outer_run_face",
     "parse_cancel_result",
     "parse_resume_result",
     "reset_chained_resume",
     "reset_drive_redelivery",
     "reset_park_completion",
     "reset_resume_continuation_tool",
+    "reset_resumed_lineage",
+    "restore_caller_ask_landing",
     "served_media_id",
     "set_chained_resume",
     "set_drive_redelivery",
     "set_park_completion",
     "set_resume_continuation_tool",
+    "set_resumed_lineage",
+    "take_deferred_binding",
     "validate_action_url",
     "validate_reply_text",
 ]

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.interactions import InteractionRequest, SuspendedInteraction
+from tai42_contract.interactions import InteractionRequest
 from tai42_contract.presets import (
     PresetBody,
     PresetOutputStage,
@@ -103,13 +103,3 @@ def test_the_request_carries_the_deferred_output_stages():
     request = _request(deferred_output_stages=stages)
     again = InteractionRequest.model_validate_json(request.model_dump_json())
     assert again.deferred_output_stages == stages
-
-
-def test_the_suspended_output_stages_never_dump():
-    stage = PresetOutputStage(preset="p", output_map=".a")
-    park = SuspendedInteraction(interaction_id="i-1", output_stages=[stage])
-    assert park.output_stages == [stage]
-    assert "output_stages" not in park.model_dump()
-    assert "output_stages" not in park.model_dump(mode="json")
-    assert "output_stages" not in park.model_dump_json()
-    assert SuspendedInteraction(interaction_id="i-1").output_stages == []

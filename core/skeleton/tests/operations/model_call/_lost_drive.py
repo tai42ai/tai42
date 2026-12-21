@@ -24,20 +24,25 @@ def refresh_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(thread_lease, "model_call_settings", lambda: settings)
 
 
-async def lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task[Any], held: HeldTool) -> None:
-    """Take thread ``t``'s hold from the drive ``running`` while its ``slow`` tool runs, the step's other call back."""
-    await wait_reached(held.running, "the drive's slow tool")
+async def other_call_back(platform: AskingPlatform) -> None:
+    """Wait until a call of the step thread ``t`` runs is back, beside the one that still runs."""
     assert DURABLE in platform.stores.savers
     thread: Any = {"configurable": {"thread_id": stored_thread_name("alice", "t")}}
 
-    async def other_call_back() -> bool:
+    async def back() -> bool:
         latest = platform.stores.savers[DURABLE].get_tuple(thread)
         return latest is not None and any(
             channel == "messages" and isinstance(value, list) and isinstance(value[-1], ToolMessage)
             for _task, channel, value in latest.pending_writes or []
         )
 
-    await poll_until(other_call_back)
+    await poll_until(back)
+
+
+async def lost_while_a_tool_runs(platform: AskingPlatform, running: asyncio.Task[Any], held: HeldTool) -> None:
+    """Take thread ``t``'s hold from the drive ``running`` while its ``slow`` tool runs, the step's other call back."""
+    await wait_reached(held.running, "the drive's slow tool")
+    await other_call_back(platform)
     await platform.stores.redis.delete(drive_key("t"))
     with pytest.raises(Exception, match="lost its hold on thread"):
         await running
@@ -58,14 +63,15 @@ async def answered(platform: AskingPlatform, tool: str, *steps: Any) -> tuple[st
 
 def lose_once_indexed(monkeypatch: pytest.MonkeyPatch, platform: AskingPlatform) -> None:
     """Take thread ``t``'s hold from the next drive that indexes a pause, before the pause is handed over."""
-    notify = drive.notify_repark
+    persist_pause = drive.persist_pause
 
-    async def _lost(*_arguments: Any, **_named: Any) -> None:
-        monkeypatch.setattr(drive, "notify_repark", notify)
+    async def _lost(*arguments: Any, **named: Any) -> None:
+        monkeypatch.setattr(drive, "persist_pause", persist_pause)
+        await persist_pause(*arguments, **named)
         await platform.stores.redis.delete(drive_key("t"))
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(drive, "notify_repark", _lost)
+    monkeypatch.setattr(drive, "persist_pause", _lost)
 
 
-__all__ = ["answered", "lose_once_indexed", "lost_while_a_tool_runs", "refresh_at_once"]
+__all__ = ["answered", "lose_once_indexed", "lost_while_a_tool_runs", "other_call_back", "refresh_at_once"]

@@ -215,7 +215,6 @@ async def test_kill_due_record_keeps_the_parks_continuation_for_its_redelivery(f
         delivery=None,
         run_delivery_id="rd-1",
         subjects=None,
-        chain_keys=[],
         reason="cancelled",
         horizon=3600,
         first_attempt_at_ms=now_ms,

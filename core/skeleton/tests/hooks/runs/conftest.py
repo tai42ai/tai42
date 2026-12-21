@@ -542,6 +542,7 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
     interactions Redis; tool-run store off."""
     from tai42_skeleton.app import instance
     from tai42_skeleton.interactions import continuation as continuation_module
+    from tai42_skeleton.interactions import continuation_due
     from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
     from tai42_skeleton.interactions import parked_runs as parked_runs_module
     from tai42_skeleton.interactions import visit as visit_module
@@ -564,8 +565,10 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
     monkeypatch.setattr(parked_runs_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(parked_runs_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)

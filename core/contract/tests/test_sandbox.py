@@ -765,7 +765,21 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "assert_delivery_authorized",
         "redelivery_horizon_seconds",
         "callback_url_prefix",
+        "chain_keys_admitted",
         "settle_chained_terminal",
+        "capture_run_end_record",
+        "run_end_record_bound",
+        "settle_run_end",
+        "record_waiter",
+        "keep_waiter",
+        "forget_waiter",
+        "owe_delivery",
+        "waiter_frame",
+        "deliver_run_end",
+        "caller_questions",
+        "kill_park",
+        "kill_run_if_pending",
+        "abort_parked_step",
     }
     # ``ask`` is a read property typed as the already-carried Ask Protocol.
     prop = inspect.getattr_static(AppInteractions, "ask")
@@ -886,7 +900,49 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def callback_url_prefix(self) -> str | None:
             return None
 
+        def chain_keys_admitted(self, chain_keys: object) -> object:
+            return None
+
         async def settle_chained_terminal(self, chain_key: str, result: object) -> object:
+            return result
+
+        def capture_run_end_record(self) -> object:
+            return None
+
+        def run_end_record_bound(self, record: object) -> object:
+            return None
+
+        async def record_waiter(self, chain_key: str, door: object, *, until: object) -> None:
+            return None
+
+        async def keep_waiter(self, chain_key: str, *, until: object) -> None:
+            return None
+
+        async def forget_waiter(self, chain_key: str) -> None:
+            return None
+
+        def owe_delivery(self) -> None:
+            return None
+
+        def waiter_frame(self, chain_key: str, *, unbound: bool = False) -> object:
+            return None
+
+        async def caller_questions(self, interaction_ids: object) -> list[str]:
+            return []
+
+        async def kill_park(self, interaction_id: str, *, reason: str, terminal: str = "failed") -> bool:
+            return False
+
+        async def kill_run_if_pending(self, run_delivery_id: str, *, reason: str, terminal: str = "failed") -> bool:
+            return False
+
+        async def abort_parked_step(self, interaction_id: str, *, reason: str) -> bool:
+            return False
+
+        async def deliver_run_end(self, end: object, chain_key: str, *, refusal: object = None) -> None:
+            return None
+
+        async def settle_run_end(self, result: object) -> object:
             return result
 
     facet = _InteractionsDouble()

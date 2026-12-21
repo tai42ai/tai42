@@ -143,7 +143,9 @@ async def test_two_answers_of_one_step_drive_it_once_at_the_last(rig: Rig) -> No
     await _paused(rig, asking_tool("q1"), second)
     model = rig.script(answer("blue and round"))
 
-    assert await resume_model_call("q2", "round") == ResumeBuffered(remaining_ids=["q1"])
+    waiting = await resume_model_call("q2", "round")
+    assert isinstance(waiting, ResumeBuffered)
+    assert waiting.remaining_ids == ["q1"]
     assert model.sent == []
     assert await resume_model_call("q1", "blue") == "blue and round"
 

@@ -9,7 +9,6 @@ continuation identity cannot be bound ends here too (:func:`end_unbound_park`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 from tai42_contract.app import tai42_app
@@ -17,12 +16,14 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
+    DeferredBinding,
     DeliveryAddress,
     ResumeBuffered,
     RunFailed,
+    RunIdentityUnboundError,
     SuspendedInteraction,
 )
-from tai42_contract.states import StateBinding, SubjectCandidates
+from tai42_contract.states import SubjectCandidates
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -47,9 +48,9 @@ logger = logging.getLogger(__name__)
 def is_nonterminal(result: Any) -> bool:
     """Whether a resume's return is a STILL-PARKED step, not a terminal to deliver.
 
-    A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (sibling
-    asks of the same step are still open) are both non-terminal: nothing is delivered and the
-    new interaction carries the run's delivery forward.
+    A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (questions
+    the run waits on, its own or a nested run's, are still open) are both non-terminal: nothing is
+    delivered and the open question carries the run's delivery forward.
     """
     return isinstance(result, (SuspendedInteraction, ResumeBuffered))
 
@@ -71,7 +72,7 @@ async def end_unbound_park(
     store: InteractionStore,
     *,
     interaction_id: str,
-    refusal: IdentityBindError,
+    refusal: IdentityBindError | RunIdentityUnboundError,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
 ) -> None:
@@ -239,9 +240,7 @@ async def deliver_run_outcome(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
-    deferred_binding: StateBinding | None,
-    run_input: Mapping[str, Any] | None,
-    door_id: str | None,
+    deferred_binding: DeferredBinding | None,
 ) -> None:
     """Deliver a run's outermost outcome to the run's address with no live receiver.
 
@@ -263,13 +262,7 @@ async def deliver_run_outcome(
             reply=result.reply,
         )
         return
-    await apply_deferred_binding(
-        deferred_binding=deferred_binding,
-        run_input=run_input,
-        door_id=door_id,
-        output=result,
-        run_delivery_id=run_delivery_id,
-    )
+    await apply_deferred_binding(deferred_binding, result)
     await deliver_terminal(
         store,
         interaction_id=interaction_id,

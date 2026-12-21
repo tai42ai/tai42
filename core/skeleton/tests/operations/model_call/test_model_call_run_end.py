@@ -4,8 +4,7 @@ marked finished however it ended."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
@@ -14,8 +13,9 @@ import pytest
 from langchain_core.messages import ToolMessage
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import RunFailed, SuspendedInteraction
-from tai42_kit.interactions.park_giveup import ParkGiveUpFailure
+from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.interactions.park_wait import give_up
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.operations.model_call import prepare, thread_store
@@ -25,7 +25,6 @@ from tai42_skeleton.operations.model_call.pause import takedown
 from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
-from tai42_skeleton.operations.model_call.pause.resume_tool import model_call_giveup_handler
 
 from ..._fakes.scripted_chat import answer, call
 from ._rig import DURABLE, HeldTool, Rig, RigTool, asking_tool, rig_bound
@@ -153,27 +152,65 @@ async def test_a_resumed_run_that_is_cancelled_after_it_asked_leaves_no_question
     assert rig.finished == [minted]
 
 
-@pytest.mark.parametrize("failure", [asyncio.CancelledError, ConnectionError])
-async def test_a_resumed_run_that_ends_as_its_pause_is_indexed_leaves_no_question_and_no_pause(
-    monkeypatch: pytest.MonkeyPatch, rig: Rig, withdrawn: list[str], failure: type[BaseException]
-) -> None:
+async def _written_then(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, then: Callable[[], Awaitable[None]]
+) -> tuple[str, str]:
+    """A resumed run on a minted thread, about to pause again on ``q2``: ``then`` follows the write of that pause."""
     minted = await _paused_on_a_minted_thread(rig)
     persist = ParkIndex.persist
 
-    async def _ended_once_written(self: ParkIndex, **step: Any) -> None:
+    async def _written(self: ParkIndex, **step: Any) -> None:
         await persist(self, **step)
-        raise failure
+        await then()
 
-    monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
+    monkeypatch.setattr(ParkIndex, "persist", _written)
     rig.tools.add(asking_tool("q2"))
     rig.script(call("ask", "c2"))
-    with contextlib.suppress(asyncio.CancelledError):
+    return minted
+
+
+async def _stands_on_its_new_pause(rig: Rig, minted: tuple[str, str], withdrawn: list[str]) -> None:
+    """The answer delivered again reads the pause that was written, whose question is asked still and ends the run."""
+    assert withdrawn == []
+    assert rig.finished == []
+    assert len(await pause_index().live_steps(thread_key(*minted))) == 1
+    paused = await resume_model_call("q1", "blue")
+    assert isinstance(paused, SuspendedInteraction)
+    assert paused.interaction_ids == ["q2"]
+    rig.script(answer("done"))
+    assert await resume_model_call("q2", "red") == "done"
+
+
+async def test_a_resumed_run_whose_next_pause_is_written_and_then_lost_stands_on_that_pause(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, withdrawn: list[str]
+) -> None:
+    async def _lost() -> None:
+        raise ConnectionError("the pause index is out of reach")
+
+    minted = await _written_then(monkeypatch, rig, _lost)
+    with pytest.raises(ConnectionError, match="the pause index is out of reach"):
         await resume_model_call("q1", "blue")
 
-    assert withdrawn == ["q2"]
-    assert await pause_index().live_steps(thread_key(*minted)) == []
-    late = await resume_model_call("q2", "red")
-    assert late == RunFailed(outcome={"status": "aborted", "reason": takedown.LEFT_STEP_CAUSE})
+    await _stands_on_its_new_pause(rig, minted, withdrawn)
+
+
+async def test_a_resumed_run_cancelled_as_its_next_pause_is_written_stands_on_that_pause(
+    monkeypatch: pytest.MonkeyPatch, rig: Rig, withdrawn: list[str]
+) -> None:
+    written = asyncio.Event()
+
+    async def _held() -> None:
+        written.set()
+        await asyncio.Event().wait()
+
+    minted = await _written_then(monkeypatch, rig, _held)
+    resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+    await wait_reached(written, "the write of the next pause")
+    resumed.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await resumed
+
+    await _stands_on_its_new_pause(rig, minted, withdrawn)
 
 
 @dataclass
@@ -417,7 +454,7 @@ async def test_a_step_that_cannot_be_ended_leaves_the_calls_own_end(
         raise ConnectionError("index down")
 
     monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
-    monkeypatch.setattr(takedown, "end_step", _down)
+    monkeypatch.setattr(takedown, "abort_step", _down)
     rig.tools.add(asking_tool("q1"))
     rig.script(call("ask"))
 
@@ -464,7 +501,7 @@ async def test_a_step_ended_between_its_read_and_its_claim_is_passed_over_withou
         raise PauseBarrierNotFoundError(lease.thread_id, lease.step)
 
     monkeypatch.setattr(ParkIndex, "persist", _ended_once_written)
-    monkeypatch.setattr(takedown, "end_step", _gone)
+    monkeypatch.setattr(takedown, "abort_step", _gone)
     rig.tools.add(asking_tool("q1"))
     rig.script(call("ask"))
 
@@ -483,10 +520,10 @@ async def test_a_minted_thread_is_finished_once_the_platform_gives_its_run_up(ri
         error_type="TimeoutError",
         kind=ErrorKind.TIMED_OUT,
         transport=False,
+        answer_abandoned=True,
     )
 
-    given_up = await model_call_giveup_handler("q1", failure)
+    given_up = await give_up("q1", failure)
 
-    assert given_up is not None
-    assert given_up.result == RunFailed(outcome={"status": "error"})
+    assert given_up == RunFailed(outcome={"status": "error"})
     assert rig.finished == [minted]

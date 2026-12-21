@@ -1,0 +1,239 @@
+"""Each run that waited for a held call goes on as itself once it is told the end: its end goes to its own door, once,
+its caller's questions land as the run holding it declared, and it is about whom its own door says."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from tai42_contract.app import tai42_app
+from tai42_contract.interactions import (
+    CallerAskLanding,
+    SuspendedInteraction,
+    current_caller_ask_landing,
+    declare_caller_ask_landing,
+    reset_drive_redelivery,
+    set_drive_redelivery,
+)
+from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.interactions.park_waited import open_questions_behind
+from tai42_kit.utils.state_context import current_state_context
+
+from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
+from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
+
+from ..._fakes.scripted_chat import answer
+from ._another_driver import (
+    DOOR_LANDS,
+    LateParkingRun,
+    a_run_of_another_driver,
+    at_door,
+    delivered_to,
+    held_call_paused_on,
+    questions_of,
+    sent_to_doors,
+)
+from ._asking_platform import PERSON, AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._rig import DURABLE
+
+_HOLDER_LANDS = CallerAskLanding(can_land=True, label="holder")
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+
+
+@pytest.fixture
+async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIterator[AskingPlatform]:
+    async with asking_platform(monkeypatch, fake_redis) as started:
+        yield started
+
+
+async def _wait_beside(platform: AskingPlatform, question: str, name: str, door: str) -> None:
+    """A run of the driver ``name`` started at ``door`` answers ``question`` and waits for the call that asked it."""
+    with at_door(door):
+        async with a_run_of_another_driver(name):
+            await platform.resume(question, "blue")
+
+
+@pytest.mark.parametrize("out_of_reach", [0, 1], ids=["told-at-once", "one-told-again"])
+async def test_every_run_that_waited_ends_at_its_own_door_once(platform: AskingPlatform, out_of_reach: int) -> None:
+    sent = sent_to_doors(platform)
+    delivered_to(platform, "first")
+    second = delivered_to(platform, "second", out_of_reach=out_of_reach)
+    with at_door("holders"):
+        one, two, persons = await held_call_paused_on(platform, "caller", "caller", "user")
+    await _wait_beside(platform, one, "first", "ones")
+    await _wait_beside(platform, two, "second", "twos")
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(answer("holder's own end"))
+
+    if not out_of_reach:
+        await platform.answer(persons, "round")
+    else:
+        with pytest.raises(ConnectionError):
+            await platform.answer(persons, "round")
+        assert ("twos", "succeeded", "second went on") not in sent
+        await platform.redeliver_resume(persons)
+
+    assert len(second) == 1 + out_of_reach
+    assert sorted(sent) == [
+        ("holders", "succeeded", "holder's own end"),
+        ("ones", "succeeded", "first went on"),
+        ("twos", "succeeded", "second went on"),
+    ]
+
+
+async def test_a_waiter_whose_identity_is_refused_ends_failed_where_it_is_about_and_its_address_hears_nothing(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = sent_to_doors(platform)
+    with at_door("starters"):
+        [persons] = await held_call_paused_on(platform, "user")
+    holder = platform.stores.script(answer("nested done"))
+
+    def _refused(*_args: Any) -> Any:
+        raise IdentityBindError(door="continuation", cause="its key is gone")
+
+    monkeypatch.setattr(waiter_frame_module, "continuation_frame", _refused)
+    await platform.answer(persons, "blue")
+
+    text = "the continuation door's identity cannot be bound: its key is gone"
+    assert await platform.waiting_outcomes() == [("failed", {"tai42:identity_unbound": text})]
+    assert (sent, await platform.live_steps("t"), len(holder.sent)) == ([], [], 1)
+    assert not await platform.store.continuation_due_present(platform.redis, persons)
+    await platform.redeliver_due()
+    assert len(await platform.ends("t")) == 1
+
+
+async def test_a_second_answerer_of_a_call_that_asked_again_is_told_the_end_it_comes_to(
+    platform: AskingPlatform,
+) -> None:
+    delivered = delivered_to(platform)
+    platform.stores.script(step(ask_call("q1")))
+    with declare_caller_ask_landing(DOOR_LANDS):
+        await platform.run(input={"text": "go"}, thread="c", checkpoint_provider=DURABLE, tools=["ask"])
+    [first] = await questions_of(platform, "q1?")
+    platform.stores.script(step(ask_call("q2")))
+    await platform.answer(first, "blue")
+    [second] = await questions_of(platform, "q2?")
+
+    async with a_run_of_another_driver() as routing:
+        redelivery = set_drive_redelivery(False)
+        try:
+            wait = await resume_model_call(first, "again")
+        finally:
+            reset_drive_redelivery(redelivery)
+    assert isinstance(wait, SuspendedInteraction)
+    assert wait.interaction_ids == [second]
+
+    platform.stores.script(answer("the call's end"))
+    await platform.answer(second, "round")
+    assert delivered == [(routing.chain_key, "succeeded", "the call's end")]
+
+
+async def test_an_end_a_receiver_took_is_told_a_late_waiter_and_not_the_door_of_the_call(
+    platform: AskingPlatform,
+) -> None:
+    sent = sent_to_doors(platform)
+    late = LateParkingRun(platform, "late")
+    platform.stores.script(step(ask_call("q1", to="caller"), ask_call("q2", to="caller")))
+    with at_door("starters"), declare_caller_ask_landing(DOOR_LANDS):
+        await platform.run(input={"text": "go"}, thread="c", checkpoint_provider=DURABLE, tools=["ask"])
+    one, two = await questions_of(platform, "q1?", "q2?")
+    with at_door("ones"):
+        async with a_run_of_another_driver("late", parked=False) as routing:
+            await platform.resume(one, "blue")
+    platform.stores.script(answer("the call's end"))
+
+    with at_door("receivers"):
+        outcome = await platform.resume(two, "round")
+    assert (outcome.kind, outcome.result) == ("result", "the call's end")
+    await late.park(routing.chain_key)
+    await platform.redeliver_due()
+
+    assert late.told == [("succeeded", "the call's end")]
+    assert sent == [("ones", "succeeded", "late went on")]
+    assert not await platform.store.continuation_due_present(platform.redis, two)
+
+
+@pytest.mark.parametrize("holders", [_HOLDER_LANDS, None], ids=["holder-declared", "none-declared"])
+async def test_a_held_run_told_its_end_asks_its_caller_as_its_holder_declared_else_as_its_door(
+    platform: AskingPlatform, holders: CallerAskLanding | None
+) -> None:
+    delivered = delivered_to(platform, "outer")
+    landings: list[CallerAskLanding | None] = []
+
+    def look() -> str:
+        """Note where a caller ask would land."""
+        landings.append(current_caller_ask_landing())
+        return "seen"
+
+    platform.app.tools.tool(force=True, name="look")(look)
+    await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
+    platform.stores.script(step(tool_call("nested", input={"text": "ask"})))
+    platform.stores.script(step(ask_call("n1")))
+    async with a_run_of_another_driver("outer", holders):
+        with declare_caller_ask_landing(DOOR_LANDS):
+            await platform.run(
+                input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["nested", "ask", "look"]
+            )
+    [persons] = await questions_of(platform, "n1?")
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(step(tool_call("look")), step(ask_call("late", to="caller")))
+
+    await platform.answer(persons, "blue")
+
+    assert landings == [holders or DOOR_LANDS]
+    assert await questions_of(platform, "late?") == await platform.standing()
+    assert delivered == []
+
+
+async def test_a_run_merged_while_it_waits_is_about_the_person_it_was_merged_into(platform: AskingPlatform) -> None:
+    with at_door("holders"):
+        callers, persons = await held_call_paused_on(platform, "caller", "user")
+    sent_to_doors(platform)
+    about: list[Any] = []
+
+    async def _about(chain_token: str, status: str, result: Any = None) -> str:
+        """Note whom the run is about."""
+        await tai42_app.interactions.assert_resume_authorized(chain_token)
+        context = current_state_context()
+        assert context is not None
+        assert context.candidates is not None
+        about.append(context.candidates.by_kind["person"])
+        return "went on"
+
+    platform.app.tools.tool(force=True, name="other_deliver", meta={TOOL_META_PAUSES: True})(_about)
+    async with a_run_of_another_driver():
+        await platform.resume(callers, "blue")
+    await platform.store.rekey_subject(platform.redis, kind="person", old_key=PERSON, new_key="merged")
+    platform.stores.script(answer("nested done"))
+    platform.stores.script(answer("holder's own end"))
+
+    await platform.answer(persons, "round")
+
+    assert about == ["merged"]
+
+
+async def test_the_open_question_behind_a_waiting_call_is_the_one_its_held_run_asks_now(
+    platform: AskingPlatform,
+) -> None:
+    later = datetime.now(UTC) + timedelta(hours=9)
+    [first] = await held_call_paused_on(platform, "user")
+    [holder] = await platform.waiting_on(first)
+    entry = await pause_index().read_entry(holder.chain_key)
+    assert entry is not None
+    waiting = ParkIndex.entry_coordinates(entry)
+    assert (await open_questions_behind(pause_index(), *waiting)).ids == (first,)
+    platform.stores.script(step(ask_call("again", expiry_at=later)))
+
+    await platform.answer(first, "blue")
+
+    [again] = await questions_of(platform, "again?")
+    behind = await open_questions_behind(pause_index(), *waiting)
+    assert behind.ids == (again,)
+    assert behind.deadline == later

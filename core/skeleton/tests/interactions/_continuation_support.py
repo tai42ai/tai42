@@ -17,6 +17,7 @@ from typing import Any
 from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     AnswerFormat,
+    DeferredBinding,
     DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
@@ -30,7 +31,13 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore, continuation_frame
+from tai42_skeleton.interactions import (
+    InteractionStore,
+    continuation_due,
+    continuation_frame,
+    door_delivery,
+    waiter_doors,
+)
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
@@ -61,8 +68,10 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     # The detached fire's own client (the clear of the durable due-record) opens
     # through the continuation module's seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
     monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     # The whole-run kill opens its own clients (the subject-erase walk, the reaper's kill
     # redelivery clear) and reads the retention horizon; point both at the same fake/settings.
@@ -73,6 +82,10 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     monkeypatch.setattr(drive_end_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(drive_end_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(door_delivery, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(door_delivery, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(waiter_doors, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(waiter_doors, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
     return SimpleNamespace(settings=settings, store=store, fake=fake_redis)
 
@@ -300,6 +313,12 @@ async def drive_resumed_run(
     # ``ticket=False`` models a ticket the kill seam revoked while the resume drove.
     if ticket and not receives_outcome:
         await seed_due(wired.store, wired.fake, interaction_id)
+    deferred: DeferredBinding | None = None
+    if deferred_binding is not None:
+        assert run_delivery_id is not None, "a deferred binding names the run it belongs to"
+        deferred = DeferredBinding(
+            binding=deferred_binding, run_input={}, door_id="door-1", run_delivery_id=run_delivery_id
+        )
     return await continuation_module.drive_and_deliver(
         wired.store,
         identity="svc-key",
@@ -317,9 +336,7 @@ async def drive_resumed_run(
         run_delivery_id=run_delivery_id,
         candidates=candidates,
         receives_outcome=receives_outcome,
-        deferred_binding=deferred_binding,
-        run_input={} if deferred_binding is not None else None,
-        door_id="door-1" if deferred_binding is not None else None,
+        deferred_binding=deferred,
         session=session,
     )
 
