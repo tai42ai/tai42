@@ -452,6 +452,9 @@ class _OpsFakeApp:
     def target_validator(self, target_kind, target_name):
         return self._target_validator_registry.get(target_kind, target_name)
 
+    def on_serving_loop(self) -> bool:
+        return False
+
 
 def fail_person_state_erase_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The person erase's state step raises on its first call, as an unreachable states store
