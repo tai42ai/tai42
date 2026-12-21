@@ -94,6 +94,7 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
         WaiterNotParkedError: A run waiting for the step's end has not parked yet.
         ResolutionMissingError: The step ended and its recorded end is gone.
         ParkIndexCorruptError: What the index stores of the step does not read.
+        MemberAnsweredError: The question was answered before, with another answer.
         DriveInProgressError: Another worker drives the step.
         LeaseLostError: Another worker took the step while it was driven.
         BarrierFieldsUnreadError: A field was written onto the step's barrier while it was driven.
@@ -125,14 +126,13 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
 async def _still_waiting(thread_key: str, step: str, progress: BufferResult) -> ResumeBuffered:
     """The step's wait on what is left: the open questions behind it, with their latest deadline.
 
-    Where a call it waits for has no question open now, its run being driven, and none of its own is, what is left is
-    named by the step's own members.
+    None is open where each call left has its run driven now: the step still waits, till its own latest deadline.
     """
     behind = await open_questions_behind(pause_index(), thread_key, step)
-    if not behind.ids:
-        return ResumeBuffered(remaining_ids=progress.remaining, expiry_at=progress.latest_deadline(progress.remaining))
     return ResumeBuffered(
-        remaining_ids=list(behind.ids), resume_owner=MODEL_CALL_RESUME_TOOL, expiry_at=behind.deadline
+        remaining_ids=list(behind.ids),
+        resume_owner=MODEL_CALL_RESUME_TOOL,
+        expiry_at=behind.deadline if behind.ids else progress.latest_deadline(progress.remaining),
     )
 
 

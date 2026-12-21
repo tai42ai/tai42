@@ -16,10 +16,20 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
-from tai42_contract.interactions import RESUME_BUFFERED_MARKER_KEY, ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.interactions import (
+    RESUME_BUFFERED_MARKER_KEY,
+    ResumeBuffered,
+    ResumeHandedOff,
+    RunEnd,
+    SuspendedInteraction,
+)
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import UndeclaredPauseError
-from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
+from tai42_kit.interactions.park_marker import (
+    read_suspended_interaction_marker,
+    resume_handed_off_marker,
+    suspended_interaction_marker,
+)
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
@@ -41,11 +51,11 @@ def test_serialize_result_preserves_suspended_interaction():
     assert serialize_tool_result(sentinel) is sentinel
 
 
-def test_serialize_result_preserves_resume_buffered():
+@pytest.mark.parametrize("signal", [ResumeBuffered(remaining_ids=["r1"]), ResumeHandedOff()])
+def test_serialize_result_preserves_a_resume_with_no_end(signal):
     # The other non-terminal park signal (a resume that left sibling asks open) is kept BY TYPE too,
     # so the delivery chokepoint and the visit recognise a still-parked step, never a terminal.
-    buffered = ResumeBuffered(remaining_ids=["r1"])
-    assert serialize_tool_result(buffered) is buffered
+    assert serialize_tool_result(signal) is signal
 
 
 def test_preset_path_preserves_resume_buffered():
@@ -363,6 +373,7 @@ def test_output_schema_preset_path_preserves_resume_buffered(preset_manager_rest
 _MARKER_SHAPED = [
     suspended_interaction_marker("not-a-park", None, None, interaction_ids=["not-a-park"], caller_interaction_ids=[]),
     {RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": ["x"]}},
+    resume_handed_off_marker(),
 ]
 
 
@@ -382,7 +393,9 @@ async def _register_relay_presets() -> None:
     )
 
 
-@pytest.mark.parametrize("data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape"])
+@pytest.mark.parametrize(
+    "data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape", "handed-off-marker-shape"]
+)
 def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_validated_in_process(
     data: dict[str, Any], preset_manager_restored: Any
 ) -> None:
@@ -404,7 +417,9 @@ def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_validated_in_proces
     assert all("'answer' is a required property" in text for text in refusals)
 
 
-@pytest.mark.parametrize("data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape"])
+@pytest.mark.parametrize(
+    "data", _MARKER_SHAPED, ids=["suspended-marker-shape", "resume-buffered-marker-shape", "handed-off-marker-shape"]
+)
 def test_marker_shaped_data_from_a_tool_that_cannot_pause_is_refused_over_the_mcp_edge(
     data: dict[str, Any], preset_manager_restored: Any
 ) -> None:

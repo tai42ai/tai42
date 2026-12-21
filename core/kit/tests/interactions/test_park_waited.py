@@ -140,20 +140,51 @@ async def test_the_open_questions_behind_a_chained_call_are_named_through_two_in
     await one.park("top", ["q1", K1, K3], deadline=_SOON)
 
     assert await open_questions_behind(one.index, "top", "top") == OpenQuestions(
-        ("q1", "q2", "q3", "q4"), _LATER, {"q1": "q1", "q2": K1, "q3": K1, "q4": K1}
+        ("q1", "q2", "q3", "q4"), _LATER, {"q1": "q1", "q2": K1, "q3": K1, "q4": K1}, ("q1",)
     )
 
     await one.index.buffer("top", "top", "q1", "a")
     await one.index.buffer("deep", "deep", "q3", "a")
     assert await open_questions_behind(one.index, "top", "top") == OpenQuestions(
-        ("q2", "q4"), _LATER, {"q2": K1, "q4": K1}
+        ("q2", "q4"), _LATER, {"q2": K1, "q4": K1}, ()
     )
 
     await one.park_again("deep", "next", ["q5"], None)
     assert await open_questions_behind(one.index, "top", "top") == OpenQuestions(
-        ("q2", "q5"), _SOON, {"q2": K1, "q5": K1}
+        ("q2", "q5"), _SOON, {"q2": K1, "q5": K1}, ()
     )
-    assert await open_questions_behind(one.index, "gone", "gone") == OpenQuestions((), None, {})
+    assert await open_questions_behind(one.index, "gone", "gone") == OpenQuestions((), None, {}, ())
+
+
+async def test_a_question_is_handed_on_only_where_every_run_on_its_way_hands_it_on(
+    one: NeutralDriver, two: NeutralDriver
+) -> None:
+    await one.park("deep", ["q3"], waiter=two.waiter(K2))
+    await two.park("mid", ["q2", K2], waiter=one.waiter(K1), hands_on=(K2,))
+    await one.park("kept", ["q4"], waiter=one.waiter(K3))
+    await one.park("top", ["q1", K1, K3], hands_on=(K1,))
+
+    assert (await open_questions_behind(one.index, "top", "top")).handed == ("q1", "q2", "q3")
+    assert (await open_questions_behind(two.index, "mid", "mid")).handed == ("q2", "q3")
+
+    await two.park_again("mid", "next", ["q2b", K2], None)
+    assert (await open_questions_behind(one.index, "top", "top")).handed == ("q1", "q2b")
+
+
+async def test_a_run_waited_on_through_two_calls_is_handed_on_where_one_of_them_is(
+    one: NeutralDriver, two: NeutralDriver
+) -> None:
+    await one.park("held", ["q", "r"], waiter=two.waiter(K1))
+    await one.index.buffer("held", "held", "q", "a", waiter=two.waiter(K2))
+    await two.park("top", [K1, K2], hands_on=(K2,))
+
+    assert await open_questions_behind(two.index, "top", "top") == OpenQuestions(("r",), None, {"r": K2}, ("r",))
+
+
+async def test_a_step_hands_on_no_call_it_does_not_wait_for(one: NeutralDriver) -> None:
+    with pytest.raises(ValueError, match="hands on"):
+        await one.park("s", ["q"], hands_on=(K1,))
+    assert await one.index.read_barrier("s", "s") is None
 
 
 async def test_calls_that_wait_on_each_other_are_walked_once(one: NeutralDriver, two: NeutralDriver) -> None:

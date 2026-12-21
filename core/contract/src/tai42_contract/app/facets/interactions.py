@@ -204,9 +204,10 @@ class AppInteractions(Protocol):
         """The ONE :data:`~tai42_contract.interactions.RunAnswer` a run door hands back for a :class:`VisitOutcome`.
 
         Discriminated on ``kind``: ``result`` carries the run's own value, ``asks`` the caller ask
-        entries the run parked with its re-park sentinel, ``parked`` the sentinel alone, ``none``
-        nothing. Both the synchronous run-tool door and the background submit's parked record
-        shape a run through this ONE callable, so a poller of either door reads identical bytes.
+        entries the run parked with its re-park sentinel, ``parked`` the sentinel alone, or the
+        wait of a step with nothing to answer now, ``none`` nothing. Both the synchronous run-tool door
+        and the background submit's parked record shape a run through this ONE callable, so a poller of
+        either door reads identical bytes.
         It never reveals a wrapped secret — the sync door reveals those on its own ``result`` and
         every recorder masks its own copy. An ``asks``/``parked`` outcome carrying no sentinel
         raises ``RuntimeError``.

@@ -17,7 +17,8 @@ from typing import Any, Final
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import (
-    ResumeBuffered,
+    ParkSignal,
+    ResumeHandedOff,
     RunEnd,
     RunFailed,
     RunIdentityUnboundError,
@@ -46,6 +47,7 @@ from tai42_kit.interactions.park_index import (
     BarrierNotFoundError,
     BufferResult,
     DriveInProgressError,
+    MemberAnsweredError,
     ParkIndex,
     ParkIndexError,
     ResolutionMissingError,
@@ -104,6 +106,8 @@ async def buffer_answer(index: ParkIndex, thread_id: str, step: str, member_id: 
 
     Raises:
         BarrierNotFoundError, KeyError, StepAlreadyResolvedError: As the buffer does.
+        MemberAnsweredError: The member holds a different answer; nothing is written, and the platform holds no door
+            for a giver that is no waiter of the step.
         WaitCycleError: The answer's giver is nested in a call the step waits for; nothing is written, and the platform
             holds no door for it.
     """
@@ -112,6 +116,15 @@ async def buffer_answer(index: ParkIndex, thread_id: str, step: str, member_id: 
         return await index.buffer(thread_id, step, member_id, answer, waiter=waiter)
     except WaitCycleError:
         await _drop_door(waiter)
+        raise
+    except MemberAnsweredError:
+        barrier = await index.read_barrier(thread_id, step)
+        if (
+            waiter is not None
+            and barrier is not None
+            and all(waiting.chain_key != waiter.chain_key for waiting in barrier.waiters)
+        ):
+            await _drop_door(waiter)
         raise
 
 
@@ -159,7 +172,7 @@ def failed_end(failure: RunTerminalFailed) -> RunFailed:
 
 def _is_end(value: Any) -> bool:
     """Whether a waiter's returned ``value`` is an end and not a wait."""
-    return not isinstance(value, (SuspendedInteraction, ResumeBuffered))
+    return not isinstance(value, ParkSignal)
 
 
 async def _fire(record: ResolutionRecord, waiter: Waiter, *, notes: Any, abandoned: ParkGiveUpFailure | None) -> Any:
@@ -255,7 +268,7 @@ async def _platforms_end(record: ResolutionRecord) -> Any:
         return record.value
     for waiter in record.waiters:
         if not _went_on(await owner_of(waiter.chain_key)):
-            return ResumeBuffered(remaining_ids=[])
+            return ResumeHandedOff()
     if isinstance(record.value, RunFailed):
         return record.value.model_copy(update={"run_delivery_id": record.under})
     return RunEnd(run_delivery_id=record.under, result=record.value)
@@ -339,7 +352,7 @@ async def deliver_end(index: ParkIndex, record: ResolutionRecord, *, abandoned: 
     on so at any delivery.
 
     Returned: to a run that waits inline, the run's own end, or the result of the call made under the record's key as a
-    ``RunEnd`` that names no run. To the platform, the run's own end; of a call, ``ResumeBuffered`` with no id where a
+    ``RunEnd`` that names no run. To the platform, the run's own end; of a call, ``ResumeHandedOff`` where a
     waiter was told, else the call's end under its own key. The record keeps the platform's with its last mark. A step
     whose run parked again returns its wait, its waiters grown as the re-park grows them; a run that waits inline and is
     to wait on is written as a waiter of the step the run stands on now, and reads the run's end where it ended since.
@@ -399,7 +412,7 @@ async def _tell_beside(
         left.discard(waiter.chain_key)
         await _served(index, record, waiter, returned=None if left else (await _platforms_end(record),))
     if unparked:
-        await index.note_returned(record, ResumeBuffered(remaining_ids=[]))
+        await index.note_returned(record, ResumeHandedOff())
         tai42_app.interactions.owe_delivery()
 
 

@@ -38,7 +38,7 @@ from tai42_contract.interactions import (
     DeliveryAddress,
     NoRunResult,
     ParkRunTakenDownError,
-    ResumeBuffered,
+    ResumeHandedOff,
     RunFailed,
     RunTerminalFailed,
     deferred_binding_scope,
@@ -447,9 +447,9 @@ class RunDrivenElsewhereError(DriveInProgressError):
         )
 
 
-def _refuse_a_wait_on_nothing(interaction_id: str, result: Any) -> None:
-    """Raise :class:`RunDrivenElsewhereError` where ``result`` leaves a waiting receiver no question to wait on."""
-    if isinstance(result, ResumeBuffered) and not result.remaining_ids:
+def _turn_away_where_handed_off(interaction_id: str, result: Any) -> None:
+    """Raise :class:`RunDrivenElsewhereError` where ``result`` has no end for the receiver that waits, nor any wait."""
+    if isinstance(result, ResumeHandedOff):
         raise RunDrivenElsewhereError(interaction_id)
 
 
@@ -508,10 +508,9 @@ async def drive_and_deliver(
       resume away: the record stands with its deadline moved one horizon on, nothing is delivered,
       the turn's held writes are left as they are, and it is logged at INFO; a live receiver reads
       the error;
-    * a ``ResumeBuffered`` that names no id says the answers are all in and another worker drives the
-      run on: a live receiver, with nothing to wait on, is turned away the same way
-      (:class:`RunDrivenElsewhereError`); receiver-less, the run stays parked and that worker's drive
-      delivers its end;
+    * a ``ResumeHandedOff`` says this resume has no end to deliver, another worker driving the run on
+      for one: a live receiver, with nothing to wait on, is turned away the same way
+      (:class:`RunDrivenElsewhereError`); receiver-less, nothing is delivered, as for a re-park;
     * any other raise, a cancel included, delivers nothing and goes on, to a live receiver where there is
       one, whose due record is made due at once; receiver-less, the record stands at the backoff the
       reaper's claim gave it. The reaper then redelivers the answer with no receiver, which goes on from
@@ -634,7 +633,7 @@ async def drive_and_deliver(
                         params=params,
                     )
                     if receives_outcome:
-                        _refuse_a_wait_on_nothing(interaction_id, result)
+                        _turn_away_where_handed_off(interaction_id, result)
                     end = await take_run_end(
                         result,
                         run_delivery_id=run_delivery_id,

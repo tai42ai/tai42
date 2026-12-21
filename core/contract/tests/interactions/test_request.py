@@ -19,6 +19,7 @@ from tai42_contract.interactions.models import (
     AnswerFormat,
     InteractionRequest,
     ResumeBuffered,
+    ResumeHandedOff,
     SuspendedInteraction,
 )
 
@@ -475,6 +476,18 @@ def test_resume_buffered_names_no_owner_and_no_deadline_by_default():
 def test_resume_buffered_rejects_a_naive_deadline():
     with pytest.raises(ValidationError, match="timezone-aware"):
         ResumeBuffered(remaining_ids=["i2"], expiry_at=datetime(2030, 1, 2))
+
+
+def test_a_resume_buffered_with_no_question_open_still_waits_to_its_deadline():
+    waits = ResumeBuffered(resume_owner="resume_probe", expiry_at=datetime(2030, 1, 2, tzinfo=UTC))
+    assert (waits.remaining_ids, waits.expiry_at) == ([], datetime(2030, 1, 2, tzinfo=UTC))
+    assert waits != ResumeHandedOff()
+
+
+def test_a_resume_handed_off_holds_nothing():
+    assert ResumeHandedOff.model_validate_json(ResumeHandedOff().model_dump_json()) == ResumeHandedOff()
+    with pytest.raises(ValidationError):
+        ResumeHandedOff.model_validate({"remaining_ids": []})
 
 
 def test_suspended_interaction_expiry_defaults_none():

@@ -4,7 +4,13 @@ preservation of a ``SuspendedInteraction`` through a preset (``TransformedTool``
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction, get_resume_continuation_tool
+from tai42_contract.interactions import (
+    ResumeBuffered,
+    ResumeHandedOff,
+    RunEnd,
+    SuspendedInteraction,
+    get_resume_continuation_tool,
+)
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
@@ -22,6 +28,12 @@ def make_suspend() -> SuspendedInteraction:
 def make_buffered() -> ResumeBuffered:
     """Return a ``ResumeBuffered`` partial — the non-terminal a resume of one sibling produces."""
     return ResumeBuffered(remaining_ids=["r1", "r2"])
+
+
+@tai42_app.tools.tool(meta={TOOL_META_PAUSES: True})
+def make_handed_off() -> ResumeHandedOff:
+    """Return a ``ResumeHandedOff`` — a resume whose run's end is another's to deliver."""
+    return ResumeHandedOff()
 
 
 @tai42_app.tools.tool

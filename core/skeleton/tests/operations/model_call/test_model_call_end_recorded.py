@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import (
     ChainedResume,
-    ResumeBuffered,
+    ResumeHandedOff,
     RunFailed,
     RunTerminalFailed,
     SuspendedInteraction,
@@ -309,14 +309,14 @@ async def test_a_run_taken_down_leaves_the_end_a_nested_run_on_its_thread_owes_i
 async def test_a_resumer_whose_answer_ends_a_held_call_reads_its_end_where_the_holder_goes_on_waiting(
     platform: AskingPlatform,
 ) -> None:
-    """The holder's delivery tool names no question left: the end is in, and the holder ends by a drive of its own."""
+    """The holder's delivery tool hands the end off: it is in, and the holder ends by a drive of its own."""
     told: list[tuple[str, Any]] = []
 
     @platform.app.tools.tool(force=True, name="holder_deliver", meta={TOOL_META_PAUSES: True})
     async def holder_deliver(chain_token: str, status: str, result: Any) -> Any:
         """Take the held call's end and leave the holder waiting."""
         told.append((status, result))
-        return ResumeBuffered(remaining_ids=[])
+        return ResumeHandedOff()
 
     platform.stores.script(step(ask_call("n1", to="caller")))
     async with a_run_of_another_driver("holder", DOOR_LANDS):

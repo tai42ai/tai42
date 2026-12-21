@@ -25,6 +25,7 @@ from tai42_kit.utils.state_context import state_context
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import authorization, continuation_frame, parked_runs, reaper
+from tai42_skeleton.interactions import caller_questions as caller_questions_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
@@ -213,7 +214,7 @@ def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> Simp
     configure_interactions_store(monkeypatch)
     ctx = client_ctx_yielding(fake_redis)
     wired = make_wired(monkeypatch, fake_redis, ctx)
-    for module in (authorization, parked_runs, visit_module):
+    for module in (authorization, caller_questions_module, parked_runs, visit_module):
         monkeypatch.setattr(module, "client_ctx", ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 

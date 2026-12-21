@@ -10,9 +10,13 @@ from fastmcp.decorators import get_fastmcp_meta
 from fastmcp.tools.base import ToolResult, _convert_to_single_content_block
 from fastmcp.tools.function_tool import FunctionTool
 from makefun import create_function
-from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.interactions import ParkSignal, ResumeBuffered, ResumeHandedOff, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import contains_secrets, mask_secrets, unwrap_secrets
-from tai42_kit.interactions.park_marker import resume_buffered_marker, suspended_interaction_marker
+from tai42_kit.interactions.park_marker import (
+    resume_buffered_marker,
+    resume_handed_off_marker,
+    suspended_interaction_marker,
+)
 from tai42_kit.media import holds_media_content
 from tai42_kit.utils.data import makefun_func_name
 
@@ -27,7 +31,7 @@ def _carry_out(gate: InprocessRevealGate, raw_value: Any) -> Any:
 
     The ``ToolResult`` made of the returned value is never the dispatch's value where something was stowed.
     """
-    if isinstance(raw_value, (SuspendedInteraction, ResumeBuffered, RunEnd)):
+    if isinstance(raw_value, ParkSignal | RunEnd):
         # Each is read by TYPE: flattened to a plain dict, a park would pass for a terminal result and its later
         # answer strand, and a run's end would be shaped as another's.
         gate.typed_return = serialize_tool_result(raw_value)
@@ -157,6 +161,8 @@ class _SecretRevealingTool(_RefusalAsToolErrorTool):
             # wire as its own reserved marker, emitted and advertised exactly as the
             # suspended-interaction marker above.
             return ToolResult(structured_content=resume_buffered_marker(raw_value.remaining_ids))
+        if isinstance(raw_value, ResumeHandedOff):
+            return ToolResult(structured_content=resume_handed_off_marker())
         if isinstance(raw_value, RunEnd):
             # Unarmed MCP edge: the caller gets the output alone; whose end it is concerns the platform.
             raw_value = raw_value.result

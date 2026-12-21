@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from tai42_contract.interactions.models.response import ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_contract.interactions.models.response import ParkSignal, RunFailed
 from tai42_contract.preset_stages import PresetParkStages
 
 
@@ -49,7 +49,7 @@ class RunEnd(BaseModel):
     @field_validator("result")
     @classmethod
     def _ended_well(cls, result: Any) -> Any:
-        if isinstance(result, (RunFailed, SuspendedInteraction, ResumeBuffered)):
+        if isinstance(result, RunFailed | ParkSignal):
             kind = type(result).__name__
             raise ValueError(f"a run end holds the output of a run that ended well, not a {kind}")  # noqa: TRY004 pydantic reports ValueError
         return result

@@ -136,7 +136,8 @@ async def persist_pause(
     """Index the paused step ``step``: one entry per question under its ``deadlines``, and the step's barrier.
 
     ``waiter`` is the run that waits for the step's end; ``replaces`` the step the run leaves for this one, whose
-    waiters this one takes. Each chained key written is attached in the drive's claims ledger.
+    waiters this one takes. The call passes the questions of every run it waits for to its caller.
+    Each chained key written is attached in the drive's claims ledger.
 
     Raises:
         LeaseLostError: The lease of ``replaces`` no longer holds its step.
@@ -176,6 +177,7 @@ async def persist_pause(
         waiter=waiter,
         under=identity.dispatched_under,
         other_steps=waited_for,
+        hands_on=[key for key in deadlines if is_chained_park_key(key)],
     )
     for interaction_id in deadlines:
         attach_chained_park(interaction_id)

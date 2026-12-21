@@ -30,12 +30,15 @@ class OpenQuestions(NamedTuple):
     """The questions a step still waits on, its own and those behind its chained calls, and their latest deadline.
 
     ``deadline`` is ``None`` where none of them has one. ``members`` names, per id, the member of the step it lies
-    behind: itself for a question of the step's own, else the key of the chained call.
+    behind: itself for a question of the step's own, else the key of the chained call. ``handed`` are the ids the
+    step's run passes to its caller: its own, and each of a run that every step on the way to it hands on; which of them
+    are asked of the caller is the platform's to say.
     """
 
     ids: tuple[str, ...]
     deadline: datetime | None
     members: dict[str, str]
+    handed: tuple[str, ...]
 
 
 async def live_barrier(key: str) -> Barrier | None:
@@ -71,15 +74,19 @@ async def waited_deadline(key: str, given: datetime | None) -> datetime | None:
 async def open_questions_behind(index: ParkIndex, thread_id: str, step: str) -> OpenQuestions:
     """Every open question the live step waits on, through each chained call it waits for, however deep, in any index.
 
-    A chained call whose step ended, or has not parked, has none. A step that is gone has none.
+    A chained call whose step ended, or has not parked, has none. A step that is gone has none. A step two calls wait
+    for is reached through the one that hands it on, where one does.
     """
     ids: list[str] = []
     deadlines: list[datetime] = []
     seen: set[str] = set()
     members: dict[str, str] = {}
-    left: list[tuple[WaitedStep, str | None]] = [(WaitedStep(index, thread_id, step), None)]
-    while left:
-        at, through = left.pop(0)
+    handed: list[str] = []
+    left: list[tuple[WaitedStep, str | None]] = []
+    left_handed: list[tuple[WaitedStep, str | None]] = [(WaitedStep(index, thread_id, step), None)]
+    while left_handed or left:
+        hands = bool(left_handed)
+        at, through = (left_handed or left).pop(0)
         barrier = await at.index.read_barrier(at.thread_id, at.step)
         if barrier is None:
             continue
@@ -90,11 +97,14 @@ async def open_questions_behind(index: ParkIndex, thread_id: str, step: str) -> 
             if is_chained_park_key(member):
                 waited = await waited_step(member)
                 if waited is not None:
-                    left.append((waited, through or member))
+                    onward = left_handed if hands and member in barrier.hands_on else left
+                    onward.append((waited, through or member))
                 continue
             ids.append(member)
+            if hands:
+                handed.append(member)
             members[member] = through or member
             deadline = barrier.deadlines.get(member)
             if deadline is not None:
                 deadlines.append(deadline)
-    return OpenQuestions(tuple(ids), max(deadlines, default=None), members)
+    return OpenQuestions(tuple(ids), max(deadlines, default=None), members, tuple(handed))

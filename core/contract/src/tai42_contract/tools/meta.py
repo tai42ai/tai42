@@ -21,8 +21,9 @@ TOOL_EXTRA_IDEMPOTENCY_KEY: Final = "tai42/idempotency_key"
 attempt and replay of one logical run, so a tool that declares reading it can make a repeated call a no-op."""
 
 TOOL_META_PAUSES: Final = "tai42/pauses"
-"""Value ``True``: this tool can pause — it can return a park signal (``SuspendedInteraction`` or
-``ResumeBuffered``) because it parks, asks, or waits on a participant out of band. A tool without it never pauses."""
+"""Value ``True``: this tool can pause — it can return a park signal (``SuspendedInteraction``,
+``ResumeBuffered`` or ``ResumeHandedOff``) because it parks, asks, or waits on a participant out of band. A tool
+without it never pauses."""
 
 TOOL_META_RUN_KIND: Final = "tai42/run_kind"
 """The run kind a dispatch of this tool starts, its one declarable value ``"model-call"``. A tool that declares

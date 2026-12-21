@@ -19,10 +19,17 @@ from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.server.middleware import Middleware
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_SCHEMA,
+    RESUME_HANDED_OFF_MARKER_SCHEMA,
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
     ResumeBuffered,
+    ResumeHandedOff,
 )
-from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
+from tai42_kit.interactions.park_marker import (
+    carries_park_marker,
+    carries_resume_handed_off_marker,
+    read_resume_buffered_marker,
+    read_suspended_interaction_marker,
+)
 
 from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
 from tai42_skeleton.tools.binding.transformed_run import refuse_unpresented_arguments
@@ -104,29 +111,29 @@ _FASTMCP_WRAP_RESULT_KEY = "x-fastmcp-wrap-result"
 def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
     """The output schema an MCP edge advertises for a tool that can pause and declares ``declared``.
 
-    ``anyOf`` the declared schema and the two park markers (the suspended interaction and the
-    resume-buffered partial), so an MCP client that validates ``structuredContent`` against the
-    advertised schema accepts a park as well as the tool's result, and still refuses a result that
-    matches neither. ``$defs`` sit at the composed root, since a ``$ref`` resolves against the
-    root. fastmcp's wrap flag and the wrapped ``result`` property are restated at the root, where
-    fastmcp's client reads them to unwrap a wrapped result. Nothing else is hoisted, and
+    ``anyOf`` the declared schema and the park markers (the suspended interaction, the
+    resume-buffered partial and the handed-off resume), so an MCP client that validates
+    ``structuredContent`` against the advertised schema accepts a park as well as the tool's result,
+    and still refuses a result that matches neither. ``$defs`` sit at the composed root, since a
+    ``$ref`` resolves against the root. fastmcp's wrap flag and the wrapped ``result`` property are
+    restated at the root, where fastmcp's client reads them to unwrap a wrapped result. Nothing else is hoisted, and
     ``declared`` is never mutated.
     """
     branch = {key: value for key, value in declared.items() if key != "$defs"}
-    composed: dict[str, Any] = {"anyOf": [branch, SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA]}
+    composed: dict[str, Any] = {
+        "anyOf": [
+            branch,
+            SUSPENDED_INTERACTION_MARKER_SCHEMA,
+            RESUME_BUFFERED_MARKER_SCHEMA,
+            RESUME_HANDED_OFF_MARKER_SCHEMA,
+        ]
+    }
     if "$defs" in declared:
         composed["$defs"] = declared["$defs"]
     if declared.get(_FASTMCP_WRAP_RESULT_KEY):
         composed[_FASTMCP_WRAP_RESULT_KEY] = True
         composed["properties"] = {"result": declared["properties"]["result"]}
     return composed
-
-
-def _park_markers(result: Any) -> tuple[Any, Any]:
-    """The suspended-interaction marker and, where there is none, the resume-buffered marker ``result`` carries."""
-    structured = getattr(result, "structured_content", None)
-    marker = read_suspended_interaction_marker(structured)
-    return marker, read_resume_buffered_marker(structured) if marker is None else None
 
 
 class _McpToolCall:
@@ -157,7 +164,7 @@ class _McpToolCall:
 
     def parked(self, result: Any) -> bool:
         """Whether ``result`` carries a park marker in its structured content."""
-        return any(found is not None for found in _park_markers(result))
+        return carries_park_marker(getattr(result, "structured_content", None))
 
     async def settle(self, scope: DispatchScope, result: Any) -> None:
         """Refuse a result the wire cannot encode, else record it on ``scope``: a park or the reduced output.
@@ -168,18 +175,20 @@ class _McpToolCall:
         PARK recognition is explicit, never defaulted: a parked call returns the reserved
         suspended-interaction marker in its structured content and records ``park`` with its
         interaction id; a resume that left sibling asks open returns the reserved resume-buffered
-        marker. A well-formed non-park result records ``success``. A park that instead surfaced as
-        a raised error is recorded ``error`` by the chokepoint's exception path, so a park is never
-        silently recorded as success.
+        marker, and one that has no end to deliver the handed-off marker. A well-formed
+        non-park result records ``success``. A park that instead surfaced as a raised
+        error is recorded ``error`` by the chokepoint's exception path, so a park is never silently recorded as success.
         """
         _refuse_unencodable_mcp_result(self._name, result)
-        marker, buffered = _park_markers(result)
-        if marker is not None:
-            scope.observe_park(marker["interaction_id"], output=getattr(result, "structured_content", None))
-        elif buffered is not None:
-            # A resume-buffered partial is observed as the object the in-process door observes,
-            # so both doors record it alike.
+        structured = getattr(result, "structured_content", None)
+        if (marker := read_suspended_interaction_marker(structured)) is not None:
+            scope.observe_park(marker["interaction_id"], output=structured)
+        elif (buffered := read_resume_buffered_marker(structured)) is not None:
+            # Each of these is observed as the object the in-process door observes, so both doors
+            # record it alike.
             scope.observe(ResumeBuffered(remaining_ids=buffered["remaining_ids"]))
+        elif carries_resume_handed_off_marker(structured):
+            scope.observe(ResumeHandedOff())
         else:
             # Observe the tool's REDUCED output, not the opaque ``ToolResult`` wrapper, so the
             # binding's update jq runs over the same value the in-process door observes (its raw

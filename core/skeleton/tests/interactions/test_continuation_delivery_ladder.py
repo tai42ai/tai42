@@ -29,6 +29,7 @@ from tai42_contract.interactions import (
     ParkDeliveryUnauthorizedError,
     ParkResumeUnauthorizedError,
     ResumeBuffered,
+    ResumeHandedOff,
     RunFailed,
     RunTerminalFailed,
     SuspendedInteraction,
@@ -544,8 +545,8 @@ def _turn_context(turn_id: str = "t-1") -> StateContext:
 
 @pytest.mark.parametrize(
     "step",
-    [SuspendedInteraction(interaction_id="iid-2"), ResumeBuffered(remaining_ids=["iid-3"])],
-    ids=["re-park", "buffered"],
+    [SuspendedInteraction(interaction_id="iid-2"), ResumeBuffered(remaining_ids=["iid-3"]), ResumeHandedOff()],
+    ids=["re-park", "buffered", "handed off"],
 )
 async def test_a_receiverless_repark_parks_the_park_turns_held_writes(wired, monkeypatch, parks, step):
     # No record lands for a receiver-less re-park, so nothing else would park what the drive held.

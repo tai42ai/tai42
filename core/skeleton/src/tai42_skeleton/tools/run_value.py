@@ -12,7 +12,7 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Audio, File, Image
 from mcp.types import TextContent
 from pydantic_core import PydanticSerializationError, to_jsonable_python
-from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.secrets import SecretValue
 from tai42_kit.media import MediaBlock
 
@@ -248,11 +248,11 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
     raises loudly. ``path`` is ``result``'s place in the whole return, the root of a path the
     walk names.
     """
-    if isinstance(result, (SuspendedInteraction, ResumeBuffered)):
+    if isinstance(result, ParkSignal):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume
         # that leaves questions its run waits on open, its own or a nested run's, returns a
-        # ``ResumeBuffered``.
-        # Both are non-terminal park signals: keep the object through the direct-run seam (never
+        # ``ResumeBuffered``, and one whose end is another's to deliver a ``ResumeHandedOff``.
+        # Each is a non-terminal park signal: keep the object through the direct-run seam (never
         # flattened to a plain dict) so the delivery chokepoint and the turn engine recognize the
         # still-parked run by TYPE rather than mistaking it for a terminal result. Each edge door
         # that serializes for the wire does so at its own boundary.
@@ -282,7 +282,7 @@ def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
     ``value``'s place in the whole return. A park signal is a marker object, never a wire result,
     and is not checked.
     """
-    if isinstance(value, (SuspendedInteraction, ResumeBuffered)):
+    if isinstance(value, ParkSignal):
         return
     if isinstance(value, RunEnd):
         value, path = value.result, _child_path(path, "result")

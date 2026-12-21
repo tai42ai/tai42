@@ -185,7 +185,7 @@ async def test_start_returns_user_park_is_parked():
     outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
     assert outcome.action == "started"
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == "u9"
 
 
@@ -203,7 +203,7 @@ async def test_start_returns_caller_asks(store, fake_redis):
     assert outcome.asks[0].to == "caller"
     # The asks outcome ALSO carries the re-park sentinel over every still-open id of the step, so a
     # caller passing the step up hands the sentinel itself back.
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["c1"]
     assert outcome.suspended.caller_interaction_ids == ["c1"]
     assert outcome.suspended.resume_owner == "resume_tool"
@@ -222,7 +222,7 @@ async def test_asks_outcome_sentinel_splits_a_mixed_step(store, fake_redis):
         outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
     assert outcome.kind == "asks"
     assert [entry.id for entry in outcome.asks] == ["c1"]
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["c1", "u2"]
     assert outcome.suspended.caller_interaction_ids == ["c1"]
     assert outcome.suspended.resume_owner == "resume_tool"

@@ -12,9 +12,9 @@ from typing import Any
 
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import ToolResult
-from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
+from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.presets import PresetOutputStage
-from tai42_kit.interactions.park_marker import read_resume_buffered_marker, read_suspended_interaction_marker
+from tai42_kit.interactions.park_marker import carries_park_marker
 from tai42_kit.presets import PresetOutputError, run_output_stage
 
 from tai42_skeleton.tools.reveal_gate import (
@@ -30,7 +30,7 @@ def _passes_the_stage(result: Any) -> bool:
     """Whether a preset's forwarded ``result`` is a park signal or a ``RunEnd`` rather than the tool's output.
 
     In process the dispatch's reveal gate is armed: it stows the park object (a
-    ``SuspendedInteraction`` or a ``ResumeBuffered``) or the ``RunEnd``, whose own stages shaped it
+    ``ParkSignal``) or the ``RunEnd``, whose own stages shaped it
     already, and ``result`` is only its flattened projection, so it is read off the gate by TYPE
     alone, and a result that merely looks like a marker is the tool's output. On the MCP edge no
     gate is armed and the park rides ``result.structured_content`` as its reserved marker. A park
@@ -40,11 +40,8 @@ def _passes_the_stage(result: Any) -> bool:
     """
     if inprocess_reveal_gate.get() is not None:
         has_typed_return, typed_return = stowed_typed_return()
-        return has_typed_return and isinstance(typed_return, (SuspendedInteraction, ResumeBuffered, RunEnd))
-    structured = getattr(result, "structured_content", None)
-    return (
-        read_suspended_interaction_marker(structured) is not None or read_resume_buffered_marker(structured) is not None
-    )
+        return has_typed_return and isinstance(typed_return, ParkSignal | RunEnd)
+    return carries_park_marker(getattr(result, "structured_content", None))
 
 
 async def apply_output_stage_live(stage: PresetOutputStage, result: ToolResult) -> ToolResult:

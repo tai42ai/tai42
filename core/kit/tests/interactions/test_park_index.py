@@ -16,7 +16,14 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import ResumeBuffered, RunEnd, RunFailed, SuspendedInteraction
+from tai42_contract.interactions import (
+    ChainedResume,
+    ResumeBuffered,
+    ResumeHandedOff,
+    RunEnd,
+    RunFailed,
+    SuspendedInteraction,
+)
 
 from tai42_kit.interactions import park_lease
 from tai42_kit.interactions.park_index import (
@@ -25,12 +32,14 @@ from tai42_kit.interactions.park_index import (
     BarrierNotFoundError,
     DriveInProgressError,
     LeaseLostError,
+    MemberAnsweredError,
     ParkIndex,
     ParkIndexCorruptError,
     ParkValueCodecError,
     ResolutionMissingError,
     ResolutionRecord,
     StepAlreadyResolvedError,
+    Waiter,
     barrier_ttl_seconds,
     decode_value,
     encode_value,
@@ -159,7 +168,7 @@ async def test_buffer_is_idempotent_and_reports_the_open_members(make_index: Any
 
     first = await index.buffer(THREAD, step, "b", {"answer": 1})
     assert (first.present, first.total, first.remaining) == (1, 3, ["a", "c"])
-    again = await index.buffer(THREAD, step, "b", {"answer": "changed"})
+    again = await index.buffer(THREAD, step, "b", {"answer": 1})
     assert (again.present, again.remaining) == (1, ["a", "c"])
     barrier = await index.read_barrier(THREAD, step)
     assert barrier is not None
@@ -169,6 +178,22 @@ async def test_buffer_is_idempotent_and_reports_the_open_members(make_index: Any
         await index.buffer(THREAD, step, "stranger", 1)
     with pytest.raises(BarrierNotFoundError):
         await index.buffer(THREAD, "gone", "a", 1)
+
+
+async def test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits(make_index: Any) -> None:
+    index = make_index("probe:park")
+    step = await _park(index, ["a", "b"])
+    await index.buffer(THREAD, step, "a", {"answer": 1})
+    second = Waiter(ChainedResume("other_deliver", "tai42:chained-park:other", ()))
+
+    with pytest.raises(MemberAnsweredError) as refused:
+        await index.buffer(THREAD, step, "a", {"answer": 2}, waiter=second)
+
+    assert (refused.value.thread_id, refused.value.step, refused.value.member) == (THREAD, step, "a")
+    barrier = await index.read_barrier(THREAD, step)
+    assert barrier is not None
+    assert (barrier.outputs, barrier.waiters) == ({"a": {"answer": 1}}, ())
+    assert await index.read_waited_step(second.chain_key) is None
 
 
 async def test_a_buffered_contract_answer_keeps_its_type(make_index: Any) -> None:
@@ -751,6 +776,7 @@ class _Foreign(BaseModel):
         SuspendedInteraction(interaction_id="i-1"),
         ResumeBuffered(remaining_ids=["i-2"]),
         ResumeBuffered(remaining_ids=["i-2"], resume_owner="probe_resume", expiry_at=_SOON),
+        ResumeHandedOff(),
         RunFailed(outcome={"status": "error"}),
         RunEnd(run_delivery_id="rd-1", result={"plain": [1, "two", None]}),
         {"plain": [1, "two", None]},

@@ -46,7 +46,8 @@ recorded — a single-park lifecycle joins fully; a multi-park chain is not end-
 walkable by this column alone. A dispatch that ends on a ``ResumeBuffered`` (a resume that
 answered one ask and left its siblings open) also terminates ``parked``, but its open ids
 are not a park this dispatch raised, so it writes no id: the row keeps its START value (the
-resume origin of a continuation fire, else NULL). A resume dispatch a live drive turned away
+resume origin of a continuation fire, else NULL); so does a ``ResumeHandedOff``, whose end is
+another's to deliver. A resume dispatch a live drive turned away
 (``DriveInProgressError`` under a resume origin) terminates ``parked`` the same way: its answer
 is kept and the run's end arrives by another dispatch, so one park's id may join several rows.
 No correlation available → NULL, never an error.
@@ -63,7 +64,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import collect_dispatch_usage
@@ -250,11 +251,11 @@ def _safe_trace_id() -> str | None:
 class RunRecord:
     """A live run row's handle.
 
-    The binding calls :meth:`observe` with the dispatch result so a park signal (either of the
-    contract's two) is recorded as ``parked``, never ``success``. A ``SuspendedInteraction``
+    The binding calls :meth:`observe` with the dispatch result so a park signal (any of the
+    contract's) is recorded as ``parked``, never ``success``. A ``SuspendedInteraction``
     carries its ``interaction_id`` as the row's lifecycle-correlation key; a ``ResumeBuffered``
     (a resume that left sibling asks open) carries none, so the row keeps the START's resume
-    origin. A dispatch that raises never reaches ``observe`` — the chokepoint records
+    origin, and so does a ``ResumeHandedOff``. A dispatch that raises never reaches ``observe`` — the chokepoint records
     ``aborted`` (a cancellation), ``parked`` (a resume a live drive turned away) or ``error`` (any
     other escape) from the exception path.
     """
@@ -292,7 +293,7 @@ class RunRecord:
         if isinstance(result, SuspendedInteraction):
             self.outcome = "parked"
             self.interaction_id = result.interaction_id
-        elif isinstance(result, ResumeBuffered):
+        elif isinstance(result, ResumeBuffered | ResumeHandedOff):
             self.outcome = "parked"
             self.interaction_id = None
         else:

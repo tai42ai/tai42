@@ -7,7 +7,14 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.interactions import ResumeBuffered, RunEnd, RunEndRecord, RunFailed, SuspendedInteraction
+from tai42_contract.interactions import (
+    ResumeBuffered,
+    ResumeHandedOff,
+    RunEnd,
+    RunEndRecord,
+    RunFailed,
+    SuspendedInteraction,
+)
 from tai42_contract.presets import PresetOutputStage, PresetParkStages
 
 
@@ -34,8 +41,13 @@ def test_a_run_end_round_trips_through_json(result: Any) -> None:
 
 @pytest.mark.parametrize(
     "result",
-    [RunFailed(outcome={}), SuspendedInteraction(interaction_id="i-1"), ResumeBuffered(remaining_ids=["i-1"])],
-    ids=["failed", "parked", "buffered"],
+    [
+        RunFailed(outcome={}),
+        SuspendedInteraction(interaction_id="i-1"),
+        ResumeBuffered(remaining_ids=["i-1"]),
+        ResumeHandedOff(),
+    ],
+    ids=["failed", "parked", "buffered", "handed off"],
 )
 def test_a_run_end_is_the_end_of_a_run_that_ended_well(result: Any) -> None:
     with pytest.raises(ValidationError, match="ended well"):

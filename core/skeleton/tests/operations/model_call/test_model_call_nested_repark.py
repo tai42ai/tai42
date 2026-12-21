@@ -221,14 +221,14 @@ async def test_a_resumer_that_leaves_the_call_waiting_on_the_nested_run_is_told_
     outcome = await platform.resume(callers, "round")
 
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == behind
     assert outcome.suspended.interaction_ids == [behind]
     assert outcome.suspended.expiry_at == (later if asks_again else first)
     assert outcome.suspended.resume_owner == MODEL_CALL_RESUME_TOOL
 
 
-async def test_a_resumer_is_told_the_deadline_of_the_call_while_the_run_it_waits_on_is_still_driven(
+async def test_a_resumer_is_told_the_call_waits_with_nothing_to_answer_while_the_run_it_waits_on_is_driven(
     platform: AskingPlatform,
 ) -> None:
     """No question stands open behind the nested run, so its deadline is known from the call alone."""
@@ -250,10 +250,7 @@ async def test_a_resumer_is_told_the_deadline_of_the_call_while_the_run_it_waits
     held.released.set()
     await answering
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
-    [left] = outcome.suspended.interaction_ids
-    assert is_chained_park_key(left)
-    assert outcome.suspended.expiry_at == deadline
+    assert outcome.suspended == ResumeBuffered(resume_owner=MODEL_CALL_RESUME_TOOL, expiry_at=deadline)
 
 
 async def test_a_resumer_is_asked_the_callers_question_of_the_run_the_call_waits_on(platform: AskingPlatform) -> None:
@@ -268,7 +265,7 @@ async def test_a_resumer_is_asked_the_callers_question_of_the_run_the_call_waits
 
     assert outcome.kind == "asks"
     assert [asked.id for asked in outcome.asks] == [behind]
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == outcome.suspended.caller_interaction_ids == [behind]
     assert outcome.suspended.resume_owner == MODEL_CALL_RESUME_TOOL
 

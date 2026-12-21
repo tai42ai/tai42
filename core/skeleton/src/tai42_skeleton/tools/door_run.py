@@ -23,8 +23,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.conversations import TurnSupersededError
 from tai42_contract.interactions import (
     DeferredBinding,
-    ResumeBuffered,
-    SuspendedInteraction,
+    ParkSignal,
     deferred_binding_scope,
 )
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
@@ -89,8 +88,8 @@ def nested_in_open_run() -> Iterator[None]:
 class DoorRun:
     """The handle a door drives to record its run's terminal, which decides whether updates apply.
 
-    Updates apply ONLY on a clean output. A park signal — a ``SuspendedInteraction`` or a
-    ``ResumeBuffered`` (a resume that left sibling asks open) — is not one, so it applies no updates
+    Updates apply ONLY on a clean output. A park signal
+    (:data:`~tai42_contract.interactions.ParkSignal`) is not one, so it applies no updates
     (its injections, which ran before the run, still stand). A raise inside the run unwinds before
     :meth:`observe`, so a failed or a stopped run applies no updates either.
     """
@@ -103,7 +102,7 @@ class DoorRun:
     def observe(self, result: object) -> None:
         """Record the run's terminal ``result``; a park signal is not a success."""
         self.result = result
-        self.succeeded = not isinstance(result, (SuspendedInteraction, ResumeBuffered))
+        self.succeeded = not isinstance(result, ParkSignal)
 
     def observe_park(self) -> None:
         """Record a park the door recognized by other means than its result's type — never a success."""

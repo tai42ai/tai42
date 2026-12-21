@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.interactions import (
     DeferredBinding,
     ResumeBuffered,
+    ResumeHandedOff,
     SuspendedInteraction,
     current_deferred_binding,
     deferred_binding_scope,
@@ -181,9 +182,10 @@ def test_a_run_that_asked_closes_its_update_set_before_it_writes() -> None:
     [
         lambda observed: observed.observe(SuspendedInteraction(interaction_id="i-1")),
         lambda observed: observed.observe(ResumeBuffered(remaining_ids=["i-1"])),
+        lambda observed: observed.observe(ResumeHandedOff()),
         lambda observed: observed.observe_park(),
     ],
-    ids=["suspended", "buffered", "recognized park"],
+    ids=["suspended", "buffered", "handed off", "recognized park"],
 )
 def test_a_run_that_paused_keeps_its_update_set_open(pauses: Callable[[DoorRun], None]) -> None:
     assert _steps_of_an_end(_custom_last(), pauses) == []

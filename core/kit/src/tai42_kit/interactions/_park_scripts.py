@@ -38,7 +38,7 @@ if redis.call('get', KEYS[1]) ~= ARGV[1] then
     return {STEP_END_LEASE_LOST}
 end
 if ARGV[10] ~= '' then
-    local read = {{expected = true, deadlines = true, waiters = true, under = true}}
+    local read = {{expected = true, deadlines = true, waiters = true, under = true, hands_on = true}}
     for _, name in ipairs(cjson.decode(ARGV[10])) do
         read[name] = true
     end
@@ -276,25 +276,33 @@ end
 """
 )
 
-# Buffer one member's answer, keeping the first one, add whoever gives it and waits to the step's waiters, and read
-# which members are still open, all in one step: of concurrent answers only the last one written sees the step
-# complete. Writes only while the barrier still exists, and nothing where the waiter is refused. ARGV: the member's
-# answer field, its value, the waiter's chain key ('' for none), the waiter, the prefix of the waiters' pointers, the
-# step as a pointer names it, the zero-based positions of the other members it is nested in (JSON), then every
-# member's answer field. Returns the zero-based positions of the members still open, nil when the barrier is gone, or
-# -1 less the position of the member that refuses the waiter.
+# What a script that buffers an answer returns where the member holds a different one.
+MEMBER_ANSWERED: Final[int] = 0
+
+# Buffer one member's answer, unless it holds a different one, add whoever gives it and waits to the step's
+# waiters, and read which members are still open, all in one step: of concurrent answers only the last one written
+# sees the step complete. Writes only while the barrier still exists, and nothing where the waiter is refused.
+# ARGV: the member's answer field, its value, the waiter's chain key ('' for none), the waiter, the prefix of the
+# waiters' pointers, the step as a pointer names it, the zero-based positions of the other members it is nested in
+# (JSON), then every member's answer field. Returns the zero-based positions of the members still open, nil when the
+# barrier is gone, `MEMBER_ANSWERED`, or -1 less the position of the member that refuses the waiter; the last two
+# write nothing.
 BUFFER_SCRIPT: Final[str] = (
     _ADD_WAITER
-    + """
+    + f"""
 if redis.call('hexists', KEYS[1], 'expected') == 0 then
     return nil
+end
+local held = redis.call('hget', KEYS[1], ARGV[1])
+if held and held ~= ARGV[2] then
+    return {MEMBER_ANSWERED}
 end
 local refused_by = add_waiter(ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], 8)
 if refused_by then
     return -1 - refused_by
 end
-redis.call('hsetnx', KEYS[1], ARGV[1], ARGV[2])
-local open = {}
+redis.call('hset', KEYS[1], ARGV[1], ARGV[2])
+local open = {{}}
 for i = 8, #ARGV do
     if redis.call('hexists', KEYS[1], ARGV[i]) == 0 then
         open[#open + 1] = i - 8

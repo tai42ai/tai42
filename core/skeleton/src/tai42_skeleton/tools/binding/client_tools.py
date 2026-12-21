@@ -30,7 +30,7 @@ from fastmcp.utilities.types import get_cached_typeadapter
 from makefun import create_function
 from pydantic import ValidationError
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.interactions import CallerAskNoLanding, ResumeBuffered, RunTerminalFailed, SuspendedInteraction
+from tai42_contract.interactions import CallerAskNoLanding, ParkSignal, RunTerminalFailed
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.tools import ClientTool, ClientToolError, UndeclaredPauseError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
@@ -190,8 +190,8 @@ class _ClientToolCall:
         return run.value(made)
 
     def parked(self, result: Any) -> bool:
-        """Whether ``result`` is one of the contract's two park signals."""
-        return isinstance(result, (SuspendedInteraction, ResumeBuffered))
+        """Whether ``result`` is one of the contract's park signals."""
+        return isinstance(result, ParkSignal)
 
     async def settle(self, scope: DispatchScope, result: Any) -> None:
         """Make what the handle hands of the run, refusing what it cannot hand, then record ``result`` on ``scope``."""

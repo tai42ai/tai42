@@ -14,6 +14,7 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
+    ResumeHandedOff,
     RunTerminalFailed,
     SuspendedInteraction,
     get_resume_continuation_tool,
@@ -52,6 +53,8 @@ async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) ->
         return ResumeBuffered(
             remaining_ids=answer["remaining"], resume_owner=answer.get("owner"), expiry_at=answer.get("expiry_at")
         )
+    if kind == "handed_off":
+        return ResumeHandedOff()
     if kind == "park_failed":
         raise RunTerminalFailed({"status": "failed", "reason": answer.get("reason", "aborted")})
     if kind == "boom":

@@ -13,6 +13,7 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     ChainedResume,
     ResumeBuffered,
+    ResumeHandedOff,
     RunEnd,
     RunFailed,
     SuspendedInteraction,
@@ -75,6 +76,17 @@ class StepAlreadyResolvedError(ParkIndexError):
         super().__init__(f"thread {thread_id!r} step {step!r} already resolved")
 
 
+class MemberAnsweredError(ParkIndexError):
+    """A member already answered was given a different answer; the first stands and nothing is written."""
+
+    def __init__(self, thread_id: str, step: str, member: str) -> None:
+        """Name the step and its ``member``."""
+        self.thread_id = thread_id
+        self.step = step
+        self.member = member
+        super().__init__(f"{member!r} of thread {thread_id!r} step {step!r} was answered before, with another answer")
+
+
 class WaitCycleError(ParkIndexError):
     """An answer's giver would wait for a step that itself waits for a run the giver is nested in; nothing is written.
 
@@ -127,6 +139,7 @@ class ResolutionMissingError(ParkIndexError):
 _CONTRACT_TYPES: Final[dict[str, type[BaseModel]]] = {
     "suspended_interaction": SuspendedInteraction,
     "resume_buffered": ResumeBuffered,
+    "resume_handed_off": ResumeHandedOff,
     "run_failed": RunFailed,
     "run_end": RunEnd,
 }
@@ -272,7 +285,8 @@ class Barrier:
 
     ``deadlines`` is the deadline each entry of the step stands to, ``None`` for an entry that has none. ``waiters``
     are the runs that wait for the step's end, in the order they came. ``under`` is the chain key the step's run was
-    dispatched under, ``None`` for the outermost run of its tree.
+    dispatched under, ``None`` for the outermost run of its tree. ``hands_on`` are the members, each a call the step
+    waits for, whose questions the step's run passes to its caller.
     """
 
     expected: dict[str, Any]
@@ -281,6 +295,7 @@ class Barrier:
     fields: dict[str, str]
     waiters: tuple[Waiter, ...] = ()
     under: str | None = None
+    hands_on: frozenset[str] = frozenset()
 
     def fields_read(self) -> FieldsRead:
         """Every consumer field this read of the barrier held."""

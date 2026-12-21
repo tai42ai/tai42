@@ -25,6 +25,7 @@ from tai42_contract.interactions import (
     InteractionResponse,
     ParkRunTakenDownError,
     ResumeBuffered,
+    ResumeHandedOff,
     RunTerminalFailed,
     SuspendedInteraction,
 )
@@ -564,10 +565,10 @@ async def test_a_live_receivers_resume_a_live_drive_turns_away_leaves_its_record
 def _left_with_no_question(monkeypatch) -> None:
     """Every resume answers the last question its run waits on, while another worker drives that run."""
 
-    async def _buffered(*_args, **_kwargs):
-        return ResumeBuffered(remaining_ids=[])
+    async def _handed_off(*_args, **_kwargs):
+        return ResumeHandedOff()
 
-    monkeypatch.setattr(continuation_module, "_run_continuation", _buffered)
+    monkeypatch.setattr(continuation_module, "_run_continuation", _handed_off)
 
 
 async def test_a_live_receiver_of_a_run_left_with_no_question_is_turned_away_with_its_record_standing(
@@ -590,6 +591,31 @@ async def test_a_live_receiver_of_a_run_left_with_no_question_is_turned_away_wit
     assert tools == []
 
 
+async def test_a_live_receiver_of_a_step_that_waits_with_no_question_open_is_handed_the_wait(
+    wired, monkeypatch, tools, seams
+):
+    waits = ResumeBuffered(expiry_at=datetime(2030, 1, 2, tzinfo=UTC))
+
+    async def _still_waits(*_args, **_kwargs):
+        return waits
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _still_waits)
+    await owe_continuation(wired, _addressed("wq", "rd-wq"))
+
+    result = await drive_resumed_run(
+        wired,
+        tool="resume_tool",
+        interaction_id="wq",
+        delivery=_ADDRESS,
+        run_delivery_id="rd-wq",
+        receives_outcome=True,
+    )
+
+    assert result == waits
+    assert not await wired.store.continuation_due_present(wired.fake, "wq")
+    assert tools == []
+
+
 async def test_a_resume_nobody_waits_for_that_leaves_its_run_no_question_stays_parked(wired, monkeypatch, tools, seams):
     _left_with_no_question(monkeypatch)
     await owe_continuation(wired, _addressed("dq", "rd-dq"))
@@ -598,7 +624,7 @@ async def test_a_resume_nobody_waits_for_that_leaves_its_run_no_question_stays_p
         wired, tool="resume_tool", interaction_id="dq", delivery=_ADDRESS, run_delivery_id="rd-dq", ticket=False
     )
 
-    assert result == ResumeBuffered(remaining_ids=[])
+    assert result == ResumeHandedOff()
     assert not await wired.store.continuation_due_present(wired.fake, "dq")
     assert tools == []
 

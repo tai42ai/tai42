@@ -17,8 +17,9 @@ from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 # The closed outcome vocabulary the ``run_index_outcome_check`` constraint enforces:
 # ``running`` is the dispatch-start state (``ended_at`` still NULL); ``success`` /
 # ``error`` are the normal terminal states; ``parked`` is a dispatch that ended on a park
-# signal — a ``SuspendedInteraction`` (its tool async-parked), or a ``ResumeBuffered`` (a
-# resume that answered one ask and left its siblings open; the run stays parked) — or a
+# signal — a ``SuspendedInteraction`` (its tool async-parked), a ``ResumeBuffered`` (a
+# resume that answered one ask and left its siblings open; the run stays parked), or a
+# ``ResumeHandedOff`` (a resume whose run's end is another's to deliver) — or a
 # resume a live drive of the same step turned away (its answer is kept; that drive or a later
 # attempt brings the run's end) — a terminal record for THIS dispatch even though the
 # deferred answers are delivered out of band, so recording ``success`` over the unfinished

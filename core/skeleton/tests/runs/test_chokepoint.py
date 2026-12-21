@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 from tai42_contract.monitoring import (
     MonitoringLevel,
     RunAttribution,
@@ -149,12 +149,13 @@ async def test_parked_result_records_parked(wire):
     assert (store.terminals[0]["outcome"], store.terminals[0]["error"]) == ("parked", None)
 
 
-async def test_resume_buffered_result_records_parked_with_no_interaction_id(wire):
+@pytest.mark.parametrize("signal", [ResumeBuffered(remaining_ids=["r1", "r2"]), ResumeHandedOff()])
+async def test_a_resume_with_no_end_records_parked_with_no_interaction_id(wire, signal):
     # A resume that answered one ask and left its siblings open: the run stays parked, and the
     # still-open ids are not a park this dispatch raised, so the terminal write carries no id.
     store = wire(store=RecordingRunIndexStore())
     async with _record("wx", 1, arguments={}) as run:
-        run.observe(ResumeBuffered(remaining_ids=["r1", "r2"]))
+        run.observe(signal)
     assert store.terminals[0]["outcome"] == "parked"
     assert store.terminals[0]["interaction_id"] is None
 

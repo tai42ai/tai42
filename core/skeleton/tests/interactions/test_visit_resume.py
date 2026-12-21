@@ -25,7 +25,10 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     ParkRunTakenDownError,
+    ResumeBuffered,
     ResumeItem,
+    RunNoneAnswer,
+    RunParkedAnswer,
     RunTerminalFailed,
     SuspendedInteraction,
     UndeclaredExtrasKeyError,
@@ -42,6 +45,7 @@ from tai42_kit.interactions.park_index import Waiter
 from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.interactions import caller_questions as caller_questions_module
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import continuation_due, continuation_frame, park_turn_writes, run_completion
@@ -110,6 +114,7 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(caller_questions_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
@@ -289,7 +294,7 @@ async def test_inline_resume_reparks_user_only(store, fake_redis):
         )
     assert outcome.action == "resumed"
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == "u9"
 
 
@@ -358,7 +363,7 @@ async def test_inline_resume_buffered_user_only_sentinel_carries_the_latest_dead
             extras={},
         )
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["u1", "u2"]
     assert outcome.suspended.expiry_at == now + timedelta(minutes=90)
 
@@ -380,7 +385,7 @@ async def test_inline_resume_buffered_names_a_sibling_whose_own_resume_already_e
             extras={},
         )
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["u1"]
     assert outcome.suspended.resume_owner == "resume_tool"
 
@@ -396,17 +401,41 @@ async def _buffered(store, fake_redis, *remaining: str, **reported: str) -> Susp
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
         )
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == list(remaining)
     return outcome.suspended
 
 
-async def test_a_step_left_with_a_chained_call_alone_is_handed_over_as_its_driver_reports_it(store, fake_redis):
+async def test_a_step_that_waits_with_nothing_to_answer_now_is_told_so_with_its_deadline(store, fake_redis):
     reported = datetime.now(UTC) + timedelta(hours=3)
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    payload = {"kind": "buffered", "remaining": [], "owner": "held_resume", "expiry_at": reported.isoformat()}
 
-    sentinel = await _buffered(store, fake_redis, _CHAINED, owner="held_resume", expiry_at=reported.isoformat())
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
+        )
 
-    assert (sentinel.resume_owner, sentinel.expiry_at) == ("held_resume", reported)
+    waits = ResumeBuffered(resume_owner="held_resume", expiry_at=reported)
+    assert (outcome.kind, outcome.suspended, outcome.asks) == ("parked", waits, [])
+    answer = visit_module.run_answer(outcome)
+    assert answer == RunParkedAnswer(suspended=waits)
+    assert RunParkedAnswer.model_validate_json(answer.model_dump_json()) == answer
+
+
+async def test_a_resume_that_has_no_end_to_deliver_comes_to_nothing(store, fake_redis):
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[ResumeItem(id="i1", payload={"kind": "handed_off"})],
+            start=None,
+            extras={},
+            receives_outcome=False,
+        )
+    assert (outcome.action, outcome.kind, outcome.suspended) == ("resumed", "none", None)
+    assert visit_module.run_answer(outcome) == RunNoneAnswer()
 
 
 @pytest.mark.parametrize("to", ["caller", "user"])
@@ -418,7 +447,7 @@ async def test_a_step_left_with_a_question_too_stands_to_the_later_deadline_unde
     asked = _caller_park(store, "q1", to=to, fmt=AnswerFormat.TEXT, expiry_at=stored)
     await store.add(fake_redis, asked, idle_ttl=86400, to=to)
 
-    sentinel = await _buffered(store, fake_redis, _CHAINED, "q1", owner="held_resume", expiry_at=reported.isoformat())
+    sentinel = await _buffered(store, fake_redis, "q1", owner="held_resume", expiry_at=reported.isoformat())
 
     assert sentinel.resume_owner == "held_resume"
     assert sentinel.expiry_at == {"reported": reported, "stored": stored}[latest]
@@ -429,7 +458,7 @@ async def test_a_step_whose_driver_reports_nothing_stands_as_its_open_question_i
     asked = _caller_park(store, "q1", to="user", fmt=AnswerFormat.TEXT, expiry_at=stored)
     await store.add(fake_redis, asked, idle_ttl=86400, to="user")
 
-    sentinel = await _buffered(store, fake_redis, _CHAINED, "q1")
+    sentinel = await _buffered(store, fake_redis, "q1")
 
     assert (sentinel.resume_owner, sentinel.expiry_at) == ("resume_tool", stored)
 
@@ -440,7 +469,7 @@ async def _ask_behind(store, fake_redis, iid: str, *chain_keys: str, to: str = "
     await store.add(fake_redis, _caller_park(store, iid, to=to, chain_keys=chain_keys, **asked), idle_ttl=86400, to=to)
 
 
-async def _parked_behind(driver: NeutralDriver, chained: str, *waits_on: str) -> None:
+async def _parked_behind(driver: NeutralDriver, chained: str, *waits_on: str, hands_on: tuple[str, ...] = ()) -> None:
     """Park on ``driver`` the step of the call made under ``chained``, which waits on ``waits_on``."""
     await driver.index.persist(
         thread_id=chained,
@@ -452,18 +481,22 @@ async def _parked_behind(driver: NeutralDriver, chained: str, *waits_on: str) ->
         barrier_ttl=2000,
         waiter=Waiter(ChainedResume("held_deliver", chained, ()), None),
         under=chained,
+        hands_on=hands_on,
     )
 
 
 @pytest.mark.usefixtures("park_drivers_isolated")
-async def test_a_chained_call_left_is_followed_by_the_open_questions_behind_it(store, fake_redis):
+@pytest.mark.parametrize("handed", [True, False], ids=["sent up at each level", "kept by the deeper holder"])
+async def test_a_question_of_a_deeper_run_is_the_callers_where_every_run_on_its_way_hands_it_on(
+    store, fake_redis, handed: bool
+):
+    deep = "tai42:chained-park:deep"
     held, deeper = neutral_driver("held_resume"), neutral_driver("nested_resume", namespace="nested:park")
-    await _parked_behind(held, _CHAINED, "person", "tai42:chained-park:deep")
-    await _parked_behind(deeper, "tai42:chained-park:deep", "deep")
-    await _parked_behind(deeper, "tai42:chained-park:other", "elsewhere")
-    await _ask_behind(store, fake_redis, "deep", "tai42:chained-park:outer", _CHAINED, "tai42:chained-park:deep")
+    await _parked_behind(held, "tai42:chained-park:outer", "i1", "q1", _CHAINED, hands_on=(_CHAINED,))
+    await _parked_behind(held, _CHAINED, "person", deep, hands_on=(deep,) if handed else ())
+    await _parked_behind(deeper, deep, "deep")
+    await _ask_behind(store, fake_redis, "deep", "tai42:chained-park:outer", _CHAINED, deep)
     await _ask_behind(store, fake_redis, "person", _CHAINED, to="user")
-    await _ask_behind(store, fake_redis, "elsewhere", "tai42:chained-park:other")
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "q1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user")
 
@@ -471,75 +504,18 @@ async def test_a_chained_call_left_is_followed_by_the_open_questions_behind_it(s
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
-            resume=[ResumeItem(id="i1", payload={"kind": "buffered", "remaining": ["q1", _CHAINED]})],
+            resume=[ResumeItem(id="i1", payload={"kind": "buffered", "remaining": ["q1", "person", "deep"]})],
             start=None,
             extras={},
         )
 
-    assert outcome.kind == "asks"
-    assert [asked.id for asked in outcome.asks] == ["deep"]
-    assert outcome.suspended is not None
+    assert outcome.kind == ("asks" if handed else "parked")
+    assert [asked.id for asked in outcome.asks] == (["deep"] if handed else [])
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == "q1"
-    assert outcome.suspended.interaction_ids[:2] == ["q1", _CHAINED]
-    assert sorted(outcome.suspended.interaction_ids[2:]) == ["deep", "person"]
-    assert outcome.suspended.caller_interaction_ids == ["deep"]
+    assert outcome.suspended.interaction_ids == ["q1", "person", "deep"]
+    assert outcome.suspended.caller_interaction_ids == (["deep"] if handed else [])
     assert outcome.suspended.resume_owner == "resume_tool"
-
-
-@pytest.mark.usefixtures("park_drivers_isolated")
-async def test_a_question_behind_a_chained_call_that_is_answered_or_named_already_is_not_added(store, fake_redis):
-    await _parked_behind(neutral_driver("nested_resume"), _CHAINED, "named", "answered")
-    await _ask_behind(store, fake_redis, "named", _CHAINED, to="user")
-    await _ask_behind(store, fake_redis, "answered", _CHAINED, to="user")
-    given = InteractionResponse(
-        interaction_id="answered", answer="yes", answered_by="p-1", answered_at=datetime.now(UTC)
-    )
-    assert await store.record_answer(
-        fake_redis, given, "nested", 60, continuation_horizon=86400, continuation_first_attempt_at_ms=0
-    )
-    listed = {entry["id"]: entry["status"] for entry in await store.list_parked_for(fake_redis, visit_candidates())}
-    assert listed == {"named": "asking", "answered": "running"}
-
-    await _buffered(store, fake_redis, _CHAINED, "named")
-
-
-@pytest.mark.usefixtures("park_drivers_isolated")
-async def test_a_question_behind_a_chained_call_moves_the_deadline_out_where_its_driver_reports_an_earlier_one(
-    store, fake_redis
-):
-    await _parked_behind(neutral_driver("nested_resume"), _CHAINED, "behind")
-    reported, behind = datetime.now(UTC) + timedelta(hours=1), datetime.now(UTC) + timedelta(hours=5)
-    await _ask_behind(store, fake_redis, "behind", _CHAINED, expiry_at=behind)
-    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    payload = {"kind": "buffered", "remaining": [_CHAINED], "owner": "held_resume", "expiry_at": reported.isoformat()}
-
-    async with resume_tool_app():
-        outcome = await visit_module.visit(
-            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
-        )
-
-    assert outcome.suspended is not None
-    assert (outcome.suspended.resume_owner, outcome.suspended.expiry_at) == ("held_resume", behind)
-
-
-@pytest.mark.usefixtures("park_drivers_isolated")
-async def test_a_step_left_with_stored_questions_alone_reads_no_question_behind_them(store, fake_redis, monkeypatch):
-    await store.add(fake_redis, _caller_park(store, "q1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user")
-    await _ask_behind(store, fake_redis, "behind", _CHAINED, to="user")
-    await _parked_behind(neutral_driver("nested_resume"), _CHAINED, "behind")
-    read: list[str] = []
-    get_state = InteractionStore.get_state
-
-    async def _reading(self, r, iid):
-        read.append(iid)
-        return await get_state(self, r, iid)
-
-    monkeypatch.setattr(InteractionStore, "get_state", _reading)
-
-    await _buffered(store, fake_redis, "q1")
-
-    assert "q1" in read
-    assert "behind" not in read
 
 
 async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
@@ -560,7 +536,7 @@ async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
     assert outcome.kind == "asks"
     assert [entry.id for entry in outcome.asks] == ["c2"]
     assert outcome.asks[0].to == "caller"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.caller_interaction_ids == ["c2"]
 
 

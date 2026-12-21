@@ -32,6 +32,7 @@ from .test_park_abort import (
     test_the_runs_ended_so_stop_at_the_first_another_still_waits_on,
     test_two_aborts_at_once_that_take_the_last_two_waiters_end_the_run_once,
 )
+from .test_park_index import test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits
 from .test_park_wait import (
     one,
     platform,
@@ -77,6 +78,7 @@ from .test_park_wait import (
     test_an_answer_adds_its_waiter_in_its_own_write_and_once_per_key,
     test_an_answer_is_taken_where_the_step_waits_for_no_run_its_giver_is_nested_in,
     test_an_answer_of_a_run_the_step_waits_for_is_refused_and_writes_nothing,
+    test_an_answerer_refused_for_another_answer_given_before_keeps_a_door_only_where_it_waits_already,
     test_an_answerer_refused_for_the_circle_it_would_close_leaves_no_door,
     test_an_end_a_receiver_took_is_not_delivered_again_where_a_late_waiter_went_on_without_it,
     test_an_end_reaches_its_waiter_once_and_a_second_delivery_fires_nothing,
@@ -112,6 +114,7 @@ __all__ = [
     "one",
     "platform",
     "test_a_call_one_waiter_went_on_without_owes_its_end_to_the_one_told",
+    "test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits",
     "test_a_field_written_as_a_step_is_ended_from_outside_refuses_the_end",
     "test_a_fire_that_raises_is_fired_again_and_those_served_before_it_are_not",
     "test_a_followed_deadline_stops_at_the_waiting_drivers_bound",
@@ -169,6 +172,7 @@ __all__ = [
     "test_an_answer_adds_its_waiter_in_its_own_write_and_once_per_key",
     "test_an_answer_is_taken_where_the_step_waits_for_no_run_its_giver_is_nested_in",
     "test_an_answer_of_a_run_the_step_waits_for_is_refused_and_writes_nothing",
+    "test_an_answerer_refused_for_another_answer_given_before_keeps_a_door_only_where_it_waits_already",
     "test_an_answerer_refused_for_the_circle_it_would_close_leaves_no_door",
     "test_an_end_a_receiver_took_is_not_delivered_again_where_a_late_waiter_went_on_without_it",
     "test_an_end_reaches_its_waiter_once_and_a_second_delivery_fires_nothing",

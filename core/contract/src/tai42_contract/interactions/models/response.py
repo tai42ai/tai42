@@ -187,16 +187,15 @@ class ResumeBuffered(BaseModel):
     the owner and the deadline of the waiting step beside them. Both facts stay in process: the wire
     marker carries ``remaining_ids`` alone.
 
-    No remaining id means every answer is in and this resume has no end to deliver: another worker
-    drives the run on and delivers it, or the end was handed to the caller that waited for it, or
-    the driver gave up on the delivery this resume was made for. A caller that waits for the outcome
-    is turned away.
+    No remaining id means the run still waits, till ``expiry_at``, with nothing to answer now: a run it
+    waits for is driven on, whose end or next questions are on their way. A resume that has no end to
+    deliver is a :class:`ResumeHandedOff`.
 
     ``resume_owner`` is the resume continuation the waiting step is resumed under; ``None`` means the
     driver names none, and the continuation the open asks store stands.
 
-    ``expiry_at`` is the latest deadline among ``remaining_ids``, ``None`` when the driver reports
-    none.
+    ``expiry_at`` is the latest deadline among ``remaining_ids``, the step's own where there are none,
+    ``None`` when the driver reports none.
     """
 
     remaining_ids: list[str] = Field(default_factory=list)
@@ -207,6 +206,23 @@ class ResumeBuffered(BaseModel):
     @classmethod
     def _ensure_expiry_tz_aware(cls, value: datetime | None) -> datetime | None:
         return _utc_deadline(value)
+
+
+class ResumeHandedOff(BaseModel):
+    """A resume that has no end to deliver, and nothing to wait on either.
+
+    Another worker drives the run on and delivers its end, or the caller that waited for the end took it,
+    or the driver gave up on the delivery this resume was made for. The platform's delivery chokepoint
+    delivers nothing for it, and turns away a caller that waits for the outcome. Kept by TYPE as
+    :class:`ResumeBuffered` is, so it is never read as a terminal result.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+#: What a run hands back in place of its end, kept by TYPE through the run-tool seam: it parked, it still waits on
+#: other questions, or its end is another's to deliver.
+ParkSignal = SuspendedInteraction | ResumeBuffered | ResumeHandedOff
 
 
 class RunFailed(BaseModel):

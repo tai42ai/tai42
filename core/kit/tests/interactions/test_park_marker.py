@@ -15,6 +15,8 @@ from jsonschema import Draft202012Validator
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_KEY,
     RESUME_BUFFERED_MARKER_SCHEMA,
+    RESUME_HANDED_OFF_MARKER_KEY,
+    RESUME_HANDED_OFF_MARKER_SCHEMA,
     SUSPENDED_INTERACTION_MARKER_KEY,
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
     MalformedParkMarkerError,
@@ -25,9 +27,12 @@ from tai42_contract.interactions import (
 
 from tai42_kit.interactions.park_adoption import assert_park_adoptable
 from tai42_kit.interactions.park_marker import (
+    carries_park_marker,
+    carries_resume_handed_off_marker,
     read_resume_buffered_marker,
     read_suspended_interaction_marker,
     resume_buffered_marker,
+    resume_handed_off_marker,
     suspended_interaction_marker,
 )
 
@@ -142,6 +147,36 @@ def test_a_value_without_the_resume_buffered_marker_reads_as_none(content: objec
 def test_a_resume_buffered_marker_without_a_valid_id_list_is_refused(payload: object) -> None:
     with pytest.raises(MalformedParkMarkerError, match="remaining_ids"):
         read_resume_buffered_marker({RESUME_BUFFERED_MARKER_KEY: payload})
+
+
+def test_the_handed_off_marker_is_read_back_and_matches_its_schema() -> None:
+    marker = resume_handed_off_marker()
+    assert marker == {RESUME_HANDED_OFF_MARKER_KEY: {}}
+    assert carries_resume_handed_off_marker(marker)
+    assert carries_resume_handed_off_marker(json.dumps(marker))
+    assert _conforms(RESUME_HANDED_OFF_MARKER_SCHEMA, marker)
+    assert not _conforms(RESUME_HANDED_OFF_MARKER_SCHEMA, resume_buffered_marker([]))
+    assert not carries_resume_handed_off_marker(resume_buffered_marker([]))
+    assert read_resume_buffered_marker(marker) is None
+
+
+@pytest.mark.parametrize("content", [None, "not json", {}, {RESUME_HANDED_OFF_MARKER_KEY: "x"}])
+def test_a_value_without_a_park_marker_carries_none(content: object) -> None:
+    assert not carries_resume_handed_off_marker(content)
+    assert not carries_park_marker(content)
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        suspended_interaction_marker("i1", None, None, interaction_ids=["i1"], caller_interaction_ids=[]),
+        resume_buffered_marker([]),
+        resume_handed_off_marker(),
+    ],
+    ids=["suspended", "buffered", "handed off"],
+)
+def test_each_park_marker_is_known_for_one(marker: dict[str, object]) -> None:
+    assert carries_park_marker(marker)
 
 
 def test_the_wire_marker_carries_the_step_id_lists():

@@ -22,7 +22,7 @@ cancel / resume / take / start order ONCE for every caller, in this fixed order:
    continuation).
 5. Normalise what came back (from a start or a resume) into caller asks / a re-park / a final
    result — classified PER ASK from the sentinel's two id lists (a ``SuspendedInteraction``) or the
-   store's ``to`` (a ``ResumeBuffered``), never one representative ask.
+   store's ``to`` and what the runs on the way hand on (a ``ResumeBuffered``), never one representative ask.
 
 The delivery of a resumed run's terminal is the platform's, settled by ``receives_outcome`` inside
 the chokepoint: a live inline receiver gets it RETURNED (nothing fired); a receiver-less caller (a
@@ -49,6 +49,7 @@ from tai42_contract.interactions import (
     ParkedEntryGoneError,
     QuestionFormat,
     ResumeBuffered,
+    ResumeHandedOff,
     ResumeItem,
     RunAnswer,
     RunAsksAnswer,
@@ -68,10 +69,11 @@ from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.park_adoption import is_chained_park_key
-from tai42_kit.interactions.park_waited import open_questions_behind, waited_step
+from tai42_kit.interactions.park_drivers import owner_of
+from tai42_kit.interactions.park_waited import OpenQuestions, open_questions_behind
 
 from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.caller_questions import caller_questions
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.continuation_dispatch import CALLER_RESUMED_BY, continuation_due_timing
 from tai42_skeleton.interactions.kill import kill_park
@@ -87,7 +89,7 @@ from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Mapping
 
     from tai42_contract.interactions import InteractionRequest
     from tai42_contract.states import SubjectCandidates
@@ -96,6 +98,8 @@ if TYPE_CHECKING:
 
 # What ``visit`` classifies a start/resume return into (the ``VisitOutcome.kind`` values).
 _Kind = Literal["result", "asks", "parked", "none"]
+# What a parked outcome stands on: the re-park sentinel, or the wait of a step with nothing to answer now.
+_Wait = SuspendedInteraction | ResumeBuffered
 
 
 async def visit(
@@ -151,7 +155,7 @@ async def visit(
             result = await _drive_resumes(
                 store, candidates, resumes, parked, receives_outcome, effective_answers, on_act
             )
-            kind, value, asks, suspended = await _normalise(store, candidates, result)
+            kind, value, asks, suspended = await _normalise(store, candidates, result, answered=resumes[-1].id)
             return VisitOutcome(
                 action="resumed", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
             )
@@ -550,13 +554,14 @@ async def _run_start(
 
 
 async def _normalise(
-    store: InteractionStore | None, candidates: SubjectCandidates | None, value: Any
-) -> tuple[_Kind, Any, list[ParkedEntry], SuspendedInteraction | None]:
+    store: InteractionStore | None, candidates: SubjectCandidates | None, value: Any, *, answered: str | None = None
+) -> tuple[_Kind, Any, list[ParkedEntry], _Wait | None]:
     """Classify a start/resume return into ``(kind, result, asks, suspended)`` PER ASK.
 
     A ``SuspendedInteraction`` with caller asks → ``asks`` (their full entries); with only user asks
-    → ``parked`` (the sentinel). A ``ResumeBuffered`` partitions ``remaining_ids`` by the store's
-    ``to`` → ``asks`` for any caller ask left, else ``parked``, its sentinel over every id left.
+    → ``parked`` (the sentinel). A ``ResumeBuffered`` of the step of ``answered`` → ``asks`` for any
+    question left that is the caller's, else ``parked``, its sentinel over every id left, or the wait
+    itself where none is. A ``ResumeHandedOff`` and
     :data:`~tai42_contract.interactions.NO_RUN_RESULT` (a terminal that reached its receiver another
     way, or none) → ``none``; anything else — ``None`` included, a run whose value is null — is the
     final result.
@@ -564,8 +569,8 @@ async def _normalise(
     if isinstance(value, SuspendedInteraction):
         return await _normalise_suspended(store, candidates, value)
     if isinstance(value, ResumeBuffered):
-        return await _normalise_buffered(store, candidates, value)
-    if isinstance(value, NoRunResult):
+        return await _normalise_buffered(store, candidates, value, answered)
+    if isinstance(value, ResumeHandedOff | NoRunResult):
         return "none", None, [], None
     return "result", value, [], None
 
@@ -598,42 +603,45 @@ async def _normalise_buffered(
     store: InteractionStore | None,
     candidates: SubjectCandidates | None,
     buffered: ResumeBuffered,
-) -> tuple[_Kind, Any, list[ParkedEntry], SuspendedInteraction | None]:
+    answered: str | None,
+) -> tuple[_Kind, Any, list[ParkedEntry], _Wait | None]:
     """A ``ResumeBuffered`` → ``asks`` for the remaining caller ids, else ``parked``.
 
-    The remaining ids are those the driver named, then the open questions behind a chained call among
-    them. Both kinds carry the re-park sentinel over ALL remaining ids, the ``asks`` kind with its caller
-    subset split out, under the owner and the deadline the driver reported. An id the driver named may be
-    off the parked list: its answer was given meanwhile, or it names a chained call.
+    Both kinds carry the re-park sentinel over ALL remaining ids, the ``asks`` kind with its caller subset split out,
+    under the owner and the deadline the driver reported. The caller's are those asked of it that every run on the way
+    from the step of ``answered`` hands on. With no id remaining the step waits with nothing to answer now, and the
+    outcome carries that wait. An id the driver named may be off the parked list: its answer was given meanwhile.
     """
-    index = await _parked_index(store, candidates)
-    behind = await _questions_behind(index, buffered.remaining_ids)
-    caller_ids = [iid for iid in (*buffered.remaining_ids, *behind) if index.get(iid, {}).get("to") == "caller"]
+    if not buffered.remaining_ids:
+        return "parked", None, [], buffered
+    behind = await _questions_behind(answered)
+    handed = [iid for iid in buffered.remaining_ids if behind is None or iid in behind.handed]
+    caller_ids = await caller_questions(handed)
     sentinel = await _open_step_sentinel(
         store,
         buffered.remaining_ids,
         caller_ids,
         buffered.expiry_at,
         reported_owner=buffered.resume_owner,
-        behind_ids=behind,
+        nested_ids=() if behind is None else [iid for iid, member in behind.members.items() if iid != member],
     )
     if caller_ids:
-        return "asks", None, [ParkedEntry(**index[iid]) for iid in caller_ids], sentinel
+        return "asks", None, await _entries_for(store, candidates, caller_ids), sentinel
     return "parked", None, [], sentinel
 
 
-async def _questions_behind(index: dict[str, dict[str, Any]], step_ids: list[str]) -> list[str]:
-    """The open questions of ``index`` asked behind a chained call of ``step_ids``, those ids left out.
+async def _questions_behind(answered: str | None) -> OpenQuestions | None:
+    """The questions open behind the step the question ``answered`` is of; ``None`` where no driver's index holds it.
 
-    The store holds no question for a chained call: the kit's park index leads from its key to the step it waits for.
+    A step that ended since has none.
     """
-    behind: set[str] = set()
-    for iid in step_ids:
-        waited = await waited_step(iid) if is_chained_park_key(iid) else None
-        if waited is not None:
-            behind.update((await open_questions_behind(waited.index, waited.thread_id, waited.step)).ids)
-    behind.difference_update(step_ids)
-    return [iid for iid, entry in index.items() if entry["status"] == "asking" and iid in behind]
+    owned = None if answered is None else await owner_of(answered)
+    if owned is None:
+        return None
+    driver, entry = owned
+    if driver.index.tombstone_kind(entry) != "live":
+        return OpenQuestions((), None, {}, ())
+    return await open_questions_behind(driver.index, *driver.index.entry_coordinates(entry))
 
 
 async def _open_step_sentinel(
@@ -643,14 +651,14 @@ async def _open_step_sentinel(
     reported_expiry: datetime | None = None,
     *,
     reported_owner: str | None = None,
-    behind_ids: Sequence[str] = (),
+    nested_ids: Collection[str] = (),
 ) -> SuspendedInteraction | None:
     """Build the re-park sentinel over the still-open ids of one step (user + caller).
 
-    ``interaction_ids`` is every still-open id, the step's own before ``behind_ids``, the questions open
-    behind a chained call of the step: each is resumed by the run that asked it, so its stored owner is
-    none of the step's. ``caller_interaction_ids`` is the ``to="caller"`` subset. ``resume_owner`` is
-    the owner the run reporting the step named on its own sentinel
+    ``interaction_ids`` is every still-open id. Those in ``nested_ids`` are of runs the step waits for: each
+    is resumed by the run that asked it, so its stored owner is none of the step's.
+    ``caller_interaction_ids`` is the caller's subset. ``resume_owner`` is the
+    owner the run reporting the step named on its own sentinel
     (``reported_owner``), kept unchanged so a holder above it adopts the re-park rather than
     chaining it: in a holder chain the run reporting the step owns the re-park under its OWN resume
     continuation, which is not the continuation the innermost run stored on the open asks. When the
@@ -667,11 +675,11 @@ async def _open_step_sentinel(
     owners: set[str] = set()
     deadlines = [reported_expiry] if reported_expiry is not None else []
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        for iid in (*open_ids, *behind_ids):
+        for iid in open_ids:
             state = await store.get_state(r, iid)
             if state is None:
                 continue
-            if state.request.continuation_tool is not None and iid not in behind_ids:
+            if state.request.continuation_tool is not None and iid not in nested_ids:
                 owners.add(state.request.continuation_tool)
             if state.request.expiry_at is not None:
                 deadlines.append(state.request.expiry_at)
@@ -686,7 +694,7 @@ async def _open_step_sentinel(
         owner = next(iter(owners), None)
     return SuspendedInteraction(
         interaction_id=open_ids[0],
-        interaction_ids=[*open_ids, *behind_ids],
+        interaction_ids=open_ids,
         caller_interaction_ids=list(caller_ids),
         resume_owner=owner,
         expiry_at=max(deadlines) if deadlines else None,
@@ -719,6 +727,8 @@ def run_answer(outcome: VisitOutcome) -> RunAnswer:
     if suspended is None:
         raise RuntimeError(f"visit outcome of kind {outcome.kind!r} carries no suspended sentinel")
     if outcome.kind == "asks":
+        if not isinstance(suspended, SuspendedInteraction):
+            raise RuntimeError("visit outcome of kind 'asks' carries no re-park sentinel")
         return RunAsksAnswer(asks=outcome.asks, suspended=suspended)
     return RunParkedAnswer(suspended=suspended)
 

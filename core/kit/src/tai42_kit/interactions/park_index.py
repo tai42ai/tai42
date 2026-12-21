@@ -40,6 +40,7 @@ from tai42_kit.interactions._park_scripts import (
     EXTEND_STEP_SCRIPT,
     EXTEND_TOMBSTONE_SCRIPT,
     FINALIZE_SCRIPT,
+    MEMBER_ANSWERED,
     PERSIST_SCRIPT,
     REMOVE_WAITER_SCRIPT,
     REPLACE_SCRIPT,
@@ -55,6 +56,7 @@ from tai42_kit.interactions._park_types import (
     DriveInProgressError,
     FieldsRead,
     LeaseLostError,
+    MemberAnsweredError,
     ParkIndexCorruptError,
     ParkIndexError,
     ParkValueCodecError,
@@ -102,6 +104,7 @@ __all__ = [
     "DriveLease",
     "FieldsRead",
     "LeaseLostError",
+    "MemberAnsweredError",
     "ParkIndex",
     "ParkIndexCorruptError",
     "ParkIndexError",
@@ -131,8 +134,9 @@ _EXPECTED_FIELD: Final[str] = "expected"
 _DEADLINES_FIELD: Final[str] = "deadlines"
 _WAITERS_FIELD: Final[str] = "waiters"
 _UNDER_FIELD: Final[str] = "under"
+_HANDS_ON_FIELD: Final[str] = "hands_on"
 _INDEX_FIELDS: Final[frozenset[str]] = frozenset(
-    {_EXPECTED_FIELD, _DEADLINES_FIELD, _WAITERS_FIELD, _UNDER_FIELD, "served", "returned"}
+    {_EXPECTED_FIELD, _DEADLINES_FIELD, _WAITERS_FIELD, _UNDER_FIELD, _HANDS_ON_FIELD, "served", "returned"}
 )
 _OUTPUT_PREFIX: Final[str] = "output:"
 
@@ -171,6 +175,13 @@ def _refuse_index_prefix(prefix: str) -> None:
         raise ValueError(f"the prefix {prefix!r} matches barrier fields owned by the park index")
 
 
+def _encoded_hands_on(hands_on: Collection[str], expected: Mapping[str, Any]) -> str:
+    """The members whose questions a step hands on, as its barrier stores them; one it does not wait on is refused."""
+    if unknown := sorted(set(hands_on) - expected.keys()):
+        raise ValueError(f"the park hands on {unknown}, which it does not wait on")
+    return json.dumps(sorted(hands_on))
+
+
 def _step_pointer(thread_id: str, step: str) -> str:
     """A step as a waiter's pointer names it."""
     return json.dumps([thread_id, step])
@@ -207,6 +218,7 @@ class ParkIndex(ResolvedSteps):
         other_steps: Sequence[StepFields] = (),
         waiter: Waiter | None = None,
         under: str | None = None,
+        hands_on: Collection[str] = (),
     ) -> None:
         """Write a parked step's entries, its barrier and its live-set membership, all or nothing.
 
@@ -232,11 +244,15 @@ class ParkIndex(ResolvedSteps):
         ``under``: the chain key the step's run was dispatched under, ``None`` for the outermost run of its tree. A step
         parked again, or one that ``replaces`` another, keeps the one the first park gave.
 
+        ``hands_on``: the members, each the chain key of a call the step waits for, whose questions the step's run
+        passes to its caller; each park gives its own.
+
         Raises:
             ValueError: An entry is given no deadline, the TTL of an entry or of the barrier is under one second,
                 ``barrier_fields`` or ``other_steps`` names a field the index owns or one with no name,
                 ``other_steps`` names the step parked or replaced, or ``replaces`` a lease or a prefix
-                :meth:`finalize` refuses, or a ``deadline_for`` names no entry of the park.
+                :meth:`finalize` refuses, a ``deadline_for`` names no entry of the park, or ``hands_on`` a member
+                the step does not wait on.
             LeaseLostError: The lease of ``replaces`` no longer holds its step.
             BarrierFieldsUnreadError: The replaced step's barrier holds a field ``replaces`` did not read.
             BarrierNotFoundError: A step the park depends on is gone; nothing is written, and the lease of
@@ -261,7 +277,11 @@ class ParkIndex(ResolvedSteps):
                 raise ValueError(f"step {other.step!r} is one the park writes itself, not another step")
             if other.deadline_for is not None and other.deadline_for not in entries:
                 raise ValueError(f"{other.deadline_for!r} waits for step {other.step!r} but is no entry of the park")
-        fields = {_EXPECTED_FIELD: json.dumps(dict(expected)), **consumer_fields}
+        fields = {
+            _EXPECTED_FIELD: json.dumps(dict(expected)),
+            _HANDS_ON_FIELD: _encoded_hands_on(hands_on, expected),
+            **consumer_fields,
+        }
         keys = [
             self.barrier_key(thread_id, step),
             self.live_set_key(thread_id),
@@ -379,6 +399,7 @@ class ParkIndex(ResolvedSteps):
             fields=fields,
             waiters=decode_waiters(key, raw.get(_WAITERS_FIELD)),
             under=raw.get(_UNDER_FIELD) or None,
+            hands_on=frozenset(json.loads(raw.get(_HANDS_ON_FIELD) or "[]")),
         )
 
     async def read_waited_step(self, chain_key: str) -> tuple[str, str] | None:
@@ -414,19 +435,20 @@ class ParkIndex(ResolvedSteps):
     ) -> BufferResult:
         """Buffer one member's answer into its barrier, idempotently, and report progress.
 
-        A redelivered answer for a member already answered keeps the first one. Of answers given at the
-        same moment, only the last one written reports no member open. The deadlines reported are read
+        The same answer given again changes nothing of the step's answers. Of answers given at the same
+        moment, only the last one written reports no member open. The deadlines reported are read
         before the write, so a drive that ends the step once it is written takes none of them away.
 
         ``waiter``: the run that gives the answer and waits for the step's end, added to the step's waiters in the
-        answer's own write, with its pointer, unless one of its chain key is there; the member may have been answered
-        before. A run nested in a call the step still waits for cannot wait for the step: the answer's giver is nested
-        where the current context is (:func:`~tai42_contract.interactions.chained_lineage`).
+        answer's own write, with its pointer, unless one of its chain key is there. A run nested in a call the step
+        still waits for cannot wait for the step: the answer's giver is nested where the current context is
+        (:func:`~tai42_contract.interactions.chained_lineage`).
 
         Raises:
             BarrierNotFoundError: The barrier is gone.
             KeyError: ``member_id`` is not a member the barrier expects.
             StepAlreadyResolvedError: The barrier was finalized before the write; nothing is written.
+            MemberAnsweredError: The member holds a different answer; nothing is written.
             WaitCycleError: ``waiter`` is nested in a call another open member waits for; nothing is written.
         """
         key = self.barrier_key(thread_id, step)
@@ -461,6 +483,8 @@ class ParkIndex(ResolvedSteps):
             )
         if open_positions is None:
             raise StepAlreadyResolvedError(thread_id, step)
+        if open_positions == MEMBER_ANSWERED:
+            raise MemberAnsweredError(thread_id, step, member_id)
         if isinstance(open_positions, int):
             raise WaitCycleError(thread_id, step, members[-1 - open_positions])
         remaining = [members[position] for position in open_positions]

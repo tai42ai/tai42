@@ -12,7 +12,7 @@ from fastmcp.tools.tool_transform import TransformedTool
 from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import ValidationError
 from tai42_contract.connectors.call import bound_call_connection
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ParkSignal
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
@@ -169,7 +169,7 @@ class _DispatchMixin(_ResolutionMixin):
         """
         with naming_unencodable_leaf(key):
             result = await self._dispatch_tool(key, mcp_tool, arguments, offload_sync=offload_sync, scope=scope)
-        await self._refuse_an_undeclared_park(key, parked=isinstance(result, (SuspendedInteraction, ResumeBuffered)))
+        await self._refuse_an_undeclared_park(key, parked=isinstance(result, ParkSignal))
         scope.observe(result)
         return result
 

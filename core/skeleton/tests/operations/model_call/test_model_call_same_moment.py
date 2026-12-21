@@ -10,7 +10,13 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import RunParkedAnswer, RunResultAnswer, SuspendedInteraction
+from tai42_contract.interactions import (
+    ParkedEntryGoneError,
+    ResumeBuffered,
+    RunParkedAnswer,
+    RunResultAnswer,
+    SuspendedInteraction,
+)
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.interactions.visit import run_answer
@@ -78,7 +84,9 @@ async def test_a_waiting_resumer_whose_answer_is_written_first_is_told_the_run_i
 
     told = run_answer(outcome)
     assert isinstance(told, RunParkedAnswer)
-    assert told.suspended.interaction_ids == [persons]
+    assert isinstance(told.suspended, ResumeBuffered)
+    assert told.suspended.remaining_ids == []
+    assert told.suspended.expiry_at is not None
     held.released.set()
     await asyncio.gather(*answering)
     assert await platform.waiting_outcomes() == [("finished", "both read")]
@@ -99,8 +107,24 @@ async def test_a_waiting_resumer_is_told_the_run_is_parked_though_the_run_has_en
 
     told = run_answer(outcome)
     assert isinstance(told, RunParkedAnswer)
-    assert told.suspended.interaction_ids == [persons]
+    assert isinstance(told.suspended, ResumeBuffered)
+    assert told.suspended.remaining_ids == []
+    assert told.suspended.expiry_at is not None
     assert await platform.waiting_outcomes() == [("finished", "both read")]
+
+
+async def test_a_second_answer_to_a_question_answered_already_is_refused_and_the_first_stands(
+    platform: AskingPlatform,
+) -> None:
+    callers, persons = await _paused_on_a_caller_and_a_person(platform)
+    await platform.resume(callers, "blue")
+
+    with pytest.raises(ParkedEntryGoneError):
+        await platform.resume(callers, "red")
+
+    platform.stores.script(answer("both read"))
+    await platform.answer(persons, "round")
+    assert _answers_read(platform) == ["blue", "round"]
 
 
 async def test_a_persons_answer_written_first_leaves_the_run_to_the_waiting_resumer(

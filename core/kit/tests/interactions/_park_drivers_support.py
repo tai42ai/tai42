@@ -76,6 +76,7 @@ class NeutralDriver:
         other_steps: tuple[StepFields, ...] = (),
         entry_ttl: int = 1000,
         under: str | None = None,
+        hands_on: tuple[str, ...] = (),
     ) -> str:
         """Park a step of ``thread_id`` on ``members``; its id is the thread's."""
         await self.index.persist(
@@ -89,11 +90,19 @@ class NeutralDriver:
             waiter=waiter,
             other_steps=other_steps,
             under=under,
+            hands_on=hands_on,
         )
         return thread_id
 
     async def park_again(
-        self, thread_id: str, step: str, members: list[str], deadline: datetime | None, *, over: str | None = None
+        self,
+        thread_id: str,
+        step: str,
+        members: list[str],
+        deadline: datetime | None,
+        *,
+        over: str | None = None,
+        hands_on: tuple[str, ...] = (),
     ) -> Any:
         """Park the run of ``thread_id`` on ``members`` as step ``step``, over its live step ``over``, by default its
         first.
@@ -113,6 +122,7 @@ class NeutralDriver:
                 entry_ttl=dict.fromkeys(members, 1000),
                 barrier_ttl=2000,
                 replaces=ReplacedStep(lease, list(barrier.expected), value),
+                hands_on=hands_on,
             )
         await follow_waited_steps(self.index, thread_id, step)
         await grow_waiters(self.index, thread_id, step, deadline)

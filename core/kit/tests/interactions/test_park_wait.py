@@ -16,7 +16,7 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     CallerAskLanding,
     ChainedResume,
-    ResumeBuffered,
+    ResumeHandedOff,
     RunEnd,
     RunFailed,
     SuspendedInteraction,
@@ -40,6 +40,7 @@ from tai42_kit.interactions.park_index import (
     BarrierFieldsUnreadError,
     BarrierNotFoundError,
     DriveInProgressError,
+    MemberAnsweredError,
     ResolutionMissingError,
     ResolutionRecord,
     StepFields,
@@ -129,12 +130,12 @@ async def test_an_end_reaches_its_waiter_once_and_a_second_delivery_fires_nothin
     assert [waiter.chain_key for waiter in record.waiters] == [K1]
     assert record.under == K1
 
-    assert await deliver_end(one.index, record) == ResumeBuffered(remaining_ids=[])
+    assert await deliver_end(one.index, record) == ResumeHandedOff()
     again = await one.index.read_resolution("s", "s")
     assert again is not None
     assert again.served == {K1}
-    assert again.returned == (ResumeBuffered(remaining_ids=[]),)
-    assert await deliver_end(one.index, again) == ResumeBuffered(remaining_ids=[])
+    assert again.returned == (ResumeHandedOff(),)
+    assert await deliver_end(one.index, again) == ResumeHandedOff()
     assert [(key, payload["status"], payload["result"]) for key, payload in platform.fired] == [
         (K1, PARK_COMPLETION_SUCCEEDED, "done")
     ]
@@ -215,6 +216,26 @@ async def test_an_answerer_refused_for_the_circle_it_would_close_leaves_no_door(
     assert list(platform.doors) == platform.forgotten == [K3]
 
 
+@pytest.mark.parametrize("waits_already", [False, True], ids=["a-newcomer", "one-that-waits-already"])
+async def test_an_answerer_refused_for_another_answer_given_before_keeps_a_door_only_where_it_waits_already(
+    platform: Platform, one: NeutralDriver, two: NeutralDriver, waits_already: bool
+) -> None:
+    await one.park("x", ["p", "q", "r"])
+    await one.answer("q", "first")
+
+    with run_delivery(RunDelivery("answering", None)), _waiting_inline(two.waiter(K3).routing):
+        if waits_already:
+            await one.answer("p", "its own")
+        with pytest.raises(MemberAnsweredError, match="'q'"):
+            await one.answer("q", "second")
+
+    barrier = await one.index.read_barrier("x", "x")
+    assert barrier is not None
+    assert barrier.outputs["q"] == "first"
+    assert [waiter.chain_key for waiter in barrier.waiters] == ([K3] if waits_already else [])
+    assert platform.forgotten == ([] if waits_already else [K3])
+
+
 async def test_an_answer_is_taken_where_the_step_waits_for_no_run_its_giver_is_nested_in(
     one: NeutralDriver, two: NeutralDriver
 ) -> None:
@@ -247,10 +268,10 @@ async def test_a_receiver_reads_the_end_while_a_waiter_not_parked_yet_is_left_ow
     assert platform.owed == 1
     left = await one.index.read_resolution("s", "s")
     assert left is not None
-    assert (left.served, left.returned) == ({K2}, (ResumeBuffered(remaining_ids=[]),))
+    assert (left.served, left.returned) == ({K2}, (ResumeHandedOff(),))
 
     await two.park("w", [K1, K3])
-    assert await deliver_end(one.index, left) == ResumeBuffered(remaining_ids=[])
+    assert await deliver_end(one.index, left) == ResumeHandedOff()
     assert [end for end, _key in platform.delivered if end["run"] == "w"] == [
         {"run": "w", "got": {K1: "done", K3: "done"}}
     ]
@@ -270,7 +291,7 @@ async def test_an_end_a_receiver_took_is_not_delivered_again_where_a_late_waiter
     left = await one.index.read_resolution("s", "s")
     assert left is not None
 
-    assert await deliver_end(one.index, left) == ResumeBuffered(remaining_ids=[])
+    assert await deliver_end(one.index, left) == ResumeHandedOff()
     assert (platform.fired, platform.delivered) == ([], [])
 
 
@@ -355,7 +376,7 @@ async def test_a_call_one_waiter_went_on_without_owes_its_end_to_the_one_told(
     await one.park("s", ["q"], waiter=two.waiter(K1), under=K1)
     await one.index.buffer("s", "s", "q", "a", waiter=two.waiter(K2))
 
-    assert await deliver_end(one.index, await end_of(one, "s")) == ResumeBuffered(remaining_ids=[])
+    assert await deliver_end(one.index, await end_of(one, "s")) == ResumeHandedOff()
     assert [key for key, _payload in platform.fired] == [K2]
 
 
@@ -421,7 +442,7 @@ async def test_a_receiver_its_end_never_reached_is_fired_by_what_its_key_says(
         with pytest.raises(WaiterNotParkedError):
             await one.answer("q", "the answer")
         await two.park("r", [K2])
-    assert await one.answer("q", "the answer") == ResumeBuffered(remaining_ids=[])
+    assert await one.answer("q", "the answer") == ResumeHandedOff()
 
     told = [K1, K1] if key_now == "detached" else [K1, K1, K2]
     assert [key for key, _payload in platform.fired] == told
@@ -443,7 +464,7 @@ async def test_a_receiver_that_is_no_waiter_reads_the_end_of_the_call_it_answere
 
     assert [key for key, _payload in platform.fired] == [K1, K2]
     assert [end["run"] for end, _door in platform.delivered] == ["w", "v"]
-    assert (await one.index.read_resolution("s", "s")).returned == (ResumeBuffered(remaining_ids=[]),)  # type: ignore[union-attr]
+    assert (await one.index.read_resolution("s", "s")).returned == (ResumeHandedOff(),)  # type: ignore[union-attr]
 
 
 async def test_a_waiter_that_drives_now_turns_the_fire_away_and_the_next_delivery_lands(
@@ -470,7 +491,7 @@ async def test_two_runs_that_wait_on_each_others_calls_are_each_told_once(
     with _waiting_inline(two.waiter(K3).routing):
         await two.index.buffer("c", "c", "q", "a", waiter=await bound_waiter(None))
 
-    assert await deliver_end(two.index, await end_of(two, "c")) == ResumeBuffered(remaining_ids=[])
+    assert await deliver_end(two.index, await end_of(two, "c")) == ResumeHandedOff()
 
     assert [key for key, _payload in platform.fired] == [K2, K3, K1]
     assert [end["run"] for end, _door in platform.delivered] == ["x"]
@@ -785,7 +806,7 @@ async def test_at_the_bound_a_waiter_that_cannot_be_told_fails_under_its_own_key
     end = await give_up("q", _failure(abandoned=True))
 
     assert (one.given_up, two.given_up) == (["s"], ["w"])
-    assert end == ResumeBuffered(remaining_ids=[])
+    assert end == ResumeHandedOff()
     assert platform.delivered == [(RunFailed(outcome={"given_up": "w", "status": "error"}, run_delivery_id=K2), K1)]
     record = await one.index.read_resolution("s", "s")
     assert record is not None
@@ -802,7 +823,7 @@ async def test_at_the_bound_a_waiter_that_cannot_be_told_tells_its_own_waiter_wh
 
     end = await give_up("q", _failure(abandoned=True))
 
-    assert end == ResumeBuffered(remaining_ids=[])
+    assert end == ResumeHandedOff()
     assert platform.delivered == [({"run": "top", "got": {K2: {"failed": {"given_up": "w", "status": "error"}}}}, K2)]
     assert [key for key, _payload in platform.fired] == [K1, K2]
 
@@ -814,7 +835,7 @@ async def test_at_the_bound_a_waiter_that_never_parked_fails_under_its_key_and_n
 
     end = await give_up("q", _failure(abandoned=True))
 
-    assert end == ResumeBuffered(remaining_ids=[])
+    assert end == ResumeHandedOff()
     assert platform.delivered == [(RunFailed(outcome={"status": "error"}, run_delivery_id=K1), K1)]
     assert two.given_up == []
     assert platform.fired == []

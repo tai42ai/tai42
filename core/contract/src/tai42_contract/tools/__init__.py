@@ -231,8 +231,9 @@ class ClientTool(Protocol):
     the arguments, the schema the MCP edge advertises. ``invoke`` returns the tool's value with
     secrets masked — a result that holds a media block and is no error as its MCP content, a list
     of MCP content blocks; any other result as the JSON-native value a run of the tool makes, an
-    error result as its whole MCP envelope with its ``isError`` — or a ``SuspendedInteraction`` /
-    ``ResumeBuffered`` (by type, unadapted) when a tool that declares it can pause parked. It
+    error result as its whole MCP envelope with its ``isError`` — or a
+    :data:`~tai42_contract.interactions.ParkSignal` (by type, unadapted) when a tool that declares it can
+    pause parked. It
     raises :class:`ClientToolError` for a failure the model should see: the arguments do not
     validate; the call is refused before the body runs (the tier fence, the caller's reach, the
     identity's authorization, the call's connection, the tool no longer registered), in the

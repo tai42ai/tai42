@@ -299,9 +299,10 @@ class RunTerminalFailed(Exception):  # noqa: N818 (a control-flow signal, not an
     another run catches it and reads the ``outcome`` its own engine wrote. Distinct from a PLAIN
     raise, which means "transient — retain the due record and redeliver".
 
-    A RETURN from a run face is never a failure: it is a SUCCESS value, or a still-parked typed
-    contract value (:class:`~tai42_contract.interactions.SuspendedInteraction` /
-    :class:`~tai42_contract.interactions.ResumeBuffered`). A failure is always this raise.
+    A RETURN from a run face is never a failure: it is a SUCCESS value, or a typed contract value
+    that is no end (:class:`~tai42_contract.interactions.SuspendedInteraction` /
+    :class:`~tai42_contract.interactions.ResumeBuffered` /
+    :class:`~tai42_contract.interactions.ResumeHandedOff`). A failure is always this raise.
 
     ``outcome`` is an OPAQUE payload the platform never inspects: it is written by whichever driver
     raised the failure and read only by that driver (or a run of the same engine). It MUST be a

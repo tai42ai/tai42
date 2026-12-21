@@ -18,10 +18,9 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     DeferredBinding,
     DeliveryAddress,
-    ResumeBuffered,
+    ParkSignal,
     RunFailed,
     RunIdentityUnboundError,
-    SuspendedInteraction,
 )
 from tai42_contract.states import SubjectCandidates
 from tai42_kit.clients import client_ctx
@@ -46,13 +45,13 @@ logger = logging.getLogger(__name__)
 
 
 def is_nonterminal(result: Any) -> bool:
-    """Whether a resume's return is a STILL-PARKED step, not a terminal to deliver.
+    """Whether a resume's return is a park signal, not a terminal to deliver.
 
-    A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (questions
-    the run waits on, its own or a nested run's, are still open) are both non-terminal: nothing is
-    delivered and the open question carries the run's delivery forward.
+    A ``SuspendedInteraction`` (the run re-parked on a new ask) and a ``ResumeBuffered`` (the run still
+    waits on others) are non-terminal: nothing is delivered and the open question carries the run's
+    delivery forward. So is a ``ResumeHandedOff``: the end is another's to deliver.
     """
-    return isinstance(result, (SuspendedInteraction, ResumeBuffered))
+    return isinstance(result, ParkSignal)
 
 
 async def leave_running_membership(

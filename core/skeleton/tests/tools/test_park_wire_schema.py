@@ -22,14 +22,18 @@ from pydantic import BaseModel
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_KEY,
     RESUME_BUFFERED_MARKER_SCHEMA,
+    RESUME_HANDED_OFF_MARKER_SCHEMA,
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
     ResumeBuffered,
+    ResumeHandedOff,
     SuspendedInteraction,
 )
 from tai42_contract.tools import TOOL_META_PAUSES, UndeclaredPauseError
 from tai42_kit.interactions.park_marker import (
+    carries_resume_handed_off_marker,
     read_resume_buffered_marker,
     read_suspended_interaction_marker,
+    resume_handed_off_marker,
     suspended_interaction_marker,
 )
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, validate_against_json_schema
@@ -63,7 +67,7 @@ def _manifest() -> Manifest:
                 {
                     "title": "suspend",
                     "module": _MOD,
-                    "include": ["make_suspend", "make_buffered"],
+                    "include": ["make_suspend", "make_buffered", "make_handed_off"],
                     "extensions": {"make_suspend": [["loud"]]},
                 }
             ],
@@ -77,11 +81,13 @@ def _compose(declared: dict[str, Any]) -> dict[str, Any]:
     return park_admitting_output_schema(declared)
 
 
+_PARK_SCHEMAS = [SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA, RESUME_HANDED_OFF_MARKER_SCHEMA]
+
 # -- the composition -------------------------------------------------------------------------
 
 
 def test_a_plain_object_schema_composes_to_any_of_the_declared_schema_and_the_park_markers() -> None:
-    assert _compose(_STRICT) == {"anyOf": [_STRICT, SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA]}
+    assert _compose(_STRICT) == {"anyOf": [_STRICT, *_PARK_SCHEMAS]}
 
 
 def test_defs_move_to_the_composed_root_so_a_ref_still_resolves() -> None:
@@ -121,6 +127,7 @@ def test_the_composed_schema_admits_the_declared_result_and_both_markers_and_ref
     validate_against_json_schema({"v": 1}, composed)
     validate_against_json_schema(_PARK, composed)
     validate_against_json_schema({RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": ["r1"]}}, composed)
+    validate_against_json_schema(resume_handed_off_marker(), composed)
     with pytest.raises(JsonSchemaValidationError):
         validate_against_json_schema({"v": "one"}, composed)
 
@@ -199,7 +206,7 @@ def test_tools_list_advertises_the_park_markers_only_for_a_pausing_tool_with_a_d
     listed, _ = _over_the_edge([])
     # A pausing tool with a declared schema: the composition of exactly that schema.
     assert listed["strict_parker"] == _compose(_STRICT)
-    assert listed["make_suspend"]["anyOf"][1:] == [SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA]
+    assert listed["make_suspend"]["anyOf"][1:] == _PARK_SCHEMAS
     # A branch of a pausing tool inherits its schema and pauses too.
     assert listed["make_suspend_loud"] == listed["make_suspend"]
     # A non-pausing tool's advertisement is its declared schema, untouched; a pausing tool that
@@ -242,6 +249,24 @@ def test_a_branch_over_a_pausing_tool_answers_the_park_marker() -> None:
     marker = read_suspended_interaction_marker(result.structured_content)
     assert marker is not None
     assert marker["interaction_id"] == "i-preset"
+
+
+def test_a_resume_handed_off_crosses_the_mcp_edge_as_its_marker_and_records_parked(
+    preset_manager_restored: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
+
+    async def run() -> Any:
+        async with app.app_context(_manifest()):
+            await app.preset_manager.register("handed_preset", "make_handed_off", {}, [], "d", output_schema=_STRICT)
+            assert await app.tools.run_tool("handed_preset", {}) == ResumeHandedOff()
+            async with Client(app._fast_mcp) as client:
+                return await client.call_tool("handed_preset", {}, raise_on_error=False)
+
+    result = asyncio.run(run())
+    assert result.is_error is False, result.content
+    assert carries_resume_handed_off_marker(result.structured_content)
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)] * 2
 
 
 def test_a_resume_buffered_partial_crosses_the_mcp_edge_as_its_marker() -> None:
