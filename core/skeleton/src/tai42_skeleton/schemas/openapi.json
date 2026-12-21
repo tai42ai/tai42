@@ -28567,7 +28567,7 @@
     },
     "/api/agents/{name}/rollback": {
       "post": {
-        "description": "Make an existing version of the agent template ``name`` the active one; no copy is made.\n\nA version whose environment the acting person may not set now is refused, the active one unchanged.",
+        "description": "Make an existing version of the agent template ``name`` the active one; no copy is made.\n\nA version whose environment its kind or the acting person may not set now is refused, the active one unchanged.",
         "operationId": "post_api_agents_name_rollback",
         "parameters": [
           {
