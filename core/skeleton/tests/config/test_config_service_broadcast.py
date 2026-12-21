@@ -38,6 +38,7 @@ from tai42_skeleton.config.recycle_policy import RecycleReason
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
+from .._deployment_settings import turn_env_file_reading_on
 from .._fakes.bus import FakeBus
 from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app, factory_calls
 from .._fakes.mcp_surface import clean_server
@@ -1193,6 +1194,7 @@ def _server_in_its_config_dir(
     """A file-mode server running in its config dir: the stored env is its ``.env`` and its process env."""
     store = _file_store(tmp_path, env=_STORES_AND_BUS, manifest=manifest)
     monkeypatch.chdir(tmp_path)
+    turn_env_file_reading_on(monkeypatch)
     _server_env(monkeypatch, workers=workers, applied=_STORES_AND_BUS)
     return store
 
@@ -1216,6 +1218,7 @@ def _server_beside_a_working_directory_env_file(
     run_dir.mkdir()
     _write_env_file(run_dir / ".env", working_dir_env)
     monkeypatch.chdir(run_dir)
+    turn_env_file_reading_on(monkeypatch)
     _server_env(monkeypatch, workers=workers, applied=stored)
     if store_kind == "file":
         return _file_store(tmp_path / "config", env=stored, manifest=manifest)

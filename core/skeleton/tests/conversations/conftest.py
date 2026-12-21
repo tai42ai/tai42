@@ -86,6 +86,7 @@ from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
+from .._deployment_settings import deploy_with_no_database_and_no_env_file
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.configuration_race import Pause
 from .._fakes.in_process_compute_pool import InProcessComputePool
@@ -538,6 +539,12 @@ def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> N
     """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session."""
     monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
     monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
+
+
+@pytest.fixture
+def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No skeleton database is configured."""
+    deploy_with_no_database_and_no_env_file(monkeypatch)
 
 
 @pytest.fixture

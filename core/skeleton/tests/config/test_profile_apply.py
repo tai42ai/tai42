@@ -54,6 +54,7 @@ from tai42_skeleton.operations._broadcast import SELF_DEFERRED, FleetBroadcastEr
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
 from .._deployment_env import recapture_deployment_env
+from .._deployment_settings import turn_env_file_reading_on
 from .._fakes.bus import FakeBus, UnreachableBus
 from .._writer_exit_edge import admit_change
 from ..connectors.credential_path import job_loop, owner_loop
@@ -200,6 +201,7 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
     for key in _DATABASE_KEYS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.chdir(tmp_path)
+    turn_env_file_reading_on(monkeypatch)
     stored = {"TAI_DATABASE_DEFAULT_PG_PASSWORD": "pw", "TAI_DATABASE_DEFAULT_PG_DB": "first"}
     (tmp_path / ".env").write_text("".join(f"{key}={value}\n" for key, value in stored.items()))
     store = FakeConfigStore(env=dict(stored))

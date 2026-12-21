@@ -109,7 +109,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
 from ._boot_read_bus import bus_built_as_the_boot_read
-from ._deployment_settings import keep_host_database_out_of_unit_tests
+from ._deployment_settings import deploy_with_no_database_and_no_env_file
 from ._env_gated_tiers import real_pg_given
 from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
@@ -156,7 +156,6 @@ register_door(TEST_ROUTES_DOOR)
 os.environ[CONFIG_DIR_ENV] = tempfile.mkdtemp(prefix="tai42_config_dir_")
 atexit.register(shutil.rmtree, os.environ[CONFIG_DIR_ENV], ignore_errors=True)
 os.environ.pop("TAI_MANIFEST_PATH", None)
-keep_host_database_out_of_unit_tests()
 
 
 @pytest.fixture
@@ -1122,11 +1121,29 @@ def logs_unreported(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.CRITICAL + 1)
 
 
+# The deployment a unit test starts as, set before its fixtures and undone after their finalizers.
+_UNIT_TEST_DEPLOYMENT = pytest.StashKey[pytest.MonkeyPatch]()
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     # Restore the states package's submodules to their canonical objects before every test, so
     # an orphaned re-import left by an earlier suite's reload exercise cannot answer the states
     # feature gate (which resolves through the parent package). Runs before the item's fixtures.
     restore_states_module_identity()
+    # The ``integration`` tier keeps the operator's database.
+    if not real_pg_given():
+        deployment = item.stash[_UNIT_TEST_DEPLOYMENT] = pytest.MonkeyPatch()
+        deploy_with_no_database_and_no_env_file(deployment)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    try:
+        return (yield)
+    finally:
+        deployment = item.stash.get(_UNIT_TEST_DEPLOYMENT, None)
+        if deployment is not None:
+            deployment.undo()
 
 
 @pytest.fixture

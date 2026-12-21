@@ -1,0 +1,70 @@
+"""The deployment a unit test starts as: no database configured and no env file read, whatever the host names."""
+
+from __future__ import annotations
+
+import contextvars
+import os
+import threading
+from typing import TYPE_CHECKING
+
+from tai42_kit.db import component_binding_declared, database_configured
+from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings, reset_all_settings
+
+from .._deployment_settings import deploy_with_no_database_and_no_env_file, turn_env_file_reading_on
+from .._env_gated_tiers import real_pg_given
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+
+# What the host names, through the process environment and through the working directory's env file.
+_NAMED = (True, "other", True, "other")
+_UNNAMED = (False, None, False, None)
+
+
+def _database_configuration() -> tuple[bool, str | None, bool, str | None]:
+    reset_all_settings()
+    return (
+        database_configured("default"),
+        component_binding_declared("sessions"),
+        database_configured("other"),
+        component_binding_declared("states"),
+    )
+
+
+def _read_in_a_thread() -> tuple[bool, str | None, bool, str | None]:
+    read: list[tuple[bool, str | None, bool, str | None]] = []
+    thread = threading.Thread(target=lambda: read.append(_database_configuration()))
+    thread.start()
+    thread.join()
+    return read[0]
+
+
+def _read_everywhere() -> list[tuple[bool, str | None, bool, str | None]]:
+    return [_database_configuration(), contextvars.Context().run(_database_configuration), _read_in_a_thread()]
+
+
+def test_a_deployment_with_no_database_and_no_env_file_reads_neither_door_in_any_context_or_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / DEFAULT_ENV_FILE).write_text("TAI_DATABASE_OTHER_PG_PASSWORD=dotenv\nTAI_DB_BINDING_STATES=other\n")
+    turn_env_file_reading_on(monkeypatch)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "host")
+    monkeypatch.setenv("TAI_DB_BINDING_SESSIONS", "other")
+    assert _read_everywhere() == [_NAMED] * 3
+
+    deploy_with_no_database_and_no_env_file(monkeypatch)
+
+    assert _read_everywhere() == [_UNNAMED] * 3
+
+
+def test_a_unit_test_starts_with_no_host_database_variable_and_no_env_file() -> None:
+    database_env = {
+        name: value for name, value in os.environ.items() if name.startswith(("TAI_DATABASE_", "TAI_DB_BINDING_"))
+    }
+    assert (TaiBaseSettings.tai_env_file is None) is not real_pg_given()
+    if not real_pg_given():
+        # The one variable is the suite's own non-dialable host, set by a fixture after the seam.
+        assert database_env == {"TAI_DATABASE_DEFAULT_PG_HOST": "offline.invalid"}

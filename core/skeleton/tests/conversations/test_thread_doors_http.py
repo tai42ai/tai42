@@ -306,6 +306,7 @@ async def test_delete_thread_door_answers_200_and_forgets_the_memory(delete_clie
     assert saver.deleted == [_DELETE_THREAD]
 
 
+@pytest.mark.usefixtures("no_database")
 async def test_delete_thread_door_forgets_a_tool_route_s_thread_on_a_deployment_with_no_database(delete_client):
     client, saver = delete_client
     await _seed_channel_record("d0", _DELETE_THREAD, status=DeliveryStatus.DELIVERED, intake_token=None)

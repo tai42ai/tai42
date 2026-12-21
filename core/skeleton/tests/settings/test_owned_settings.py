@@ -22,6 +22,8 @@ from tai42_skeleton.settings.owned_settings import (
     require_known_owned_settings,
 )
 
+from .._deployment_settings import turn_env_file_reading_on
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from contextlib import AbstractContextManager
@@ -64,8 +66,9 @@ class _StandInManager(ConfigManager):
 
 @pytest.fixture(autouse=True)
 def _clean_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test in an empty directory so no ambient ``.env`` is audited."""
+    """Run each test in an empty directory whose ``.env`` the boot audit reads, so no ambient one is audited."""
     monkeypatch.chdir(tmp_path)
+    turn_env_file_reading_on(monkeypatch)
 
 
 _LINK_FAMILY = {
