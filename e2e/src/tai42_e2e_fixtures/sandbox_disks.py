@@ -1,5 +1,6 @@
 """Where the fake sandbox provider keeps its disks — the setting naming its root, and a persistent key's workspace and
-home under it — and the one way each of its directory trees is made and removed."""
+home under it —, the field a compute's record keeps its disk class in, and the one way each of its directory trees is
+made and removed."""
 
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ from tai42_contract.sandbox import SandboxError
 
 #: The setting naming the directory the fake provider's disks and computes live under.
 ROOT_SETTING = "SANDBOX_FAKE_ROOT"
+
+#: The compute record's field holding the disk class its create's spec named, ``None`` where it named none.
+DISK_CLASS_FIELD = "disk_class"
 
 
 def workspace_disk(root: str, workspace_key: str) -> str:

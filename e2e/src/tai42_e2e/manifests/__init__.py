@@ -141,7 +141,12 @@ from tai42_e2e.manifests.feature_env import (
 )
 from tai42_e2e.manifests.hook_runs import build_hook_runs_replicas_stack, build_hook_runs_stack
 from tai42_e2e.manifests.laid_plugin import with_laid_plugin
-from tai42_e2e.manifests.limits import LIMITS_NEUTRAL_MEMBERS, LIMITS_RIVAL_MEMBERS, build_limits_stack
+from tai42_e2e.manifests.limits import (
+    LIMITS_NEUTRAL_MEMBERS,
+    LIMITS_RIVAL_MEMBERS,
+    LIMITS_SANDBOX_IMAGES,
+    build_limits_stack,
+)
 from tai42_e2e.manifests.manifest_mcp import (
     MISBEHAVING_MCP_TITLE,
     POSTGRES_MCP_PROBE_ROW_NAME,
@@ -263,6 +268,7 @@ __all__ = [
     "KEYED_CONNECTOR",
     "LIMITS_NEUTRAL_MEMBERS",
     "LIMITS_RIVAL_MEMBERS",
+    "LIMITS_SANDBOX_IMAGES",
     "MANAGED_SERVER_RELOAD_PROBE_ENV",
     "MCP_DOOR_AUTHORIZATION_SERVER",
     "MCP_DOOR_STATIC_TOKEN",

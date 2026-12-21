@@ -98,6 +98,26 @@ async def test_my_limits_are_my_person_s_with_its_network_reach(
     assert (await as_c.get("/api/me/limits"))["network_reach"] == "open"
 
 
+async def test_the_environment_reach_and_the_disk_class_are_written_read_back_and_cleared(
+    limits_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    root = limits_stack.api(port=limits_stack.port_a)
+    await _members_principals(root)
+    await _clear(root, "e2e-lim-two")
+    settings = {"environment_reach": "base", "disk_class": "fast-ssd"}
+    written = await root.put("/api/limits/e2e-lim-pa", json=settings)
+    assert (written["override"], written["effective"]) == (settings, {**_DEFAULTS, **settings})
+    read = await root.get("/api/limits/e2e-lim-two")
+    assert (read["override"], read["effective"]) == (settings, {**_DEFAULTS, **settings})
+    as_b = await _key_of(limits_stack, root, uniq, "e2e-lim-pb")
+    mine = await as_b.get("/api/me/limits")
+    assert (mine["environment_reach"], mine["disk_class"]) == ("base", "fast-ssd")
+    cleared = await root.put("/api/limits/e2e-lim-two", json=dict.fromkeys(settings))
+    assert (cleared["override"], cleared["effective"]) == ({}, _DEFAULTS)
+    mine = await as_b.get("/api/me/limits")
+    assert (mine["environment_reach"], mine["disk_class"]) == ("custom", None)
+
+
 @pytest.mark.needs("cli")
 async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_person_s_use(
     limits_stack: TaiStack, uniq: Callable[[str], str], tmp_path: Path
@@ -206,6 +226,8 @@ async def test_a_service_principal_and_the_deployment_are_no_person_s(
         ({"max_open_sessions": 0}, "max_open_sessions must be a positive integer"),
         ({"max_agents": "3"}, "max_agents must be a positive integer"),
         ({"network_reach": "closed"}, "network_reach must be open or tools-only"),
+        ({"environment_reach": "open"}, "environment_reach must be base or custom"),
+        ({"disk_class": ""}, "disk_class must be a non-empty string"),
         ({"idle_shutdown_seconds": 604801}, "idle_shutdown_seconds cannot exceed max_lifetime_seconds"),
     ],
 )

@@ -1,6 +1,7 @@
 """The per-person settings at the session's open seam: the count under the person's lock — an expired session among
-it until it is closed —, the tier from the reach, and the deadline from the lifetime, past which an input is refused
-at the route and one queued before it is dropped ``expired`` by the holder's own expire.
+it until it is closed —, the tier from the reach, the disk class carried onto the session's compute, and the deadline
+from the lifetime, past which an input is refused at the route and one queued before it is dropped ``expired`` by the
+holder's own expire.
 
 Each case sets an override on the neutral member ``e2e-lim-one`` and clears it after.
 """
@@ -20,6 +21,8 @@ from tai42_e2e.session_log import event, events
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, template
 from tai42_e2e.stack import TaiStack
+from tai42_e2e_fixtures.sandbox_computes import compute_records
+from tai42_e2e_fixtures.sandbox_disks import DISK_CLASS_FIELD, ROOT_SETTING
 
 from ._limits_support import key_of
 
@@ -107,6 +110,29 @@ async def test_the_network_reach_decides_the_tier_at_the_open(
         )
     finally:
         await root.put(f"/api/limits/{_MEMBER}", json={"network_reach": None})
+        await _close_all(api)
+
+
+async def test_the_disk_class_at_the_open_is_the_session_s_and_reaches_its_compute(
+    limits_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    root, api = await _person(limits_stack, uniq)
+    agent = await template(api, uniq)
+    sandbox_root = limits_stack.config.env[ROOT_SETTING]
+    await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": "fast-ssd"})
+    try:
+        classed = await opened(api, agent)
+        await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": None})
+        plain = await opened(api, agent)
+        assert (
+            (await api.get(f"/api/sessions/{classed}"))["disk_class"],
+            (await api.get(f"/api/sessions/{plain}"))["disk_class"],
+        ) == ("fast-ssd", None)
+        (classed_compute,) = compute_records(sandbox_root, classed)
+        (plain_compute,) = compute_records(sandbox_root, plain)
+        assert (classed_compute.fields[DISK_CLASS_FIELD], plain_compute.fields[DISK_CLASS_FIELD]) == ("fast-ssd", None)
+    finally:
+        await root.put(f"/api/limits/{_MEMBER}", json={"disk_class": None})
         await _close_all(api)
 
 

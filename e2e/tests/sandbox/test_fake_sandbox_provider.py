@@ -59,7 +59,7 @@ from tai42_kit.sandbox.tar_stream import tar_members
 from tai42_e2e import wait_for_async
 from tai42_e2e_fixtures.platform_resolving import platform_resolving
 from tai42_e2e_fixtures.sandbox_computes import compute_records
-from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_fixtures.sandbox_disks import DISK_CLASS_FIELD, ROOT_SETTING
 from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, host_resolvers, rules_of_field, verdict
 from tai42_e2e_fixtures.sandbox_processes import ComputeProcesses
 from tai42_e2e_fixtures.sandbox_proxy import NO_PROXY_SETTING, PROXY_SETTING
@@ -88,7 +88,7 @@ _ENVIRONMENT_TEMPLATE = EnvironmentTemplate(
 )
 
 # What the fake's capabilities offer: the three tiers as rule lists, the allow-list, the internal tier as the
-# setting's, a session's env, and an environment as a directory.
+# setting's, a session's env, an environment as a directory, and a disk class.
 _SUPPORTS = ProviderCapabilities(
     tiers=frozenset({"none", "internal", "egress"}),
     egress_allow_list=True,
@@ -96,6 +96,7 @@ _SUPPORTS = ProviderCapabilities(
     isolation=frozenset({"none"}),
     create_env=True,
     environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
+    disk_classes=True,
 )
 
 
@@ -183,6 +184,18 @@ async def test_a_persistent_session_gets_two_disks_named_from_its_key(fake_sandb
     finally:
         await session.destroy()
     assert not os.path.exists(home)
+
+
+async def test_a_session_s_compute_record_keeps_the_disk_class_its_spec_names(fake_sandbox: Any) -> None:
+    classed = await fake_sandbox.create_session(fake_spec("disk-classed", "persistent", disk_class="fast-ssd"))
+    plain = await fake_sandbox.create_session(fake_spec("disk-plain", "persistent"))
+    try:
+        (classed_record,) = compute_records(fake_sandbox.root, "disk-classed")
+        (plain_record,) = compute_records(fake_sandbox.root, "disk-plain")
+        assert (classed_record.fields[DISK_CLASS_FIELD], plain_record.fields[DISK_CLASS_FIELD]) == ("fast-ssd", None)
+    finally:
+        await classed.destroy()
+        await plain.destroy()
 
 
 # ---- the proxy every command runs with ---------------------------------------

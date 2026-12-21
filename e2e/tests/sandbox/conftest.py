@@ -49,8 +49,9 @@ def fake_spec(
     env: dict[str, SecretStr] | None = None,
     ttl_seconds: int | None = 300,
     prepared: PreparedEnvironmentRef | None = None,
+    disk_class: str | None = None,
 ) -> SandboxSessionSpec:
-    """A spec of a session on ``workspace_key``, over the environment ``prepared`` where given."""
+    """A spec of a session on ``workspace_key``, over the environment ``prepared`` and on ``disk_class`` where given."""
     return SandboxSessionSpec(
         image=FAKE_IMAGE if prepared is None else None,
         prepared_environment=prepared,
@@ -60,6 +61,7 @@ def fake_spec(
         home_path=FAKE_HOME,
         env=env or {},
         ttl_seconds=ttl_seconds,
+        disk_class=disk_class,
     )
 
 

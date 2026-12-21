@@ -14,7 +14,7 @@ stack share as they share the ledger:
   by the key's first create and kept until their removal;
 * every session's compute, persistent or ephemeral, is a compute directory
   ``.compute/<key>.<suffix>``, the suffix minted per compute, holding the kit's host-process
-  compute record with the spec's ``engine_hosts`` and ``way_hosts`` as its provider fields, and the
+  compute record with the spec's ``engine_hosts``, ``way_hosts`` and disk class as its provider fields, and the
   session's facts, its home and its environment's image among their fields, from which any worker
   builds the runtime session, and its ``private`` directory, where the kit writes the session's
   base-env file; an ephemeral session's workspace is a fresh directory made inside it and its home
@@ -27,7 +27,8 @@ stack share as they share the ledger:
 
 A host process mounts nothing, so the home is a directory of the host, which the kit gives every
 exec as its ``HOME``. A host process is uncapped and unconfined, so the capabilities offer no cap
-and no isolation. Each tier is offered as a rule list, never enforced: the record of every session's
+and no isolation. A disk class is offered and kept in the compute's record, never acted on: a host directory is
+one kind of disk. Each tier is offered as a rule list, never enforced: the record of every session's
 compute holds the list the kit's reach in force gives its tier, rewritten at every apply of a new
 reach, and a probe run in the session walks it; its process stays on the host network.
 
@@ -131,7 +132,14 @@ from tai42_e2e_fixtures.sandbox_compute_processes import (
     end_fallen_processes,
 )
 from tai42_e2e_fixtures.sandbox_computes import compute_parent
-from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, make_dir, remove_tree, workspace_disk
+from tai42_e2e_fixtures.sandbox_disks import (
+    DISK_CLASS_FIELD,
+    ROOT_SETTING,
+    home_disk,
+    make_dir,
+    remove_tree,
+    workspace_disk,
+)
 from tai42_e2e_fixtures.sandbox_environments import (
     make_prepared,
     prepared_cache_keys,
@@ -178,6 +186,7 @@ _CAPABILITIES = ProviderCapabilities(
     isolation=frozenset({"none"}),
     create_env=True,
     environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
+    disk_classes=True,
 )
 
 
@@ -443,6 +452,7 @@ class FakeSandbox(ManagedSandbox):
                 fields={
                     "engine_hosts": list(spec.engine_hosts),
                     "way_hosts": list(spec.way_hosts),
+                    DISK_CLASS_FIELD: spec.disk_class,
                     RULES_FIELD: rules_field(
                         session_rules(
                             spec.network, way_host_addresses, reach_in_force(), self.sandbox_settings().internal_cidrs
