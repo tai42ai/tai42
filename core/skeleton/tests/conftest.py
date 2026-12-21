@@ -109,6 +109,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
 from ._boot_read_bus import bus_built_as_the_boot_read
+from ._deployment_settings import keep_host_database_out_of_unit_tests
 from ._env_gated_tiers import real_pg_given
 from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
@@ -155,6 +156,7 @@ register_door(TEST_ROUTES_DOOR)
 os.environ[CONFIG_DIR_ENV] = tempfile.mkdtemp(prefix="tai42_config_dir_")
 atexit.register(shutil.rmtree, os.environ[CONFIG_DIR_ENV], ignore_errors=True)
 os.environ.pop("TAI_MANIFEST_PATH", None)
+keep_host_database_out_of_unit_tests()
 
 
 @pytest.fixture

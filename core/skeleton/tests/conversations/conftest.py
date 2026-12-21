@@ -541,12 +541,6 @@ def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.fixture
-def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No skeleton database is configured."""
-    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-
-
-@pytest.fixture
 def wired(monkeypatch, record_redis):
     """Wire a dict-backed manager, a pass-role bind that returns a fingerprint and a tool
     registry holding ``echo-tool`` — the standard happy-path environment."""
