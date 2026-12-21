@@ -32,7 +32,8 @@ dependencies = [
     "tai42-kit[redis]>=35.1,<36",
     # Imported directly (transport error types on the answer forward).
     "httpx>=0.28",
-    # The routes and the stream import it directly (Request/Response/StreamingResponse types).
+    # Imported directly: the routes, the stream and the visitor session use its request, response,
+    # upload and error types.
     "starlette>=0.40",
     # BaseModel/field_validator for the request body and the settings base/config.
     "pydantic>=2.12",
