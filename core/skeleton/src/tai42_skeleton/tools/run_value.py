@@ -42,11 +42,12 @@ class ToolResultEncodingError(Exception):
 
 
 class UnencodableLeafError(Exception):
-    """Internal signal: a leaf ``to_jsonable_python`` cannot render, carrying the leaf's JSON path.
+    """Internal signal: a place of a result JSON cannot hold, carrying its JSON path.
 
-    Raised inside the fallback walk when a leaf (a pydantic model / dataclass holding a lone
-    surrogate in a dict key it owns, or another member JSON cannot encode) fails to reduce —
-    WITHOUT deep-reducing its internals. Never leaves ``run_value`` as itself: each reduction
+    Raised inside the walk when a leaf (a pydantic model / dataclass holding a lone surrogate in a
+    dict key it owns, or another member JSON cannot encode) fails to reduce — WITHOUT
+    deep-reducing its internals — and at a container that holds itself or lies past the depth
+    bound. Never leaves ``run_value`` as itself: each reduction
     point catches it and re-raises the door-appropriate named error (``ToolResultEncodingError``
     / edge error) carrying the same path, so a bad leaf becomes the named refusal, never a 500.
     """
@@ -203,6 +204,9 @@ def _base64(raw: bytes | bytearray) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+# The encoder's own depth bound: the 255th container of a value is refused.
+_MAX_DEPTH = 255
+
 # The types whose value is its own JSON.
 _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
 
@@ -227,24 +231,40 @@ def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
     building the JSON ``path`` as it goes, and writes bytes itself, since the encoder writes them as
     text. A lone surrogate in a key or a value of what it descends is PRESERVED rather than dropped or
     escaped — so the shared detector at the seam names it and each door refuses loudly. Any other leaf
-    the encoder cannot render — a pydantic model / dataclass holding a lone surrogate in a dict key it
-    owns or bytes that are no text, or another unserializable member — raises
-    :class:`UnencodableLeafError` carrying that leaf's path (WITHOUT deep-reducing the leaf), so the
-    reduction point names it as the tool's un-encodable output rather than the walk failing
-    anonymously into a 500. A model's fields are named by its aliases where ``by_alias``.
+    — a pydantic model or dataclass, written whole by the encoder in its own JSON — that the encoder
+    cannot render (a lone surrogate in a dict key it owns, bytes that are no text, another
+    unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path (WITHOUT
+    deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output rather
+    than the walk failing anonymously into a 500. A container that holds itself, and one at the
+    encoder's own depth bound, raise it too, at their path. A model's fields are named by its aliases
+    where ``by_alias``.
     """
-    if type(value) in _JSON_SCALARS or isinstance(value, SecretValue):
-        return value
+    return _walk(value, path, by_alias, set())
+
+
+def _walk_container(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
+    """``value``, a dict, list, tuple or set, with each of its items walked."""
     if isinstance(value, dict):
         walked = {}
         for key, item in value.items():
             name = _json_key(key, path, by_alias=by_alias)
-            walked[name] = _jsonable_keeping_secrets(item, _child_path(path, name), by_alias=by_alias)
+            walked[name] = _walk(item, _child_path(path, name), by_alias, on_path)
         return walked
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [
-            _jsonable_keeping_secrets(item, f"{path}[{index}]", by_alias=by_alias) for index, item in enumerate(value)
-        ]
+    return [_walk(item, f"{path}[{index}]", by_alias, on_path) for index, item in enumerate(value)]
+
+
+def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
+    """:func:`_jsonable_keeping_secrets` below ``path``, whose enclosing containers' ids are ``on_path``."""
+    if type(value) in _JSON_SCALARS or isinstance(value, SecretValue):
+        return value
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
+            raise UnencodableLeafError(path)
+        on_path.add(id(value))
+        try:
+            return _walk_container(value, path, by_alias, on_path)
+        finally:
+            on_path.discard(id(value))
     if isinstance(value, (bytes, bytearray)):
         return _base64(value)
     try:
@@ -264,12 +284,11 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
 
     A returned ``ToolResult`` reduces as a transformed run's does (:func:`_tool_result_value`).
 
-    A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying
-    one keeps the wrapper through the seam (revealed at the sync door, masked by the
-    recorder). A lone surrogate (key or value) is likewise kept walkable rather than
-    raising here, so the seam's detector names it; every other unserializable type still
-    raises loudly. ``path`` is ``result``'s place in the whole return, the root of a path the
-    walk names.
+    A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying one keeps the wrapper
+    through the seam (revealed at the sync door, masked by the recorder). A lone surrogate (key or value) is
+    likewise kept walkable rather than raising here, so the seam's detector names it; every other
+    unserializable type, a cycle and a value nested past the encoder's depth bound still raise loudly.
+    ``path`` is ``result``'s place in the whole return, the root of a path the walk names.
     """
     if isinstance(result, ParkSignal):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume

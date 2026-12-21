@@ -53,6 +53,14 @@ class Raw(BaseModel):
     raw: bytes
 
 
+class EncodedRaw(BaseModel):
+    """A model holding bytes it writes as base64."""
+
+    model_config = ConfigDict(ser_json_bytes="base64")
+
+    raw: bytes
+
+
 class Named(BaseModel):
     """A model that writes its field by its own name, not by its alias."""
 
@@ -64,6 +72,28 @@ class Named(BaseModel):
 async def _counting() -> AsyncIterator[int]:
     yield 1
     yield 2
+
+
+def _holding_itself(container: Any) -> Any:
+    if isinstance(container, list):
+        container.append(container)
+    else:
+        container["self"] = container
+    return container
+
+
+def _cycle_below() -> Any:
+    inner: dict[str, Any] = {}
+    inner["b"] = inner
+    return {"a": inner}
+
+
+def nested(levels: int) -> Any:
+    """``levels`` mappings, each holding the next under ``k``, the last holding ``1``."""
+    value: Any = 1
+    for _ in range(levels):
+        value = {"k": value}
+    return value
 
 
 def _raise(error: Exception) -> Any:
@@ -88,6 +118,12 @@ CASES: dict[str, Callable[[], Any]] = {
     "text_bytes_in_a_set": lambda: {b"hi"},
     "bytes_in_a_model": lambda: {"m": Raw(raw=b"\xff")},
     "bytes_in_a_set": lambda: {b"\xff"},
+    "bytes_in_a_base64_model": lambda: EncodedRaw(raw=b"\xfb\xff"),
+    "list_holding_itself": lambda: _holding_itself([]),
+    "mapping_holding_itself": lambda: _holding_itself({}),
+    "cycle_below": _cycle_below,
+    "deep_254": lambda: nested(254),
+    "deep_255": lambda: nested(255),
     "image": lambda: IMAGE,
     "image_in_a_mapping": lambda: {"img": IMAGE},
     "image_beside_a_mapping": lambda: [IMAGE, {"img": IMAGE}],

@@ -23,7 +23,7 @@ from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import ClientToolError
-from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT
+from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT, nested
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -101,6 +101,8 @@ async def _edge(name: str, case: str) -> Any:
         ("text_bytes_in_a_tuple", ["aGk=", ["hi", "aGk="]]),
         ("text_bytes_in_a_key", {"aGk=": 1}),
         ("text_bytes_in_a_model", {"raw": "hi"}),
+        ("bytes_in_a_base64_model", {"raw": "-_8="}),
+        ("deep_254", nested(254)),
         ("text_bytes_in_a_set", ["aGk="]),
         ("bytes_in_a_set", ["/w=="]),
         ("image_in_a_model", {"img": _BLOCK_JSON}),
@@ -162,7 +164,18 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
 
 
 @pytest.mark.parametrize("way", _WAYS)
-@pytest.mark.parametrize(("case", "place"), [("opaque", "$.o"), ("surrogate", "$.k"), ("bytes_in_a_model", "$.m")])
+@pytest.mark.parametrize(
+    ("case", "place"),
+    [
+        ("opaque", "$.o"),
+        ("surrogate", "$.k"),
+        ("bytes_in_a_model", "$.m"),
+        ("list_holding_itself", "$[0]"),
+        ("mapping_holding_itself", "$.self"),
+        ("cycle_below", "$.a.b"),
+        ("deep_255", "$" + ".k" * 254),
+    ],
+)
 def test_an_answer_json_cannot_write_is_refused_once_by_its_place_at_every_door(
     way: str, case: str, place: str
 ) -> None:
@@ -254,6 +267,23 @@ def test_a_models_fields_have_the_names_its_schema_shows_at_every_door(way: str)
             assert (await client.call_tool(way, {})).structured_content == {"count": 1}
         assert await app.tools.run_tool(way, {}) == {"count": 1}
         assert await (await client_tool_handle(way)).invoke({}) == {"count": 1}
+
+    _served(body)
+
+
+@pytest.mark.parametrize(
+    ("way", "advertised", "answer"),
+    [("raw_probe", "binary", "hi"), ("encoded_probe", "base64url", "-_8=")],
+)
+def test_a_models_bytes_are_written_as_the_schema_it_advertises_says(way: str, advertised: str, answer: str) -> None:
+    async def body() -> None:
+        async with Client(app._fast_mcp) as client:
+            [schema] = [tool.outputSchema for tool in await client.list_tools() if tool.name == way]
+            wired = await client.call_tool(way, {})
+        assert schema is not None
+        assert schema["properties"]["raw"] == {"format": advertised, "type": "string"}
+        assert wired.structured_content == {"raw": answer}
+        assert await app.tools.run_tool(way, {}) == {"raw": answer}
 
     _served(body)
 
