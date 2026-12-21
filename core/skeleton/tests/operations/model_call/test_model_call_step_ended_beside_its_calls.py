@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,11 +17,13 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.park_adoption import new_chained_park_key
-from tai42_kit.interactions.park_index import ParkIndex
+from tai42_kit.interactions.park_index import DriveLease, ParkIndex, ReplacedStep
 from tai42_kit.interactions.park_wait import bound_waiter
 from tai42_kit.time_testing import poll_until
 
+from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.operations.model_call.pause import takedown, thread_wait
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import driver_of
@@ -152,3 +155,70 @@ async def test_a_step_its_call_left_as_it_ended_leaves_the_run_it_waited_on_whic
     assert await platform.live_steps("t") == []
     assert driver_of("other").ended == [(waits_on, takedown.LEFT_STEP_CAUSE)]
     assert await platform.standing() == []
+
+
+async def _parked_again(index: ParkIndex, lease: DriveLease, waits_on: str) -> None:
+    """The run of ``other`` driven under ``lease`` parks again, on a call it makes in turn."""
+    barrier = await index.read_barrier(waits_on, waits_on)
+    assert barrier is not None
+    again = new_chained_park_key()
+    await index.persist(
+        thread_id=waits_on,
+        step=again,
+        entries={again: {"run": waits_on}},
+        expected={again: None},
+        deadlines={again: None},
+        entry_ttl={again: 1000},
+        barrier_ttl=2000,
+        replaces=ReplacedStep(
+            lease,
+            list(barrier.expected),
+            SuspendedInteraction(interaction_id=again, expiry_at=None, interaction_ids=[again]),
+        ),
+    )
+
+
+@pytest.mark.parametrize("parks_again", [False, True], ids=["drive-lets-go", "drive-parks-again"])
+@pytest.mark.parametrize("named", [True, False], ids=["named-thread", "minted-thread"])
+async def test_a_step_its_call_left_beside_the_driven_run_it_alone_waited_on_ends_that_run_by_its_abort_record(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, named: bool, parks_again: bool
+) -> None:
+    parked = _serve_a_run_of_another_driver(platform, asks=False)
+    driver = driver_of("other")
+    persist = ParkIndex.persist
+    written: list[str] = []
+    drive = AsyncExitStack()
+    leases: list[DriveLease] = []
+
+    async def _the_call_ends_once_written_while_the_run_is_driven(self: ParkIndex, **step: Any) -> None:
+        await persist(self, **step)
+        written.append(step["thread_id"])
+        if len(written) == 2:
+            leases.append(await drive.enter_async_context(driver.index.claim(parked[0], parked[0])))
+            raise ConnectionError("the call ended as its pause was written")
+
+    monkeypatch.setattr(ParkIndex, "persist", _the_call_ends_once_written_while_the_run_is_driven)
+    platform.stores.script(step(tool_call("other")))
+    thread = {"thread": "t", "checkpoint_provider": DURABLE} if named else {}
+
+    async with drive:
+        with pytest.raises(ConnectionError):
+            await platform.run(input={"text": "go"}, tools=["other"], **thread)
+        [waits_on] = parked
+        waited = await driver.index.read_barrier(waits_on, waits_on)
+        assert waited is not None
+        assert waited.under is not None
+        assert waited.waiters == ()
+        assert driver.asked_to_abort != []
+        assert driver.ended == []
+        if parks_again:
+            await _parked_again(driver.index, leases[0], waits_on)
+
+    due = await platform.store.read_kill_due(platform.redis, waited.under)
+    assert due is not None
+
+    assert not await kill_module.redeliver_kill(platform.store, due)
+
+    assert driver.ended == [(waits_on, takedown.LEFT_STEP_CAUSE)]
+    assert await pause_index().live_steps(written[1]) == []
+    assert await platform.store.read_kill_due(platform.redis, waited.under) is None

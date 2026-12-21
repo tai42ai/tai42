@@ -28,6 +28,16 @@ class PauseBarrierNotFoundError(RuntimeError):
         super().__init__(f"no model call pause barrier for thread {thread_key!r} step {step!r}")
 
 
+class PausedStepUnheldError(RuntimeError):
+    """The platform holds none of the members of a step it is to end: no record carries the step's end."""
+
+    def __init__(self, thread_key: str, step: str) -> None:
+        """Name the thread's key and the step."""
+        self.thread_key = thread_key
+        self.step = step
+        super().__init__(f"the platform holds no member of model call step {step!r} of thread {thread_key!r}")
+
+
 class PauseInterruptNotPendingError(RuntimeError):
     """The interrupt an answer targets is not pending on the paused thread."""
 
@@ -74,4 +84,5 @@ __all__ = [
     "PauseInterruptNotPendingError",
     "PauseMarkerError",
     "PausedCheckpointMissingError",
+    "PausedStepUnheldError",
 ]

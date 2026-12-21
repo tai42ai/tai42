@@ -28,10 +28,11 @@ from tai42_kit.interactions.park_index import Barrier, DriveInProgressError, Dri
 from tai42_kit.interactions.park_wait import leave_waited_runs
 from tai42_kit.llm.thread_write import write_thread_messages
 
+from tai42_skeleton.interactions.kill import abort_parked_step
 from tai42_skeleton.interactions.parked_runs import withdraw_left_question
 from tai42_skeleton.operations.model_call.names import split_thread_key
 from tai42_skeleton.operations.model_call.pause.drive import DrivePause, PausedStep, detach_claims
-from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
+from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError, PausedStepUnheldError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import answered_message, paused_slots, run_markers
 from tai42_skeleton.operations.model_call.thread_lease import held_for_takedown
@@ -151,18 +152,16 @@ async def _withdraw(questions: Iterable[str]) -> None:
 async def _end_left_step(paused: PausedStep) -> None:
     """End the step a drive indexed and left; one never indexed, ended or held by another is passed over.
 
-    The step's lease holder ends a step held by another. One beside which a run it alone waited on is driven stays
-    indexed, that drive asked to stop, for the next call on its thread. Any other failure is logged as an error and the
-    end it follows stands: that end is landed before, and the step stays indexed for the next call on its thread, which
-    ends it.
+    The step's lease holder ends a step held by another. One beside which a run it alone waited on is driven, that
+    drive asked to stop, is handed to the platform's step abort, whose kill-due record ends it once that drive parks
+    again or lets go. Any other failure is logged as an error and the end it follows stands: that end is landed before,
+    and the step stays indexed for the next call on its thread, which ends it.
     """
-    index = pause_index()
     try:
-        if await index.read_barrier(paused.thread_key, paused.step) is None:
-            return
-        async with index.claim(paused.thread_key, paused.step) as lease:
-            await abort_step(lease, LEFT_STEP_CAUSE, entry=None)
-    except (DriveInProgressError, PauseBarrierNotFoundError):
+        driven = await _abort_left_step(paused)
+        if driven is not None:
+            await _abort_by_the_platform(paused, driven)
+    except PauseBarrierNotFoundError:
         return
     except Exception:
         logger.error(
@@ -173,16 +172,49 @@ async def _end_left_step(paused: PausedStep) -> None:
         )
 
 
+async def _abort_left_step(paused: PausedStep) -> Barrier | None:
+    """Abort the step under its lease; its barrier where a run it alone waited on is driven, else ``None``."""
+    index = pause_index()
+    barrier = await index.read_barrier(paused.thread_key, paused.step)
+    if barrier is None:
+        return None
+    lease = index.claim(paused.thread_key, paused.step)
+    try:
+        await lease.acquire()
+    except DriveInProgressError:
+        return None
+    try:
+        await abort_step(lease, LEFT_STEP_CAUSE, entry=None)
+    except DriveInProgressError:
+        return barrier
+    finally:
+        await lease.close()
+    return None
+
+
+async def _abort_by_the_platform(paused: PausedStep, barrier: Barrier) -> None:
+    """Abort the step of ``barrier`` through the platform by the first of its members the platform still holds.
+
+    Raises:
+        PausedStepUnheldError: The platform holds none of the step's members.
+    """
+    for member in barrier.expected:
+        if await abort_parked_step(member, reason=LEFT_STEP_CAUSE):
+            return
+    raise PausedStepUnheldError(paused.thread_key, paused.step)
+
+
 async def end_left(questions: Iterable[str], pause: DrivePause, thread: ThreadLeft) -> None:
     """Take down what the drives of a run that ended left: what the last one kept, and what its thread holds marked.
 
-    The chained calls claimed are detached, the questions stored withdrawn and the steps indexed ended.
+    The questions stored are withdrawn, the steps indexed ended, then the chained calls claimed detached: a call an
+    indexed step paused on keeps the platform's door of its run until that step's end is carried.
     """
-    await detach_claims({**thread.claims, **pause.claims})
     await _withdraw(dict.fromkeys([*questions, *thread.questions]))
     indexed = [pause.step] if pause.step is not None else []
     for paused in dict.fromkeys([*indexed, *thread.steps]):
         await _end_left_step(paused)
+    await detach_claims({**thread.claims, **pause.claims})
 
 
 async def finish_minted_thread(entry: Mapping[str, Any]) -> None:
