@@ -1,4 +1,4 @@
-"""The per-person settings: the four limits and the network reach, their resolution and their administration.
+"""The per-person settings: the four limits, the two reaches and the disk class, their resolution and administration.
 
 Each setting has a deployment default for everyone (``defaults``) and a per-person override an
 administrator writes (``store``). The subject is the person (``person``): the accounts
@@ -11,16 +11,28 @@ owners (``usage``).
 from __future__ import annotations
 
 from tai42_skeleton.operations.limits.count_lock import person_count_lock
-from tai42_skeleton.operations.limits.defaults import NetworkReach, PersonSettingsDefaults, person_settings_defaults
-from tai42_skeleton.operations.limits.doors import get_my_limits, get_person_limits, set_person_limits
+from tai42_skeleton.operations.limits.defaults import (
+    EnvironmentReach,
+    NetworkReach,
+    PersonSettingsDefaults,
+    person_settings_defaults,
+)
+from tai42_skeleton.operations.limits.doors import (
+    NO_PRINCIPAL_ACTS,
+    get_my_limits,
+    get_person_limits,
+    set_person_limits,
+)
 from tai42_skeleton.operations.limits.effective import EffectiveLimits, LimitValues, effective_limits
 from tai42_skeleton.operations.limits.person import Person, PersonNotFoundError
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride, person_limits_store
 from tai42_skeleton.operations.limits.usage import CountedLimit, UsageCount, register_usage_count
 
 __all__ = [
+    "NO_PRINCIPAL_ACTS",
     "CountedLimit",
     "EffectiveLimits",
+    "EnvironmentReach",
     "LimitValues",
     "NetworkReach",
     "Person",

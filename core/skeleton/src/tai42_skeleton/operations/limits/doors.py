@@ -18,6 +18,7 @@ from tai42_skeleton.operations.errors import (
     OperationFailedError,
 )
 from tai42_skeleton.operations.limits.defaults import (
+    EnvironmentReach,
     NetworkReach,
     PersonSettingsDefaults,
     idle_shutdown_exceeds_lifetime,
@@ -34,10 +35,22 @@ from tai42_skeleton.operations.limits.store import (
 )
 from tai42_skeleton.operations.limits.usage import usage_of
 
-#: The override's fields whose value is a positive integer a limit's column holds.
-_COUNT_FIELDS: Final = tuple(field for field in OVERRIDE_FIELDS if field != "network_reach")
+#: The sentence of every refusal that needs a person's settings where no principal acts.
+NO_PRINCIPAL_ACTS: Final = "no principal acts, so no person's limits apply"
 
-_NETWORK_REACHES: Final = get_args(NetworkReach)
+#: The override's fields whose value is one of a fixed set, each with the values it admits.
+_LITERAL_FIELDS: Final[dict[str, tuple[str, ...]]] = {
+    "network_reach": get_args(NetworkReach),
+    "environment_reach": get_args(EnvironmentReach),
+}
+
+#: The override's field whose value is a name the platform never reads.
+_NAME_FIELD: Final = "disk_class"
+
+#: The override's fields whose value is a positive integer a limit's column holds.
+_COUNT_FIELDS: Final = tuple(
+    field for field in OVERRIDE_FIELDS if field not in _LITERAL_FIELDS and field != _NAME_FIELD
+)
 
 
 def _person_limits(person: Person, override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> dict[str, Any]:
@@ -61,9 +74,13 @@ def _checked_patch(patch: dict[str, Any]) -> dict[str, Any]:
                 raise BadRequestError(f"{field} must be a positive integer")
             if value > LIMIT_VALUE_MAX:
                 raise BadRequestError(f"{field} must be at most {LIMIT_VALUE_MAX}")
-        elif field == "network_reach":
-            if value is not None and value not in _NETWORK_REACHES:
-                raise BadRequestError("network_reach must be open or tools-only")
+        elif field in _LITERAL_FIELDS:
+            admitted = _LITERAL_FIELDS[field]
+            if value is not None and value not in admitted:
+                raise BadRequestError(f"{field} must be {' or '.join(admitted)}")
+        elif field == _NAME_FIELD:
+            if value is not None and (not isinstance(value, str) or not value):
+                raise BadRequestError(f"{field} must be a non-empty string")
         else:
             raise BadRequestError(f"{field} is not a per-person setting")
     return patch
@@ -82,7 +99,7 @@ async def get_my_limits() -> MyLimits:
     """
     principal_id = acting_principal()
     if principal_id is None:
-        raise OperationFailedError("no principal acts, so no person's limits apply")
+        raise OperationFailedError(NO_PRINCIPAL_ACTS)
     limits = await effective_limits(principal_id)
     values = limits.values
     principals = limits.person.principal_ids
@@ -94,6 +111,8 @@ async def get_my_limits() -> MyLimits:
         max_lifetime_seconds=values.max_lifetime_seconds,
         idle_shutdown_seconds=values.idle_shutdown_seconds,
         network_reach=values.network_reach,
+        environment_reach=values.environment_reach,
+        disk_class=values.disk_class,
     )
 
 
@@ -124,8 +143,9 @@ async def get_person_limits(person: str) -> dict[str, Any]:
 async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.
 
-    Each limit is a positive integer of at most 9223372036854775807 and the network reach
-    ``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.
+    Each limit is a positive integer of at most 9223372036854775807, the network reach ``open``
+    or ``tools-only``, the environment reach ``base`` or ``custom`` and the disk class a non-empty
+    name; the idle shutdown in effect may not exceed the lifetime in effect.
     Two writes of one person land one after the other, each checked against the override the
     other left. The answer is the read's.
     """
@@ -143,4 +163,4 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     return _person_limits(resolved, written, defaults)
 
 
-__all__ = ["get_my_limits", "get_person_limits", "set_person_limits"]
+__all__ = ["NO_PRINCIPAL_ACTS", "get_my_limits", "get_person_limits", "set_person_limits"]

@@ -10203,8 +10203,27 @@
       },
       "LimitValues": {
         "additionalProperties": false,
-        "description": "A value for each of the five per-person settings.",
+        "description": "A value for each of the seven per-person settings.",
         "properties": {
+          "disk_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Class"
+          },
+          "environment_reach": {
+            "enum": [
+              "base",
+              "custom"
+            ],
+            "title": "Environment Reach",
+            "type": "string"
+          },
           "idle_shutdown_seconds": {
             "title": "Idle Shutdown Seconds",
             "type": "integer"
@@ -10235,7 +10254,9 @@
           "max_agents",
           "max_lifetime_seconds",
           "idle_shutdown_seconds",
-          "network_reach"
+          "network_reach",
+          "environment_reach",
+          "disk_class"
         ],
         "title": "LimitValues",
         "type": "object"
@@ -12392,6 +12413,25 @@
         "additionalProperties": false,
         "description": "The caller's per-person settings in effect, the counted ones with the caller's current counts.",
         "properties": {
+          "disk_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Class"
+          },
+          "environment_reach": {
+            "enum": [
+              "base",
+              "custom"
+            ],
+            "title": "Environment Reach",
+            "type": "string"
+          },
           "idle_shutdown_seconds": {
             "title": "Idle Shutdown Seconds",
             "type": "integer"
@@ -12420,7 +12460,9 @@
           "max_agents",
           "max_lifetime_seconds",
           "idle_shutdown_seconds",
-          "network_reach"
+          "network_reach",
+          "environment_reach",
+          "disk_class"
         ],
         "title": "MyLimits",
         "type": "object"
@@ -13963,6 +14005,35 @@
         "additionalProperties": false,
         "description": "A person's override of the per-person settings; a field left ``None`` falls to the deployment default.",
         "properties": {
+          "disk_class": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disk Class"
+          },
+          "environment_reach": {
+            "anyOf": [
+              {
+                "enum": [
+                  "base",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Environment Reach"
+          },
           "idle_shutdown_seconds": {
             "anyOf": [
               {
@@ -40014,7 +40085,7 @@
         ]
       },
       "put": {
-        "description": "Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.\n\nEach limit is a positive integer of at most 9223372036854775807 and the network reach\n``open`` or ``tools-only``; the idle shutdown in effect may not exceed the lifetime in effect.\nTwo writes of one person land one after the other, each checked against the override the\nother left. The answer is the read's.",
+        "description": "Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.\n\nEach limit is a positive integer of at most 9223372036854775807, the network reach ``open``\nor ``tools-only``, the environment reach ``base`` or ``custom`` and the disk class a non-empty\nname; the idle shutdown in effect may not exceed the lifetime in effect.\nTwo writes of one person land one after the other, each checked against the override the\nother left. The answer is the read's.",
         "operationId": "put_api_limits_person",
         "parameters": [
           {

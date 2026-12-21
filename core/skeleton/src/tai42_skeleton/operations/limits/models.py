@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
-from tai42_skeleton.operations.limits.defaults import NetworkReach
+from tai42_skeleton.operations.limits.defaults import EnvironmentReach, NetworkReach
 from tai42_skeleton.operations.limits.effective import LimitValues
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 
@@ -28,6 +28,8 @@ class MyLimits(BaseModel):
     max_lifetime_seconds: int
     idle_shutdown_seconds: int
     network_reach: NetworkReach
+    environment_reach: EnvironmentReach
+    disk_class: str | None
 
 
 class PersonLimits(BaseModel):

@@ -1,4 +1,4 @@
-"""The deployment defaults of the five per-person settings: the four limits and the network reach."""
+"""The deployment defaults of the seven per-person settings: the four limits, the two reaches and the disk class."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 #: What a person's sessions reach: the network, or the platform's tools alone.
 NetworkReach = Literal["open", "tools-only"]
+
+#: What a person's agents may ask of their environment: packages or an image, or the kind's base image alone.
+EnvironmentReach = Literal["base", "custom"]
 
 
 def idle_shutdown_exceeds_lifetime(idle_shutdown_seconds: int, max_lifetime_seconds: int) -> bool:
@@ -39,6 +42,21 @@ class PersonSettingsDefaults(TaiBaseSettings):
         default="open",
         description="What a person's sessions reach: `open` the network, `tools-only` the platform's tools alone.",
     )
+    agents_environment_reach: EnvironmentReach = Field(
+        default="custom",
+        description=(
+            "What a person's agents may ask of their environment: `custom` packages or one of the deployment's "
+            "images, `base` the kind's base image as it is."
+        ),
+    )
+    sessions_disk_class: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The sandbox provider's class for the saved disks of a person's sessions, a name the platform never "
+            "reads; unset, the provider's own default."
+        ),
+    )
 
     @model_validator(mode="after")
     def _idle_shutdown_within_lifetime(self) -> Self:
@@ -58,4 +76,10 @@ def person_settings_defaults() -> PersonSettingsDefaults:
     return PersonSettingsDefaults()
 
 
-__all__ = ["NetworkReach", "PersonSettingsDefaults", "idle_shutdown_exceeds_lifetime", "person_settings_defaults"]
+__all__ = [
+    "EnvironmentReach",
+    "NetworkReach",
+    "PersonSettingsDefaults",
+    "idle_shutdown_exceeds_lifetime",
+    "person_settings_defaults",
+]

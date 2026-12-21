@@ -145,24 +145,42 @@ async def test_a_member_s_principals_share_one_person_and_the_defaults(neutral: 
             "max_lifetime_seconds": 604800,
             "idle_shutdown_seconds": 1800,
             "network_reach": "open",
+            "environment_reach": "custom",
+            "disk_class": None,
         }
 
 
 async def test_the_override_overrides_field_by_field(
     neutral: _NeutralMembers, person_limits: MemoryPersonLimits
 ) -> None:
-    person_limits.rows["m-two"] = PersonLimitsOverride(max_open_sessions=2, network_reach="tools-only")
+    person_limits.rows["m-two"] = PersonLimitsOverride(
+        max_open_sessions=2, network_reach="tools-only", environment_reach="base", disk_class="fast"
+    )
     values = (await effective_limits("p-b")).values
     assert (values.max_open_sessions, values.network_reach, values.max_agents) == (2, "tools-only", 20)
-    assert (await effective_limits("p-c")).values.network_reach == "open"
+    assert (values.environment_reach, values.disk_class) == ("base", "fast")
+    others = (await effective_limits("p-c")).values
+    assert (others.network_reach, others.environment_reach, others.disk_class) == ("open", "custom", None)
 
 
 async def test_the_defaults_are_read_at_each_use(monkeypatch: pytest.MonkeyPatch, neutral: _NeutralMembers) -> None:
     monkeypatch.setenv("TAI_SESSIONS_NETWORK_REACH", "tools-only")
     monkeypatch.setenv("TAI_SESSIONS_MAX_OPEN_PER_PERSON", "9")
+    monkeypatch.setenv("TAI_AGENTS_ENVIRONMENT_REACH", "base")
+    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast")
     reset_all_settings()
     values = (await effective_limits("p-c")).values
     assert (values.network_reach, values.max_open_sessions) == ("tools-only", 9)
+    assert (values.environment_reach, values.disk_class) == ("base", "fast")
+
+
+def test_a_default_environment_reach_the_setting_does_not_admit_is_refused_at_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAI_AGENTS_ENVIRONMENT_REACH", "open")
+    reset_all_settings()
+    with pytest.raises(ValidationError):
+        person_settings_defaults()
 
 
 def test_defaults_with_idle_shutdown_above_the_lifetime_are_refused_at_load(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,7 +246,7 @@ async def test_my_limits_carry_the_person_s_counts_and_network_reach(
     person_limits: MemoryPersonLimits,
     counts: dict[str, list[tuple[str, ...]]],
 ) -> None:
-    person_limits.rows["m-two"] = PersonLimitsOverride(max_agents=7, network_reach="tools-only")
+    person_limits.rows["m-two"] = PersonLimitsOverride(max_agents=7, network_reach="tools-only", disk_class="fast")
     monkeypatch.setattr(doors_module, "acting_principal", lambda: "p-b")
     mine = await doors_module.get_my_limits()
     assert mine.model_dump() == {
@@ -237,6 +255,8 @@ async def test_my_limits_carry_the_person_s_counts_and_network_reach(
         "max_lifetime_seconds": 604800,
         "idle_shutdown_seconds": 1800,
         "network_reach": "tools-only",
+        "environment_reach": "custom",
+        "disk_class": "fast",
     }
     assert counts == {"max_open_sessions": [("p-a", "p-b")], "max_agents": [("p-a", "p-b")]}
     assert neutral.asked == ["p-b"]
@@ -254,8 +274,9 @@ async def test_my_limits_refuse_a_count_no_module_registered(
 
 async def test_my_limits_need_an_acting_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doors_module, "acting_principal", lambda: None)
-    with pytest.raises(OperationFailedError):
+    with pytest.raises(OperationFailedError) as caught:
         await doors_module.get_my_limits()
+    assert str(caught.value) == "no principal acts, so no person's limits apply"
 
 
 # -- GET / PUT /api/limits/{person} -----------------------------------------------
@@ -311,6 +332,23 @@ async def test_a_write_sets_clears_and_leaves_fields(
     assert person_limits.rows["m-two"] == PersonLimitsOverride(max_open_sessions=2, max_agents=3)
 
 
+async def test_a_write_sets_and_clears_the_environment_reach_and_the_disk_class(
+    admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
+) -> None:
+    answer = await doors_module.set_person_limits(
+        person="m-one", patch={"environment_reach": "base", "disk_class": "fast"}
+    )
+    assert answer["override"] == {"environment_reach": "base", "disk_class": "fast"}
+    assert (answer["effective"]["environment_reach"], answer["effective"]["disk_class"]) == ("base", "fast")
+    assert person_limits.rows["m-one"] == PersonLimitsOverride(environment_reach="base", disk_class="fast")
+    cleared = await doors_module.set_person_limits(
+        person="m-one", patch={"environment_reach": None, "disk_class": None}
+    )
+    assert cleared["override"] == {}
+    assert (cleared["effective"]["environment_reach"], cleared["effective"]["disk_class"]) == ("custom", None)
+    assert "m-one" not in person_limits.rows
+
+
 async def test_the_read_and_the_write_answer_the_deployment_defaults_now(
     monkeypatch: pytest.MonkeyPatch, admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
 ) -> None:
@@ -324,6 +362,8 @@ async def test_the_read_and_the_write_answer_the_deployment_defaults_now(
         "max_lifetime_seconds": 604800,
         "idle_shutdown_seconds": 1800,
         "network_reach": "tools-only",
+        "environment_reach": "custom",
+        "disk_class": None,
     }
     read = await doors_module.get_person_limits(person="m-two")
     assert read["defaults"] == defaults
@@ -360,6 +400,9 @@ async def test_an_unclaimed_human_s_override_is_written_by_its_principal_id(
         ({"max_agents": 2**63}, "max_agents must be at most 9223372036854775807"),
         ({"max_lifetime_seconds": 2**63}, "max_lifetime_seconds must be at most 9223372036854775807"),
         ({"network_reach": "closed"}, "network_reach must be open or tools-only"),
+        ({"environment_reach": "open"}, "environment_reach must be base or custom"),
+        ({"disk_class": ""}, "disk_class must be a non-empty string"),
+        ({"disk_class": 3}, "disk_class must be a non-empty string"),
         ({"mcp": False}, "mcp is not a per-person setting"),
         ({"idle_shutdown_seconds": 604801}, "idle_shutdown_seconds cannot exceed max_lifetime_seconds"),
         ({"max_lifetime_seconds": 60}, "idle_shutdown_seconds cannot exceed max_lifetime_seconds"),

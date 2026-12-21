@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Any
 
 import psycopg
 import pytest
@@ -39,7 +40,9 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
     store = PostgresPersonLimits()
     assert await store.get(person) == PersonLimitsOverride()
 
-    written = PersonLimitsOverride(max_open_sessions=2, network_reach="tools-only")
+    written = PersonLimitsOverride(
+        max_open_sessions=2, network_reach="tools-only", environment_reach="base", disk_class="fast"
+    )
     async with store.held(person) as held:
         assert held.override == PersonLimitsOverride()
         await held.put(written)
@@ -47,7 +50,8 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
 
     async with store.held(person) as held:
         assert held.override == written
-        await held.put(held.override.model_copy(update={"network_reach": None, "idle_shutdown_seconds": 60}))
+        cleared = {"network_reach": None, "environment_reach": None, "disk_class": None, "idle_shutdown_seconds": 60}
+        await held.put(held.override.model_copy(update=cleared))
     assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, idle_shutdown_seconds=60)
 
     await store.remove(person)
@@ -100,11 +104,12 @@ async def test_a_second_write_of_one_person_waits_for_the_first(person: str) -> 
     assert order == ["first", "second"]
 
 
-async def test_the_table_refuses_a_value_no_setting_admits(person: str) -> None:
+@pytest.mark.parametrize("unadmitted", [{"max_agents": 0}, {"environment_reach": "open"}, {"disk_class": ""}])
+async def test_the_table_refuses_a_value_no_setting_admits(person: str, unadmitted: dict[str, Any]) -> None:
     store = PostgresPersonLimits()
     with pytest.raises(psycopg.errors.CheckViolation):
         async with store.held(person) as held:
-            await held.put(PersonLimitsOverride.model_construct(max_agents=0))
+            await held.put(PersonLimitsOverride.model_construct(**unadmitted))
 
 
 async def test_a_limit_past_the_32_bit_range_is_stored(person: str) -> None:

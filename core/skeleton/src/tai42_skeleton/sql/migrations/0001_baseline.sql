@@ -316,6 +316,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     state                 TEXT         NOT NULL,
     keep_running          BOOLEAN      NOT NULL,
     network               TEXT         NOT NULL CHECK (network IN ('none', 'internal', 'egress')),
+    disk_class            TEXT,
     sandbox_session_id    TEXT,
     opened_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
     last_turn_at          TIMESTAMPTZ,
@@ -589,6 +590,8 @@ CREATE TABLE IF NOT EXISTS person_limits (
     max_lifetime_seconds  BIGINT  CHECK (max_lifetime_seconds > 0),
     idle_shutdown_seconds BIGINT  CHECK (idle_shutdown_seconds > 0),
     network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
+    environment_reach     TEXT    CHECK (environment_reach IN ('base', 'custom')),
+    disk_class            TEXT    CHECK (disk_class <> ''),
     PRIMARY KEY (person)
 );
 

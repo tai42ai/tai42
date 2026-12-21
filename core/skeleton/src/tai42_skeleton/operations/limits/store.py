@@ -15,7 +15,7 @@ from tai42_kit.db import component_store_configured, component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations.errors import NotSupportedError
-from tai42_skeleton.operations.limits.defaults import NetworkReach
+from tai42_skeleton.operations.limits.defaults import EnvironmentReach, NetworkReach
 
 #: The largest value a limit's column holds (a ``BIGINT``).
 LIMIT_VALUE_MAX: Final = 2**63 - 1
@@ -31,14 +31,16 @@ class PersonLimitsOverride(BaseModel):
     max_lifetime_seconds: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
     idle_shutdown_seconds: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
     network_reach: NetworkReach | None = None
+    environment_reach: EnvironmentReach | None = None
+    disk_class: str | None = Field(default=None, min_length=1)
 
 
 #: The override's fields, in the order the statements below name the table's columns.
 OVERRIDE_FIELDS: Final = tuple(PersonLimitsOverride.model_fields)
 
 _SELECT_ROW: Final = (
-    "SELECT max_open_sessions, max_agents, max_lifetime_seconds, idle_shutdown_seconds, network_reach "
-    "FROM person_limits WHERE person = %s"
+    "SELECT max_open_sessions, max_agents, max_lifetime_seconds, idle_shutdown_seconds, network_reach, "
+    "environment_reach, disk_class FROM person_limits WHERE person = %s"
 )
 
 _DELETE_ROW: Final = "DELETE FROM person_limits WHERE person = %s"
@@ -98,7 +100,8 @@ class _PostgresHeldPersonLimits:
             return
         await self._cur.execute(
             "UPDATE person_limits SET max_open_sessions = %s, max_agents = %s, max_lifetime_seconds = %s, "
-            "idle_shutdown_seconds = %s, network_reach = %s WHERE person = %s",
+            "idle_shutdown_seconds = %s, network_reach = %s, environment_reach = %s, disk_class = %s "
+            "WHERE person = %s",
             (*(values[field] for field in OVERRIDE_FIELDS), self._person),
         )
 

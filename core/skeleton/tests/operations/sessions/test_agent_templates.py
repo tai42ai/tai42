@@ -92,6 +92,8 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
                 max_lifetime_seconds=3600,
                 idle_shutdown_seconds=600,
                 network_reach="open",
+                environment_reach="custom",
+                disk_class=None,
             ),
         )
 

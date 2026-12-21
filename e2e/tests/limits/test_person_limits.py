@@ -30,6 +30,8 @@ _DEFAULTS = {
     "max_lifetime_seconds": 604800,
     "idle_shutdown_seconds": 1800,
     "network_reach": "open",
+    "environment_reach": "custom",
+    "disk_class": None,
 }
 
 
@@ -89,6 +91,8 @@ async def test_my_limits_are_my_person_s_with_its_network_reach(
         "max_lifetime_seconds": 604800,
         "idle_shutdown_seconds": 1800,
         "network_reach": "tools-only",
+        "environment_reach": "custom",
+        "disk_class": None,
     }
     as_c = await _key_of(limits_stack, root, uniq, "e2e-lim-pc")
     assert (await as_c.get("/api/me/limits"))["network_reach"] == "open"
