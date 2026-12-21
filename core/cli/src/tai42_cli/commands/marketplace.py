@@ -323,7 +323,9 @@ def install(
     secret: Annotated[
         list[str] | None,
         typer.Option(
-            "--secret", help="Ref only: mark an env KEY secret (repeatable); the server auto-marks schema-known ones."
+            "--secret",
+            help="Ref only: mark an env KEY secret, masked where the environment is shown (repeatable); only the "
+            "keys given here are marked.",
         ),
     ] = None,
     name: Annotated[
@@ -484,7 +486,11 @@ def update(
     ] = None,
     secret: Annotated[
         list[str] | None,
-        typer.Option("--secret", help="Mark an env KEY secret (repeatable); the server auto-marks schema-known ones."),
+        typer.Option(
+            "--secret",
+            help="Mark an env KEY secret, masked where the environment is shown (repeatable); only the keys given "
+            "here are marked.",
+        ),
     ] = None,
     dry_run: Annotated[
         bool,
