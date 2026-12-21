@@ -1,10 +1,11 @@
-"""The kit session-create policy chokepoint.
+"""The bound :class:`SandboxPolicy` at the kit's two acts that take it: a session create and a prepare.
 
-Every consumer flows through ``create_session``, which enforces the bound
-:class:`SandboxPolicy` BEFORE the provider primitive runs. Each violation is a
-LOUD :class:`SandboxSpecRejectedError` (never a silent clamp or downgrade); an
-unbound policy is a loud programming error; and the resolved effective isolation
-reaches the provider as a concrete level.
+Every consumer flows through ``create_session``, which enforces the policy, and
+``prepare_environment``, which enforces its isolation floor, each BEFORE the
+provider primitive runs. Each violation is a LOUD
+:class:`SandboxSpecRejectedError` (never a silent clamp or downgrade); an unbound
+policy is a loud programming error at both; and the isolation reaches the
+provider as a concrete level: a create's resolved effective one, a prepare's floor.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.sandbox import (
     PreparedEnvironment,
+    ProviderCapabilities,
     SandboxError,
     SandboxIsolation,
     SandboxNetwork,
@@ -22,6 +24,14 @@ from tai42_contract.sandbox import (
 from .fakes import FakeSandbox, session_spec
 
 _DEFINITION = PreparedEnvironment(image="img:1", home_path="/home/user")
+
+
+class _UnisolatedSandbox(FakeSandbox):
+    """The fake reaching no isolation above ``none``."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"isolation": frozenset({"none"})})
 
 
 def _policy(
@@ -74,6 +84,18 @@ async def test_a_prepare_hands_the_provider_the_floor_of_the_bound_policy(floor:
     sandbox.bind_policy(_policy(isolation=floor))
     await sandbox.prepare_environment(_DEFINITION)
     assert sandbox.prepare_isolations == [floor]
+
+
+@pytest.mark.parametrize("floor", ["container", "vm"])
+async def test_a_prepare_at_a_floor_the_provider_does_not_reach_is_refused_with_nothing_written(
+    floor: SandboxIsolation,
+) -> None:
+    sandbox = _UnisolatedSandbox()
+    sandbox.bind_policy(_policy(isolation=floor))
+    with pytest.raises(SandboxSpecRejectedError, match=f"^this provider does not reach the isolation {floor}$"):
+        await sandbox.prepare_environment(_DEFINITION)
+    assert sandbox.prepare_calls == 0
+    assert await sandbox.environment_ledger.list_rows() == []
 
 
 async def test_a_prepare_with_no_policy_bound_is_a_loud_programming_error_with_nothing_written() -> None:

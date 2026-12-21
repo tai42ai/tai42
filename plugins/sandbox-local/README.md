@@ -48,7 +48,8 @@ what it can honestly enforce and rejects the rest loudly:
 
 - `isolation="none"` accepted; `container` / `vm` rejected. The operator isolation
   floor defaults to `container`, so a deployment installing this provider **must**
-  set `TAI_MCP_SANDBOX_ISOLATION=none` or every session create rejects.
+  set `TAI_MCP_SANDBOX_ISOLATION=none` or every prepare and every session create
+  rejects.
 - a `cpu` / `memory_mb` cap rejected.
 - `image` is inert — the host is the runtime; the operator installs it on the host.
   A prepared environment's `pip` and `npm` packages are installed in a directory; a

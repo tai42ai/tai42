@@ -39,7 +39,7 @@ def isolation_strength(isolation: SandboxIsolation) -> int:
 
 
 class SandboxPolicy(BaseModel):
-    """The resolved security policy the kit enforces at session create.
+    """The resolved security policy the kit enforces at session create, its isolation floor at a prepare too.
 
     ``egress`` is the network CEILING (a session's ``network`` must be
     at-or-tighter); ``isolation`` is the strength FLOOR (a session runs at
