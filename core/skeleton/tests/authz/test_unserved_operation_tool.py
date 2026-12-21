@@ -103,3 +103,28 @@ def test_a_reload_that_drops_a_router_drops_its_operations_tool(monkeypatch: pyt
                 await app.tools.run_tool(_CONFIG_OPERATION, {})
 
     asyncio.run(run())
+
+
+@pytest.mark.usefixtures("door_context")
+def test_a_call_on_a_retired_generations_server_is_refused_once_a_reload_drops_its_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A session opened on the retired generation's server drains on it after the swap; its call
+    # is decided against the committed generation, which no longer makes the operation a tool.
+    _seed_access_control(monkeypatch, enable=True)
+
+    async def run() -> None:
+        async with app.app_context(_manifest(_CONFIG_ROUTER)):
+            with bound_caller_identity("alice"):
+                async with Client(app._fast_mcp) as client:
+                    assert not (await client.call_tool_mcp(_CONFIG_OPERATION, {})).isError
+
+                    await reload_with(app, _manifest())
+
+                    answer = await client.call_tool_mcp(_CONFIG_OPERATION, {})
+                    texts = [getattr(block, "text", None) for block in answer.content]
+                    assert answer.isError, texts
+                    assert texts == [f"Unknown tool: {_CONFIG_OPERATION!r}"]
+                    assert answer.structuredContent is None
+
+    asyncio.run(run())
