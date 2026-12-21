@@ -103,7 +103,7 @@ async def test_a_sandbox_act_that_raises(
 
     monkeypatch.setattr(compute, "session_way_hosts", hosts)
     kind = SimpleNamespace(environment=lambda template: SimpleNamespace(home_path="/home"))
-    held = held_session(Hold("t-1"), kind=kind, record=SimpleNamespace(owner="p-1", network="none"))
+    held = held_session(Hold("t-1"), kind=kind, record=SimpleNamespace(owner="p-1", network="none", disk_class=None))
     with pytest.raises(StepFailedError) as failed:
         await compute.bring_compute_up(held, failure_code="open_failed")
     refused = {"prepare_environment": "prepare_refused", "create_session": "create_refused"}[act]

@@ -1,8 +1,9 @@
 """The fork: a new session of the same template opened through the open seam from a point of one of the caller's.
 
 The new record carries this session's template, version and ``keep_running``, the tier computed as
-an open's from the forking principal's network reach now, and ``forked_from``; it is inserted with
-this session's ``fork`` command in one write, and this session's holder runs its open.
+an open's from the forking principal's network reach now, the forking principal's disk class now, and
+``forked_from``; it is inserted with this session's ``fork`` command in one write, and this session's
+holder runs its open.
 """
 
 from __future__ import annotations

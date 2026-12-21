@@ -19,6 +19,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.sandbox import ProviderRef
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -44,6 +45,7 @@ from tai42_skeleton.sessions.actor.holder import Holder
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here, stop_holders
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 from tai42_skeleton.sessions.queue import pending_commands
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import wake_holder
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
@@ -87,6 +89,36 @@ async def test_an_open_creates_builds_and_opens_on_the_holder(world: SessionWorl
     assert detail["usage"] == {"turns": 0, "input_tokens": None, "output_tokens": None, "cost_usd": None}
     listing = await list_sessions()
     assert session_id in [item["id"] for item in listing["items"]]
+
+
+async def test_an_open_writes_the_opener_s_disk_class_on_the_record(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unclassed = await world.opened()
+    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
+    reset_all_settings()
+    world.sandbox.offers_disk_classes = True
+    classed = await world.opened()
+    assert await world.state(classed) == "idle"
+    unclassed_record, classed_record = await read_record(unclassed), await read_record(classed)
+    assert unclassed_record is not None
+    assert classed_record is not None
+    assert (unclassed_record.disk_class, classed_record.disk_class) == (None, "fast-block")
+
+
+async def test_an_open_with_a_disk_class_on_a_provider_offering_none_fails_create_refused(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
+    reset_all_settings()
+    view = await open_session(agent=world.agent)
+    session_id = str(view["id"])
+    (failed,) = await world.until_event(session_id, "session.failed")
+    assert failed.data == {
+        "code": "create_refused",
+        "message": "this provider runs one disk class; a disk class is not a facet it can honour",
+    }
+    assert world.sandbox.created_keys == []
 
 
 async def test_an_input_runs_one_turn_and_its_row_carries_the_kind_usage(world: SessionWorld) -> None:
@@ -757,8 +789,6 @@ async def test_the_walk_sleeps_an_idle_session_and_an_input_wakes_it(world: Sess
 async def test_an_input_that_wakes_a_compute_slept_under_its_holder_starts_the_engine_on_it(
     world: SessionWorld,
 ) -> None:
-    from tai42_skeleton.sessions.store import read_record
-
     session_id = await world.opened(keep_running=True)
     await world.send(session_id, "one")
     await world.until_event(session_id, "turn.ended")
@@ -774,8 +804,6 @@ async def test_an_input_that_wakes_a_compute_slept_under_its_holder_starts_the_e
 
 async def _listed_while_held(session_id: str) -> SessionRecord:
     """The session as a walk listed it while a holder held it, that holder released since."""
-    from tai42_skeleton.sessions.store import read_record
-
     record = await read_record(session_id)
     assert record is not None
     assert record.holder is None
@@ -853,7 +881,6 @@ async def test_a_version_move_whose_holder_read_cannot_bind_the_session_s_identi
     from tai42_contract.sessions import AgentTemplateBody
 
     from tai42_skeleton.operations.sessions import move_session_version
-    from tai42_skeleton.sessions.store import read_record
     from tai42_skeleton.sessions.template_store import agent_template_store
 
     session_id = await world.opened()
@@ -942,10 +969,6 @@ async def test_a_forced_close_stops_the_running_turn(world: SessionWorld) -> Non
 async def test_an_expire_whose_notification_write_fails_is_ended_by_the_next_walk_with_one_notification(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_kit.settings import reset_all_settings
-
-    from tai42_skeleton.sessions.store import read_record
-
     async def walk() -> None:
         await walked(session_id)
 
@@ -982,7 +1005,6 @@ async def test_an_expire_whose_holder_was_lost_after_the_sleep_is_ended_by_the_n
 ) -> None:
 
     from tai42_skeleton.sessions.actor.compute import compute_state
-    from tai42_skeleton.sessions.store import read_record
 
     async def walk() -> None:
         await walked(session_id)

@@ -83,6 +83,21 @@ async def test_a_fork_opens_the_new_session_with_the_workspace_and_ends_in_one_w
     assert record.forked_from == ForkedFrom(session=source, turn=None)
 
 
+async def test_a_fork_carries_the_forker_s_disk_class_at_the_fork_not_its_source_s(
+    world: SessionWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = await world.opened_with_a_turn()
+    monkeypatch.setenv("TAI_SESSIONS_DISK_CLASS", "fast-block")
+    reset_all_settings()
+    world.sandbox.offers_disk_classes = True
+    forked = str((await fork_session(source))["id"])
+    await world.until_event(forked, "session.opened")
+    source_record, forked_record = await read_record(source), await read_record(forked)
+    assert source_record is not None
+    assert forked_record is not None
+    assert (source_record.disk_class, forked_record.disk_class) == (None, "fast-block")
+
+
 async def test_a_fork_names_a_turn_the_conversation_holds(world: SessionWorld) -> None:
     source = await world.opened_with_a_turn()
     with pytest.raises(NotFoundError, match=f"^session {source} has no turn 7$"):

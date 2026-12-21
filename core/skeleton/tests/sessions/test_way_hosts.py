@@ -270,7 +270,7 @@ def _held(monkeypatch: pytest.MonkeyPatch, kind: ScriptedKind) -> tuple[HeldSess
         hold=Hold("t-1"),
         kind=cast(Any, kind),
         template=AgentTemplate(name="assistant", version=1, kind="neutral-kind", instructions="be brief"),
-        record=cast(Any, SimpleNamespace(network="none", sandbox_session_id=None, owner=_OWNER)),
+        record=cast(Any, SimpleNamespace(network="none", disk_class=None, sandbox_session_id=None, owner=_OWNER)),
     )
     return held, sandbox
 

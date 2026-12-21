@@ -136,8 +136,8 @@ DESTROY_FAILURE = "the provider failed the destroy after its compute ended"
 
 
 class PreparingSandbox(InMemorySandbox):
-    """The in-memory provider with prepared environments, directory verbs, and destroys that fail after the compute
-    ended where a test sets them."""
+    """The in-memory provider with prepared environments, directory verbs, disk classes where a test offers them, and
+    destroys that fail after the compute ended where a test sets them."""
 
     session_cls: ClassVar[type[InMemorySession]] = TarringSession
 
@@ -145,10 +145,13 @@ class PreparingSandbox(InMemorySandbox):
         super().__init__()
         self.prepared: list[str] = []
         self.failing_destroys = 0
+        self.offers_disk_classes = False
 
     async def capabilities(self) -> ProviderCapabilities:
         environment = SandboxEnvironmentCapability(form="directory", custom_image=True)
-        return (await super().capabilities()).model_copy(update={"environment": environment})
+        return (await super().capabilities()).model_copy(
+            update={"environment": environment, "disk_classes": self.offers_disk_classes}
+        )
 
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation

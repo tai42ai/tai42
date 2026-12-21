@@ -1,5 +1,6 @@
 """A holder whose hold has ended acts on no compute: the compute's doors and the engine's shutdown refuse first,
-and a hold ended on a failure drops the exec handle at its end."""
+and a hold ended on a failure drops the exec handle at its end. The compute's create carries the record's disk
+class."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from tai42_contract.sandbox import PreparedEnvironmentRef, SandboxSessionSpec
 from tai42_kit.sessions.live_cache import drop_handle, keep_handle, live_handle
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
@@ -57,6 +59,45 @@ def provider_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(compute, "tai42_app", SimpleNamespace(sandboxes=_Sandboxes()))
     return calls
+
+
+class _CreatingSandbox:
+    """A provider that prepares any environment and records each spec it creates a session from."""
+
+    def __init__(self) -> None:
+        self.specs: list[SandboxSessionSpec] = []
+
+    async def prepare_environment(self, environment: Any) -> PreparedEnvironmentRef:
+        return PreparedEnvironmentRef(cache_key="sha256:ab")
+
+    async def create_session(self, spec: SandboxSessionSpec) -> Any:
+        self.specs.append(spec)
+        return SimpleNamespace(id="sbx-1")
+
+
+@pytest.mark.parametrize("disk_class", ["fast-block", None])
+async def test_the_compute_s_create_carries_the_record_s_disk_class(
+    disk_class: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _CreatingSandbox()
+    monkeypatch.setattr(
+        compute, "tai42_app", SimpleNamespace(sandboxes=SimpleNamespace(require_sandbox=lambda: sandbox))
+    )
+    monkeypatch.setattr(compute, "read_engine_hosts", lambda kind: [])
+
+    async def no_way_hosts(kind: Any, owner: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(compute, "session_way_hosts", no_way_hosts)
+    kind = SimpleNamespace(environment=lambda template: SimpleNamespace(home_path="/home/agent"))
+    record = SimpleNamespace(owner="user:alice", network="none", disk_class=disk_class)
+    held = held_session(Hold("t-1"), kind=kind, record=record)
+    try:
+        assert await bring_compute_up(held, failure_code="open_failed") == "sbx-1"
+    finally:
+        drop_handle("s-1")
+    (spec,) = sandbox.specs
+    assert spec.disk_class == disk_class
 
 
 async def _brought_up(held: HeldSession) -> None:

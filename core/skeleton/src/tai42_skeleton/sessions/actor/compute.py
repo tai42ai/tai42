@@ -110,6 +110,7 @@ async def bring_compute_up(held: HeldSession, *, failure_code: str) -> str:
         engine_hosts=engine_hosts,
         way_hosts=way_hosts,
         home_path=environment.home_path,
+        disk_class=held.record.disk_class,
         ttl_seconds=None,
     )
     try:

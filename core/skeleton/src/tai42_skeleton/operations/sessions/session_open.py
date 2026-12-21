@@ -2,9 +2,9 @@
 
 The route reads the template through the one check, the kind's registration, the tier the opener's
 network reach and the deployment ceiling give, and the kind's state lifetime and engine hosts; then,
-under the person's lock, counts the open sessions and writes the record with its ``open`` command in
-one transaction, and tries the hold. A record's fire key opens one the same way, its entry of the session map
-written in that transaction.
+under the person's lock, counts the open sessions and writes the record, the opener's disk class on it,
+with its ``open`` command in one transaction, and tries the hold. A record's fire key opens one the same way,
+its entry of the session map written in that transaction.
 """
 
 from __future__ import annotations
@@ -48,10 +48,10 @@ register_usage_count("max_open_sessions", count_open_sessions)
 
 _INSERT_SQL = (
     "INSERT INTO sessions (id, owner, key, origin, forked_from, agent, agent_version, kind, state, keep_running, "
-    "network, opened_at, expires_at, expiry_cause, kind_state_until, idle_shutdown_seconds) "
+    "network, disk_class, opened_at, expires_at, expiry_cause, kind_state_until, idle_shutdown_seconds) "
     "VALUES (%(id)s, %(owner)s, %(key)s, %(origin)s, %(forked_from)s, %(agent)s, %(agent_version)s, %(kind)s, "
-    "'opening', %(keep_running)s, %(network)s, %(now)s, %(expires_at)s, %(expiry_cause)s, %(kind_state_until)s, "
-    "%(idle)s)"
+    "'opening', %(keep_running)s, %(network)s, %(disk_class)s, %(now)s, %(expires_at)s, %(expiry_cause)s, "
+    "%(kind_state_until)s, %(idle)s)"
 )
 
 
@@ -124,12 +124,12 @@ async def insert_counted(
 ) -> str:
     """Count the opener's open sessions and insert the record with the command that opens it, under the person's lock.
 
-    ``limits`` is the open seam's one read of the opener's per-person settings. The command is the
-    new session's ``open``, or, for a fork, the source's ``fork`` naming the new
-    session: the fork's start is that one write. An open for a record's fire key (``claim``) first reads the key's
-    entry under the lock and answers the session it names where that session serves the key — another first fire
-    of the key opened it —; else the record carries the claim's ``origin`` and the entry names it, in the insert's
-    write.
+    ``limits`` is the open seam's one read of the opener's per-person settings; the record keeps its disk class
+    for the session's life. The command is the new session's ``open``, or, for a fork, the source's ``fork``
+    naming the new session: the fork's start is that one write. An open for a record's fire key (``claim``) first
+    reads the key's entry under the lock and answers the session it names where that session serves the key —
+    another first fire of the key opened it —; else the record carries the claim's ``origin`` and the entry names
+    it, in the insert's write.
     """
     owner = caller()
     session_id = str(uuid.uuid4())
@@ -162,6 +162,7 @@ async def insert_counted(
                     "kind": template.kind,
                     "keep_running": keep_running,
                     "network": network,
+                    "disk_class": limits.values.disk_class,
                     "now": now,
                     "expires_at": deadline,
                     "expiry_cause": cause,
