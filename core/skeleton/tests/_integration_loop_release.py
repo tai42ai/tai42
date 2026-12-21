@@ -1,22 +1,22 @@
-"""The release of the kit resources a test's event loop opened, which every ``integration`` test takes.
-
-An unreleased pool's connections outlive the test, and a real-backend session exhausts the server's
-connections.
-"""
+"""The release of the kit resources a test's event loop opened, which every ``integration`` test takes."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
 import pytest
-from tai42_kit.loop_bound_testing import loop_bound_resources_released_at_exit
+from tai42_kit.loop_bound import release_loop_bound_resources
 
 
 @pytest.fixture
 async def loop_resources_released() -> AsyncIterator[None]:
-    """Release the kit resources kept for the test's event loop at teardown."""
-    async with loop_bound_resources_released_at_exit():
-        yield
+    """Release the kit resources kept for the test's event loop at teardown.
+
+    Each test runs on its own event loop and the kit pools its clients per loop, so an unreleased
+    pool's connections outlive the test and a real-backend session exhausts the server's
+    connections."""
+    yield
+    await release_loop_bound_resources()
 
 
 @pytest.fixture(autouse=True)
