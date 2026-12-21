@@ -1,4 +1,5 @@
-"""An abort that met a live drive ends the run on its redelivery, though the run parked again in between."""
+"""An abort that could not end what it reached at once, a live drive turning it away or its process dying midway,
+ends it on its redelivery, the run having parked again in between or not."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import pytest
 
 from tai42_kit.interactions import park_wait
 from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.interactions.park_wait import kill
+from tai42_kit.interactions.park_wait import barrier_where_run_stands, kill
 
 from ._park_drivers_support import NeutralDriver, Platform
 from .test_park_abort import _abort, _resolution
@@ -107,3 +108,22 @@ async def test_a_step_aborted_while_driven_whose_run_parks_again_ends_the_new_st
     assert (one.ended, await _ended_as(one)) == ([("b", "aborted")], "aborted")
     assert [key for key, _payload in platform.fired] == [K1]
     assert [key for _end, key in platform.delivered] == [K1]
+
+
+async def test_the_step_a_run_stands_on_is_read_through_each_re_park(
+    platform: Platform, one: NeutralDriver, two: NeutralDriver
+) -> None:
+    await one.park("b", ["q"])
+    standing = await barrier_where_run_stands("q")
+    assert standing is not None
+    assert list(standing.expected) == ["q"]
+
+    await one.park_again("b", "b2", ["q2"], None, over="b")
+    await one.park_again("b", "b3", ["q3"], None, over="b2")
+
+    standing = await barrier_where_run_stands("q")
+    assert standing is not None
+    assert list(standing.expected) == ["q3"]
+    await kill("q3", "aborted", continuation_tool=one.continuation_tool, run_delivery_id=None)
+    assert await barrier_where_run_stands("q") is None
+    assert await barrier_where_run_stands("never parked") is None
