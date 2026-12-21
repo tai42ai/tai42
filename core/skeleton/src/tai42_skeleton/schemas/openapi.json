@@ -17473,6 +17473,45 @@
         "title": "ResourceStored",
         "type": "object"
       },
+      "ResumeBuffered": {
+        "description": "A resume that did NOT drive its run to a terminal: questions the run waits on are still open.\n\nA held run can wait on SEVERAL asks at once, its own and those of the runs nested in it.\nAnswering one of them buffers that answer and leaves the run suspended until the last resolves. A\nresuming driver returns this in place of a terminal to say exactly that: ``remaining_ids`` are the\nquestions the waiting run still has open. It is NOT terminal — the platform's delivery chokepoint\ndelivers nothing for it (the run stays parked), and ``visit`` normalises it to the caller/user\npartition of the remaining ids. Kept by TYPE through the run-tool seam alongside\n``SuspendedInteraction`` so a caller recognises a still-suspended run rather than mistaking it\nfor a terminal result.\n\nA run nested in the waiting run asks its own questions, so the driver names those too, and reports\nthe owner and the deadline of the waiting step beside them. Both facts stay in process: the wire\nmarker carries ``remaining_ids`` alone.\n\nNo remaining id means the run still waits, till ``expiry_at``, with nothing to answer now: a run it\nwaits for is driven on, whose end or next questions are on their way. A resume that has no end to\ndeliver is a :class:`ResumeHandedOff`.\n\n``resume_owner`` is the resume continuation the waiting step is resumed under; ``None`` means the\ndriver names none, and the continuation the open asks store stands.\n\n``expiry_at`` is the latest deadline among ``remaining_ids``, the step's own where there are none,\n``None`` when the driver reports none.",
+        "properties": {
+          "expiry_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expiry At"
+          },
+          "remaining_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Remaining Ids",
+            "type": "array"
+          },
+          "resume_owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resume Owner"
+          }
+        },
+        "title": "ResumeBuffered",
+        "type": "object"
+      },
       "RevokeAck": {
         "description": "Acknowledges an api-key revocation.",
         "properties": {
@@ -18014,7 +18053,7 @@
         "type": "object"
       },
       "RunParkedAnswer": {
-        "description": "A run that parked on asks only someone else answers: the re-park sentinel alone.",
+        "description": "A run that parked with nothing for its caller to answer.\n\n``suspended`` is the re-park sentinel over the asks someone else answers, or a ``ResumeBuffered`` with no id where\nno question is open now: the run waits on, till its ``expiry_at``.",
         "properties": {
           "kind": {
             "const": "parked",
@@ -18023,7 +18062,15 @@
             "type": "string"
           },
           "suspended": {
-            "$ref": "#/components/schemas/SuspendedInteraction"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuspendedInteraction"
+              },
+              {
+                "$ref": "#/components/schemas/ResumeBuffered"
+              }
+            ],
+            "title": "Suspended"
           }
         },
         "required": [
