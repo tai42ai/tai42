@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PRESET_KIND, PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_kit.model_refusals import refusals_text
@@ -21,8 +21,10 @@ from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
 from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
 logger = logging.getLogger(__name__)
@@ -280,18 +282,36 @@ async def assert_blob_references_resolve(
     return refs
 
 
+class StoredPresetUnreadableError(OperationFailedError):
+    """A stored preset's active body the reference walk cannot read, rendered for the caller."""
+
+
+async def _unreadable_body_error(name: str, fault: Exception) -> StoredPresetUnreadableError:
+    """The 500 for stored preset ``name``'s walk ``fault``, as the acting caller may read it.
+
+    A caller whose reach holds the row reads its name and the fault, ``code``
+    :data:`STORED_PRESET_UNREADABLE`; any other caller reads a 500 that names no row and quotes
+    nothing of it.
+    """
+    if name in await names_in_reach(PRESET_KIND.key, holder_kinds.PRESET.tag, {name}):
+        return StoredPresetUnreadableError(
+            f"stored preset {name!r}: {fault}", extra={"code": STORED_PRESET_UNREADABLE, "preset": name}
+        )
+    return StoredPresetUnreadableError(
+        "a stored preset you may not read cannot be read by the reference walk; ask its owner to delete it"
+    )
+
+
 async def stored_body_references(name: str, body: PresetBody) -> list[RegistryReference]:
     """Every name stored preset ``name``'s body composes, by :func:`body_references`.
 
-    The one place a stored body's walk fault is answered: a 500 naming the row and the
-    fault, ``code`` :data:`STORED_PRESET_UNREADABLE`, so deleting the row named clears it.
+    The one place a stored body's walk fault is answered: a :class:`StoredPresetUnreadableError`
+    (:func:`_unreadable_body_error`), so deleting the row clears it.
     """
     try:
         return await body_references(body)
     except (ReferenceShapeError, ExtractorFaultError) as exc:
-        raise OperationFailedError(
-            f"stored preset {name!r}: {exc}", extra={"code": STORED_PRESET_UNREADABLE, "preset": name}
-        ) from exc
+        raise await _unreadable_body_error(name, exc) from exc
 
 
 async def _preset_references(name: str, body: PresetBody) -> set[str]:
@@ -337,39 +357,55 @@ class StoredPresets:
     """The stored presets' active bodies, read once, each body's composed tools walked at most once.
 
     One holder check builds one and asks it about every name it judges. Only active bodies are
-    walked: a historical version may still name a tool, judged when it is rolled back. A body
-    whose walk raises keeps nothing, so every later ask that walks it raises again.
+    walked: a historical version may still name a tool, judged when it is rolled back. A body's
+    walk is kept, its composed tools or its :class:`StoredPresetUnreadableError`, so every later
+    ask that reads it answers the same.
     """
 
     def __init__(self, bodies: Mapping[str, PresetBody]) -> None:
         """Over ``bodies``, the stored active bodies keyed by preset name."""
         self.bodies = bodies
-        self._composed: dict[str, set[str]] = {}
+        self._walks: dict[str, set[str] | StoredPresetUnreadableError] = {}
 
     @classmethod
     async def read(cls) -> StoredPresets:
         """Over the stored presets' active bodies, read now."""
         return cls(await instance.app.presets.list_active_bodies())
 
-    async def _composed_of(self, name: str) -> set[str]:
-        composed = self._composed.get(name)
-        if composed is None:
-            composed = self._composed[name] = await _preset_references(name, self.bodies[name])
-        return composed
+    async def _walk(self, name: str) -> set[str] | StoredPresetUnreadableError:
+        walk = self._walks.get(name)
+        if walk is None:
+            try:
+                walk = await _preset_references(name, self.bodies[name])
+            except StoredPresetUnreadableError as exc:
+                walk = exc
+            self._walks[name] = walk
+        return walk
 
-    async def compositions_of(self, tool: str) -> dict[str, list[str]]:
+    async def is_unreadable(self, name: str) -> bool:
+        """Whether stored preset ``name``'s active body is one the walk cannot read; ``False`` when none is stored."""
+        return name in self.bodies and isinstance(await self._walk(name), StoredPresetUnreadableError)
+
+    async def compositions_of(self, tool: str, *, readable_only: bool = False) -> dict[str, list[str]]:
         """Every OTHER stored preset whose active body composes ``tool``, with the names it composes it by, sorted.
 
         A reference to one of ``tool``'s extension branch tools counts, named as the branch (a rename
         renames it with ``tool``; its origin is the tool registry's, as :func:`_composed_origins`
-        reads it). The preset named ``tool`` is never walked for it.
+        reads it). The preset named ``tool`` is never walked for it. A body the walk cannot read
+        raises its error, the first in name order; with ``readable_only`` such bodies are left out
+        and the readable ones answer.
         """
         base_of = instance.app.tools.base_of
         compositions: dict[str, list[str]] = {}
         for name in sorted(self.bodies):
             if name == tool:
                 continue
-            names = sorted(composed for composed in await self._composed_of(name) if base_of(composed) == tool)
+            walk = await self._walk(name)
+            if isinstance(walk, StoredPresetUnreadableError):
+                if readable_only:
+                    continue
+                raise walk
+            names = sorted(composed for composed in walk if base_of(composed) == tool)
             if names:
                 compositions[name] = names
         return compositions

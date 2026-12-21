@@ -406,3 +406,32 @@ def test_a_body_the_walk_cannot_read_fails_its_owner_s_list_alone() -> None:
         assert caught.value.message == "stored preset 'broken': plan must be an object; got str"
 
     run_within(instance.app.app_context(_manifest()), body)
+
+
+@pytest.mark.usefixtures("versioning_pg", "gate_on")
+def test_a_body_the_walk_cannot_read_outside_the_caller_s_reach_fails_the_caller_s_gather_naming_nothing() -> None:
+    async def body() -> None:
+        await _as("bob", lambda: _create("q"))
+        await store_preset_body(
+            "secret", "plan_tool", {"plan": "x"}, ownership=PresetOwnership(owner="carol").model_dump(mode="json")
+        )
+
+        for act in (
+            lambda: preset_ops.delete_preset("q"),
+            lambda: preset_ops.preset_referees("q", "delete"),
+            lambda: preset_ops.rename_preset("q", "q2"),
+            lambda: preset_ops.preset_referees("q", "rename"),
+        ):
+            with pytest.raises(OperationFailedError) as caught:
+                await _as("bob", act)
+            assert caught.value.message == (
+                "a stored preset you may not read cannot be read by the reference walk; ask its owner to delete it"
+            )
+            assert caught.value.extra == {}
+        assert await _listed("bob") == ["q"]
+
+        await _as("carol", lambda: preset_ops.delete_preset("secret"))
+        await _as("bob", lambda: preset_ops.delete_preset("q"))
+        assert await _listed("bob") == []
+
+    run_within(instance.app.app_context(_manifest()), body)

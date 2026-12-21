@@ -541,6 +541,72 @@ def test_a_create_beside_a_malformed_stored_body_stores_nothing(versioning_pg) -
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("order", [("bad1", "bad2"), ("bad2", "bad1")])
+def test_each_of_two_unreadable_bodies_deletes_past_the_other(versioning_pg, order: tuple[str, str]) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("ok")
+            await store_preset_body("bad1", "plan_tool", {"plan": "x"})
+            await store_preset_body("bad2", "plan_tool", {"plan": "y"})
+            for culprit, read in (
+                ("bad1", lambda: preset_ops.preset_referees(name="ok", action="delete")),
+                ("bad1", lambda: preset_ops.delete_preset(name="ok")),
+                ("bad1", lambda: preset_ops.preset_referees(name="ok", action="rename")),
+                ("bad1", lambda: preset_ops.rename_preset(name="ok", new_name="ok2")),
+                ("bad2", lambda: preset_ops.preset_referees(name="bad1", action="rename")),
+                ("bad2", lambda: preset_ops.rename_preset(name="bad1", new_name="bad3")),
+            ):
+                with pytest.raises(OperationFailedError) as caught:
+                    await read()
+                assert caught.value.message == f"stored preset {culprit!r}: plan must be an object; got str"
+                assert caught.value.extra == {"code": STORED_PRESET_UNREADABLE, "preset": culprit}
+
+            first, second = order
+            for name in (first, second):
+                assert (await preset_ops.preset_referees(name=name, action="delete"))["holders"] == []
+            await preset_ops.delete_preset(name=first)
+            assert (await preset_ops.preset_referees(name=second, action="delete"))["holders"] == []
+            await preset_ops.delete_preset(name=second)
+            assert not await preset_stored(first)
+            assert not await preset_stored(second)
+            await preset_ops.delete_preset(name="ok")
+
+    asyncio.run(run())
+
+
+def test_an_unreadable_body_s_delete_is_refused_by_a_readable_composer_of_it(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await store_preset_body("bad1", "plan_tool", {"plan": "x"})
+            await store_preset_body("bad2", "plan_tool", {"plan": "y"})
+            await store_preset_body("comp", "plan_tool", {"plan": {"refs": ["bad1"]}})
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset(name="bad1")
+            assert caught.value.message == (
+                "preset 'bad1' cannot be deleted — held by:\n- preset 'comp' composes 'bad1'\n"
+                "remove those references first"
+            )
+            preview = await preset_ops.preset_referees(name="bad1", action="delete")
+            assert [holder["name"] for holder in preview["holders"]] == ["comp"]
+            assert await preset_stored("bad1")
+
+    asyncio.run(run())
+
+
+def test_a_quarantined_record_named_after_a_live_tool_deletes_beside_an_unreadable_body(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await store_preset_body("weather", "plan_tool", {"plan": {}})
+            await store_preset_body("bad", "plan_tool", {"plan": "x"})
+            await instance.app.preset_manager.rehydrate()
+            assert instance.app.preset_manager.is_quarantined("weather")
+            assert (await preset_ops.preset_referees(name="weather", action="delete"))["holders"] == []
+            await preset_ops.delete_preset(name="weather")
+            assert not await preset_stored("weather")
+
+    asyncio.run(run())
+
+
 async def _create_view(name: str) -> dict[str, Any]:
     return await preset_ops.create_preset(
         name=name, base_tool="weather", description="d", fixed_kwargs={}, extensions=[], output_schema=None

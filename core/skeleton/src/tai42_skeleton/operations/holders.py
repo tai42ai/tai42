@@ -6,9 +6,12 @@ one configuration (:class:`JudgedConfig`). A rename and a delete read one gather
 (:func:`_holders_by_tool`): the other stored presets composing the tool, then one configuration
 holder set (:func:`configuration_holders`) — the settings calling a tool and the tool-extensions
 map extending it, the gather's own legs over the configuration, then every referee registered on
-the action's seam. The refusal and the preview render the caller's view: a holder the caller may
-not read — under a feature tag the caller's role may not read, or a record of an owned kind
-outside the caller's reach — is shown as a count, never by name.
+the action's seam. A stored preset body the reference walk cannot read fails the gather with its
+500, except in the delete of a preset whose own body the walk cannot read: that delete is the
+door that clears such a body, so it is held by the readable composers alone. The refusal and the
+preview render the caller's view: a holder the caller may not read — under a feature tag the
+caller's role may not read, or a record of an owned kind outside the caller's reach — is shown
+as a count, never by name.
 """
 
 from __future__ import annotations
@@ -23,9 +26,9 @@ from tai42_skeleton.access_control.feature_reach import readable_feature_tags
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import reference_graph
 from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import StoredPresets
-from tai42_skeleton.ownership import records_in_reach
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
 from tai42_skeleton.template.stored_refs import StoredRefSetting
 from tai42_skeleton.tools import holder_kinds
@@ -146,30 +149,38 @@ def _in_order(answers: Sequence[Mapping[str, list[ReferenceHolder]]], names: Seq
     return [holder for answer in answers for name in names for holder in answer.get(name, [])]
 
 
-async def _composer_holders(tool: str, presets: StoredPresets) -> list[ReferenceHolder]:
+async def _composer_holders(tool: str, presets: StoredPresets, *, readable_only: bool) -> list[ReferenceHolder]:
     """One preset holder per OTHER stored preset composing ``tool`` or a branch of it (``compositions_of``)."""
     return [
         holder_kinds.PRESET.holder(
             name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
         )
-        for composer, composed in (await presets.compositions_of(tool)).items()
+        for composer, composed in (await presets.compositions_of(tool, readable_only=readable_only)).items()
     ]
 
 
 async def _holders_by_tool(
-    tools: Mapping[str, Sequence[str]], config: JudgedConfig, referees: Sequence[_ByNameReferee]
+    tools: Mapping[str, Sequence[str]],
+    config: JudgedConfig,
+    referees: Sequence[_ByNameReferee],
+    *,
+    readable_composers_only: bool = False,
 ) -> dict[str, list[ReferenceHolder]]:
     """Every live holder in ``config`` of each tool in ``tools`` or one of its branches, keyed by that tool.
 
     ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
-    OTHER presets in ``config`` whose active body composes the tool or one of its branches, then
-    the :func:`configuration_holders` of the tool and its branches over ``referees``, which are
-    asked once for every name together, even when ``tools`` is empty.
+    OTHER presets in ``config`` whose active body composes the tool or one of its branches (with
+    ``readable_composers_only``, among the bodies the walk can read), then the
+    :func:`configuration_holders` of the tool and its branches over ``referees``, which are asked
+    once for every name together, even when ``tools`` is empty.
     """
     names = list(dict.fromkeys(name for tool, branches in tools.items() for name in (tool, *branches)))
     answers = await configuration_holders(names, config, referees)
     return {
-        tool: [*await _composer_holders(tool, config.presets), *_in_order(answers, [tool, *branches])]
+        tool: [
+            *await _composer_holders(tool, config.presets, readable_only=readable_composers_only),
+            *_in_order(answers, [tool, *branches]),
+        ]
         for tool, branches in tools.items()
     }
 
@@ -195,9 +206,15 @@ async def delete_holders(removed: Sequence[str], config: JudgedConfig) -> list[R
 
     ``removed`` is what :func:`removed_by_delete` answers: empty, or the preset then each
     extension branch bound off it. The gather is :func:`_holders_by_tool` over the delete referees.
+    The delete of a preset whose own active body the walk cannot read clears that body, so its
+    composer holders are the readable bodies' alone; any other delete fails on the first body the
+    walk cannot read.
     """
     tools = {removed[0]: removed[1:]} if removed else {}
-    by_tool = await _holders_by_tool(tools, config, instance.app.tools.delete_referees())
+    clears_unreadable = bool(removed) and await config.presets.is_unreadable(removed[0])
+    by_tool = await _holders_by_tool(
+        tools, config, instance.app.tools.delete_referees(), readable_composers_only=clears_unreadable
+    )
     return [holder for holders in by_tool.values() for holder in holders]
 
 
@@ -242,8 +259,7 @@ async def _records_read(holders: Sequence[ReferenceHolder], readable: frozenset[
             asked.setdefault((holder.owned_kind, holder.tag), set()).add(holder.name)
     read: set[tuple[str, str, str]] = set()
     for (owned_kind, tag), names in asked.items():
-        records = await instance.app.ownership.registration(owned_kind).records_named(names)
-        read.update((owned_kind, tag, name) for name, _record in await records_in_reach(records, feature=tag))
+        read.update((owned_kind, tag, name) for name in await names_in_reach(owned_kind, tag, names))
     return read
 
 
