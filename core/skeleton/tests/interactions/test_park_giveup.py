@@ -664,3 +664,36 @@ async def test_the_identity_refusal_at_the_give_up_clears_the_record_and_the_mem
     assert _door_fires(tools) == []
     assert not await _owed_still(wired, "iid-g")
     assert "iid-g" not in await wired.store.run_members(wired.fake, "rd-g")
+
+
+async def test_the_identity_refusal_at_the_give_ups_bound_is_cleared_by_the_close_alone(
+    wired, monkeypatch, events
+) -> None:
+    tools = _wire_tools(monkeypatch, {})
+
+    @asynccontextmanager
+    async def _refuse(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
+        raise IdentityBindError(door="continuation", cause="the key is disabled")
+        yield
+
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refuse)
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
+    clears: list[str] = []
+    clear_continuation_due = wired.store.clear_continuation_due
+
+    async def _counted_clear(r: Any, interaction_id: str) -> None:
+        clears.append(interaction_id)
+        await clear_continuation_due(r, interaction_id)
+
+    monkeypatch.setattr(wired.store, "clear_continuation_due", _counted_clear)
+
+    await reaper_module.redeliver_due_continuations_once()
+
+    assert clears == ["iid-g"]
+    assert _door_fires(tools) == []
+    assert [(e.topic, e.payload) for e in events.events] == [
+        (reaper_module.RESUME_ABANDONED_EVENT_TOPIC, {"interaction_id": "iid-g", "run_delivery_id": "rd-g"})
+    ]
+    assert not await _owed_still(wired, "iid-g")
+    assert "iid-g" not in await wired.store.run_members(wired.fake, "rd-g")
