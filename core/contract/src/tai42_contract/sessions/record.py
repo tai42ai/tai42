@@ -76,6 +76,8 @@ class SessionRecord(OwnedRecord):
     state: SessionState
     keep_running: bool
     network: SandboxNetwork
+    # The class of the session's durable disks, fixed at its open or fork; ``None`` is the provider's own default.
+    disk_class: str | None = None
     sandbox_session_id: str | None
     opened_at: datetime
     last_turn_at: datetime | None

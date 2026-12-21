@@ -58,6 +58,7 @@ _EVERY_FACET = ProviderCapabilities(
     egress_allow_list=True,
     caps=True,
     create_env=True,
+    disk_classes=True,
 )
 
 
@@ -100,12 +101,17 @@ def _put_a_list_in_force() -> None:
         ),
         ({"create_env": False}, {"env": {"A": SecretStr("b")}}, "this provider does not carry a session's env"),
         (
+            {"disk_classes": False},
+            {"disk_class": "fast"},
+            "this provider runs one disk class; a disk class is not a facet it can honour",
+        ),
+        (
             {},
             {"image": None, "prepared_environment": _UNPREPARED},
             "provider cannot honor prepared_environment: it prepares no environment",
         ),
     ],
-    ids=["tier", "allow-list", "isolation", "one-cap", "both-caps", "env", "environment"],
+    ids=["tier", "allow-list", "isolation", "one-cap", "both-caps", "env", "disk-class", "environment"],
 )
 async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is_written(
     lacking: dict[str, object], facet: dict[str, object], refusal: str
@@ -118,6 +124,13 @@ async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is
     assert str(refused.value) == refusal
     assert sandbox.acts == []
     assert await sandbox.session_ledger.list_rows() == []
+
+
+async def test_a_disk_class_reaches_a_provider_offering_the_facet_on_the_spec_it_creates_from() -> None:
+    sandbox = with_permissive_policy(_OfferingSandbox())
+    session = await sandbox.create_session(persistent_spec(disk_class="fast"))
+    assert (await session.info()).state == "running"
+    assert [spec.disk_class for spec in sandbox.created_specs] == ["fast"]
 
 
 async def test_an_egress_session_needs_no_allow_list_offered_where_none_is_set() -> None:

@@ -7,6 +7,8 @@ of the settings registry.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 from pydantic_settings import SettingsConfigDict
@@ -73,6 +75,23 @@ def test_an_egress_allow_list_of_host_names_and_cidrs_is_kept() -> None:
 def test_an_egress_allow_entry_neither_a_host_name_nor_a_cidr_is_refused(entry: str) -> None:
     with pytest.raises(ValidationError, match=f"egress_allow entry {entry!r} is neither a host name nor a CIDR"):
         SandboxSettings(egress_allow=[entry])
+
+
+def test_the_allowed_images_are_read_from_a_json_array(monkeypatch: pytest.MonkeyPatch) -> None:
+    images = ["registry.example/base@sha256:" + "a" * 64, "registry.example/tools:1"]
+    monkeypatch.setenv("TAI_SANDBOX_IMAGES", json.dumps(images))
+    assert SandboxSettings().images == images
+
+
+def test_the_allowed_images_default_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TAI_SANDBOX_IMAGES", raising=False)
+    assert SandboxSettings().images == []
+
+
+def test_an_empty_allowed_image_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_SANDBOX_IMAGES", json.dumps(["registry.example/tools:1", ""]))
+    with pytest.raises(ValidationError, match=r"images\.1"):
+        SandboxSettings()
 
 
 def test_the_networks_settings_default_to_none_declared(monkeypatch: pytest.MonkeyPatch) -> None:

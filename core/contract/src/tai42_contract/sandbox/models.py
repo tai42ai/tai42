@@ -196,6 +196,11 @@ class SandboxSessionSpec(BaseModel):
     # compute's own directory there and dies with it.
     home_path: str
 
+    # The class of a persistent session's durable disks, a name only the provider reads; ``None``
+    # takes the provider's own default. A provider that does not offer the facet REJECTS a spec
+    # naming one.
+    disk_class: str | None = Field(default=None, min_length=1)
+
     # The reap deadline for an idle session, in seconds; must be positive. ``None`` leaves the
     # session's lifetime to the consumer that owns it: the ledger never reaps it.
     ttl_seconds: int | None = Field(gt=0)

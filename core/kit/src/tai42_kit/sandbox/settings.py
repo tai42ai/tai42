@@ -107,6 +107,14 @@ class SandboxSettings(RedisConnectionSettingsBase):
         ),
     )
 
+    images: list[Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=list,
+        description=(
+            "The images a template's environment may name in place of its kind's base image; a template naming "
+            "one outside the list is refused, and an empty list refuses every one."
+        ),
+    )
+
     internal_cidrs: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         description="The CIDRs of the deployment's own private network, comma-separated; empty is none declared.",

@@ -87,6 +87,11 @@ def test_a_record_reads_and_is_read_only() -> None:
         record.state = "running"  # type: ignore[misc]
 
 
+def test_a_record_s_disk_class_is_the_provider_s_own_default_unless_named() -> None:
+    assert SessionRecord.model_validate(_record()).disk_class is None
+    assert SessionRecord.model_validate(_record(disk_class="fast")).disk_class == "fast"
+
+
 def test_a_record_reads_the_versions_whose_builds_started_oldest_first() -> None:
     record = SessionRecord.model_validate(_record(built_version=1, started_builds=[2, 1]))
     assert record.started_builds == [2, 1]

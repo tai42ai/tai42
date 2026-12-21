@@ -46,5 +46,7 @@ class ProviderCapabilities(BaseModel):
     caps: bool = False
     # Whether it honours a spec's ``env``.
     create_env: bool = False
+    # Whether it honours a spec's ``disk_class``.
+    disk_classes: bool = False
     # How it prepares an environment; ``None`` where it prepares none.
     environment: SandboxEnvironmentCapability | None = None

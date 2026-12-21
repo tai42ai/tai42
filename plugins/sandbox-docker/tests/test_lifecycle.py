@@ -336,6 +336,16 @@ async def test_a_vm_isolation_floor_is_refused_before_anything_is_made(fake_dock
     assert fake_docker.store_containers == []
 
 
+async def test_a_disk_class_is_refused_before_anything_is_made(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    refusal = "this provider runs one disk class; a disk class is not a facet it can honour"
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(refusal)}$"):
+        await sandbox.create_session(session_spec(workspace_key="wsD", durability="persistent", disk_class="fast"))
+    assert fake_docker.store_containers == []
+    assert fake_docker.store_volumes == {}
+
+
 async def test_the_capabilities_are_what_a_create_is_honoured_for(fake_docker: FakeDocker) -> None:
     assert await docker_sandbox(fake_docker).capabilities() == ProviderCapabilities(
         tiers=frozenset({"none", "internal", "egress"}),

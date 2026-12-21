@@ -299,6 +299,13 @@ async def test_caps_rejected(sandbox: LocalSandbox) -> None:
         await sandbox.create_session(session_spec(memory_mb=256))
 
 
+async def test_a_disk_class_is_rejected_with_nothing_made(sandbox: LocalSandbox, local_root: Path) -> None:
+    refusal = "this provider runs one disk class; a disk class is not a facet it can honour"
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(refusal)}$"):
+        await sandbox.create_session(session_spec(workspace_key="classed", durability="persistent", disk_class="fast"))
+    assert list(local_root.iterdir()) == []
+
+
 # -- secret hygiene --------------------------------------------------------------
 
 

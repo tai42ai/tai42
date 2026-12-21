@@ -834,6 +834,7 @@ class FakeSandbox(ManagedSandbox):
             isolation=frozenset({"none", "container", "vm"}),
             caps=not self.reject_caps,
             create_env=True,
+            disk_classes=True,
             environment=SandboxEnvironmentCapability(form="directory", custom_image=True),
         )
 

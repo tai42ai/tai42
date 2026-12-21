@@ -41,7 +41,14 @@ def test_session_spec_minimal_defaults():
     assert spec.isolation is None
     assert spec.cpu is None
     assert spec.memory_mb is None
+    assert spec.disk_class is None
     assert spec.labels == {}
+
+
+def test_a_spec_names_a_disk_class_as_a_non_empty_name():
+    assert _spec(disk_class="fast").disk_class == "fast"
+    with pytest.raises(ValidationError, match="disk_class"):
+        _spec(disk_class="")
 
 
 def test_ttl_seconds_must_be_positive():
@@ -635,7 +642,13 @@ def test_a_provider_that_declares_nothing_offers_nothing():
     assert capabilities.isolation == frozenset()
     assert capabilities.environment is None
     assert not any(
-        (capabilities.egress_allow_list, capabilities.internal_cidrs, capabilities.caps, capabilities.create_env)
+        (
+            capabilities.egress_allow_list,
+            capabilities.internal_cidrs,
+            capabilities.caps,
+            capabilities.create_env,
+            capabilities.disk_classes,
+        )
     )
 
 

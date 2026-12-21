@@ -19498,6 +19498,18 @@
             "default": null,
             "title": "Compute Detail"
           },
+          "disk_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disk Class"
+          },
           "enabled": {
             "default": true,
             "title": "Enabled",
@@ -20139,6 +20151,18 @@
             ],
             "default": null,
             "title": "Compute Detail"
+          },
+          "disk_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disk Class"
           },
           "enabled": {
             "default": true,

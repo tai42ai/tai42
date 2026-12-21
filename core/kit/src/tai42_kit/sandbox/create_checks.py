@@ -77,6 +77,8 @@ def check_offered(
         raise SandboxSpecRejectedError(f"this provider does not enforce the resource caps {', '.join(caps)}")
     if spec.env and not capabilities.create_env:
         raise SandboxSpecRejectedError("this provider does not carry a session's env")
+    if spec.disk_class is not None and not capabilities.disk_classes:
+        raise SandboxSpecRejectedError("this provider runs one disk class; a disk class is not a facet it can honour")
     if spec.prepared_environment is not None and capabilities.environment is None:
         raise SandboxSpecRejectedError("provider cannot honor prepared_environment: it prepares no environment")
 
