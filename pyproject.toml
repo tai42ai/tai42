@@ -1,7 +1,7 @@
 [tool.uv.workspace]
 members = ["core/*", "plugins/*", "e2e"]
-# The connector plugins are descriptor-only, with no project metadata: they carry
-# no package, so uv would error on them as workspace members.
+# The connector plugins are descriptor-only dirs (tai-plugin.yml, no pyproject):
+# they carry no package, so uv would error on them as workspace members.
 exclude = [
     "plugins/connector-google",
     "plugins/connector-atlassian",
@@ -19,12 +19,13 @@ constraint-dependencies = [
 ]
 
 [dependency-groups]
-# The whole-repo test closure: the root repo-integrity tests and the script tests
-# plus the cross-package test deps that a single ``uv sync --all-packages`` must
-# carry so every member's suite collects. ``fakeredis[lua]`` backs the skeleton's
-# Redis suites and ``trustme`` the toolbox HTTPS-proxy path and the sandbox-docker
-# exec-attachment mTLS peer; each member also keeps its own copy in
-# ``[project.optional-dependencies].dev`` for the scoped
+# The whole-repo test closure: the root repo-integrity tests (tests/) and the
+# script tests (scripts/tests/) plus the
+# cross-package test deps that a single ``uv sync --all-packages`` must carry so
+# every member's suite collects. ``fakeredis[lua]`` backs the skeleton's Redis
+# suites and ``trustme`` the toolbox HTTPS-proxy path and the sandbox-docker
+# exec-attachment mTLS peer; each member also keeps its
+# own copy in ``[project.optional-dependencies].dev`` for the scoped
 # ``--package <member> --extra dev`` CI leg.
 dev = [
     "pytest>=8",
@@ -39,13 +40,13 @@ dev = [
 
 # Whole-repo pytest config. Present so a bare ``pytest`` at the repo root anchors
 # its rootdir here and collects every member's ``tests`` tree in one session.
-# importlib import mode + the package-less test dirs give each test module a
-# unique path-derived name, so test modules sharing a basename across members
-# never collide. The repo-root conftest keeps each member's process-global state
-# (its bound ``tai42_app``, its named loggers' configuration) to that member and
-# registers every member's markers. The e2e suite needs its Redis and Postgres up
-# (``docker compose up -d`` in the e2e member) and stops the session loudly when
-# they are not. A test marked ``scoped_install`` is left out here, and named with its reason
+# importlib import mode + the package-less test dirs (no tests/__init__.py) give
+# each test module a unique path-derived name, so shared basenames across members
+# (test_channel.py, conftest.py, ...) never collide. The root conftest.py keeps
+# each member's process-global state (its bound ``tai42_app``, its named loggers'
+# configuration) to that member and registers every member's markers. The e2e suite needs its Redis and Postgres up
+# (``docker compose up -d`` in e2e/) and stops the session loudly when they are
+# not. A test marked ``scoped_install`` is left out here, and named with its reason
 # in the session summary: it judges its member's own package-scoped install. Only
 # the options in this block apply here; a member's own ini options (warning
 # filters, timeouts, reports) apply in its scoped run. Scoped runs still resolve
@@ -61,9 +62,9 @@ timeout = 120
 # that owns the signal, and a thread the test started keeps the process from exiting.
 timeout_method = "thread"
 
-# Lint config for the root-level scripts, their tests and the repo-integrity tests —
-# the only Python here not owned by a workspace member. Mirrors every member's ruff
-# regime; src marks the script modules on the test import path as first-party.
+# Lint config for the root-level scripts/ and tests/ — the only Python here not
+# owned by a workspace member. Mirrors every member's ruff regime; src marks the
+# scripts/ modules on the test import path as first-party.
 [tool.ruff]
 src = ["scripts"]
 target-version = "py313"

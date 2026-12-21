@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract this backend registers through — the tai42_app
     # handle, the Storage base, the assert_not_root guard, and ObjectStat.
-    # The release rewrites the contract floor.
+    # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # Leaf helpers: the settings base class and the settings-cache decorator.
     "tai42-kit>=35.1,<36",
@@ -50,7 +50,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses the plugin descriptor.
+    # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
 ]
 
@@ -75,7 +75,7 @@ cache-keys = [{ file = "pyproject.toml" }]
 tai42-contract = { workspace = true }
 tai42-kit = { workspace = true }
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

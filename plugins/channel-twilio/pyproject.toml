@@ -25,14 +25,14 @@ classifiers = [
 dependencies = [
     # The pure interface contract — Channel/ChannelDelivery/ChannelDeliveryError
     # and the tai42_app handle the plugin registers through.
-    # The release rewrites the contract floor.
+    # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # HttpxClient (pooled outbound HTTP), RedisClient (correlation store),
     # TaiBaseSettings + the settings cache registry. [redis] pulls redis-py.
     "tai42-kit[redis]>=35.1,<36",
     # Imported directly (transport error types + Basic-auth request building).
     "httpx>=0.28",
-    # The inbound route imports it directly (Request/Response handler types).
+    # Imported directly by inbound.py (Request/Response handler types).
     "starlette>=0.40",
     # SecretStr for the auth token and the settings base/config.
     "pydantic>=2.12",
@@ -55,7 +55,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses the plugin descriptor.
+    # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
 ]
 
@@ -70,7 +70,7 @@ include = ["tai42_channel_twilio*"]
 tai42_channel_twilio = ["py.typed", "tai-plugin.yml", "docs/*", "docs/images/*"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

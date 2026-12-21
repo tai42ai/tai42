@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract the provider registers through — the accounts
     # ABCs, the login-method metadata models, and the module-level accounts registry.
-    # The release rewrites the contract floor.
+    # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # The Postgres and Redis clients plus the session/invite token hash. The
     # `postgres` extra (psycopg[binary,pool]) backs the user/session/invite store;
@@ -54,7 +54,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses the plugin descriptor.
+    # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
 ]
 
@@ -97,7 +97,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-accounts-postgres is a contract-facing plugin: it never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

@@ -154,7 +154,7 @@ tai42_e2e_fixtures = ["py.typed"]
 tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

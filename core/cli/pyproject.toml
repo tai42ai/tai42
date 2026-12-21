@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract — combo-element and channel/interaction models the
     # remote commands round-trip to the wire.
-    # The release rewrites the contract floor.
+    # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     "typer>=0.27.2",
     # Imported directly (TyperGroup plumbing, click.shell_completion).
@@ -77,14 +77,14 @@ where = ["src"]
 include = ["tai42_cli*"]
 
 [tool.setuptools.package-data]
-# ``py.typed`` marks the package typed; the templates are the
-# ``tai marketplace init`` plugin skeletons, packaged and descriptor-only, shipped
-# as package data so the wheel carries them (read via importlib.resources, never off
+# ``py.typed`` marks the package typed; ``templates/**`` ships the
+# ``tai marketplace init`` plugin skeletons, packaged and descriptor-only, as
+# package data so the wheel carries them (read via importlib.resources, never off
 # the source tree).
 tai42_cli = ["py.typed", "templates/**/*"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the

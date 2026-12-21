@@ -26,12 +26,12 @@ dependencies = [
     # The pure interface contract the plugin registers through — the Sandbox ABC,
     # the session models, the SandboxPolicy, the error family, PluginItemKind.SANDBOX,
     # and the tai42_app.sandboxes facet.
-    # The release rewrites the contract floor.
+    # The contract floor is rewritten by scripts/range_sync.py at release.
     "tai42-contract>=38.0,<39",
     # TaiBaseSettings + settings cache and the sandbox lifecycle base:
     # `tai42_kit.sandbox` (ManagedSandbox, ManagedSandboxSession,
     # SandboxDispatchSettings, the conformance suite), which this provider builds on.
-    # The release rewrites the kit floor.
+    # The floor is rewritten by scripts/range_sync.py at release.
     "tai42-kit[redis]>=35.1,<36",
     # Pure-python async Docker Engine API client over aiohttp; the provider drives a
     # REMOTE engine through it and spawns no local process. Pinned to a line that
@@ -61,7 +61,7 @@ dev = [
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses the plugin descriptor.
+    # The plugin-spec test parses tai-plugin.yml.
     "pyyaml>=6",
     # Loopback TLS certificates for the mTLS engine peer of the exec-attachment and engine-response suites.
     "trustme>=1.1",
@@ -80,7 +80,7 @@ include = ["tai42_sandbox_docker*"]
 tai42_sandbox_docker = ["py.typed", "tai-plugin.yml", "docs/*"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs: each test
+# importlib import mode + package-less test dirs (no tests/__init__.py): each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
