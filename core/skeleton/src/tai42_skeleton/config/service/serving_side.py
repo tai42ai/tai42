@@ -2,7 +2,7 @@
 
 :meth:`~tai42_skeleton.config.service.ConfigService.from_app` wires it. The served tools and the
 extension combo dry run are the app's extensions facet's; the ``api_tools`` curation is checked
-against the operation faces the live server serves.
+against every operation face of the live generation, projected as a tool or not.
 """
 
 from __future__ import annotations
@@ -39,6 +39,6 @@ class ServingSideChecks:
     def check_curation(self, config: ApiToolsConfig) -> None:
         """Raise ``ValueError`` on an ``api_tools`` name no operation face carries.
 
-        The faces are the COMMITTED generation's: the ones the live server serves.
+        The faces are every operation's of the COMMITTED generation, projected as a tool or not.
         """
         refuse_curation_naming_no_face(config, operation_registry.face_names())

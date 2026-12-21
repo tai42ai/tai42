@@ -430,6 +430,18 @@ def test_an_include_of_an_operation_whose_router_is_not_mounted_is_skipped_with_
     assert any("'create_api_key'" in m and "its route is not served" in m for m in warned)
 
 
+def test_every_operation_a_mounted_router_serves_is_served_by_the_route_registrys_own_answer():
+    """Whether an operation's route is served is the route registry's answer, the one the projection reads."""
+
+    async def run():
+        async with app.app_context(_manifest()):
+            routed = [op.name for op in operation_registry.all() if op.route_template is not None]
+            assert "model_call" in routed
+            assert [name for name in routed if not route_registry.serves_operation(name)] == []
+
+    asyncio.run(run())
+
+
 # -- tier-1 hardcode-blocked even when included -------------------
 
 

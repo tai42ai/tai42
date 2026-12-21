@@ -51,6 +51,10 @@ class _RouteGeneration:
     shapes: list[_ShapeEntry] = field(default_factory=list[_ShapeEntry])
     control_plane_mount: str | None = None
 
+    def serves_operation(self, name: str) -> bool:
+        """Whether a core handler route of this generation is registered for operation ``name``."""
+        return any(e.meta.owner == CORE_OWNER and e.meta.name == name for e in self.shapes)
+
 
 class RouteRegistry:
     """The process's routes, in two records.
@@ -434,7 +438,14 @@ class RouteRegistry:
 
     def serves_operation(self, name: str) -> bool:
         """Whether the committed route generation serves a core handler route registered for operation ``name``."""
-        return any(e.meta.owner == CORE_OWNER and e.meta.name == name for e in self._generation.committed().shapes)
+        return self._generation.committed().serves_operation(name)
+
+    def pending_serves_operation(self, name: str) -> bool:
+        """Whether the generation being built serves a core handler route registered for operation ``name``.
+
+        The staged one during an epoch build, else the committed one.
+        """
+        return self._generation.write_target().serves_operation(name)
 
     def begin_staging(self) -> None:
         """Open a fresh staged route generation for an epoch build.

@@ -1,10 +1,13 @@
 """The engine's packet filter as text: the shell scripts that read and write it, and what their output says.
 
-Each tier has a chain of its own, which the packets entering by the tier's bridge meet on both of
-their paths: the engine's ``DOCKER-USER`` chain jumps to it for those the engine host forwards, and
-``INPUT`` for those addressed to the engine host itself. A fourth chain holds the accepts of single
-containers, keyed by MAC address, and every tier's chain goes through it first. Every script is POSIX
-``sh`` and ends at its first failing command with that command's error on stderr.
+The packets entering by a tier's bridge meet one of the tier's two chains on each of their paths.
+The engine's ``DOCKER-USER`` chain jumps to the first for those the engine host forwards: it accepts
+what the tier reaches and drops the rest. ``INPUT`` jumps to the second for those addressed to the
+engine host itself: it only refuses, so what the tier reaches returns to the engine host's own rules.
+The accepts of single containers, keyed by MAC address, stand in a chain of each path: the forwarded
+path's every tier chain goes through it first; the host path's refusals go through it, where a
+container's own accept returns and every other packet is dropped. Every script is POSIX ``sh`` and
+ends at its first failing command with that command's error on stderr.
 """
 
 from __future__ import annotations
@@ -15,29 +18,36 @@ from ipaddress import ip_address, ip_network
 from typing import Literal
 
 from tai42_contract.sandbox import SandboxError, SandboxNetwork
-from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy, tier_rules
+from tai42_kit.sandbox.network import IpNetwork, NetfilterRule, ReachPolicy, tier_rules
 
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS
 
 type IpVersion = Literal[4, 6]
 
 _ENGINE_CHAIN = "DOCKER-USER"
-# The chains a session's packets enter the engine host's filter by: forwarded, and addressed to the host.
-_ENTRY_CHAINS = (_ENGINE_CHAIN, "INPUT")
 OWN_CHAIN = "TAI-SBX-OWN"
+HOST_OWN_CHAIN = "TAI-SBX-OWN-IN"
 TIER_CHAINS: dict[SandboxNetwork, str] = {
     "none": "TAI-SBX-NONE",
     "internal": "TAI-SBX-INT",
     "egress": "TAI-SBX-EGR",
 }
+HOST_TIER_CHAINS: dict[SandboxNetwork, str] = {
+    "none": "TAI-SBX-NONE-IN",
+    "internal": "TAI-SBX-INT-IN",
+    "egress": "TAI-SBX-EGR-IN",
+}
+# The chains a session's packets enter the engine host's filter by, forwarded and addressed to the
+# host, and the tier chains each jumps to.
+_ENTRY_CHAINS: dict[str, dict[SandboxNetwork, str]] = {_ENGINE_CHAIN: TIER_CHAINS, "INPUT": HOST_TIER_CHAINS}
 
 _COMMANDS: dict[IpVersion, str] = {4: "iptables", 6: "ip6tables"}
 
 # The rule of each entry chain that reaches each tier's chain.
 _JUMPS: tuple[tuple[str, ...], ...] = tuple(
     (entry, "-i", TIER_NETWORKS[tier].bridge, "-j", chain)
-    for entry in _ENTRY_CHAINS
-    for tier, chain in TIER_CHAINS.items()
+    for entry, chains in _ENTRY_CHAINS.items()
+    for tier, chain in chains.items()
 )
 
 # ``backend`` names the variant of a command whose table holds the engine's chain: the engine
@@ -109,30 +119,49 @@ def parse_resolvers(resolv_conf: str) -> list[str]:
 def restore_text(
     ip_version: IpVersion, resolvers: Sequence[str], internal_cidrs: Sequence[str], reach: ReachPolicy
 ) -> str:
-    """The ``iptables-restore`` input that writes the three tiers' chains of one IP version whole.
+    """The ``iptables-restore`` input that writes the tiers' chains of both paths of one IP version whole.
 
     Under ``--noflush`` a chain it declares is emptied or made, and one it does not is left as it
-    stands; the accepts' chain is therefore not declared.
+    stands; the accepts' chains are therefore not declared.
     """
-    chains = [f":{chain} - [0:0]" for chain in TIER_CHAINS.values()]
+    chains = [f":{chain} - [0:0]" for chain in (*TIER_CHAINS.values(), *HOST_TIER_CHAINS.values())]
     rules: list[str] = []
     for tier, chain in TIER_CHAINS.items():
         rules.append(f"-A {chain} -j {OWN_CHAIN}")
-        tier_bodies = tier_rules(tier, resolvers, internal_cidrs, reach.public_reach, reach.engine_host_addresses)
-        rules += [f"-A {chain} {' '.join(rule.arguments)}" for rule in tier_bodies if rule.ip_version == ip_version]
+        bodies = tier_rules(tier, resolvers, internal_cidrs, reach.public_reach, reach.engine_host_addresses)
+        rules += _rule_lines(chain, bodies, ip_version)
+    for tier, chain in HOST_TIER_CHAINS.items():
+        bodies = tier_rules(
+            tier,
+            resolvers,
+            internal_cidrs,
+            reach.public_reach,
+            reach.engine_host_addresses,
+            reached_target="RETURN",
+            refused_target=HOST_OWN_CHAIN,
+        )
+        rules += _rule_lines(chain, bodies, ip_version)
     return "\n".join(["*filter", *chains, *rules, "COMMIT", ""])
+
+
+def _rule_lines(chain: str, bodies: Iterable[NetfilterRule], ip_version: IpVersion) -> list[str]:
+    return [f"-A {chain} {' '.join(rule.arguments)}" for rule in bodies if rule.ip_version == ip_version]
 
 
 def install_script(resolvers: Sequence[str], internal_cidrs: Sequence[str], reach: ReachPolicy) -> str:
     """The script that puts the whole filter in force, over none or over one that stands.
 
     The jumps come last: a jump to a chain that does not exist is refused, and a jump that stands
-    says its chain was written whole.
+    says its chain was written whole. The host path's accepts' chain ends in a drop, appended where
+    absent; every accept is inserted ahead of it.
     """
     script = _PRELUDE
     for ip_version in _COMMANDS:
         script += _select_backend(ip_version)
-        script += f'"$command" -w -N {OWN_CHAIN} 2>/dev/null || "$command" -w -S {OWN_CHAIN} >/dev/null\n'
+        for chain in (OWN_CHAIN, HOST_OWN_CHAIN):
+            script += f'"$command" -w -N {chain} 2>/dev/null || "$command" -w -S {chain} >/dev/null\n'
+        drop = f"{HOST_OWN_CHAIN} -j DROP"
+        script += f'"$command" -w -C {drop} 2>/dev/null || "$command" -w -A {drop}\n'
         script += "\"$command-restore\" --noflush -w <<'RULES'\n"
         script += restore_text(ip_version, resolvers, internal_cidrs, reach)
         script += "RULES\n"
@@ -150,7 +179,10 @@ def jumps_stand(listing: str) -> bool:
 
 
 def own_accepts_script(mac_address: str, addresses: Iterable[str]) -> str:
-    """The script that lets the container of ``mac_address`` reach ``addresses``, each accept written once."""
+    """The script that lets the container of ``mac_address`` reach ``addresses``, each accept written once.
+
+    On the host path an accept returns the packet to the engine host's own rules.
+    """
     return _own_accepts("ensure_rule", mac_address, addresses)
 
 
@@ -159,19 +191,24 @@ def own_accepts_removal_script(mac_address: str, addresses: Iterable[str]) -> st
     return _own_accepts("remove_rule", mac_address, addresses)
 
 
+# Each path's accepts' chain and the target its accept jumps to.
+_OWN_ACCEPTS = ((OWN_CHAIN, "ACCEPT"), (HOST_OWN_CHAIN, "RETURN"))
+
+
 def _own_accepts(act: str, mac_address: str, addresses: Iterable[str]) -> str:
-    accepts = [_own_accept(mac_address, address) for address in addresses]
+    networks = [ip_network(address) for address in addresses]
     script = _PRELUDE
     for ip_version in _COMMANDS:
-        family = [rule for rule in accepts if rule.ip_version == ip_version]
+        family = [network for network in networks if network.version == ip_version]
         if family:
             script += _select_backend(ip_version)
-            script += "".join(f"{act} {OWN_CHAIN} {shlex.join(rule.arguments)}\n" for rule in family)
+            script += "".join(
+                f"{act} {chain} {shlex.join(_own_accept(mac_address, network, target))}\n"
+                for chain, target in _OWN_ACCEPTS
+                for network in family
+            )
     return script
 
 
-def _own_accept(mac_address: str, address: str) -> NetfilterRule:
-    network = ip_network(address)
-    return NetfilterRule(
-        network.version, ("-m", "mac", "--mac-source", mac_address, "-d", str(network), "-j", "ACCEPT")
-    )
+def _own_accept(mac_address: str, network: IpNetwork, target: str) -> tuple[str, ...]:
+    return ("-m", "mac", "--mac-source", mac_address, "-d", str(network), "-j", target)

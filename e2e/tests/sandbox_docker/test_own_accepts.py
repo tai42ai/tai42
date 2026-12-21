@@ -1,7 +1,7 @@
 """A session's own accepts in the engine's filter, on the live engine.
 
 A session naming a way host reaches it through accepts of its container's MAC address in the
-provider's own chain: they stand through a reload that swaps the tier chains, and go with the
+provider's accepts' chains, one of each path: they stand through a reload that swaps the tier chains, and go with the
 container at its end, at the recovery that meets a container stopped outside the provider, and,
 where the netfilter helper cannot run, the end stands with the failure logged.
 
@@ -52,14 +52,15 @@ def _accepts_of(mac_address: str, rules: list[str]) -> list[str]:
 async def test_own_accepts_stand_through_a_reload_and_go_at_the_end(sandbox: DockerSandbox) -> None:
     session = await sandbox.create_session(session_spec("own-reload", network="none", way_hosts=[WAY_HOST.host]))
     mac_address = await mac_address_of(sandbox, session)
-    [accept] = _accepts_of(mac_address, await own_accepts(sandbox))
-    assert f"-d {WAY_HOST.host}/32" in accept
+    accepts = _accepts_of(mac_address, await own_accepts(sandbox))
+    assert len(accepts) == 2
+    assert all(f"-d {WAY_HOST.host}/32" in accept for accept in accepts)
     assert await reaches(session, WAY_HOST)
 
     try:
         with overridden_settings(sandbox, egress_allow=[ALLOW_HOST.host]):
             await apply_settings_reach(sandbox)
-            assert _accepts_of(mac_address, await own_accepts(sandbox)) == [accept]
+            assert _accepts_of(mac_address, await own_accepts(sandbox)) == accepts
             assert await reaches(session, WAY_HOST), "the way host is out of reach after the reload's swap"
     finally:
         await apply_settings_reach(sandbox)

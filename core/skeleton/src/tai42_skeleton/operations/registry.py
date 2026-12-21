@@ -161,7 +161,7 @@ class OperationRegistry:
         return [committed[name] for name in sorted(committed)]
 
     def face_names(self) -> frozenset[str]:
-        """The tool face names of every committed operation — the faces the live server serves."""
+        """The tool face names of every committed operation, projected as a tool or not."""
         return frozenset(self._generation.committed().by_face)
 
     def all_staged(self) -> list[OperationMetadata]:

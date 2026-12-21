@@ -159,15 +159,16 @@ cache's hit; a failed build raises with its last output lines.
   and `tai-sbx-egress` (bridges `tai-sbx-none0`, `tai-sbx-int0`, `tai-sbx-egr0`); a session
   joins its tier's alone and resolves through the engine's embedded resolver.
 - The provider's own packet filter, programmed by the netfilter helper (a one-shot container of
-  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): one chain per tier,
-  reached by the tier's bridge from `DOCKER-USER` and from `INPUT`, so it holds what a session
-  sends through the engine host and to the engine host's own addresses alike. Every tier reaches
+  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): two chains per tier,
+  reached by the tier's bridge, one from `DOCKER-USER` for what a session sends through the
+  engine host and one from `INPUT` for what it sends to the engine host's own addresses. The
+  `INPUT` chain only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
   the engine's resolvers and the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
   names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
   addresses. A reload rewrites the chains in one transaction per address family and reaches
   running sessions at once; a reload whose helper run fails ends every running session.
-- A session's own way hosts are accepted in the chain `TAI-SBX-OWN` by its container's MAC
-  address, written before the container starts and removed once it is gone.
+- A session's own way hosts are accepted in the chains `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`, one
+  of each path, by its container's MAC address, written before the container starts and removed once it is gone.
 - The filter is installed at registration, at every reload, and again by the next create or
   environment build after the engine restarts, which the provider reads from the end of the
   engine's event stream; nothing runs on an engine whose filter is not installed.

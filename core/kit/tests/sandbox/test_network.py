@@ -150,6 +150,29 @@ def test_an_egress_tier_whose_list_has_no_built_entry_reaches_nothing_public() -
         assert _lines(rules, version)[-1] == "-j DROP"
 
 
+def test_a_reached_and_a_refused_destination_jump_to_the_targets_given() -> None:
+    rules = tier_rules(
+        "egress",
+        resolvers=["10.0.0.2"],
+        internal_cidrs=[],
+        reach=PublicReach(is_list=True, addresses=_networks("1.1.1.0/24")),
+        engine_hosts=_networks("8.8.8.8/32"),
+        reached_target="RETURN",
+        refused_target="REFUSED",
+    )
+    assert _lines(rules, 4) == [
+        "-d 10.0.0.2 -p udp --dport 53 -j RETURN",
+        "-d 10.0.0.2 -p tcp --dport 53 -j RETURN",
+        "-d 8.8.8.8/32 -j RETURN",
+        "-d 10.0.0.0/8 -j REFUSED",
+        "-d 172.16.0.0/12 -j REFUSED",
+        "-d 192.168.0.0/16 -j REFUSED",
+        "-d 169.254.0.0/16 -j REFUSED",
+        "-d 1.1.1.0/24 -j RETURN",
+        "-j REFUSED",
+    ]
+
+
 def test_an_egress_tier_with_no_reach_given_is_an_error() -> None:
     with pytest.raises(ValueError, match="egress tier's rules need the public reach"):
         tier_rules("egress", resolvers=[], internal_cidrs=[], reach=None, engine_hosts=())

@@ -182,21 +182,24 @@ untags the image and removes the layers nothing else holds.
 - **The provider's filter.** The provider programs the engine's packet filter itself, through
   the netfilter helper: a one-shot container of `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's
   own network namespace, run as root with `NET_ADMIN` added and removed after its run. It owns
-  one chain per tier, reached by the tier's bridge from `DOCKER-USER` and from `INPUT`, so a
-  chain sees only traffic a session starts and holds what it sends through the engine host and
-  to the engine host's own addresses alike. Every tier reaches the engine's resolvers on port 53
+  two chains per tier, reached by the tier's bridge, so a chain sees only traffic a session
+  starts: one from `DOCKER-USER`, which holds what the session sends through the engine host,
+  accepting what the tier reaches; one from `INPUT`, which holds what it sends to the engine
+  host's own addresses and only refuses, so what the tier reaches goes on to the engine host's
+  own rules, a port they close staying closed. Every tier reaches the engine's resolvers on port 53
   and the deployment's engine hosts. Past them, `none` reaches nothing; `internal` reaches the networks
   `TAI_SANDBOX_INTERNAL_CIDRS` names and nothing else, so the engine must sit on those networks;
   `egress` reaches no private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
   `169.254.0.0/16` with the cloud metadata endpoint, `fc00::/7`, `fe80::/10`) and the public
   internet, or only the addresses of `TAI_SANDBOX_EGRESS_ALLOW` when that list is set. A reload
-  of the reach rewrites the three chains in one transaction per address family, so a running
+  of the reach rewrites the tiers' chains in one transaction per address family, so a running
   session meets the new reach at once and no packet meets a chain half written. A reload whose
   helper run fails ends every running session, since what stands is no longer known.
 - **A session's own way hosts.** A session's way hosts are reached by that session alone, on
-  any tier: their accepts sit in a fourth chain, `TAI-SBX-OWN`, keyed by the container's MAC
-  address, which the provider draws at the create and records in the container's label
-  `tai42.sandbox.docker.mac`. They are written before the container starts and removed after
+  any tier: their accepts sit in a chain of each path, `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`,
+  keyed by the container's MAC address; on the path to the engine host an accept, too, leaves
+  the decision to the engine host's own rules. The provider draws the address at the create and
+  records it in the container's label `tai42.sandbox.docker.mac`. They are written before the container starts and removed after
   it is gone, or by the recovery that meets a container stopped outside the platform. A removal
   whose helper run fails is logged, and the accepts it leaves grant nothing: no later container
   carries that MAC address.

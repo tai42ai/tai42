@@ -181,21 +181,12 @@ def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str
             )
 
 
-def _served_route_keys(routes: RouteRegistry) -> frozenset[tuple[str, str]]:
-    """Every ``(path, method)`` a handler route of the generation being built serves."""
-    return frozenset(
-        (route.path, method) for route in routes.pending_routes() if not route.mounted for method in route.methods
-    )
-
-
 def _selected_operations(
-    registry: OperationRegistry, config: ApiToolsConfig, served: frozenset[tuple[str, str]]
+    registry: OperationRegistry, config: ApiToolsConfig, routes: RouteRegistry
 ) -> list[OperationMetadata]:
-    """The operations to project, given ``config`` and the ``served`` route keys of the generation being built.
+    """The operations to project, given ``config`` and the route generation ``routes`` is building.
 
     ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
-    An operation's attached route counts only where ``served`` holds it: a record keeps the route an
-    earlier generation attached.
     """
     include = set(config.include)
     exclude = set(config.exclude)
@@ -214,7 +205,7 @@ def _selected_operations(
                     reason,
                 )
             continue
-        if (op.route_template, op.http_method) not in served:
+        if not routes.pending_serves_operation(op.name):
             if face in include:
                 logger.warning(
                     "operations projection: %r is NOT projected despite appearing in api_tools.include: "
@@ -299,7 +290,7 @@ def project_operations(
         logger.info("operations projection: api_tools.enabled is false — no operations projected")
         return []
 
-    selected = _selected_operations(reg, config, _served_route_keys(route_reg))
+    selected = _selected_operations(reg, config, route_reg)
 
     projected_names: list[str] = []
     for op in selected:

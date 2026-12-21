@@ -94,32 +94,36 @@ def tier_rules(
     internal_cidrs: Sequence[str],
     reach: PublicReach | None,
     engine_hosts: Sequence[IpNetwork],
+    *,
+    reached_target: str = "ACCEPT",
+    refused_target: str = "DROP",
 ) -> list[NetfilterRule]:
     """The rule bodies that give ``tier`` its meaning, in the order a chain holds them.
 
     ``internal_cidrs`` is read for the ``internal`` tier alone and ``reach`` for the ``egress`` tier
-    alone, which cannot do without it.
+    alone, which cannot do without it. A destination the tier reaches jumps to ``reached_target``,
+    one it refuses to ``refused_target``.
     """
     rules: list[NetfilterRule] = []
     for resolver in resolvers:
         address = ip_address(resolver)
         for protocol in ("udp", "tcp"):
             match = ("-d", str(address), "-p", protocol, "--dport", "53")
-            rules.append(NetfilterRule(address.version, (*match, "-j", "ACCEPT")))
-    rules += _to_each(engine_hosts, "ACCEPT")
+            rules.append(NetfilterRule(address.version, (*match, "-j", reached_target)))
+    rules += _to_each(engine_hosts, reached_target)
     match tier:
         case "none":
-            return rules + _to_anywhere("DROP")
+            return rules + _to_anywhere(refused_target)
         case "internal":
             cidrs = [ip_network(cidr, strict=False) for cidr in internal_cidrs]
-            return rules + _to_each(cidrs, "ACCEPT") + _to_anywhere("DROP")
+            return rules + _to_each(cidrs, reached_target) + _to_anywhere(refused_target)
         case "egress":
             if reach is None:
                 raise ValueError("the egress tier's rules need the public reach")
-            rules += _to_each(PRIVATE_RANGES, "DROP")
+            rules += _to_each(PRIVATE_RANGES, refused_target)
             if not reach.is_list:
-                return rules + _to_anywhere("ACCEPT")
-            return rules + _to_each(reach.addresses, "ACCEPT") + _to_anywhere("DROP")
+                return rules + _to_anywhere(reached_target)
+            return rules + _to_each(reach.addresses, reached_target) + _to_anywhere(refused_target)
         case _:
             raise ValueError(f"unknown network tier {tier!r}")
 

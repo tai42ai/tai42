@@ -35,7 +35,7 @@ pytestmark = pytest.mark.needs("no-stack", "helper:docker-engine")
 _CONTROL_API_PORT = int(os.environ.get("SANDBOX_DOCKER_CONTROL_API_PORT", "2376"))
 
 # The bound of the control API's answer to a plaintext request.
-_DIAL_SECONDS = 3
+_ANSWER_SECONDS = 3
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ async def test_control_api_requires_mtls() -> None:
     try:
         writer.write(b"GET /version HTTP/1.0\r\nHost: sandbox\r\n\r\n")
         await writer.drain()
-        response = (await asyncio.wait_for(reader.read(), _DIAL_SECONDS)).decode(errors="replace")
+        response = (await asyncio.wait_for(reader.read(), _ANSWER_SECONDS)).decode(errors="replace")
     finally:
         writer.close()
         await writer.wait_closed()

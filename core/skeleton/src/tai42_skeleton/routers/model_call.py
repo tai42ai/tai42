@@ -152,6 +152,7 @@ async def _streamed(request: Request, call: ModelCallRequest) -> Response:
 
 @http_surface().custom_route(
     _PATH,
+    name=operation_metadata_of(model_call).name,
     door=API_MODEL_CALL_DOOR.name,
     methods=[_METHOD],
     summary="Call a model",

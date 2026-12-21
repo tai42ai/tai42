@@ -33,8 +33,8 @@ _WAY_HOSTS = ("192.0.2.1", "2001:db8::1")
 _JUMPS_LISTING = (
     "-A DOCKER-USER -i tai-sbx-none0 -j TAI-SBX-NONE\n-A DOCKER-USER -i tai-sbx-int0 -j TAI-SBX-INT\n"
     "-A DOCKER-USER -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
-    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT\n"
-    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR\n"
+    "-P INPUT ACCEPT\n-A INPUT -i tai-sbx-none0 -j TAI-SBX-NONE-IN\n-A INPUT -i tai-sbx-int0 -j TAI-SBX-INT-IN\n"
+    "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR-IN\n"
 )
 
 

@@ -58,6 +58,7 @@ with sandbox_registration_taken():
     from tai42_sandbox_docker.environment_image import environment_tag
     from tai42_sandbox_docker.installed_filter import run_helper
     from tai42_sandbox_docker.netfilter import (
+        HOST_OWN_CHAIN,
         JUMPS_SCRIPT,
         OWN_CHAIN,
         jumps_stand,
@@ -242,10 +243,12 @@ async def sh(session: SandboxSession, script: str) -> str:
 
 _ENGINE_HEALTHY_SECONDS = 180.0
 
-# The rules of the provider's own chain, from each variant of the commands whose table holds it.
+# The rules of the provider's accepts' chains, from each variant of the commands whose table holds them.
 _OWN_RULES_SCRIPT = f"""\
 for command in iptables-nft iptables-legacy ip6tables-nft ip6tables-legacy; do
-  if "$command" -w -nL {OWN_CHAIN} >/dev/null 2>&1; then "$command" -w -S {OWN_CHAIN}; fi
+  for chain in {OWN_CHAIN} {HOST_OWN_CHAIN}; do
+    if "$command" -w -nL "$chain" >/dev/null 2>&1; then "$command" -w -S "$chain"; fi
+  done
 done
 """
 
@@ -278,10 +281,10 @@ async def restart_engine() -> None:
 
 
 async def own_accepts(sandbox: DockerSandbox) -> list[str]:
-    """Each rule of the provider's own chain in the engine's filter, as ``-S`` prints it."""
+    """Each rule of the provider's accepts' chains in the engine's filter, as ``-S`` prints it."""
     docker = await sandbox._engine.client()
     listing = await run_helper(docker, sandbox._engine, sandbox._settings().netfilter_image, _OWN_RULES_SCRIPT)
-    return [line for line in listing.splitlines() if line.startswith(f"-A {OWN_CHAIN} ")]
+    return [line for line in listing.splitlines() if line.startswith((f"-A {OWN_CHAIN} ", f"-A {HOST_OWN_CHAIN} "))]
 
 
 async def filter_stands(sandbox: DockerSandbox) -> bool:
