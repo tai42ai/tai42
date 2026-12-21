@@ -68,7 +68,6 @@ describe('register', () => {
     renderWithClient(
       <Panel pluginId="tai42_channel_web" route={webRoute()} />,
       stubClient(request),
-      vi.fn(),
       { projected: true },
     );
     expect(await screen.findByText('Entry gate unavailable')).toBeInTheDocument();
@@ -89,7 +88,6 @@ describe('the web route panel', () => {
     renderWithClient(
       <Panel pluginId="tai42_channel_web" route={webRoute()} />,
       stubClient(request, '', projection),
-      vi.fn(),
       { projected: true },
     );
     return request;

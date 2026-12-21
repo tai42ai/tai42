@@ -71,17 +71,15 @@ describe('WordsPanel — loading', () => {
     expect(await screen.findByLabelText('Busy')).toHaveValue('Please wait a moment.');
   });
 
-  it('sends a 401 on the words read to sign-in', async () => {
+  it('shows a 401 on the words read at once, with no retry', async () => {
     const unauthorized = Object.assign(new Error('unauthorized'), {
       name: 'ApiUnauthorizedError',
       status: 401,
     });
-    const { onUnauthorized } = renderWordsPanel({
-      getWords: vi.fn().mockRejectedValue(unauthorized),
-    });
-    await waitFor(() => {
-      expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    });
+    const getWords = vi.fn().mockRejectedValue(unauthorized);
+    renderWordsPanel({ getWords });
+    expect(await screen.findByRole('alert')).toHaveTextContent('unauthorized');
+    expect(getWords).toHaveBeenCalledTimes(1);
   });
 
   it('shows the unavailable card and makes no request where the channel is not mounted', () => {

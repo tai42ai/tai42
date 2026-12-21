@@ -30,7 +30,7 @@ const MINTED = {
 function renderMint(mintCode: Mock, onClose: () => void, baseUrl = '', base = MOUNT_BASE) {
   const client = stubClient(doorRequest({ mintCode }, base), baseUrl);
   return renderWithClient(
-    <QueryClientProvider client={panelQueryClient(vi.fn())}>
+    <QueryClientProvider client={panelQueryClient()}>
       <MintEntryCodeDialog base={base} identity="web-1" onClose={onClose} />
     </QueryClientProvider>,
     client,
