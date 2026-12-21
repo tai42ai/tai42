@@ -236,6 +236,9 @@ class _StateUnit:
     async def _stage_one(self, item: StateBatchWrite, batch: int) -> StagedItemRecord:
         _version, subject_kinds, _entry = await self._apply_context(item.state)
         await self._service._validate_subject_admitted(subject_kinds, item.state, item.subject)
+        # The base the commit compares against is read before a program reads the record, so a write landing between
+        # the two moves the base and the commit runs the program again over it.
+        await self._base_view(item.state, item.subject)
         if item.ops is not None:
             if not isinstance(item.ops, list):
                 raise InvalidPathError("ops must be a list of operations")
