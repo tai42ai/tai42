@@ -2,11 +2,12 @@
 
 Read side: a record read or write that meets an unapplied save on its subject applies it first
 (help-along) and runs again; a failed save raises :class:`StatePendingSaveFailedError`, never a
-timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, bounded
-by the drain's deadline. The whole-state scans raise on, skip or count the held saves, and an erase
-drains the subjects it clears. Run side: every run entry waits for the outstanding saves of its door's candidate
-subjects — their records AND their deferred calls — unless the same task already drained them;
-inside a deferred call a drain skips exactly the saves whose calls wait on that call's save.
+timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, and one in
+its backoff until it is due, bounded by the drain's deadline. The whole-state scans raise on, skip or
+count the held saves, and an erase drains the subjects it clears. Run side: every run entry waits
+for the outstanding saves of its door's candidate subjects — their records AND their deferred calls —
+unless the same task already drained them; inside a deferred call a drain skips exactly the saves
+whose calls wait on that call's save.
 """
 
 from __future__ import annotations
@@ -108,14 +109,31 @@ async def _released(service: _StatesServiceBase, row_id: int, deadline: float) -
         await asyncio.sleep(states_settings().outbox_drain_poll_seconds)
 
 
-async def _apply_when_released(service: _StatesServiceBase, row_id: int, deadline: float) -> RowApply:
-    """Apply row ``row_id``'s records, waiting out each save awaiting its reply's outcome that holds it.
+async def _due(outcome: RowApply, deadline: float) -> bool:
+    """Wait out the backoff of a ``retry`` answer, or until the deadline; ``False`` when it has already passed."""
+    if outcome.retry_in is None:
+        raise AssertionError("a retry apply says when the save is due")
+    left = deadline - monotonic()
+    if left <= 0:
+        return False
+    await asyncio.sleep(min(outcome.retry_in, left))
+    return True
 
-    An ``awaiting`` answer comes back only once the deadline has passed.
+
+async def _apply_when_due(service: _StatesServiceBase, row_id: int, deadline: float) -> RowApply:
+    """Apply row ``row_id``'s records, waiting out what holds it: a reply's outcome awaited, or a backoff.
+
+    An ``awaiting`` or a ``retry`` answer comes back only once the deadline has passed.
     """
     while True:
         outcome = await apply_row(service, row_id, deadline=deadline)
-        if outcome.outcome != "awaiting" or not await _released(service, _holder(outcome), deadline):
+        if outcome.outcome == "awaiting":
+            waited = await _released(service, _holder(outcome), deadline)
+        elif outcome.outcome == "retry":
+            waited = await _due(outcome, deadline)
+        else:
+            return outcome
+        if not waited:
             return outcome
 
 
@@ -183,7 +201,7 @@ async def drain_state_rows(
         if row.status == "failed":
             held_by = row.id
         else:
-            outcome = await _apply_when_released(service, row.id, deadline)
+            outcome = await _apply_when_due(service, row.id, deadline)
             if outcome.outcome in ("applied", "not_pending"):
                 continue
             if outcome.outcome in ("contended", "retry"):
@@ -423,7 +441,7 @@ async def _wait_calls(
 
 async def _help_along(service: _StatesServiceBase, row_id: int, key: str, deadline: float) -> None:
     """Apply row ``row_id``'s records for a waiting reader; what cannot be applied raises."""
-    outcome = await _apply_when_released(service, row_id, deadline)
+    outcome = await _apply_when_due(service, row_id, deadline)
     if outcome.outcome not in ("applied", "not_pending"):
         _raise_unfinished(key, row_id, outcome)
 
@@ -490,7 +508,7 @@ async def _finish_under_target(
     if current == "parked":
         return save_under_target_line(row_id, current, where)
     if current in ("pending", "awaiting_outcome"):
-        outcome = await _apply_when_released(service, row_id, deadline)
+        outcome = await _apply_when_due(service, row_id, deadline)
         if outcome.outcome == "awaiting":
             return save_under_target_line(_holder(outcome), "awaiting_outcome", where)
         if outcome.outcome == "held":

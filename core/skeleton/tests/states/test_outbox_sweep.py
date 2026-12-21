@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_kit.time_testing import poll_until
+from tai42_kit.time_testing import park_until, poll_until
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
@@ -22,7 +22,8 @@ from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 
 @pytest.fixture(autouse=True)
-def _no_task_left() -> Iterator[None]:
+def _no_task_left(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(sweep_mod, "_stopping", False)
     yield
     task = sweep_mod._sweep_task
     if task is not None:
@@ -165,6 +166,7 @@ async def test_a_pass_applies_the_due_rows_runs_the_due_calls_and_sets_the_gauge
     monkeypatch.setattr(sweep_mod, "apply_row", _apply)
     monkeypatch.setattr(sweep_mod, "run_calls", _calls)
     await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
     assert applied == [1, 2]
     assert called == [3]
     metrics = outbox_metrics()
@@ -172,6 +174,97 @@ async def test_a_pass_applies_the_due_rows_runs_the_due_calls_and_sets_the_gauge
     assert metrics.rows.labels("awaiting_outcome")._value.get() == 2
     assert metrics.rows.labels("pending")._value.get() == 0
     assert metrics.oldest_age_seconds._value.get() >= 120
+
+
+def _calls_store(due: Callable[[], list[int]]) -> type:
+    """A service class over a store with no pending row, its due calls read from ``due``."""
+
+    class _Store:
+        async def outbox_due_pending(self, limit: int) -> list[int]:
+            return []
+
+        async def outbox_due_calls(self, limit: int) -> list[int]:
+            return due()
+
+        async def outbox_status_counts(self) -> list[tuple[str, int, datetime | None]]:
+            return []
+
+    class _Service:
+        _store = _Store()
+
+    return _Service
+
+
+async def test_one_calls_round_runs_at_a_time_and_reads_the_live_service_for_each_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generation = _calls_store(lambda: [1, 2])
+    live = [generation()]
+    monkeypatch.setattr(sweep_mod, "live_states_service", lambda: live[-1])
+    gate = asyncio.Event()
+    ran: list[tuple[int, int]] = []
+
+    async def _calls(svc: Any, row_id: int) -> None:
+        ran.append((live.index(svc), row_id))
+        await park_until(gate)
+
+    monkeypatch.setattr(sweep_mod, "run_calls", _calls)
+    await sweep_mod.sweep_pass()
+    await poll_until(lambda: bool(ran))
+    await sweep_mod.sweep_pass()
+    (calls_round,) = in_flight_tasks()
+    live.append(generation())
+    gate.set()
+    await calls_round
+    assert ran == [(0, 1), (1, 2)]
+    await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
+    assert ran[2:] == [(1, 1), (1, 2)]
+
+
+async def test_a_calls_round_that_raises_is_logged_and_counted_and_the_next_pass_starts_another(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = _calls_store(lambda: [1])()
+    monkeypatch.setattr(sweep_mod, "live_states_service", lambda: service)
+    ran: list[int] = []
+
+    async def _calls(svc: Any, row_id: int) -> None:
+        ran.append(row_id)
+        if len(ran) == 1:
+            raise RuntimeError("store unreachable")
+
+    monkeypatch.setattr(sweep_mod, "run_calls", _calls)
+    errors = outbox_metrics().sweep_errors
+    before = errors._value.get()
+    with caplog.at_level(logging.ERROR, logger=sweep_mod.__name__):
+        await sweep_mod.sweep_pass()
+        await asyncio.gather(*in_flight_tasks())
+    assert errors._value.get() == before + 1
+    assert "calls round failed" in caplog.text
+    await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
+    assert ran == [1, 1]
+
+
+async def test_a_started_sweep_runs_calls_again_after_a_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    _settings(monkeypatch)
+    monkeypatch.setattr(epoch_mod, "current_epoch_or_none", lambda: None)
+    service = _calls_store(lambda: [1])()
+    monkeypatch.setattr(sweep_mod, "live_states_service", lambda: service)
+    ran: list[int] = []
+
+    async def _calls(svc: Any, row_id: int) -> None:
+        ran.append(row_id)
+
+    monkeypatch.setattr(sweep_mod, "run_calls", _calls)
+    await sweep_mod.stop_state_outbox_sweep()
+    await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
+    assert ran == []
+    sweep_mod.start_state_outbox_sweep()
+    await poll_until(lambda: bool(ran))
+    await sweep_mod.stop_state_outbox_sweep()
 
 
 async def test_a_pass_over_an_empty_outbox_reports_no_age(monkeypatch: pytest.MonkeyPatch) -> None:

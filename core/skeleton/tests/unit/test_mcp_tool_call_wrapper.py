@@ -620,11 +620,22 @@ def test_cold_start_both_attempts_connect_failure_returns_structured_unavailable
     assert health["consecutive_failures"] == 1
 
 
-def _mcp_error(message: str):
+def _mcp_error(message: str, *, code: int | None = None):
     import mcp.types
     from mcp.shared.exceptions import McpError
 
-    return McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR, message=message))
+    return McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR if code is None else code, message=message))
+
+
+@pytest.mark.parametrize(("code", "kind"), [(408, "timed_out"), (None, "upstream_error")])
+def test_a_dispatch_failed_result_carries_the_kind_of_its_failure(code: int | None, kind: str):
+    client = _FakeMcpClient(responses=[_mcp_error("upstream", code=code)])
+
+    result = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
+
+    payload = extract_connector_error_payload(result)
+    assert payload is not None
+    assert (payload["code"], payload["error_kind"]) == ("mcp_dispatch_failed", kind)
 
 
 def test_upstream_error_is_typed_not_retried():

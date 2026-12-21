@@ -79,7 +79,9 @@ def outbox_metrics() -> OutboxMetrics:
                     "Failed-save notifications whose run could not be read, "
                     "whether or not the notice was then written.",
                 ),
-                sweep_errors=Counter("tai42_state_outbox_sweep_errors", "Outbox sweep passes that raised."),
+                sweep_errors=Counter(
+                    "tai42_state_outbox_sweep_errors", "Outbox sweep passes and calls rounds that raised."
+                ),
                 outcome_release_failures=Counter(
                     "tai42_state_outbox_outcome_release_failures",
                     "Releases of what a turn holds for its reply's outcome, or deletions of it unmade, "

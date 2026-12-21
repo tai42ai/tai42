@@ -122,13 +122,15 @@ class RowApply:
     ``awaiting`` — the row (``held_by``) awaiting its reply's outcome is this one or an older one
     sharing one of its record keys; ``held`` — an older failed row (``held_by``) shares one of its
     record keys; ``failed`` — the apply failed deterministically and the row is now failed;
-    ``retry`` — a transient failure, the row is pending with a backoff; ``contended`` — a key lock
-    was not granted in time. ``error`` carries the failure for ``failed`` / ``retry`` / ``contended``.
+    ``retry`` — the row, or the older one it is ordered behind, is pending in its backoff, attempted
+    now or not, and due in ``retry_in`` seconds; ``contended`` — a key lock was not granted in time.
+    ``error`` carries the failure for ``failed`` / ``contended``, and for a ``retry`` attempted now.
     """
 
     outcome: Literal["applied", "not_pending", "awaiting", "held", "failed", "retry", "contended"]
     held_by: int | None = None
     error: BaseException | None = None
+    retry_in: float | None = None
 
 
 class OutboxPending(Exception):  # noqa: N818 - a control signal between the store and the service, not an error

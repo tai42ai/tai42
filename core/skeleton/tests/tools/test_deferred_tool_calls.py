@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import (
     MonitoringLevel,
     RunAttribution,
@@ -30,6 +32,7 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
+from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.operations import PermissionDeniedError
 from tai42_skeleton.states.context import current_state_context, state_context
@@ -90,7 +93,7 @@ class _Interactions:
         self.kind = kind
 
     async def normalise_started(self, value: Any) -> Any:
-        return SimpleNamespace(kind=self.kind)
+        return SimpleNamespace(kind=self.kind, result=value)
 
 
 @pytest.fixture
@@ -228,6 +231,57 @@ async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
         (None, MonitoringLevel.ERROR, "target boom")
     ]
     assert deferred["span"].ended
+
+
+def _error_result(text: str) -> dict[str, Any]:
+    """The envelope ``run_tool`` hands back for a tool's error result."""
+    return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def _structured(**payload: Any) -> str:
+    return f"{CONNECTOR_ERROR_PREFIX}{json.dumps(payload)}"
+
+
+_FOREIGN_KIND = _structured(code="mcp_dispatch_failed", message="failed", error_kind="exhausted")
+_NO_KIND = _structured(code="token_expired", message="expired")
+
+
+@pytest.mark.parametrize(
+    ("answered", "text", "kind"),
+    [
+        (
+            _structured(code="c", message="the upstream is down", error_kind="unavailable"),
+            "the upstream is down",
+            "unavailable",
+        ),
+        (_structured(code="c", message="too slow", error_kind="timed_out"), "too slow", "timed_out"),
+        ("refused by the tool", "refused by the tool", "unknown"),
+        (_FOREIGN_KIND, _FOREIGN_KIND, "unknown"),
+        (_NO_KIND, _NO_KIND, "unknown"),
+    ],
+    ids=["unavailable", "timed out", "the tool's own refusal", "a kind the enum does not hold", "no kind"],
+)
+async def test_an_error_result_fails_the_call_with_its_text_and_kind_inside_the_span(
+    tools: _Tools,
+    recording_monitoring: RecordingMonitoring,
+    execution_gate_off: None,
+    answered: str,
+    text: str,
+    kind: str,
+) -> None:
+    call = deferred_mod.ToolCallKind()
+    tools.result = _error_result(answered)
+    payload = await _capture_under_the_callers_span(recording_monitoring, call)
+    with pytest.raises(deferred_mod.DeferredCallErrorResultError) as raised:
+        await call.apply(payload, idempotency_key="1:0")
+    message = f"tool 'echo' answered an error: {text}"
+    assert str(raised.value) == message
+    assert error_kind(raised.value) == kind
+    deferred = recording_monitoring.writer.spans[-1]
+    assert deferred["name"] == "deferred-call:echo"
+    assert [(u["output"], u["level"], u["status_message"]) for u in deferred["span"].updates] == [
+        (None, MonitoringLevel.ERROR, message)
+    ]
 
 
 async def test_a_payload_with_no_trace_opens_no_span(

@@ -5,7 +5,9 @@ version it read inside the statement its path already runs (a write's locked dec
 catalog read's ``SELECT version`` probe), so an entry is never served across a change made by any
 process: every writer draws a new version from one database sequence in the statement that changes
 the row, so a version never repeats for a name, even across a delete and a re-create. A probe that
-finds no row drops the entry. Only a successfully built entry is ever stored.
+finds no row drops the entry. Only a successfully built entry is ever stored. A snapshot belongs to one
+service over one database: versions of two databases are not comparable, so each database takes its own
+service.
 """
 
 from __future__ import annotations

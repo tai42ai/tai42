@@ -27,12 +27,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
+import httpx
 import mcp
 from mcp.shared.exceptions import McpError
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
-from tai42_contract.errors import ClientDisconnectedError
+from tai42_contract.errors import ClientDisconnectedError, ErrorKind, error_kind
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
@@ -82,7 +83,8 @@ class McpDispatchError(Exception):
     Raised only from the call seam (:func:`with_managed_auth`) — the single point that performs the
     remote ``tools/call`` — for a protocol error / timeout (``McpError``) or a response that violated
     the tool's advertised output schema (the calling SDK's validation ``RuntimeError``). It
-    carries the entry title and tool name and chains the original failure as ``__cause__``.
+    carries the entry title, the tool name and its own error kind (``timed_out`` for the client's
+    timeout, else ``upstream_error``), and chains the original failure as ``__cause__``.
 
     A dedicated type so the dispatch seam types exactly the remote-call failures into a
     structured tool-error result, while a local misconfiguration (an empty resolved token, a
@@ -91,11 +93,12 @@ class McpDispatchError(Exception):
     :class:`ClientDisconnectedError` instead, which the one-shot reconnect handles first.
     """
 
-    def __init__(self, title: str, tool_name: str) -> None:
-        """Record the MCP entry ``title`` and the ``tool_name`` whose remote call failed."""
+    def __init__(self, title: str, tool_name: str, kind: ErrorKind) -> None:
+        """Record the MCP entry ``title``, the ``tool_name`` whose remote call failed, and the failure's ``kind``."""
         super().__init__(f"remote MCP tool call {tool_name!r} on {title!r} failed")
         self.title = title
         self.tool_name = tool_name
+        self.__tai_error_kind__ = kind
 
 
 # The ``_meta`` token key and error prefix are the cross-repo wire contract with
@@ -307,13 +310,28 @@ def _merge_stdio_env(config: TaiMCPConfig, env: dict[str, str]) -> TaiMCPConfig:
     return config.model_copy(update={"config": new_inner})
 
 
+def connector_error_payload(text: str) -> dict | None:
+    """The connector structured-error payload an error's ``text`` frames, or ``None``.
+
+    Only the anchored framing is trusted, so an echoed-back prefix in a tool's error string can't
+    forge a match.
+    """
+    m = _connector_error_framing_re().match(text)
+    if m is None:
+        return None
+    try:
+        payload = json.loads(text[m.end() :].strip())
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) and isinstance(payload.get("code"), str) else None
+
+
 def extract_connector_error_payload(response: mcp.types.CallToolResult) -> dict | None:
     """Return the connector structured-error payload, or None.
 
     Connector-launched servers wrap a JSON ``{"code": ...}`` payload with
-    ``CONNECTOR_ERROR_PREFIX``. Only the anchored framing is trusted, so an
-    echoed-back prefix in a tool's error string can't forge a match. Caller
-    MUST gate on ``config.is_managed``.
+    ``CONNECTOR_ERROR_PREFIX``; the first text block framing one is read
+    (:func:`connector_error_payload`). Caller MUST gate on ``config.is_managed``.
     """
     if not response.isError:
         return None
@@ -321,15 +339,8 @@ def extract_connector_error_payload(response: mcp.types.CallToolResult) -> dict 
         text = getattr(block, "text", None)
         if not isinstance(text, str):
             continue
-        m = _connector_error_framing_re().match(text)
-        if m is None:
-            continue
-        suffix = text[m.end() :].strip()
-        try:
-            payload = json.loads(suffix)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict) and isinstance(payload.get("code"), str):
+        payload = connector_error_payload(text)
+        if payload is not None:
             return payload
     return None
 
@@ -347,13 +358,17 @@ def managed_auth_error_result(
     still expired after a forced refresh, an entry refused its credential, and a server's scope
     challenge (``insufficient_scope``, carrying the scopes the challenge named).
 
-    The text carries the connector-error prefix + a ``{"code": ...}`` payload, so
-    it surfaces through the same error channel as a sub-server connector error and
-    a client recovers the reconnect signal via
+    The text carries the connector-error prefix + a ``{"code": ...}`` payload with the
+    ``error_kind`` of ``exc``, so it surfaces through the same error channel as a sub-server
+    connector error and a client recovers the reconnect signal via
     :func:`extract_connector_error_payload`; it also reads cleanly as prose.
     """
     if isinstance(exc, ConnectionRefusedByResolverError):
-        payload: dict[str, Any] = {"code": _CONNECTION_REFUSED_CODE, "message": str(exc)}
+        payload: dict[str, Any] = {
+            "code": _CONNECTION_REFUSED_CODE,
+            "message": str(exc),
+            "error_kind": error_kind(exc),
+        }
         text = f"{_error_prefix()}{json.dumps(payload)}"
         return mcp.types.CallToolResult(isError=True, content=[mcp.types.TextContent(type="text", text=text)])
     if isinstance(exc, (ConnectorReconnectRequiredError, ConnectorErroredError)):
@@ -366,7 +381,12 @@ def managed_auth_error_result(
         code = _INSUFFICIENT_SCOPE_CODE
     else:  # a bare ConnectorConnectionError (the connection is missing, or the entry is refused)
         code = _RECONNECT_REQUIRED_CODE
-    payload = {"code": code, "message": str(exc), "connection_id": exc.connection_id}
+    payload = {
+        "code": code,
+        "message": str(exc),
+        "error_kind": error_kind(exc),
+        "connection_id": exc.connection_id,
+    }
     for attr in ("connector_id", "sub_service"):  # present on the expired and scope errors
         value = getattr(exc, attr, None)
         if value is not None:
@@ -392,12 +412,12 @@ def upstream_mcp_unavailable_result(config: TaiMCPConfig) -> mcp.types.CallToolR
         f"the upstream MCP {config.title!r} connection was lost and reconnection "
         "failed; the tool call could not be completed"
     )
-    payload = {"code": _UPSTREAM_MCP_UNAVAILABLE_CODE, "message": message}
+    payload = {"code": _UPSTREAM_MCP_UNAVAILABLE_CODE, "message": message, "error_kind": ErrorKind.UNAVAILABLE}
     text = f"{_error_prefix()}{json.dumps(payload)}"
     return mcp.types.CallToolResult(isError=True, content=[mcp.types.TextContent(type="text", text=text)])
 
 
-def mcp_dispatch_failed_result(config: TaiMCPConfig, tool_name: str) -> mcp.types.CallToolResult:
+def mcp_dispatch_failed_result(config: TaiMCPConfig, tool_name: str, kind: ErrorKind) -> mcp.types.CallToolResult:
     """Build an error ``CallToolResult`` for a reachable upstream whose tool call did not yield a usable result.
 
     Covers a protocol error / timeout (``McpError``) and a response that violated the tool's
@@ -410,13 +430,13 @@ def mcp_dispatch_failed_result(config: TaiMCPConfig, tool_name: str) -> mcp.type
     via :func:`extract_connector_error_payload`. The consumer-facing message names the tool and
     the MCP entry by its configured title; the raw exception text (SDK/schema-validator internals)
     is NEVER the message — it is logged at the dispatch seam and kept in the health store's
-    last_error, both operator surfaces.
+    last_error, both operator surfaces. ``kind`` is the dispatch failure's (:class:`McpDispatchError`).
     """
     message = (
         f"the tool {tool_name!r} on MCP {config.title!r} could not be completed: the upstream "
         "server returned an error or an invalid response"
     )
-    payload = {"code": _MCP_DISPATCH_FAILED_CODE, "message": message}
+    payload = {"code": _MCP_DISPATCH_FAILED_CODE, "message": message, "error_kind": kind}
     text = f"{_error_prefix()}{json.dumps(payload)}"
     return mcp.types.CallToolResult(isError=True, content=[mcp.types.TextContent(type="text", text=text)])
 
@@ -590,7 +610,9 @@ async def _call_once(
         if isinstance(exc, ClientDisconnectedError):
             raise
         if isinstance(exc, (McpError, RuntimeError)):
-            raise McpDispatchError(config.title, tool_name) from exc
+            timed_out = isinstance(exc, McpError) and exc.error.code == httpx.codes.REQUEST_TIMEOUT
+            kind = ErrorKind.TIMED_OUT if timed_out else ErrorKind.UPSTREAM_ERROR
+            raise McpDispatchError(config.title, tool_name, kind) from exc
         raise
     if token is not None and is_token_expired(extract_connector_error_payload(result)):
         return _TokenExpired(None)

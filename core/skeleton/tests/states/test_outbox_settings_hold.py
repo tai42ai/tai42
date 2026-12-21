@@ -38,7 +38,7 @@ async def test_run_calls_suspended_in_its_deferred_call_holds_no_retired_setting
         async def outbox_claim_calls(self, row_id: int, me: str, lease: float) -> Any:
             return ("pending", row)
 
-    async def _call_running(store: Any, claimed: Any, claim: str, lease: float) -> None:
+    async def _call_running(store: Any, claimed: Any, previous: str, claim: str, lease: float) -> None:
         leases.append(lease)
         await gate()
 
@@ -63,10 +63,10 @@ async def test_a_failure_record_suspended_on_the_store_holds_no_retired_settings
     recorded: list[dict[str, Any]] = []
 
     class _Store:
-        async def outbox_record_failure(self, row_id: int, **kwargs: Any) -> tuple[str, int]:
+        async def outbox_record_failure(self, row_id: int, **kwargs: Any) -> tuple[str, int, float]:
             recorded.append(kwargs)
             await gate()
-            return ("pending", 1)
+            return ("pending", 1, 1.0)
 
     def door() -> Coroutine[Any, Any, Any]:
         return apply_mod._attempt_failed(_Store(), 1, "records", RuntimeError("boom"), claim=None)  # type: ignore[arg-type]

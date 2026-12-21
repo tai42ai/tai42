@@ -1,9 +1,11 @@
 """The per-process recovery sweep of pending saves.
 
-Every ``STATES_OUTBOX_SWEEP_SECONDS`` a pass applies the due ``pending`` rows, runs the calls of the
-due ``calls`` rows and of the ``running`` rows whose claim lapsed, and sets the gauges. Every
-process that runs the app lifespan runs one; the advisory locks and the calls claim make concurrent
-sweeps safe, so any process recovers any row.
+Every ``STATES_OUTBOX_SWEEP_SECONDS`` a pass applies the due ``pending`` rows, starts a calls round and
+sets the gauges. The round runs the calls of the due ``calls`` rows and of the ``running`` rows whose
+claim lapsed, one row after another, in a root task of its own: a config reload ends the sweep of the
+retired generation and leaves the round running, and one round runs at a time in the process. Every
+process that runs the app lifespan runs a sweep; the advisory locks and the calls claim make
+concurrent sweeps safe, so any process recovers any row.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .apply import apply_row, in_flight_tasks, run_calls
+from .apply import apply_row, in_flight_tasks, run_calls, spawn_tracked
 from .drain import live_states_service
 from .metrics import outbox_metrics
 from .models import ROW_STATUSES
@@ -26,6 +28,10 @@ logger = logging.getLogger(__name__)
 _BATCH = 100
 
 _sweep_task: asyncio.Task[None] | None = None
+_calls_round: asyncio.Task[None] | None = None
+
+# Set by the shutdown stop: the calls round then claims no further row.
+_stopping = False
 
 
 async def sweep_pass() -> None:
@@ -34,8 +40,7 @@ async def sweep_pass() -> None:
     store = service._store
     for row_id in await store.outbox_due_pending(_BATCH):
         await apply_row(service, row_id)
-    for row_id in await store.outbox_due_calls(_BATCH):
-        await run_calls(service, row_id)
+    _start_calls_round()
     counts: dict[str, tuple[int, datetime | None]] = dict.fromkeys(ROW_STATUSES, (0, None))
     for status, rows, oldest in await store.outbox_status_counts():
         counts[status] = (rows, oldest)
@@ -44,6 +49,29 @@ async def sweep_pass() -> None:
         metrics.rows.labels(status).set(rows)
     oldest = [o for _rows, o in counts.values() if o is not None]
     metrics.oldest_age_seconds.set((datetime.now(UTC) - min(oldest)).total_seconds() if oldest else 0.0)
+
+
+def _start_calls_round() -> None:
+    """Start a calls round, unless one is still running in this process."""
+    global _calls_round
+    if _calls_round is None or _calls_round.done():
+        _calls_round = spawn_tracked(_run_due_calls(), name="tai-states-outbox-calls-round")
+
+
+async def _run_due_calls() -> None:
+    """Run the calls of every due row, oldest first; a raise ends the round, logged and counted.
+
+    The live service is read for each row, so a round that outlives a config reload goes on under the
+    current generation.
+    """
+    try:
+        for row_id in await live_states_service()._store.outbox_due_calls(_BATCH):
+            if _stopping:
+                return
+            await run_calls(live_states_service(), row_id)
+    except Exception:
+        outbox_metrics().sweep_errors.inc()
+        logger.exception("states outbox: a calls round failed; the next sweep pass starts another")
 
 
 async def _sweep_loop(interval: float) -> None:
@@ -68,12 +96,13 @@ def _on_sweep_done(task: asyncio.Task[None]) -> None:
 def start_state_outbox_sweep() -> None:
     """(Re)start the sweep on the serving loop and register its cancel with the current epoch.
 
-    Reads the outbox settings, so a bad setting pair fails the boot loudly. A no-op while the
-    states feature is off.
+    Reads the outbox settings, so a bad setting pair fails the boot loudly. Clears the stopping flag,
+    so a lifespan that starts again runs calls again. A no-op while the states feature is off.
     """
-    global _sweep_task
+    global _stopping, _sweep_task
     if not states_db.states_store_configured():
         return
+    _stopping = False
     interval = states_settings().outbox_sweep_seconds
     previous = _sweep_task
     if previous is not None and not previous.done():
@@ -102,8 +131,12 @@ def shutdown_drain_seconds() -> float:
 
 
 async def stop_state_outbox_sweep() -> None:
-    """Cancel the sweep, give the in-flight applies the shutdown grace, then cancel and name what is left."""
-    global _sweep_task
+    """Cancel the sweep, give the in-flight applies the shutdown grace, then cancel and name what is left.
+
+    From the moment it begins the calls round claims no further row; its call in progress has the grace.
+    """
+    global _stopping, _sweep_task
+    _stopping = True
     task = _sweep_task
     _sweep_task = None
     if task is not None and not task.done():

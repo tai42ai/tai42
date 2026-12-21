@@ -14,7 +14,7 @@ from makefun import create_function
 from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
-from tai42_contract.errors import ClientDisconnectedError
+from tai42_contract.errors import ClientDisconnectedError, error_kind
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.secrets import SecretValue, contains_secrets
@@ -416,7 +416,7 @@ async def _dispatch_to_result(
             _log_safe(tool_name),
         )
         mcp_health.record_failure(config.title, cause)
-        response = mcp_dispatch_failed_result(config, tool_name)
+        response = mcp_dispatch_failed_result(config, tool_name, error_kind(exc))
     except Exception as exc:
         # Anything that is NOT a remote-call failure — a local managed-auth misconfiguration (a
         # resolved empty token, a missing connector ref), a force-refresh failure, or a

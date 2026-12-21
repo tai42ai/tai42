@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from psycopg import OperationalError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
+from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import instance
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
+from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls
 from tai42_skeleton.states.outbox.drain import current_applying_save
@@ -37,8 +42,39 @@ def _ctx(key: str = "A") -> StateContext:
 
 
 async def _calls_row(bed: OutboxBed, *calls: tuple[str, dict[str, Any]]) -> int:
-    with state_context(_ctx()):
+    return await _calls_row_on("A", bed, *calls)
+
+
+async def _calls_row_on(key: str, bed: OutboxBed, *calls: tuple[str, dict[str, Any]]) -> int:
+    with state_context(_ctx(key)):
         return await bed.enqueue(calls=calls)
+
+
+async def _failure(row: int) -> tuple[Any, ...]:
+    return (await execute("SELECT status, failed_phase, last_error FROM state_outbox WHERE id = %s", (row,)))[0]
+
+
+@pytest.fixture
+async def sweeping(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[asyncio.Task[None]]:
+    """The process's sweep, running a pass every 20 ms."""
+    set_states_env(monkeypatch, STATES_OUTBOX_SWEEP_SECONDS="0.02")
+    sweep_mod.start_state_outbox_sweep()
+    task = sweep_mod._sweep_task
+    assert task is not None
+    yield task
+    await sweep_mod.stop_state_outbox_sweep()
+
+
+@pytest.fixture
+def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The failed-save notices sent."""
+    sent: list[str] = []
+
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
+        sent.append(message)
+
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
+    return sent
 
 
 async def test_the_probe_kind_receives_its_payload_and_a_stable_key_per_call(bed: OutboxBed, probe: ProbeKind) -> None:
@@ -135,7 +171,8 @@ async def test_a_call_a_lapsed_claim_interrupted_is_re_run_only_when_resumable(
         status, error = (await execute("SELECT status, last_error FROM state_outbox WHERE id = %s", (row,)))[0]
         assert status == "failed"
         assert (
-            error == "deferred call 'echo' was interrupted by a process exit and its tool does not declare crash-resume"
+            error == "deferred call 'echo' was interrupted before its end was recorded, "
+            "and its tool does not declare crash-resume"
         )
 
 
@@ -161,6 +198,113 @@ async def test_the_heartbeat_extends_the_lease_while_the_call_runs(
     probe.gate.set()
     await runner
     assert await bed.status(row) is None
+
+
+async def test_one_failed_heartbeat_is_logged_and_the_next_one_keeps_the_claim(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_CLAIM_LEASE_SECONDS="0.6")
+    probe.gate = asyncio.Event()
+    row = await _calls_row(bed, ("echo", {}))
+    heartbeat = bed.svc._store.outbox_heartbeat
+    beats: list[bool | None] = []
+
+    async def _first_beat_lost(*args: Any) -> bool:
+        if not beats:
+            beats.append(None)
+            raise OperationalError("connection lost")
+        beats.append(await heartbeat(*args))
+        return True
+
+    monkeypatch.setattr(bed.svc._store, "outbox_heartbeat", _first_beat_lost)
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.apply"):
+        runner = asyncio.create_task(run_calls(bed.svc, row))
+        # Four beats span more than the lease the claim was taken with.
+        await poll_until(lambda: len(beats) >= 4)
+    assert beats[1:] == [True] * (len(beats) - 1)
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert f"pending save {row}" in warned.getMessage()
+    assert warned.exc_info is not None
+    assert row not in await bed.svc._store.outbox_due_calls(100)
+    await run_calls(bed.svc, row)
+    assert len(probe.applied) == 1
+    probe.gate.set()
+    await runner
+    assert await bed.status(row) is None
+
+
+_OWN_CANCEL = (
+    "DeferredCallCancelledError: deferred call 'second' raised its own CancelledError; nothing cancelled this save"
+)
+
+
+async def _row_whose_second_call_raises_its_own_cancel(bed: OutboxBed, probe: ProbeKind) -> int:
+    """A calls row whose first call is done and whose second raises ``CancelledError`` itself."""
+    probe.raises = asyncio.CancelledError("its own")
+    row = await _calls_row(bed, ("first", {}), ("second", {}))
+    await execute("UPDATE state_outbox SET calls_done = 1 WHERE id = %s", (row,))
+    return row
+
+
+async def test_a_call_raising_its_own_cancel_on_the_fast_path_fails_the_save(
+    bed: OutboxBed, probe: ProbeKind, notified: list[str]
+) -> None:
+    row = await _row_whose_second_call_raises_its_own_cancel(bed, probe)
+    fast = asyncio.create_task(apply_mod.apply_and_call(bed.svc, row, has_calls=True))
+    await asyncio.wait([fast])
+    assert not fast.cancelled()
+    assert await _failure(row) == ("failed", "calls", _OWN_CANCEL)
+    assert len(notified) == 1
+
+
+async def test_a_call_raising_its_own_cancel_in_the_sweep_fails_the_save_and_the_sweep_goes_on(
+    bed: OutboxBed, probe: ProbeKind, notified: list[str], sweeping: asyncio.Task[None]
+) -> None:
+    row = await _row_whose_second_call_raises_its_own_cancel(bed, probe)
+    await poll_until(lambda: bool(notified) or sweeping.done())
+    assert not sweeping.done()
+    assert await _failure(row) == ("failed", "calls", _OWN_CANCEL)
+    probe.raises = None
+    later = await _calls_row_on("B", bed, ("third", {}))
+
+    async def gone() -> bool:
+        return await bed.status(later) is None
+
+    await poll_until(gone)
+    assert not sweeping.done()
+
+
+async def test_a_run_that_is_itself_cancelled_records_no_failure(bed: OutboxBed, probe: ProbeKind) -> None:
+    probe.gate = asyncio.Event()
+    row = await _calls_row(bed, ("echo", {}))
+    runner = asyncio.create_task(run_calls(bed.svc, row))
+    await poll_until(lambda: bool(probe.applied))
+    runner.cancel()
+    await asyncio.wait([runner])
+    assert runner.cancelled()
+    assert await bed.status(row) == "running"
+
+
+async def test_a_lapsed_claim_whose_resumable_check_raises_fails_its_save_alone(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    async def _raises(payload: dict[str, Any]) -> bool:
+        raise RuntimeError("the check broke")
+
+    monkeypatch.setattr(probe, "resumable", _raises)
+    lapsed = await _calls_row(bed, ("echo", {}))
+    await execute(
+        "UPDATE state_outbox SET status = 'running', claimed_by = 'dead', lease_until = now() - interval '1 second' "
+        "WHERE id = %s",
+        (lapsed,),
+    )
+    later = await _calls_row_on("B", bed, ("later", {}))
+    await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
+    assert await _failure(lapsed) == ("failed", "calls", "RuntimeError: the check broke")
+    assert probe.applied == [({"target": "later", "arguments": {}}, f"{later}:0")]
+    assert await bed.status(later) is None
+    assert len(notified) == 1
 
 
 async def test_a_claim_taken_over_cancels_the_running_call(
@@ -191,9 +335,56 @@ async def test_the_sweep_recovers_a_pending_save_and_a_lapsed_claim(bed: OutboxB
         (lapsed,),
     )
     await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
     assert await bed.status(pending) is None
     assert await bed.status(lapsed) is None
     assert probe.applied == [({"target": "echo", "arguments": {}}, f"{lapsed}:0")]
+
+
+async def test_a_config_reload_leaves_the_swept_call_in_progress_to_finish(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_SWEEP_SECONDS="0.02")
+    retires: list[Callable[[], Awaitable[None]]] = []
+    monkeypatch.setattr(
+        epoch_mod, "current_epoch_or_none", lambda: SimpleNamespace(register_periodic_loop=retires.append)
+    )
+    probe.gate = asyncio.Event()
+    row = await _calls_row(bed, ("echo", {}))
+    sweep_mod.start_state_outbox_sweep()
+    try:
+        await poll_until(lambda: bool(probe.applied))
+        # The next generation's start, then the retire of the one before it.
+        sweep_mod.start_state_outbox_sweep()
+        await retires[0]()
+        assert await bed.status(row) == "running"
+        probe.gate.set()
+
+        async def gone() -> bool:
+            return await bed.status(row) != "running"
+
+        await poll_until(gone)
+        assert await bed.status(row) is None
+        assert len(probe.applied) == 1
+    finally:
+        await sweep_mod.stop_state_outbox_sweep()
+
+
+async def test_at_shutdown_the_call_in_progress_finishes_and_no_further_row_is_claimed(
+    bed: OutboxBed, probe: ProbeKind
+) -> None:
+    probe.gate = asyncio.Event()
+    first = await _calls_row(bed, ("first", {}))
+    second = await _calls_row_on("B", bed, ("second", {}))
+    await sweep_mod.sweep_pass()
+    await poll_until(lambda: bool(probe.applied))
+    stop = asyncio.create_task(sweep_mod.stop_state_outbox_sweep())
+    await asyncio.sleep(0)
+    probe.gate.set()
+    await stop
+    assert await bed.status(first) is None
+    assert await bed.status(second) == "calls"
+    assert [payload["target"] for payload, _key in probe.applied] == ["first"]
 
 
 async def test_off_the_serving_loop_the_records_apply_inline_and_the_calls_wait_for_the_sweep(
@@ -211,6 +402,7 @@ async def test_off_the_serving_loop_the_records_apply_inline_and_the_calls_wait_
     assert record is not None
     assert record.data == {"n": 1}
     await sweep_mod.sweep_pass()
+    await asyncio.gather(*in_flight_tasks())
     assert probe.applied == [({"target": "echo", "arguments": {}}, f"{row}:0")]
     assert await bed.status(row) is None
 

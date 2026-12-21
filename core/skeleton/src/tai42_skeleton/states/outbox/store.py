@@ -33,6 +33,9 @@ _COLUMNS = (
     "applicable_at, records_applied_at, failed_at, turn_id, landed_status"
 )
 
+# Seconds until a row's next attempt, on the database's clock: NULL when no backoff is set, negative once it is due.
+_RETRY_IN = "extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in"
+
 
 def outbox_row(row: dict[str, Any]) -> OutboxRow:
     """An :class:`OutboxRow` from a fetched ``state_outbox`` row."""
@@ -293,12 +296,18 @@ class _OutboxStore(_StoreBase):
             row = await cur.fetchone()
             return None if row is None else (int(row["id"]), row["status"])
 
-    async def outbox_lock_row(self, conn: AsyncConnection[Any], row_id: int) -> OutboxRow | None:
-        """Row ``row_id`` locked ``FOR UPDATE`` on the caller's transaction, or ``None`` when it is gone."""
+    async def outbox_lock_row(self, conn: AsyncConnection[Any], row_id: int) -> tuple[OutboxRow, float | None] | None:
+        """Row ``row_id`` locked ``FOR UPDATE`` on the caller's transaction, or ``None`` when it is gone.
+
+        Beside it, the seconds until its next attempt is due: ``None`` with no backoff set, negative once due.
+        """
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(f"SELECT {_COLUMNS} FROM state_outbox WHERE id = %s FOR UPDATE", (row_id,))  # noqa: S608 constant column list and status predicates, no input
+            await cur.execute(
+                f"SELECT {_COLUMNS}, {_RETRY_IN} FROM state_outbox WHERE id = %s FOR UPDATE",  # noqa: S608 constant column list and status predicates, no input
+                (row_id,),
+            )
             row = await cur.fetchone()
-            return None if row is None else outbox_row(row)
+            return None if row is None else (outbox_row(row), row["retry_in"])
 
     async def outbox_finish_records(self, conn: AsyncConnection[Any], row_id: int, *, has_calls: bool) -> None:
         """On the apply's transaction: delete the row, or move it to its calls phase."""
@@ -323,13 +332,14 @@ class _OutboxStore(_StoreBase):
         retry_base_seconds: float,
         retry_cap_seconds: float,
         claim: str | None,
-    ) -> tuple[str, int] | None:
+    ) -> tuple[str, int, float | None] | None:
         """Record one failed attempt; a transient one below ``max_attempts`` backs off, any other fails the row.
 
         The records phase expects the row ``pending`` and counts the attempt here; the calls phase
         expects it ``running`` under ``claim`` (whose claim already counted the attempt), and a retry
-        returns it to ``calls`` with the claim released. Returns the row's ``(status, attempts)``
-        after, or ``None`` when the row is not in the expected state.
+        returns it to ``calls`` with the claim released. Returns the row's status, its attempts and
+        the seconds until its next attempt (``None`` for a failed row) after, or ``None`` when the row
+        is not in the expected state.
         """
         retry_status = "pending" if phase == "records" else "calls"
         expect = "status = 'pending'" if phase == "records" else "status = 'running' AND claimed_by = %(claim)s"
@@ -343,7 +353,7 @@ class _OutboxStore(_StoreBase):
                 f"failed_phase = CASE WHEN {retry} THEN NULL ELSE %(phase)s END, "
                 f"failed_at = CASE WHEN {retry} THEN NULL ELSE clock_timestamp() END, "
                 "claimed_by = NULL, lease_until = NULL "
-                f"WHERE id = %(id)s AND {expect} RETURNING status, attempts",
+                f"WHERE id = %(id)s AND {expect} RETURNING status, attempts, {_RETRY_IN}",
                 {
                     "inc": 1 if phase == "records" else 0,
                     "error": error,
@@ -358,7 +368,7 @@ class _OutboxStore(_StoreBase):
                 },
             )
             row = await cur.fetchone()
-            return None if row is None else (row["status"], int(row["attempts"]))
+            return None if row is None else (row["status"], int(row["attempts"]), row["retry_in"])
 
     async def outbox_fail(self, row_id: int, *, phase: str, error: str, claim: str | None) -> bool:
         """Fail row ``row_id`` outright (``running`` under ``claim``); ``False`` when the claim no longer holds."""

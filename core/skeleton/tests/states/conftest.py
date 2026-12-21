@@ -1629,10 +1629,22 @@ def _outbox_older_unapplied(cur, pg, norm, params):
     cur._one = None if not older else {"id": older[0]["id"], "status": older[0]["status"]}
 
 
-@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s( FOR UPDATE)?$")
+def _retry_in(pg, row: dict[str, Any]) -> float | None:
+    """The seconds until ``row``'s next attempt, as the store reads them on the database's clock."""
+    due = row["next_attempt_at"]
+    return None if due is None else (due - pg.now()).total_seconds()
+
+
+@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s$")
 def _outbox_row_by_id(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
     cur._one = None if row is None else dict(row)
+
+
+@_on(r"^SELECT id, status, record_keys, .* AS retry_in FROM state_outbox WHERE id = %s FOR UPDATE$")
+def _outbox_lock_row(cur, pg, norm, params):
+    row = pg.outbox.get(params[0])
+    cur._one = None if row is None else {**row, "retry_in": _retry_in(pg, row)}
 
 
 @_exact(
@@ -1652,7 +1664,7 @@ def _outbox_delete(cur, pg, norm, params):
 
 @_on(
     r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "
-    r".* RETURNING status, attempts$"
+    r".* RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
 )
 def _outbox_record_failure(cur, pg, norm, params):
     row = pg.outbox.get(params["id"])
@@ -1675,7 +1687,7 @@ def _outbox_record_failure(cur, pg, norm, params):
         claimed_by=None,
         lease_until=None,
     )
-    cur._one = {"status": row["status"], "attempts": attempts}
+    cur._one = {"status": row["status"], "attempts": attempts, "retry_in": _retry_in(pg, row)}
 
 
 @_exact(

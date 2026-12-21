@@ -13,6 +13,7 @@ from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
@@ -25,6 +26,9 @@ pytestmark = [
     pytest.mark.integration,
     REAL_POSTGRES_FIXTURES,
 ]
+
+
+_REAL_DISPATCH = enqueue_mod.dispatch_pending_save
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:
@@ -96,6 +100,13 @@ async def test_a_chain_behind_a_failed_row_is_held_by_the_failed_row(bed: Outbox
     assert await bed.status(last) == "pending"
 
 
+async def _make_due(row_id: int) -> None:
+    """End the backoff of a pending row; a failed one has none."""
+    await execute(
+        "UPDATE state_outbox SET next_attempt_at = clock_timestamp() WHERE id = %s AND status = 'pending'", (row_id,)
+    )
+
+
 async def _database_clock() -> float:
     return (await execute("SELECT extract(epoch FROM clock_timestamp())::float8", ()))[0][0]
 
@@ -124,6 +135,7 @@ async def test_a_transient_failure_backs_off_and_the_last_attempt_fails_the_row(
     # The first retry is due one base backoff after the failure, read on the database's own clock.
     assert before + 10 <= due <= after + 10
     assert "connection lost" in last_error  # the pooled client reports the lost connection
+    await _make_due(row)
     assert (await apply_row(bed.svc, row)).outcome == "failed"
     assert (await execute("SELECT status, failed_phase, attempts FROM state_outbox WHERE id = %s", (row,)))[0] == (
         "failed",
@@ -148,6 +160,7 @@ async def test_an_attempt_whose_error_text_the_column_refuses_is_counted_with_th
         assert await execute("SELECT attempts, status, last_error FROM state_outbox WHERE id = %s", (row,)) == [
             (attempts, status, f"TimeoutError: {held}")
         ]
+        await _make_due(row)
 
 
 async def test_a_deterministic_failure_fails_the_row_loudly_on_every_channel(
@@ -182,6 +195,22 @@ async def test_a_deterministic_failure_fails_the_row_loudly_on_every_channel(
     assert payload["phase"] == "records"
     assert payload["error_kind"] == "bad_input"
     assert outbox_metrics().failed.labels("records")._value.get() == failed_before + 1
+
+
+async def test_a_save_refused_inline_is_reported_failed_and_never_as_left_to_the_sweep(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
+        return None
+
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
+    monkeypatch.setattr(instance, "on_serving_loop", lambda: False)
+    row = await bed.enqueue_refused()
+    with caplog.at_level(logging.INFO, logger="tai42_skeleton.states.outbox"):
+        await _REAL_DISPATCH(bed.svc, row, has_records=True, has_calls=False)
+    assert await bed.status(row) == "failed"
+    assert f"pending save {row} failed in its records phase" in caplog.text
+    assert "left to the next sweep pass" not in caplog.text
 
 
 async def test_a_reader_meeting_a_failing_save_on_the_serving_loop_is_refused_before_the_hooks_run(

@@ -14,18 +14,45 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import RunAttribution, TraceContext
 from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RESUME
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
+from tai42_kit.utils.data.mcp_output_util import extract_tool_error, tool_has_error
 
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
+from tai42_skeleton.connectors.token_injection import connector_error_payload
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, continuation_state
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
+
+
+class DeferredCallErrorResultError(Exception):
+    """A deferred tool call came back as an error result; its error kind is the one the result carries."""
+
+    def __init__(self, tool: str, text: str, kind: ErrorKind) -> None:
+        """Name the ``tool``, the ``text`` it answered and the failure's ``kind``."""
+        super().__init__(f"tool {tool!r} answered an error: {text}")
+        self.__tai_error_kind__ = kind
+
+
+def _answered_error(tool: str, result: Any) -> DeferredCallErrorResultError:
+    """The failure ``tool``'s error ``result`` stands for.
+
+    A result the platform built carries its message and an ``error_kind``; any other gives its own
+    text, of ``unknown`` kind.
+    """
+    text = extract_tool_error(result)
+    payload = connector_error_payload(text) or {}
+    message = payload.get("message")
+    kind = next((known for known in ErrorKind if known == payload.get("error_kind")), None)
+    if kind is None or not isinstance(message, str):
+        return DeferredCallErrorResultError(tool, text, ErrorKind.UNKNOWN)
+    return DeferredCallErrorResultError(tool, message, kind)
 
 
 class ToolCallKind:
@@ -74,7 +101,7 @@ class ToolCallKind:
         The captured identity is bound as the ``continuation`` door, so a rotated, disabled or de-scoped
         key — and, with access control on, a capture that holds none — refuses loudly with the door's
         one text; a call that parks is refused inside its span, since a call after the reply cannot wait
-        for an answer.
+        for an answer. A call that comes back as an error result raises inside its span too.
         """
         tool = payload["tool"]
         lineage: RunTraceRoot | None = None
@@ -107,6 +134,8 @@ class ToolCallKind:
                 raise DeferredCallRefusedError(
                     f"deferred call {tool!r} parked; a call after the reply cannot wait for an answer"
                 )
+            if tool_has_error(outcome.result):
+                raise _answered_error(tool, outcome.result)
             if lineage is not None:
                 lineage.record_output(result)
 

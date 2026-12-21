@@ -14,8 +14,10 @@ from typing import cast
 import httpx
 import mcp.types
 import pytest
+from mcp.shared.exceptions import McpError
 from pydantic import SecretStr
 from tai42_contract.connectors import ConnectorCardinality
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectionCredential, ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.errors import ClientConnectError, ErrorKind, error_kind
@@ -739,6 +741,55 @@ def test_the_scope_error_becomes_the_insufficient_scope_result():
     assert payload["connector_id"] == "acme"
     assert payload["sub_service"] == "mail"
     assert "reconnect" in payload["message"]
+
+
+# -- the kind a structured error result and a dispatch failure carry -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("exc", "kind"),
+    [
+        (ConnectionRefusedByResolverError("no connection"), "bad_input"),
+        (ConnectorConnectionError("reconnect", connection_id=CID), "upstream_error"),
+        (ConnectorAuthExpiredError(connection_id=CID, connector_id="acme", sub_service="mail"), "upstream_error"),
+        (
+            ConnectorInsufficientScopeError(connection_id=CID, connector_id="acme", sub_service="mail", scopes=["a"]),
+            "unauthorized",
+        ),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else value,
+)
+def test_a_managed_auth_error_result_carries_its_errors_kind(exc, kind):
+    payload = extract_connector_error_payload(ti.managed_auth_error_result(exc))
+    assert payload is not None
+    assert payload["error_kind"] == kind
+
+
+def test_the_unavailable_and_the_dispatch_failed_results_carry_their_kind():
+    config = _acme_entry(url="https://acme.test/mcp/mail")
+    unavailable = extract_connector_error_payload(ti.upstream_mcp_unavailable_result(config))
+    failed = extract_connector_error_payload(ti.mcp_dispatch_failed_result(config, "send", ErrorKind.TIMED_OUT))
+    assert unavailable is not None
+    assert failed is not None
+    assert (unavailable["code"], unavailable["error_kind"]) == ("upstream_mcp_unavailable", "unavailable")
+    assert (failed["code"], failed["error_kind"]) == ("mcp_dispatch_failed", "timed_out")
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    [
+        (McpError(mcp.types.ErrorData(code=408, message="Timed out")), ErrorKind.TIMED_OUT),
+        (McpError(mcp.types.ErrorData(code=mcp.types.INTERNAL_ERROR, message="boom")), ErrorKind.UPSTREAM_ERROR),
+        (RuntimeError("Invalid structured content"), ErrorKind.UPSTREAM_ERROR),
+    ],
+    ids=["the client's timeout", "a protocol error", "an invalid response"],
+)
+async def test_a_dispatch_failure_is_of_the_kind_of_what_ended_it(monkeypatch, acme, failure, kind):
+    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="secret"))
+    with pytest.raises(ti.McpDispatchError) as raised:
+        await _call(_acme_entry(url="https://acme.test/mcp/mail"), _FakePool([failure]))
+    assert error_kind(raised.value) is kind
+    assert raised.value.__cause__ is failure
 
 
 # -- the provider's own server -----------------------------------------------------------------

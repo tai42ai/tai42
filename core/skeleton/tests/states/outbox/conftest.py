@@ -145,6 +145,7 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     svc = StatesService()
     monkeypatch.setattr(drain_mod, "live_states_service", lambda: svc)
     monkeypatch.setattr(sweep_mod, "live_states_service", lambda: svc)
+    monkeypatch.setattr(sweep_mod, "_stopping", False)
     test_bed = OutboxBed(svc=svc, state=state)
 
     async def _hold(service: Any, row_id: int, *, has_records: bool, has_calls: bool) -> None:

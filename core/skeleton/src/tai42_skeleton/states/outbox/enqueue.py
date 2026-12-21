@@ -243,7 +243,7 @@ async def dispatch_pending_save(
             # The save is durable: the sweep applies it, and every reader of its subjects waits for it.
             logger.exception("states outbox: pending save %s failed to apply inline; the sweep retries it", row_id)
             return
-        if outcome.outcome not in ("applied", "not_pending"):
+        if outcome.outcome not in ("applied", "not_pending", "failed"):
             logger.info(
                 "states outbox: pending save %s was not applied inline (%s); it is left to the next sweep pass",
                 row_id,
