@@ -44,7 +44,8 @@ async def test_a_caller_ask_stays_off_the_human_pending_surfaces(
     # A user ask (a question for a person) submitted as a background run.
     await submit(api_a, "ask", {"question": user_question})
     # A caller ask parked on the subject.
-    await submit(api_a, "held_run", {"marker": caller_marker}, subj)
+    held_run_id = await submit(api_a, "held_run", {"marker": caller_marker}, subj)
+    await await_status(api_b, held_run_id, "parked")
 
     # Read the caller ask's id off its own subject (never a human surface).
     list_result = await await_result(api_a, await submit(api_b, "caller_list", {}, subj))
@@ -116,8 +117,10 @@ async def test_a_caller_ask_never_reaches_the_live_stream(replicas_stack: TaiSta
     async with httpx.AsyncClient(timeout=20.0) as client, client.stream("GET", url) as response:
         assert response.status_code == 200, response
         # Both asks are raised AFTER the tail cursor is captured, so each is a live-tail add: the
-        # user ask must stream, the caller ask must be filtered off it.
-        await submit(api_a, "held_run", {"marker": caller_marker}, subj)
+        # user ask must stream, the caller ask must be filtered off it. The caller ask parks
+        # before the user ask is raised, so its add would precede the user ask's on the tail.
+        held_run_id = await submit(api_a, "held_run", {"marker": caller_marker}, subj)
+        await await_status(api_a, held_run_id, "parked")
         await submit(api_a, "e2e_async_park_driver", {"question": user_question, "expiry_seconds": 3600})
 
         async def _read_to_user_ask() -> bool:
