@@ -7,20 +7,31 @@ import os
 import threading
 from typing import TYPE_CHECKING
 
+import pytest
 from tai42_kit.db import component_binding_declared, database_configured
 from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings, reset_all_settings
 
-from .._deployment_settings import deploy_with_no_database_and_no_env_file, turn_env_file_reading_on
+from .._deployment_settings import (
+    deploy_with_no_database_and_no_env_file,
+    shut_out_host_database_and_env_file,
+    turn_env_file_reading_on,
+)
 from .._env_gated_tiers import real_pg_given
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
-# What the host names, through the process environment and through the working directory's env file.
+# The database configuration read with both doors naming the database, and with neither naming it.
 _NAMED = (True, "other", True, "other")
 _UNNAMED = (False, None, False, None)
+
+
+def _database_variables() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if name.startswith(("TAI_DATABASE_", "TAI_DB_BINDING_"))}
+
+
+# Read while this module is collected.
+_AT_COLLECTION = (TaiBaseSettings.tai_env_file, _database_variables())
 
 
 def _database_configuration() -> tuple[bool, str | None, bool, str | None]:
@@ -60,10 +71,30 @@ def test_a_deployment_with_no_database_and_no_env_file_reads_neither_door_in_any
     assert _read_everywhere() == [_UNNAMED] * 3
 
 
+def test_shutting_out_the_host_database_and_env_file_restores_the_process_exactly_on_every_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "host")
+    monkeypatch.setenv("TAI_DB_BINDING_SESSIONS", "other")
+    turn_env_file_reading_on(monkeypatch)
+    before = (TaiBaseSettings.tai_env_file, _database_variables())
+    shut_out = before if real_pg_given() else (None, {})
+
+    with shut_out_host_database_and_env_file():
+        assert (TaiBaseSettings.tai_env_file, _database_variables()) == shut_out
+    assert (TaiBaseSettings.tai_env_file, _database_variables()) == before
+
+    with pytest.raises(RuntimeError), shut_out_host_database_and_env_file():
+        raise RuntimeError
+    assert (TaiBaseSettings.tai_env_file, _database_variables()) == before
+
+
+def test_a_skeleton_test_module_is_collected_with_no_host_database_variable_and_no_env_file() -> None:
+    assert (_AT_COLLECTION == (None, {})) is not real_pg_given()
+
+
 def test_a_unit_test_starts_with_no_host_database_variable_and_no_env_file() -> None:
-    database_env = {
-        name: value for name, value in os.environ.items() if name.startswith(("TAI_DATABASE_", "TAI_DB_BINDING_"))
-    }
+    database_env = _database_variables()
     assert (TaiBaseSettings.tai_env_file is None) is not real_pg_given()
     if not real_pg_given():
         # The one variable is the suite's own non-dialable host, set by a fixture after the seam.

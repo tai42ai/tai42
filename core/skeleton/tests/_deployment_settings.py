@@ -1,10 +1,13 @@
 """Deployment settings a test sets: the public base URL and the default database it turns on through the environment,
-and the deployment a unit test starts as, with no database configured and no env file read, whatever the host names."""
+and the deployment a unit test runs as. The host's database variables and the working directory's env file are shut out
+of the test process while each skeleton test module is collected and while each test runs, in any context or thread; a
+child process inherits the environment without the database variables."""
 
 from __future__ import annotations
 
 import os
-from typing import Final
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Final
 
 import pytest
 from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings
@@ -12,6 +15,9 @@ from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 from ._env_gated_tiers import real_pg_given
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _DATABASE_ENV_PREFIXES: Final = ("TAI_DATABASE_", "TAI_DB_BINDING_")
 
@@ -35,11 +41,25 @@ def turn_default_database_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def deploy_with_no_database_and_no_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The test reads neither the host's database variables nor the working directory's env file, in any context
-    or thread."""
+    """Until ``monkeypatch`` is undone, the process reads neither the host's database variables nor the working
+    directory's env file, in any context or thread; a child process inherits the environment without the database
+    variables."""
     for name in [name for name in os.environ if name.startswith(_DATABASE_ENV_PREFIXES)]:
         monkeypatch.delenv(name)
     monkeypatch.setattr(TaiBaseSettings, "tai_env_file", None)
+
+
+@contextmanager
+def shut_out_host_database_and_env_file() -> Iterator[None]:
+    """Inside the block the process reads neither the host's database variables nor the working directory's env
+    file, in any context or thread, and a child process inherits the environment without the database variables; on
+    exit both are as they were. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this changes nothing."""
+    if real_pg_given():
+        yield
+        return
+    with pytest.MonkeyPatch.context() as deployment:
+        deploy_with_no_database_and_no_env_file(deployment)
+        yield
 
 
 def turn_env_file_reading_on(monkeypatch: pytest.MonkeyPatch) -> None:

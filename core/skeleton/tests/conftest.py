@@ -58,7 +58,7 @@ import asyncio
 import copy
 import logging
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -109,7 +109,7 @@ from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import dispatch_scope as dispatch_scope_module
 
 from ._boot_read_bus import bus_built_as_the_boot_read
-from ._deployment_settings import deploy_with_no_database_and_no_env_file
+from ._deployment_settings import shut_out_host_database_and_env_file
 from ._env_gated_tiers import real_pg_given
 from ._fakes.access_control_gate import set_access_control, set_execution_gate
 from ._fakes.advisory_locks import FakeAdvisoryLocks
@@ -202,12 +202,13 @@ def ac_env(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[Any]:
-    """Collect a node with the process app bound, as the runtime imports every module under it.
+    """Collect a node with the host's database variables and the working directory's env file shut
+    out, and the process app bound, as the runtime imports every module under it.
 
     A sub-folder's conftest loads before this hook reaches the folder, so one importing such a
     module binds the process app around that import itself.
     """
-    with tai42_app.bound(app_instance.build_app()):
+    with shut_out_host_database_and_env_file(), tai42_app.bound(app_instance.build_app()):
         return (yield)
 
 
@@ -1121,8 +1122,8 @@ def logs_unreported(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.CRITICAL + 1)
 
 
-# The deployment a unit test starts as, set before its fixtures and undone after their finalizers.
-_UNIT_TEST_DEPLOYMENT = pytest.StashKey[pytest.MonkeyPatch]()
+# The deployment a test runs as, entered before its fixtures and left after their finalizers.
+_TEST_DEPLOYMENT = pytest.StashKey[ExitStack]()
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
@@ -1130,10 +1131,8 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     # an orphaned re-import left by an earlier suite's reload exercise cannot answer the states
     # feature gate (which resolves through the parent package). Runs before the item's fixtures.
     restore_states_module_identity()
-    # The ``integration`` tier keeps the operator's database.
-    if not real_pg_given():
-        deployment = item.stash[_UNIT_TEST_DEPLOYMENT] = pytest.MonkeyPatch()
-        deploy_with_no_database_and_no_env_file(deployment)
+    deployment = item.stash[_TEST_DEPLOYMENT] = ExitStack()
+    deployment.enter_context(shut_out_host_database_and_env_file())
 
 
 @pytest.hookimpl(wrapper=True)
@@ -1141,9 +1140,9 @@ def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     try:
         return (yield)
     finally:
-        deployment = item.stash.get(_UNIT_TEST_DEPLOYMENT, None)
+        deployment = item.stash.get(_TEST_DEPLOYMENT, None)
         if deployment is not None:
-            deployment.undo()
+            deployment.close()
 
 
 @pytest.fixture

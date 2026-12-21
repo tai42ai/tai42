@@ -65,8 +65,9 @@ class _StandInManager(ConfigManager):
 
 
 @pytest.fixture(autouse=True)
-def _clean_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run each test in an empty directory whose ``.env`` the boot audit reads, so no ambient one is audited."""
+def _empty_cwd_and_env_file_reading_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run each test in an empty working directory, so no ambient ``.env`` is audited, with env-file reading on, so
+    the boot audit reads the ``.env`` a test writes there."""
     monkeypatch.chdir(tmp_path)
     turn_env_file_reading_on(monkeypatch)
 
