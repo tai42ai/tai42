@@ -246,6 +246,31 @@ def test_the_identity_gate_runs_inside_invoke_on_the_supplied_arguments(monkeypa
     assert BODY_RUNS.get("five_fields") is None
 
 
+@pytest.mark.parametrize(("identity", "units"), [(None, "imperial"), (object(), "metric")], ids=["none", "bound"])
+def test_a_handle_whose_preset_is_registered_anew_runs_the_one_it_holds_or_under_an_identity_the_live_one(
+    identity: object | None, units: str, monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+) -> None:
+    async def authorized(*_: Any) -> None:
+        """Admit the call."""
+
+    async def report(city: str, units: str = "x") -> dict:
+        """Echo."""
+        return {"city": city, "units": units}
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+            app.tools.tool(force=True)(report)
+            await app.preset_manager.register("paris", "report", {"units": "imperial"}, [], "d")
+            engine = await _engine("paris")
+            await app.preset_manager.remove("paris")
+            await app.preset_manager.register("paris", "report", {"units": "metric"}, [], "d")
+            monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: identity)
+            monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", authorized)
+            assert await engine.call("paris", {"city": "p"}) == {"city": "p", "units": units}
+
+    asyncio.run(run())
+
+
 def test_a_body_failure_a_failed_terminal_and_an_unencodable_result_reach_the_model():
     async def run() -> None:
         async with app.app_context(_manifest()):

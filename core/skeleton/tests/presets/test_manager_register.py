@@ -48,8 +48,7 @@ def _secret_manifest() -> Manifest:
 
 def test_secret_preset_dispatch_returns_wrapper_intact_to_the_seam(versioning_pg: FakeVersioningPg):
     # A PRESET over a secret-returning tool run by name through the in-process seam
-    # returns the value with its SecretValue wrapper INTACT — the forwarding fn's
-    # re-entry of the parent tool's convert_result does not reveal in-process. This
+    # returns the value with its SecretValue wrapper INTACT. This
     # is the seam every recorder/adapter masks (and the sync door reveals): its mask
     # is a real transform here, not a no-op over already-revealed plaintext.
     from tai42_contract.secrets import SecretValue, contains_secrets
@@ -65,10 +64,7 @@ def test_secret_preset_dispatch_returns_wrapper_intact_to_the_seam(versioning_pg
     asyncio.run(run())
 
 
-def test_non_secret_preset_has_zero_drift(versioning_pg: FakeVersioningPg):
-    # A preset over a NON-secret tool keeps the exact ``_tool_result_value`` path: the
-    # armed gate stows nothing, and both a dict and a scalar preset return their plain
-    # values byte-for-byte, unchanged by the secret gate.
+def test_a_preset_over_a_tool_without_secrets_answers_what_the_tool_answers(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_secret_manifest()):
             mgr = app.preset_manager
@@ -76,8 +72,6 @@ def test_non_secret_preset_has_zero_drift(versioning_pg: FakeVersioningPg):
             await mgr.register("shout", "echo", {}, [], "Echo")
 
             assert await app.tools.run_tool("paris", {"city": "x"}) == {"city": "x", "units": "imperial"}
-            # A scalar preset return still unwraps through the wrap_result path to its
-            # bare value — no drift from the gate.
             assert await app.tools.run_tool("shout", {"text": "hi"}) == "hi"
 
     asyncio.run(run())
@@ -144,9 +138,8 @@ def test_secret_preset_output_schema_rejects_when_real_value_violates(versioning
 
 
 def test_non_secret_preset_output_schema_validates_structured_content(versioning_pg: FakeVersioningPg):
-    # A NON-secret preset's dispatch arms the gate but stows nothing, so the guard
-    # validates the structured content: a conforming result passes
-    # and a violating one is refused loudly, quoting the instance.
+    # The output schema judges the answer of a preset over a tool without secrets: a conforming
+    # one passes and a violating one is refused loudly, quoting the instance.
     from fastmcp.exceptions import ToolError
 
     conforming = {

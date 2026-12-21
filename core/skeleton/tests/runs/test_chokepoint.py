@@ -14,6 +14,7 @@ WHICH dispatches enter it (the outermost alone) is covered by
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -30,7 +31,7 @@ from tai42_contract.monitoring import (
     ambient_trace_context,
     get_ambient_trace_context,
 )
-from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
+from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot
@@ -38,11 +39,10 @@ from tai42_kit.monitoring import RunTraceRoot
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.monitoring import reset_monitoring
-from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin
+from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run, resume_origin, summed_usage
 from tai42_skeleton.settings.turn import TurnSettings
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.attribution import run_attribution
-from tai42_skeleton.tools.reveal_gate import note_secret_reveal
 
 from .._fakes.recording_monitoring import monitoring_app
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
@@ -551,6 +551,17 @@ async def test_a_run_that_reports_no_usage_writes_none_of_its_figures(wire):
     assert store.terminals[0]["usage"] == TokenUsage()
 
 
+def test_a_cost_sum_past_a_float_s_range_is_logged_and_left_out_and_the_tokens_still_summed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = TokenUsage(input_tokens=2, output_tokens=1, cost_usd=1e308)
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs"):
+        usage = summed_usage([report, report])
+    assert usage == TokenUsage(input_tokens=4, output_tokens=2)
+    [record] = caplog.records
+    assert record.getMessage() == "the cost of 2 usage reports overflows; it is left out of their usage"
+
+
 async def test_a_run_that_resumes_nothing_records_an_empty_list(wire):
     store = wire(store=RecordingRunIndexStore())
     async with _record("wx", 1, arguments={}) as run:
@@ -562,16 +573,6 @@ async def test_note_outside_any_record_is_a_no_op_never_raises():
     # No collector armed (a door driving a visit with no run record open): the note
     # records nothing and raises nothing — the designed no-record case.
     chokepoint.note_resumed_interaction("i-orphan")
-
-
-async def test_mcp_wire_park_records_parked(wire):
-    # The MCP edge recognizes a park from the SERIALIZED wire marker (no sentinel type
-    # in hand) and records it as ``parked`` with the marker's interaction id.
-    store = wire(store=RecordingRunIndexStore())
-    async with _record("wx", 1, arguments={}) as run:
-        run.observe_park("i-wire", output={"park": {"interaction_id": "i-wire"}})
-    assert store.terminals[0]["outcome"] == "parked"
-    assert store.terminals[0]["interaction_id"] == "i-wire"
 
 
 # -- the run's input and output on its root ----------------------------------
@@ -599,15 +600,6 @@ async def test_an_in_process_park_records_the_park_as_the_output(recording_monit
     assert _outputs(span) == [parked]
 
 
-async def test_a_wire_park_records_the_wire_marker_as_the_output(recording_monitoring, monkeypatch):
-    install_run_index_store(monkeypatch, RecordingRunIndexStore())
-    marker = {"park": {"interaction_id": "i-wire"}}
-    async with _record("wx", 1, arguments={"q": 1}) as run:
-        run.observe_park("i-wire", output=marker)
-    (span,) = recording_monitoring.writer.spans
-    assert _outputs(span) == [marker]
-
-
 async def test_a_dispatch_that_raises_after_observing_records_no_output(recording_monitoring, monkeypatch):
     install_run_index_store(monkeypatch, RecordingRunIndexStore())
 
@@ -630,19 +622,6 @@ async def test_a_run_left_unrecorded_by_a_failed_start_still_records_its_output(
         run.observe("ok")
     (span,) = recording_monitoring.writer.spans
     assert _outputs(span) == ["ok"]
-
-
-async def test_a_result_revealed_at_the_mcp_edge_is_recorded_as_the_secret_placeholder(
-    recording_monitoring, monkeypatch
-):
-    # The MCP edge observes the result after the reveal, so a secret in it is plaintext: the
-    # whole output is recorded as the placeholder, never the value.
-    install_run_index_store(monkeypatch, RecordingRunIndexStore())
-    async with _record("wx", 1, arguments={"q": 1}) as run:
-        note_secret_reveal()
-        run.observe({"token": "plain-text-secret"})
-    (span,) = recording_monitoring.writer.spans
-    assert _outputs(span) == [SECRET_PLACEHOLDER]
 
 
 async def test_an_in_process_result_keeps_its_secret_wrapper_for_the_writer_to_mask(recording_monitoring, monkeypatch):

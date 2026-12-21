@@ -128,7 +128,7 @@ def test_a_key_nothing_declares_is_named_with_its_place(
 @_DOORS
 def test_a_refusal_met_in_a_tools_body_names_the_tool_whose_arguments_were_refused(door: _Door) -> None:
     text, _ = _text(door, "relays", {"question": "q"})
-    framed = "Error calling tool 'relays': " if door is _by_handle else ""
+    framed = "" if door is _in_process else "Error calling tool 'relays': "
     assert text == f"{framed}Error calling tool 'tally': invalid arguments: {_RULES}"
 
 

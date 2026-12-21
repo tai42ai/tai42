@@ -19,20 +19,27 @@ from typing import Any
 import pytest
 from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
+from pydantic import BaseModel
 from tai42_contract.connectors.models import ResolvedConnection
+from tai42_contract.errors import ErrorKind
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
-from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import report_dispatch_usage
+from tai42_contract.secrets import SecretValue, unwrap_secrets
+from tai42_contract.tools import ClientToolError, ToolRetryPolicy, report_dispatch_usage
 from tai42_kit.time_testing import park_until_first_done, wait_reached
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.runs.nested_calls import entry_json
+from tai42_skeleton.runs.recorded_values import RowJson
 from tai42_skeleton.settings.turn import TurnSettings
+from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools import turn_budget as turn_budget_module
 from tai42_skeleton.tools.binding import dispatch as dispatch_module
-from tai42_skeleton.tools.reveal_gate import note_secret_reveal
+from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
+from .._fakes.mcp_call import edge_call
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.scripted_chat import answer, call
 from .._textless_errors import textless_errors
@@ -57,6 +64,10 @@ class _Live:
 
     def __str__(self) -> str:
         return "a live object"
+
+
+class _Made(BaseModel):
+    size: int
 
 
 @dataclass
@@ -177,10 +188,9 @@ async def platform(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Platform]:
             )
 
         @app.tools.tool(force=True)
-        async def revealing() -> str:
-            """Answer a secret in the clear, as an edge that revealed it does."""
-            note_secret_reveal()
-            return "s3cr3t in the clear"
+        async def over_mcp(tool: str) -> Any:
+            """Call a tool as a client of the platform's own server."""
+            return (await edge_call(tool, {"given": 1})).structured_content
 
         yield served
 
@@ -199,6 +209,27 @@ async def test_a_tool_called_by_a_tool_is_one_entry_of_the_run_s_row(platform: _
             "connection": None,
         }
     ]
+
+
+async def test_a_nested_call_s_result_is_reduced_by_its_own_dispatch_alone(
+    platform: _Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reduced: list[Any] = []
+    serialize = run_value.serialize_tool_result
+
+    def counted(result: Any, path: str = "$") -> Any:
+        reduced.append(result)
+        return serialize(result, path)
+
+    monkeypatch.setattr(run_value, "serialize_tool_result", counted)
+    await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": {"held": 1}}})
+    assert reduced == [{"held": 1}, {"held": 1}], "once for echo's return and once for relay's"
+    assert [entry["result"] for entry in platform.calls] == [{"held": 1}]
+
+
+def test_a_part_held_encoded_goes_into_the_entry_s_json_as_it_is() -> None:
+    entry = {"ok": True, "result": RowJson(b'{"held":  [1,2]}'), "error": 'it "broke"'}
+    assert entry_json(entry) == b'{"ok": true, "result": {"held":  [1,2]}, "error": "it \\"broke\\""}'
 
 
 async def test_a_tool_that_raises_leaves_its_error_s_text_on_the_run_s_row(platform: _Platform) -> None:
@@ -363,6 +394,24 @@ async def test_a_failed_call_is_an_entry_with_its_error_and_what_it_used_stays_o
     assert platform.terminal["connections"] == [entry["connection"]]
 
 
+async def test_a_call_whose_costs_add_up_past_a_float_s_range_answers_and_its_entry_and_row_hold_no_cost(
+    platform: _Platform,
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def overspend() -> str:
+        """Report two costs whose sum overflows."""
+        report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+        report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+        return "answered"
+
+    assert await platform.app.tools.run_tool("recover", {"tool": "overspend"}) == "answered"
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"], entry["result"], entry["cost_usd"]) == ("overspend", True, "answered", None)
+    assert platform.runs.outcomes == ["success"]
+    usage = platform.terminal["usage"]
+    assert (usage.input_tokens, usage.cost_usd) == (4, None)
+
+
 async def test_a_failed_call_s_error_is_recorded_with_the_characters_the_row_refuses_replaced(
     platform: _Platform,
 ) -> None:
@@ -407,23 +456,112 @@ async def test_a_live_argument_is_digested_by_its_text(platform: _Platform) -> N
     assert entry["arguments_digest"] == _digest({"given": "a live object"})
 
 
-async def test_a_result_an_edge_revealed_a_secret_in_is_recorded_as_the_placeholder(platform: _Platform) -> None:
-    await platform.app.tools.run_tool("relay", {"tool": "revealing"})
+async def test_a_nested_call_over_mcp_records_the_runs_value_its_secret_masked_where_the_client_reads_it(
+    platform: _Platform,
+) -> None:
+    assert await platform.app.tools.run_tool("over_mcp", {"tool": "take"}) == {"token": "0ther-s3cr3t"}
     [entry] = platform.calls
-    assert entry["result"] == "[secret]"
+    assert entry["result"] == {"token": "[secret]"}
 
 
-@pytest.mark.parametrize("payload", ["cut\x00off", float("nan")])
+async def test_a_result_holding_a_nul_is_in_its_entry(platform: _Platform) -> None:
+    await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": "cut\x00off"}})
+    [entry] = platform.calls
+    assert entry["result"] == "cut\x00off"
+
+
+async def test_a_preset_s_result_is_the_one_its_tool_gives_called_directly_its_secret_wrapped_for_the_caller(
+    platform: _Platform,
+) -> None:
+    @platform.app.tools.tool(force=True)
+    async def mixed(payload: int = 0) -> Any:
+        """Answer a picture, a secret and a model."""
+        return [Image(data=b"png", format="png"), SecretValue("s3cr3t"), _Made(size=payload)]
+
+    await platform.app.preset_manager.register("mixed_preset", "mixed", {"payload": 1}, [], "Mixed, sized 1")
+    for tool, arguments in (("mixed", {"payload": 1}), ("mixed_preset", {})):
+        answered = await platform.app.tools.run_tool(tool, arguments)
+        assert isinstance(answered[1], SecretValue)
+        assert unwrap_secrets(answered) == [_RESULTS["picture"], "s3cr3t", {"size": 1}]
+        platform.runs.starts.clear()
+        platform.runs.terminals.clear()
+        await platform.app.tools.run_tool("relay", {"tool": tool, "arguments": arguments})
+        [entry] = platform.calls
+        assert entry["result"] == [_RESULTS["picture"], "[secret]", {"size": 1}]
+
+
+async def test_a_preset_whose_tool_s_secret_bearing_return_cannot_be_encoded_ends_as_the_tool_called_directly(
+    platform: _Platform,
+) -> None:
+    runs_of_the_body: list[int] = []
+    retries_the_refusal = ToolRetryPolicy(max_attempts=2, idempotent=True, retryable=(ErrorKind.BAD_INPUT,))
+
+    @platform.app.tools.tool(force=True, retry=retries_the_refusal)
+    async def unencodable(payload: int = 0) -> Any:
+        """Answer a secret beside an object JSON cannot take."""
+        runs_of_the_body.append(payload)
+        return {"token": SecretValue("s3cr3t"), "live": _Live()}
+
+    await platform.app.preset_manager.register("unencodable_preset", "unencodable", {"payload": 1}, [], "Payload 1")
+    for tool, arguments in (("unencodable", {"payload": 1}), ("unencodable_preset", {})):
+        refusal = f"tool {tool!r} produced a result that cannot be JSON-encoded at $.live"
+        for held in (runs_of_the_body, platform.runs.starts, platform.runs.terminals):
+            held.clear()
+        with pytest.raises(ToolResultEncodingError) as refused:
+            await platform.app.tools.run_tool("relay", {"tool": tool, "arguments": arguments})
+        assert str(refused.value) == refusal
+        [entry] = platform.calls
+        assert (entry["ok"], entry["error"], entry["attempts"]) == (False, refusal, [_ANSWERED])
+        assert runs_of_the_body == [1]
+
+        [handle] = await platform.app.tools.get_client_tools([tool])
+        with pytest.raises(ClientToolError) as handed:
+            await handle.invoke(arguments)
+        assert str(handed.value) == refusal
+        assert runs_of_the_body == [1, 1]
+
+
+async def test_an_agent_s_call_of_a_preset_records_the_value_its_output_stage_made(platform: _Platform) -> None:
+    @platform.app.tools.tool(force=True)
+    async def asks_an_agent_tool() -> Any:
+        """Call the preset as an agent engine does."""
+        [handle] = await platform.app.tools.get_client_tools(["mapped_preset"])
+        return await handle.invoke({})
+
+    fixed = {"payload": {"k": "v"}}
+    await platform.app.preset_manager.register("mapped_preset", "echo", fixed, [], "The k of it", output_map=".k")
+    assert await platform.app.tools.run_tool("asks_an_agent_tool", {}) == "v"
+    [entry] = platform.calls
+    assert (entry["name"], entry["result"]) == ("mapped_preset", "v")
+
+
+async def test_a_call_naming_no_tool_is_an_entry_with_its_name_as_a_failure_s_text_is_recorded(
+    platform: _Platform,
+) -> None:
+    with pytest.raises(UnknownToolError):
+        await platform.app.tools.run_tool("relay", {"tool": "cut\x00off \ud83d"})
+    assert platform.runs.outcomes == ["error"]
+    [entry] = platform.calls
+    assert (entry["name"], entry["ok"]) == ("cut\ufffdoff \ufffd", False)
+
+
+@pytest.mark.parametrize("payload", [10**4400, float("nan")], ids=["an integer past the digits read back", "nan"])
 async def test_a_result_the_row_cannot_hold_is_logged_and_left_out_of_its_entry(
     platform: _Platform, caplog: pytest.LogCaptureFixture, payload: Any
 ) -> None:
+    @platform.app.tools.tool(force=True)
+    async def measure() -> Any:
+        """Answer the payload."""
+        return payload
+
     with caplog.at_level(logging.WARNING, logger="tai42_skeleton.runs"):
-        await platform.app.tools.run_tool("relay", {"tool": "echo", "arguments": {"payload": payload}})
+        await platform.app.tools.run_tool("relay", {"tool": "measure"})
     assert platform.runs.outcomes == ["success"]
     [entry] = platform.calls
-    assert (entry["name"], entry["ok"]) == ("echo", True)
+    assert (entry["name"], entry["ok"]) == ("measure", True)
     assert "result" not in entry
-    assert [record.getMessage() for record in caplog.records] == ["the result of nested call 'echo' cannot be recorded"]
+    [record] = caplog.records
+    assert record.getMessage() == "the result of nested call 'measure' cannot be recorded"
 
 
 async def test_a_call_that_paused_is_an_entry_holding_its_pause(platform: _Platform) -> None:

@@ -1,7 +1,7 @@
 """A stateful fake Postgres for the runs-index store tests.
 
 Mirrors the versioned-document store test pattern: an in-memory stand-in that models
-the single ``run_index`` table and interprets the store's SQL by normalized prefix,
+the ``run_index`` and ``run_calls`` tables and interprets the store's SQL by normalized prefix,
 monkeypatched over the pooled ``client_ctx``. It is faithful to the Postgres semantics
 the store leans on:
 
@@ -19,6 +19,8 @@ the store leans on:
   most ``limit`` rows;
 * the ``order_key`` column takes a random UUID at insert, as its ``gen_random_uuid()`` default does;
 * ``UPDATE ... attempts = COALESCE(%s::jsonb, attempts)`` likewise sets the attempts;
+* a nested call's entry is inserted for a run the table holds, and for no other; a run's entries are read in the
+  order they were inserted and go with the run (``ON DELETE CASCADE``);
 * each usage figure of the terminal write is added to the row's, a NULL on either side keeping the other.
 
 Timestamps written as ISO strings are parsed to ``datetime`` so range filters, order,
@@ -28,6 +30,7 @@ and the prune cutoff compare as the real ``timestamptz`` column would; reads yie
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -68,7 +71,6 @@ _COLUMNS = (
     "input_tokens",
     "output_tokens",
     "attempts",
-    "calls",
     "connections",
     "resumed_interactions",
     "order_key",
@@ -153,7 +155,6 @@ class _FakeCursor:
                     # The JSONB NOT NULL DEFAULT '[]' columns are left at their default by the
                     # START insert (the SQL never names them).
                     "attempts": [],
-                    "calls": [],
                     "connections": [],
                     "resumed_interactions": [],
                     "order_key": str(uuid.uuid4()),
@@ -169,7 +170,6 @@ class _FakeCursor:
                 resumed_interactions,
                 attempts,
                 connections,
-                calls,
                 cost_usd,
                 input_tokens,
                 output_tokens,
@@ -192,12 +192,18 @@ class _FakeCursor:
                         r["attempts"] = attempts.obj
                     if connections is not None:
                         r["connections"] = connections.obj
-                    if calls is not None:
-                        r["calls"] = calls.obj
                     r["cost_usd"] = _added(r["cost_usd"], cost_usd)
                     r["input_tokens"] = _added(r["input_tokens"], input_tokens)
                     r["output_tokens"] = _added(r["output_tokens"], output_tokens)
                     self.rowcount = 1
+        elif norm.startswith("INSERT INTO run_calls"):
+            entry, run_id = params
+            if any(r["run_id"] == run_id for r in pg.rows):
+                pg.calls.append((run_id, json.loads(entry.dumps(entry.obj))))
+                self.rowcount = 1
+        elif norm.startswith("SELECT run_id, entry FROM run_calls WHERE run_id = ANY(%s)"):
+            (run_ids,) = params
+            self._all = [(run_id, entry) for run_id, entry in pg.calls if run_id in run_ids]
         elif norm.startswith("SELECT run_id, kind, door") and norm.endswith("FROM run_index WHERE run_id = %s"):
             (run_id,) = params
             self._all = [tuple(r[column] for column in _COLUMNS) for r in pg.rows if r["run_id"] == run_id]
@@ -234,6 +240,8 @@ class _FakeCursor:
             keep = [r for r in pg.rows if not (r["started_at"] < cutoff)]
             self.rowcount = len(pg.rows) - len(keep)
             pg.rows = keep
+            kept = {r["run_id"] for r in keep}
+            pg.calls = [(run_id, entry) for run_id, entry in pg.calls if run_id in kept]
         else:
             raise AssertionError(f"unhandled SQL in fake: {norm!r}")
         return self
@@ -260,10 +268,11 @@ class _FakeConn:
 
 
 class FakeRunIndexPg:
-    """In-memory stand-in for the single ``run_index`` table."""
+    """In-memory stand-in for the ``run_index`` table and its ``run_calls``, each entry beside its run's id."""
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        self.calls: list[tuple[str, Any]] = []
         self.executed: list[str] = []
 
     def connection(self) -> _FakeConn:

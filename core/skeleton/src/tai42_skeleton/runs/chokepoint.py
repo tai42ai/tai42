@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
@@ -66,7 +67,6 @@ from typing import Any
 
 from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
-from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import collect_dispatch_usage
 from tai42_kit.db import component_store_configured
 from tai42_kit.interactions.park_index import DriveInProgressError
@@ -77,7 +77,6 @@ from tai42_skeleton.runs.models import RunKind, RunOutcome
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls
 from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.runs.store import get_run_index_store
-from tai42_skeleton.tools.reveal_gate import secret_was_revealed
 from tai42_skeleton.tools.turn_budget import spent_budget_error
 
 logger = logging.getLogger(__name__)
@@ -223,12 +222,19 @@ def _summed[N: (int, float)](figures: Sequence[N | None]) -> N | None:
 
 
 def summed_usage(reports: Sequence[TokenUsage]) -> TokenUsage:
-    """The usage ``reports`` add up to, each figure the sum of the reports that gave it, ``None`` where none did."""
+    """The usage ``reports`` add up to, each figure the sum of the reports that gave it, ``None`` where none did.
+
+    A cost sum that overflows is left out, and logged: the usage holds without it.
+    """
+    cost_usd = _summed([report.cost_usd for report in reports])
+    if cost_usd is not None and not math.isfinite(cost_usd):
+        logger.warning("the cost of %d usage reports overflows; it is left out of their usage", len(reports))
+        cost_usd = None
     return TokenUsage(
         input_tokens=_summed([report.input_tokens for report in reports]),
         output_tokens=_summed([report.output_tokens for report in reports]),
         total_tokens=_summed([report.total_tokens for report in reports]),
-        cost_usd=_summed([report.cost_usd for report in reports]),
+        cost_usd=cost_usd,
     )
 
 
@@ -300,22 +306,11 @@ class RunRecord:
             self.outcome = "success"
             self.interaction_id = None
 
-    def observe_park(self, interaction_id: str, *, output: object) -> None:
-        """Record a park recognized from a SERIALIZED dispatch result, by its interaction id.
-
-        Used at the MCP wire marker, where the sentinel type is not available; ``output`` is the
-        serialized result that carried the marker, the run's output.
-        """
-        self.observed = True
-        self.output = output
-        self.outcome = "parked"
-        self.interaction_id = interaction_id
-
 
 def _record_run_output(root: RunTraceRoot, record: RunRecord) -> None:
-    """Record ``record``'s observed output on ``root``: the placeholder when the MCP edge revealed a secret in it."""
+    """Record ``record``'s observed output on ``root``."""
     if record.observed:
-        root.record_output(SECRET_PLACEHOLDER if secret_was_revealed() else record.output)
+        root.record_output(record.output)
 
 
 @asynccontextmanager

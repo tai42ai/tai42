@@ -1,26 +1,24 @@
-"""What the client-tool handle hands of a tool's result that holds a media, on both of its branches.
+"""What the client-tool handle hands of a tool's result that holds a media, for a tool and a preset over it.
 
-One tool, ``media_probe``, is called through its own handle (the function branch) and through a
-registered preset over it (the transformed branch). A result holding a media block and no error is
-handed as its MCP content on both; an error result as its whole envelope with its ``isError``; any
-other result as the value ``run_tool`` makes of it. On the function branch a media content block
-nested inside a value is refused, naming its place in the whole return. ``run_tool`` reads each
-media item of a returned list or tuple as its block's JSON and refuses a media nested deeper.
+One tool, ``media_probe``, is called through its own handle and through the handle of a registered
+preset over it. A result holding a media block and no error is handed as its MCP content by both; an
+error result as its whole envelope with its ``isError``; any other result as the value ``run_tool``
+makes of it, in which a media, wherever it sits, is its block's JSON at its place.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import pydantic_core
 import pytest
 from fastmcp import Client
 from mcp.types import ContentBlock, TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import ClientTool, ClientToolError
+from tai42_contract.tools import ClientTool
 from tests.tools._client_media_fixtures import (
     CASES,
     STRUCTURED,
@@ -29,11 +27,11 @@ from tests.tools._client_media_fixtures import (
     image_block,
     link_block,
     text_block,
+    text_resource_block,
 )
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.mcp_surface import clean_server
 
@@ -85,7 +83,7 @@ def _lead(text: str) -> TextContent:
 
 _IMAGE = image().to_image_content()
 
-# Each case's MCP content, handed alike on both branches.
+# Each case's MCP content, handed alike for the tool and the preset.
 _MEDIA_CONTENT: dict[str, list[ContentBlock]] = {
     "image": [_IMAGE],
     "audio": [CASES["audio"]().to_audio_content()],
@@ -177,13 +175,11 @@ def test_run_tool_keeps_a_secret_beside_an_image_wrapped(preset_manager_restored
 
 
 @pytest.mark.parametrize(
-    ("case", "path"),
-    [("image_beside_list_image", "$[1][0]"), ("image_beside_mapping_image", "$[1].img")],
+    ("case", "inner"),
+    [("image_beside_list_image", [_IMAGE_JSON]), ("image_beside_mapping_image", {"img": _IMAGE_JSON})],
 )
-def test_run_tool_refuses_a_media_nested_in_an_item_naming_its_place(case: str, path: str, preset_manager_restored):
-    with pytest.raises(ToolResultEncodingError) as caught:
-        _function_run_value(case)
-    assert str(caught.value) == f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at {path}"
+def test_run_tool_reads_a_media_nested_in_an_item_as_its_blocks_json(case: str, inner: Any, preset_manager_restored):
+    assert _run_tool_values(case) == ([_IMAGE_JSON, inner],) * 2
 
 
 def test_the_mcp_edge_carries_the_lead_text_beside_the_structured_content():
@@ -220,74 +216,40 @@ def test_an_error_result_is_handed_as_its_whole_envelope_on_both_branches(case: 
 
 
 @pytest.mark.parametrize(
-    ("case", "path"),
+    ("case", "value"),
     [
-        ("mapping_image", "$.img"),
-        ("image_beside_mapping_image", "$[1].img"),
-        ("image_beside_list_image", "$[1][0]"),
+        ("mapping_image", {"img": _IMAGE_JSON}),
+        ("mapping_audio_block", {"clip": to_jsonable_python(audio_block())}),
+        ("model_image_block", {"shot": _IMAGE_JSON}),
+        ("dataclass_image_block", {"shot": _IMAGE_JSON}),
+        ("list_in_list_image_block", [[_IMAGE_JSON]]),
+        ("mapping_text_resource", {"note": to_jsonable_python(text_resource_block())}),
     ],
 )
-def test_a_media_nested_in_a_value_cannot_be_json_encoded_on_the_function_branch(
-    case: str, path: str, preset_manager_restored
+def test_a_media_nested_in_a_value_is_handed_as_the_json_at_its_place_on_both_branches(
+    case: str, value: Any, preset_manager_restored
 ):
-    async def body(handles: dict[str, ClientTool]) -> None:
-        with pytest.raises(ClientToolError) as caught:
-            await handles[_TOOL].invoke({"case": case})
-        assert str(caught.value) == f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at {path}"
-
-    _within_handles(body)
-
-
-def test_a_media_nested_beside_an_image_through_the_preset_is_its_conversions_content(preset_manager_restored):
-    async def body(handles: dict[str, ClientTool]) -> Any:
-        return await handles[_PRESET].invoke({"case": "image_beside_mapping_image"})
-
-    by_preset = _within_handles(body)
-    assert [type(block).__name__ for block in by_preset] == ["ImageContent", "TextContent"]
-    assert by_preset[0] == _IMAGE
-
-
-def _as_json(case: str) -> Any:
-    return to_jsonable_python(CASES[case]())
-
-
-def _as_json_text(case: str) -> str:
-    return pydantic_core.to_json(CASES[case]()).decode()
+    assert _handed_on_both_branches(case) == (value, value)
 
 
 @pytest.mark.parametrize(
-    ("case", "path", "through_preset"),
+    ("case", "inner"),
     [
-        ("mapping_audio_block", "$.clip", lambda: _as_json("mapping_audio_block")),
-        ("model_image_block", "$.shot", lambda: _as_json("model_image_block")),
-        ("dataclass_image_block", "$.shot", lambda: _as_json("dataclass_image_block")),
-        ("list_in_list_image_block", "$[0][0]", lambda: _as_json_text("list_in_list_image_block")),
-        ("mapping_text_resource", "$.note", lambda: _as_json("mapping_text_resource")),
-        (
-            "image_beside_mapping_image_block",
-            "$[1].thumb",
-            lambda: [_IMAGE, text_block(pydantic_core.to_json({"thumb": image_block()}).decode())],
-        ),
+        ("image_beside_mapping_image", {"img": _IMAGE_JSON}),
+        ("image_beside_list_image", [_IMAGE_JSON]),
+        ("image_beside_mapping_image_block", {"thumb": _IMAGE_JSON}),
     ],
 )
-def test_a_nested_media_content_block_is_refused_on_the_function_branch_naming_its_place(
-    case: str, path: str, through_preset: Callable[[], Any], preset_manager_restored
+def test_a_media_nested_beside_a_returned_media_is_in_the_text_of_its_value_on_both_branches(
+    case: str, inner: Any, preset_manager_restored
 ):
-    async def body(handles: dict[str, ClientTool]) -> Any:
-        with pytest.raises(ClientToolError) as caught:
-            await handles[_TOOL].invoke({"case": case})
-        assert str(caught.value) == (
-            f"tool {_TOOL!r} produced a result with a media content block nested at {path}: "
-            "a media content block is returned alone or as an item of a list"
-        )
-        return await handles[_PRESET].invoke({"case": case})
-
-    # Through the preset the conversion writes the nested block into a text or a value, as it does today.
-    assert _within_handles(body) == through_preset()
+    for picture, text in _handed_on_both_branches(case):
+        assert picture == _IMAGE
+        assert json.loads(text.text) == inner
 
 
 @pytest.mark.parametrize("case", ["mapping_link", "mapping_secret_image_block"])
-def test_a_nested_link_and_a_wrapped_secret_are_not_refused(case: str, preset_manager_restored):
+def test_a_nested_link_and_a_wrapped_secret_are_handed_in_the_value(case: str, preset_manager_restored):
     by_function, _ = _handed_on_both_branches(case)
     assert isinstance(by_function, dict)
 

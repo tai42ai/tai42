@@ -91,14 +91,17 @@ class MetricsCapability(BaseModel):
 
 
 class TokenUsage(BaseModel):
-    """Token counts and cost of one model call; each field is ``None`` when the producer did not report it."""
+    """Token counts and cost of one model call; each field is ``None`` when the producer did not report it.
+
+    A cost that is not finite is refused.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
-    cost_usd: float | None = None
+    cost_usd: float | None = Field(default=None, allow_inf_nan=False)
 
 
 @runtime_checkable

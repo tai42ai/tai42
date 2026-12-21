@@ -62,6 +62,13 @@ def _connection_parameter(config: TaiMCPConfig, tool: "mcp.types.Tool") -> Param
     )
 
 
+def _refuse_unread_options(options: dict[str, Any]) -> None:
+    """Raise ``TypeError`` where ``options`` name an option of fastmcp's tool that no run of a tool reads."""
+    for option in ("timeout", "run_in_thread"):
+        if option in options:
+            raise TypeError(f"a tool takes no {option!r} option: no run of a tool reads one")
+
+
 class _RegistrationMixin(_BranchBindingMixin):
     """Registers tools/toolkits/remote-MCP tools onto the live server and exposes the tool-info registry surface."""
 
@@ -76,6 +83,7 @@ class _RegistrationMixin(_BranchBindingMixin):
         extras_keys: frozenset[str] | None = None,
         **kwargs,
     ) -> Any:
+        _refuse_unread_options(kwargs)
         func_to_register = None
         decorator_args = args
 
@@ -157,6 +165,7 @@ class _RegistrationMixin(_BranchBindingMixin):
         return self._template_refs_registry.get(name)
 
     def toolkit(self, *args, **kwargs):
+        _refuse_unread_options(kwargs)
         func_to_register = None
         decorator_args = args
 

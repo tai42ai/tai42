@@ -24,9 +24,9 @@ from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools.run_value import (
     ToolResultEncodingError,
     UnencodableLeafError,
-    _jsonable_or_keep_walkable,
     _walk_lone_surrogate,
     find_lone_surrogate,
+    serialize_tool_result,
 )
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
@@ -92,11 +92,11 @@ def test_reducer_signals_an_unencodable_model_leaf_with_its_path() -> None:
     # A leaf ``to_jsonable_python`` cannot render (a model holding a surrogate dict key) surfaces
     # as ``UnencodableLeafError`` carrying the leaf's path — without deep-reducing the model.
     with pytest.raises(UnencodableLeafError) as top:
-        _jsonable_or_keep_walkable(_SurrogateKeyModel(data={_LONE_SURROGATE: "v"}))
+        serialize_tool_result(_SurrogateKeyModel(data={_LONE_SURROGATE: "v"}))
     assert top.value.path == "$"
 
     with pytest.raises(UnencodableLeafError) as nested:
-        _jsonable_or_keep_walkable({"payload": _SurrogateKeyModel(data={_LONE_SURROGATE: "v"})})
+        serialize_tool_result({"payload": _SurrogateKeyModel(data={_LONE_SURROGATE: "v"})})
     assert nested.value.path == "$.payload"
 
 

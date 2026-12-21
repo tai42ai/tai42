@@ -1,4 +1,4 @@
-"""The nested calls of a run: one entry per call, collected in memory and written on the run's row.
+"""The nested calls of a run: one entry per call, collected in memory and written beside the run's row.
 
 A nested dispatch opens no row of its own. Whoever holds the row arms :func:`collecting_nested_calls` around the
 dispatch it records; every nested dispatch inside it, at any depth, adds its entry to that one list as it ends.
@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from tai42_skeleton.runs.recorded_values import error_text, json_value, recordable, row_value
+from tai42_skeleton.runs.recorded_values import RowJson, error_text, json_value, recordable, row_json
 
 # One shared list: a task created inside the armed block runs on a copy of the context and adds to the same list.
 _nested_calls: ContextVar[list[dict[str, Any]] | None] = ContextVar("tai42_nested_calls", default=None)
@@ -75,12 +75,12 @@ def recorded_digest(name: str, arguments: Mapping[str, Any]) -> str | None:
     return recordable(_called(name), "arguments_digest", arguments_digest, arguments).get("arguments_digest")
 
 
-def recorded_result(name: str, result: Any, value_of: Callable[[Any], Any]) -> dict[str, Any]:
-    """The outcome of nested call ``name`` that answered ``result``, recorded as the value ``value_of`` reads of it.
+def recorded_result(name: str, result: Any) -> dict[str, Any]:
+    """The outcome of nested call ``name`` that answered ``result``.
 
-    A result the row cannot hold is left out.
+    The result is held as the JSON the entry's write sends. A result the entry cannot hold is left out.
     """
-    return {"ok": True, **recordable(_called(name), "result", lambda given: row_value(value_of(given)), result)}
+    return {"ok": True, **recordable(_called(name), "result", row_json, result)}
 
 
 def recorded_error(error: BaseException) -> dict[str, Any]:
@@ -115,10 +115,30 @@ def nested_call_entry(
     }
 
 
+def _part_json(part: Any) -> bytes:
+    return (part if isinstance(part, RowJson) else row_json(part)).encoded
+
+
+def _pieces(entry: Mapping[str, Any]) -> Iterator[bytes]:
+    yield b"{"
+    for place, (name, part) in enumerate(entry.items()):
+        yield b", " if place else b""
+        yield _part_json(name)
+        yield b": "
+        yield _part_json(part)
+    yield b"}"
+
+
+def entry_json(entry: Mapping[str, Any]) -> bytes:
+    """``entry`` as the JSON its row takes; a part held encoded goes in as it is, copied once."""
+    return b"".join(_pieces(entry))
+
+
 __all__ = [
     "arguments_digest",
     "collecting_nested_calls",
     "engine_call",
+    "entry_json",
     "nested_call_entry",
     "open_nested_calls",
     "recorded_digest",

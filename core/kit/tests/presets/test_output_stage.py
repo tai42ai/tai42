@@ -55,12 +55,9 @@ async def test_a_map_over_a_secret_bearing_value_is_refused_before_jq_runs(monke
 
     monkeypatch.setattr(output_stage, "run_jq_first", _never)
     stage = PresetOutputStage(preset="p", output_map=".token")
-    for value, carries in (({"token": SecretValue("tok-secret")}, False), ({"token": "plain-but-revealed"}, True)):
-        with pytest.raises(PresetOutputError) as caught:
-            await run_output_stage(stage, value, carries_secret=carries)
-        assert str(caught.value) == "preset 'p' output map cannot run over a result that carries a secret"
-        assert "tok-secret" not in str(caught.value)
-        assert "plain-but-revealed" not in str(caught.value)
+    with pytest.raises(PresetOutputError) as caught:
+        await run_output_stage(stage, {"token": SecretValue("tok-secret")})
+    assert str(caught.value) == "preset 'p' output map cannot run over a result that carries a secret"
 
 
 async def test_a_conforming_secret_bearing_value_is_validated_unwrapped_and_returned_sealed() -> None:
@@ -83,14 +80,6 @@ async def test_a_secret_bearing_mismatch_reads_the_value_free_text() -> None:
     assert "tok-x" not in repr(caught.value)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
-
-
-async def test_a_revealed_secret_mismatch_reads_the_value_free_text() -> None:
-    stage = PresetOutputStage(preset="p", output_schema=_TOKEN_SCHEMA)
-    with pytest.raises(PresetOutputError) as caught:
-        await run_output_stage(stage, {"token": "tok-x"}, carries_secret=True)
-    assert "tok-x" not in str(caught.value)
-    assert str(caught.value).endswith("breaks the schema's 'minLength' rule: 6 (the value is not shown)")
 
 
 async def test_a_plain_mismatch_quotes_the_instance_and_chains_nothing() -> None:

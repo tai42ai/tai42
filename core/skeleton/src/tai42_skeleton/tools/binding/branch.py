@@ -19,6 +19,7 @@ from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
@@ -207,11 +208,11 @@ class _BranchBindingMixin(_ToolBindingBase):
         orig_desc = kwargs.pop("description", None) or (func.description if is_obj else inspect.getdoc(func))
 
         # The base tool's declared OUTPUT schema, which a shape-preserving branch that declares
-        # none of its own inherits. A transformed tool advertises its own; any other base's is
+        # none of its own inherits. A preset advertises its own; any other base's is
         # derived from its callable (the base is bound AFTER its branches, so it is not yet a
         # registered Tool to read from).
         resolve_branch_base: Callable[[], Callable[..., Any]]
-        if isinstance(func, TransformedTool):
+        if isinstance(func, PresetTool):
             resolve_branch_base = partial(self._branch_base_callable, func)
             base_output_schema = func.output_schema
         else:
@@ -420,17 +421,16 @@ class _BranchBindingMixin(_ToolBindingBase):
     def _branch_base_callable(self, tool_obj: Tool) -> Callable[..., Any]:
         """The callable an extension branch wraps when the bound base is a prebuilt Tool object.
 
-        A ``FunctionTool`` exposes its real ``fn`` directly. A ``TransformedTool`` has no plain
+        A ``FunctionTool`` exposes its real ``fn`` directly. A ``PresetTool`` has no plain
         callable (its ``fn`` takes one opaque ``**kwargs`` and returns a ``ToolResult``), so a
         branch wraps its typed runner (:func:`transformed_tool_runner`): it presents the
-        transformed tool's arguments and runs the transformed tool itself, so a branch call gets
-        what a call of the tool gets. Anything else has no branchable body and raises loudly.
+        preset's arguments, runs the preset itself and returns the preset's return, so a branch wraps
+        it as it wraps a base's function. Anything else has no branchable body and raises loudly.
         """
         if isinstance(tool_obj, FunctionTool):
             return tool_obj.fn
-        if isinstance(tool_obj, TransformedTool):
+        if isinstance(tool_obj, PresetTool):
             return transformed_tool_runner(tool_obj, lambda: self._fast_mcp)
         raise TypeError(
-            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: "
-            "expected a FunctionTool or TransformedTool"
+            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: expected a FunctionTool or PresetTool"
         )

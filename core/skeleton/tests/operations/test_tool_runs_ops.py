@@ -615,10 +615,8 @@ async def test_background_run_masks_wrapped_secrets_in_the_stored_record(wired):
 
 
 async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired, as_the_platform):
-    # A PRESET run by name through the in-process dispatch. Its forwarding fn
-    # re-enters the parent tool's convert_result in-process,
-    # which must NOT reveal here — the wrapper has to survive to the background recorder
-    # so the durable record carries the placeholder, never the real secret.
+    # A PRESET run by name through the in-process dispatch: its base's wrapped secret
+    # reaches the background recorder wrapped, so the durable record carries the placeholder, never the real secret.
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.manifest import Manifest
 

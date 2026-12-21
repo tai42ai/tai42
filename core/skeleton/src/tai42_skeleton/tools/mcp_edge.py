@@ -1,9 +1,9 @@
 """The MCP edge of the tool path: ``tools/call`` through the ``run_tool`` seam, and the park on ``tools/list``.
 
 An MCP ``tools/call`` is one more door into the one ``ToolBinding.run_tool`` seam: the edge's
-middleware hands the seam the call in the wire's own form (:class:`_McpToolCall` — fastmcp's
-``Tool.run`` producing the ``ToolResult``, and the wire markers read back as the dispatch's
-outcome), so the gate, the door admission, the runs-index row, the authorization and the retry
+middleware hands the seam the call in the wire's own form (:class:`_McpToolCall` — the tools the
+called server serves, and the ``ToolResult`` made of the run's value, :func:`wire_result`), so the
+gate, the door admission, the runs-index row, the authorization, the retry and the value itself
 are the seam's, never the edge's. On ``tools/list`` the edge advertises the park markers beside
 the declared output schema of every tool that can pause, so an MCP client's schema validation
 accepts a park.
@@ -15,31 +15,28 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.exceptions import NotFoundError, ToolError
 from fastmcp.server.middleware import Middleware
+from fastmcp.tools.base import ToolResult
+from mcp.types import CallToolResult, TextContent
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_SCHEMA,
     RESUME_HANDED_OFF_MARKER_SCHEMA,
     SUSPENDED_INTERACTION_MARKER_SCHEMA,
-    ResumeBuffered,
-    ResumeHandedOff,
+    ParkSignal,
+    RunEnd,
+    RunTerminalFailed,
 )
-from tai42_kit.interactions.park_marker import (
-    carries_park_marker,
-    carries_resume_handed_off_marker,
-    read_resume_buffered_marker,
-    read_suspended_interaction_marker,
-)
+from tai42_contract.secrets import unwrap_secrets
+from tai42_kit.interactions.park_marker import carries_park_marker
+from tai42_kit.media import holds_media_content
 
-from tai42_skeleton.tools.binding.argument_refusal import wording_refused_arguments
-from tai42_skeleton.tools.binding.transformed_run import refuse_unpresented_arguments
+from tai42_skeleton.tools.binding.door_call import BodyFailureNote
+from tai42_skeleton.tools.binding.in_process_run import output_mapped
+from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
-from tai42_skeleton.tools.run_value import (
-    UnencodableLeafError,
-    _jsonable_or_keep_walkable,
-    _tool_result_value,
-    find_lone_surrogate,
-)
+from tai42_skeleton.tools.run_value import content_form
+from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
@@ -77,31 +74,6 @@ def _mcp_call_subject(context: MiddlewareContext[Any]) -> StateSubject | None:
     return StateSubject.model_validate(raw) if raw is not None else None
 
 
-def _refuse_unencodable_mcp_result(name: str, result: Any) -> None:
-    """Raise a fastmcp ``ToolError`` if the MCP ``tools/call`` ``result`` cannot be JSON-encoded.
-
-    Walks the ``ToolResult``'s structured content and every content block's JSON-reduced form
-    for a lone UTF-16 surrogate — either carries the tool's reduced return — and, on a hit,
-    raises the edge's own tool-error type naming the tool and the offending JSON path, before
-    fastmcp's wire serialization would throw an unnamed transport error on the same value.
-    """
-    from fastmcp.exceptions import ToolError
-
-    path = find_lone_surrogate(getattr(result, "structured_content", None))
-    if path is None:
-        for block in getattr(result, "content", None) or ():
-            # A block the reducer cannot render surfaces as ``UnencodableLeafError`` carrying its
-            # path; a surrogate it kept walkable is found by the detector. Either names the leaf.
-            try:
-                path = find_lone_surrogate(_jsonable_or_keep_walkable(block))
-            except UnencodableLeafError as exc:
-                path = exc.path
-            if path is not None:
-                break
-    if path is not None:
-        raise ToolError(f"tool {name!r} produced a result that cannot be JSON-encoded at {path}")
-
-
 # fastmcp's result-wrap flag: a declared schema carrying it wraps a non-object return under
 # ``properties.result``, and fastmcp's client unwraps by reading this flag and that property at the
 # schema ROOT.
@@ -136,64 +108,100 @@ def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
     return composed
 
 
-class _McpToolCall:
-    """The MCP ``tools/call`` in the wire's own form, as the ``run_tool`` seam dispatches it."""
+def _is_wire_object(returned: Any) -> bool:
+    """Whether the body ``returned`` what the wire has its own object for: a park or a call's result."""
+    if isinstance(returned, CallToolResult):
+        return returned.isError
+    return isinstance(returned, ParkSignal | ToolResult)
 
-    def __init__(
-        self,
-        binding: ToolBinding,
-        context: MiddlewareContext[Any],
-        call_next: Callable[[MiddlewareContext[Any]], Awaitable[Any]],
-    ) -> None:
-        """Bind the binding the call goes through, its middleware context and fastmcp's chain, which runs the tool."""
+
+def wire_result(tool: Tool, returned: Any, value: Any) -> ToolResult:
+    """The result a client reads of a run of ``tool`` whose body ``returned`` and whose run's value is ``value``.
+
+    A return the wire has its own object for is that object, made by its base tool. A run's end answers the result
+    it holds, as its base tool answers it; the end itself is the platform's alone. Any other run is ``value`` under
+    ``tool``'s advertised schema, its secrets revealed, each block the body returned carried as a block.
+    """
+    if output_mapped(tool, returned):
+        return tool.convert_result(unwrap_secrets(value))
+    if isinstance(returned, RunEnd):
+        return wire_result(base_tool_of(tool), returned.result, value.result)
+    if _is_wire_object(returned):
+        return base_tool_of(tool).convert_result(returned)
+    result = tool.convert_result(unwrap_secrets(content_form(returned, value)))
+    if tool.output_schema is None or not isinstance(value, dict) or not holds_media_content(result.content):
+        return result
+    # The conversion of a media makes blocks alone, where an advertised schema asks for the object it describes.
+    return ToolResult(content=result.content, structured_content=unwrap_secrets(value), meta=result.meta)
+
+
+class _UnservedToolError(NotFoundError):
+    """The server a call came in on serves no tool of its name."""
+
+
+def _failure_error(name: str, exc: Exception) -> ToolError:
+    """The tool error a client reads of the failure ``exc`` of a call of ``name``; one that is no refusal is logged."""
+    if refusal_words(name, exc) is None:
+        logger.exception("Error calling tool %r", name)
+    return ToolError(body_failure_words(name, exc))
+
+
+class _McpToolCall:
+    """The MCP ``tools/call`` in the wire's own form, as the ``run_tool`` seam dispatches it.
+
+    :attr:`result` is what the client reads of the run that settled.
+    """
+
+    def __init__(self, binding: ToolBinding, context: MiddlewareContext[Any]) -> None:
+        """Bind the binding the call goes through and its middleware context."""
         self._binding = binding
         self._context = context
-        self._call_next = call_next
         self._name: str = context.message.name
+        self.body_failure = BodyFailureNote()
+        self.result: ToolResult | None = None
 
-    async def invoke(self, arguments: dict[str, Any]) -> Any:
-        """Run the tool through fastmcp's own call on the dispatched ``arguments``; one attempt."""
-        self._context.message.arguments = arguments
-        try:
-            return await self._call_next(self._context)
-        except (ValidationError, ToolError):
-            tool = await self._binding.resolve_door_target(self._name)
-            with wording_refused_arguments(self._name, tool, arguments):
-                refuse_unpresented_arguments(tool, arguments)
-                raise
+    async def dispatch(self, arguments: dict[str, Any]) -> None:
+        """Run the call through the ``run_tool`` seam; the body's own failure is the tool error a client reads of it.
 
-    def parked(self, result: Any) -> bool:
-        """Whether ``result`` carries a park marker in its structured content."""
-        return carries_park_marker(getattr(result, "structured_content", None))
-
-    async def settle(self, scope: DispatchScope, result: Any) -> None:
-        """Refuse a result the wire cannot encode, else record it on ``scope``: a park or the reduced output.
-
-        A lone UTF-16 surrogate in the structured content or in any content block's JSON-reduced
-        form is refused BEFORE fastmcp serializes the ``ToolResult``, so the call answers a loud,
-        named tool error instead of the transport 500 that encode would throw.
-        PARK recognition is explicit, never defaulted: a parked call returns the reserved
-        suspended-interaction marker in its structured content and records ``park`` with its
-        interaction id; a resume that left sibling asks open returns the reserved resume-buffered
-        marker, and one that has no end to deliver the handed-off marker. A well-formed
-        non-park result records ``success``. A park that instead surfaced as a raised
-        error is recorded ``error`` by the chokepoint's exception path, so a park is never silently recorded as success.
+        A run that failed on a terminal is not: the edge delivers its outcome whole.
         """
-        _refuse_unencodable_mcp_result(self._name, result)
-        structured = getattr(result, "structured_content", None)
-        if (marker := read_suspended_interaction_marker(structured)) is not None:
-            scope.observe_park(marker["interaction_id"], output=structured)
-        elif (buffered := read_resume_buffered_marker(structured)) is not None:
-            # Each of these is observed as the object the in-process door observes, so both doors
-            # record it alike.
-            scope.observe(ResumeBuffered(remaining_ids=buffered["remaining_ids"]))
-        elif carries_resume_handed_off_marker(structured):
-            scope.observe(ResumeHandedOff())
-        else:
-            # Observe the tool's REDUCED output, not the opaque ``ToolResult`` wrapper, so the
-            # binding's update jq runs over the same value the in-process door observes (its raw
-            # return); the wrapper carries no tool field and is not even JSON-serializable.
-            scope.observe(_tool_result_value(result))
+        try:
+            await self._binding.run_tool(self._name, arguments, offload_sync=True, door_call=self)
+        except Exception as exc:
+            if not self.body_failure.is_noted(exc) or isinstance(exc, RunTerminalFailed):
+                raise
+            raise _failure_error(self._name, exc) from exc
+
+    async def target(self, resolved: Tool | None) -> Tool:
+        """``resolved``, the tool whose retry policy and connection the seam reads.
+
+        A client runs what the server it calls serves: a name that server does not serve is an unknown tool, though
+        another server of the app serves it.
+        """
+        fastmcp_context = self._context.fastmcp_context
+        if fastmcp_context is None:
+            raise RuntimeError(f"the call of tool {self._name!r} came in on no server")
+        if resolved is None or await fastmcp_context.fastmcp.get_tool(self._name) is None:
+            raise _UnservedToolError(f"Unknown tool: {self._name!r}")
+        return resolved
+
+    async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+        """Run ``tool``'s in-process body once, under the live request's context."""
+        return await self.body_failure.run_body(self._name, tool, self._binding._app.fastmcp, arguments)
+
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Make the client's result, refuse one that reads as a park no body signalled, and record the run.
+
+        A park is recognised in process by its type, over the wire by the reserved marker alone. A result carrying
+        that marker from a tool that cannot pause would have the client resume a run that never paused.
+        """
+        result = wire_result(tool, returned, value)
+        signalled = isinstance(returned, ParkSignal)
+        await self._binding._refuse_an_undeclared_park(
+            self._name, parked=not signalled and carries_park_marker(result.structured_content)
+        )
+        scope.observe(value)
+        self.result = result
 
 
 class McpToolEdgeMiddleware(Middleware):
@@ -248,14 +256,10 @@ class McpToolEdgeMiddleware(Middleware):
         self,
         context: MiddlewareContext[Any],
         call_next: Callable[[MiddlewareContext[Any]], Awaitable[Any]],
-    ) -> Any:
-        """Dispatch the MCP ``tools/call`` through the ``run_tool`` seam; ``call_next`` is its invocation."""
-        from fastmcp.exceptions import ToolError
-        from fastmcp.tools.base import ToolResult
-        from mcp.types import TextContent
+    ) -> ToolResult:
+        """Dispatch the MCP ``tools/call`` through the ``run_tool`` seam, which runs the tool: ``call_next`` is not."""
         from tai42_contract.doors import DoorError
         from tai42_contract.errors import OperationError
-        from tai42_contract.interactions import RunTerminalFailed
         from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
         from tai42_contract.tools import UndeclaredPauseError
 
@@ -267,29 +271,23 @@ class McpToolEdgeMiddleware(Middleware):
         arguments = mcp_arguments if isinstance(mcp_arguments, dict) else {}
         subject = _mcp_call_subject(context)
         with live_door_scope(self._door, subject, attribute=True):
+            binding = self._app._tool_binding
+            call = _McpToolCall(binding, context)
             try:
-                binding = self._app._tool_binding
-                return await binding.run_tool(name, arguments, door_call=_McpToolCall(binding, context, call_next))
+                await call.dispatch(arguments)
             except (OperationError, DoorError, UndeclaredPauseError) as exc:
                 # A refusal of the seam — the gate, the door admission, the bound identity's
                 # authorization before the tool ran, an undeclared park after — answers the edge's
                 # tool error of its words, the refusal as its cause.
                 raise ToolError(str(exc)) from exc
-            except ToolError as exc:
-                # A driver's FAILED terminal RAISES ``RunTerminalFailed`` in the tool body;
-                # fastmcp's ``call_tool`` core wraps any body raise into a ``ToolError``
-                # (``raise ToolError(...) from e``) BEFORE ``call_next`` returns, so the terminal
-                # failure arrives here as a ``ToolError`` whose ``__cause__`` is the
-                # ``RunTerminalFailed``. The CAUSE is read, never the message: under
-                # ``mask_error_details`` the message is generic, but the chained cause is
-                # preserved regardless. This ``except`` sits OUTSIDE the seam on purpose — the
-                # raise first unwinds the runs-index chokepoint, which records the run's terminal
-                # as ``error``; only after that is the failure turned into a delivered result
-                # here. Every other ``ToolError`` re-raises unchanged.
-                cause = exc.__cause__
-                if not isinstance(cause, RunTerminalFailed):
-                    raise
-                outcome = cause.outcome
+            except (ToolError, _UnservedToolError):
+                # Already in the client's words: a body's own, a stage's, a name the server does not serve.
+                raise
+            except RunTerminalFailed as exc:
+                # This ``except`` sits OUTSIDE the seam on purpose — the raise first unwinds the
+                # runs-index chokepoint, which records the run's terminal as ``error``; only after
+                # that is the failure turned into a delivered result here.
+                outcome = exc.outcome
                 # This is the STRUCTURED MCP edge, so the opaque outcome is delivered WHOLE as
                 # structured data — never a key read out of it, never the capped text render. An
                 # outcome a JSON encoder cannot render is refused LOUDLY through the edge's OWN
@@ -308,3 +306,7 @@ class McpToolEdgeMiddleware(Middleware):
                 # The run entry's drain refused before the tool ran (a held subject, or a save
                 # that did not finish in time): the client reads the message as a named refusal.
                 raise ToolError(str(exc)) from exc
+            except Exception as exc:
+                raise _failure_error(name, exc) from exc
+        assert call.result is not None  # noqa: S101 a run the seam returned has settled
+        return call.result

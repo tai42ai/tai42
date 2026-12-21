@@ -6,8 +6,8 @@ calls it, by its own name or through a preset baking the form: an image and a fi
 blocks (a file led by a text block of its resource's JSON without its bytes), in the tool's order beside a text; a
 resource link beside an image as a text block of its JSON with every null; structured content as a text block of its
 JSON ahead of the image; an audio ends the call with its ``422``; a result marked an error reaches the model as its
-whole JSON and the loop goes on; a media nested in a mapping is the tool's error from the tool, and through the preset
-the conversion's text; a pydantic model and a lone resource link reach the model as their JSON.
+whole JSON and the loop goes on; a media nested in a mapping reaches the model as its JSON inside the mapping's; a
+pydantic model and a lone resource link reach the model as their JSON.
 """
 
 from __future__ import annotations
@@ -24,9 +24,11 @@ from tai42_e2e_fixtures.media_results import (
     CAPTION,
     FIRST_TEXT,
     PDF_DATA_URL,
+    PNG_BASE64,
     PNG_DATA_URL,
     SECOND_TEXT,
     STRUCTURED,
+    WAV_BASE64,
 )
 
 from ._model_call_support import (
@@ -81,6 +83,17 @@ _AUDIO = ["audio", "audio-list", "result-audio"]
 _JSON: dict[str, dict[str, Any]] = {
     "model": {"name": "width", "value": 1.5},
     "link": _LINK,
+}
+
+_IMAGE_JSON = {"type": "image", "data": PNG_BASE64, "mimeType": "image/png", "annotations": None, "_meta": None}
+_AUDIO_JSON = {"type": "audio", "data": WAV_BASE64, "mimeType": "audio/wav", "annotations": None, "_meta": None}
+
+#: Each form with a media inside a value, whose JSON holds the media's, from the tool and through the preset alike.
+_NESTED: dict[str, list[Any]] = {
+    "mapped-image": [{"img": _IMAGE_JSON}],
+    "mapped-audio-content": [{"clip": _AUDIO_JSON}],
+    "image-and-mapped-image": [_IMAGE, {"img": _IMAGE_JSON}],
+    "image-and-mapped-image-content": [_IMAGE, {"thumb": _IMAGE_JSON}],
 }
 
 
@@ -163,51 +176,11 @@ async def test_a_model_and_a_lone_resource_link_reach_the_model_as_their_json(
     assert tool_blocks(message) == [_JSON[form]]
 
 
-@pytest.mark.parametrize(
-    ("form", "error"),
-    [
-        ("image-and-mapped-image", f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at $[1].img"),
-        ("mapped-image", f"tool {_TOOL!r} produced a result that cannot be JSON-encoded at $.img"),
-        (
-            "mapped-audio-content",
-            f"tool {_TOOL!r} produced a result with a media content block nested at $.clip: "
-            "a media content block is returned alone or as an item of a list",
-        ),
-        (
-            "image-and-mapped-image-content",
-            f"tool {_TOOL!r} produced a result with a media content block nested at $[1].thumb: "
-            "a media content block is returned alone or as an item of a list",
-        ),
-    ],
-)
-async def test_a_media_nested_in_a_value_is_the_tool_s_error_and_the_loop_goes_on(
-    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, error: str
+@pytest.mark.parametrize("through_preset", [False, True], ids=["tool", "preset"])
+@pytest.mark.parametrize("form", sorted(_NESTED))
+async def test_a_media_nested_in_a_value_reaches_the_model_as_its_json_in_the_value(
+    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, through_preset: bool
 ) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset=False)
+    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset)
 
-    (text,) = tool_blocks(message)
-    assert error in text, text
-
-
-async def test_through_the_preset_an_image_beside_a_mapped_image_reaches_the_model_with_the_conversion_s_text(
-    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
-) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, "image-and-mapped-image", through_preset=True)
-
-    image, converted = tool_blocks(message)
-    assert image == _IMAGE
-    assert "img" in str(converted), converted
-
-
-@pytest.mark.parametrize(
-    ("form", "key", "blocks"), [("mapped-audio-content", "clip", 1), ("image-and-mapped-image-content", "thumb", 2)]
-)
-async def test_through_the_preset_a_nested_media_block_reaches_the_model_as_text(
-    model_call_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], form: str, key: str, blocks: int
-) -> None:
-    message = await _tool_message_of(model_call_stack, llm_stub, uniq, form, through_preset=True)
-
-    read = tool_blocks(message)
-    assert len(read) == blocks, read
-    assert key in str(read[-1]), read
-    assert ("image", PNG_DATA_URL) not in read[-1:]
+    assert tool_blocks(message) == _NESTED[form]

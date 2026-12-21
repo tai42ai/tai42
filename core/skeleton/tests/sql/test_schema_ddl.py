@@ -182,14 +182,14 @@ def _run_index_block(ddl: str) -> str:
 def test_run_index_table_columns_present() -> None:
     """The runs-index row carries the enumeration columns: identity, run kind and door, the
     principal and key, the preset identity+version, the deep-link trace id, the turn's
-    session and turn, the outcome and the error, the start/end window, the cost figures and the attempts,
-    calls and connections. Text-level guards so a dropped/renamed column fails without a
+    session and turn, the outcome and the error, the start/end window, the cost figures, the attempts
+    and the connections. Text-level guards so a dropped/renamed column fails without a
     live Postgres."""
     block = _run_index_block(_baseline_sql())
     assert re.search(r"\brun_id\s+TEXT\s+NOT NULL", block) is not None
     assert re.search(r"\bkind\s+TEXT\s+NOT NULL", block) is not None
     assert re.search(r"\bdoor\s+TEXT\s+NOT NULL", block) is not None
-    for jsonb in ("attempts", "calls", "connections", "resumed_interactions"):
+    for jsonb in ("attempts", "connections", "resumed_interactions"):
         assert re.search(rf"\b{jsonb}\s+JSONB\s+NOT NULL\s+DEFAULT '\[\]'::jsonb", block) is not None, jsonb
     # The identity, preset, trace, turn, correlation and cost columns are NULLABLE (the
     # platform's own runs carry no principal, a plain dispatch no preset, a tool run no turn).
@@ -218,6 +218,18 @@ def test_run_index_table_columns_present() -> None:
 def test_run_index_run_id_is_primary_key() -> None:
     block = _run_index_block(_baseline_sql())
     assert re.search(r"PRIMARY KEY\s*\(\s*run_id\s*\)", block) is not None
+
+
+def test_run_calls_holds_one_row_per_entry_that_goes_with_its_run() -> None:
+    """A nested call's entry is a ``JSON`` row of its own, ordered by its position and removed with its run."""
+    match = re.search(r"CREATE TABLE IF NOT EXISTS run_calls\s*\((.*?)\n\);", _baseline_sql(), re.DOTALL)
+    assert match is not None, "run_calls table not found in the baseline"
+    block = match.group(1)
+    cascade = r"\brun_id\s+TEXT\s+NOT NULL REFERENCES run_index \(run_id\) ON DELETE CASCADE"
+    assert re.search(cascade, block) is not None
+    assert re.search(r"\bposition\s+BIGINT\s+GENERATED ALWAYS AS IDENTITY", block) is not None
+    assert re.search(r"\bentry\s+JSON\s+NOT NULL", block) is not None
+    assert re.search(r"PRIMARY KEY\s*\(\s*run_id,\s*position\s*\)", block) is not None
 
 
 def test_run_index_outcome_check_pins_the_vocabulary() -> None:

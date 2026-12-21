@@ -1,11 +1,12 @@
-"""Postgres-backed store for the runs index (the ``run_index`` table).
+"""Postgres-backed store for the runs index (the ``run_index`` table and its ``run_calls``).
 
 Mirrors the versioned-document store's transport idiom: Postgres is reached through
 the app-pooled ``PostgresClient`` bound to the skeleton component, so it shares one
 pool per DSN with the other durable stores and is closed centrally at shutdown. It is
 a flat, append-then-terminally-update log — no versioning, no cache — since a run row
 is written once at dispatch start (a session turn's in its session's write) and updated once at completion; a
-session turn's row also takes its open work's calls and usage before and after that.
+session turn's row also takes its open work's calls and usage before and after that. A
+run's nested calls are rows of their own, one per entry.
 
 The list query carries the reader's scope and uses the STATIC optional-filter idiom
 ``(%s IS NULL OR col = %s)`` for every filter, so the SQL text is invariant regardless of
@@ -35,11 +36,12 @@ from tai42_skeleton.runs.models import (
     RunScope,
     ScopedRunRow,
 )
+from tai42_skeleton.runs.nested_calls import entry_json
 
 _COLUMNS = (
     "run_id, kind, door, principal, key, tool_name, preset_name, preset_version, trace_id, session_id, turn, "
     "interaction_id, outcome, error, started_at, ended_at, cost_usd, input_tokens, output_tokens, attempts, "
-    "calls, connections, resumed_interactions, order_key"
+    "connections, resumed_interactions, order_key"
 )
 
 # Whether the reader reads a row whole: every row, the rows whose ``key`` a restricted reader is, or
@@ -74,6 +76,11 @@ _LIST_SQL = (
 
 _GET_SQL = f"SELECT {_COLUMNS} FROM run_index WHERE run_id = %s"  # noqa: S608 -- constant fragment
 
+# One statement per entry, and an entry per row read: the entries of a run together may pass the size one value or one
+# message takes.
+_ADD_CALL_SQL = "INSERT INTO run_calls (run_id, entry) SELECT run_id, %s::json FROM run_index WHERE run_id = %s"
+_CALLS_SQL = "SELECT run_id, entry FROM run_calls WHERE run_id = ANY(%s) ORDER BY run_id, position"
+
 # A usage's figures added to the row's, read from ``f``: a figure the usage lacks leaves the row's as it is, and a
 # figure the row lacks takes the usage's.
 _ADDED_FIGURES = (
@@ -91,7 +98,6 @@ _OUTCOME_SQL = (
     "resumed_interactions = COALESCE(%s::jsonb, resumed_interactions), "
     "attempts = COALESCE(%s::jsonb, attempts), "
     "connections = COALESCE(%s::jsonb, connections), "
-    "calls = COALESCE(%s::jsonb, calls), "
     f"{_ADDED_FIGURES} {_FIGURES_FROM} WHERE run_id = %s"
 )
 
@@ -296,10 +302,10 @@ class PostgresRunIndexStore:
         single-park lifecycle joins fully; a re-park's new id is deliberately not
         recorded, so deeper chains are not walkable by this column). ``resumed_interactions``
         is the parked ids this run resumed or took across its span, ``attempts`` each
-        attempt's outcome, ``connections`` the connections it used and ``calls`` its nested calls'
-        entries; a ``None`` argument leaves its column as it stands (the START default ``[]``, or
-        the entries appended to it) via ``COALESCE``, so the terminal write never nulls the NOT
-        NULL column.
+        attempt's outcome and ``connections`` the connections it used; a ``None`` argument leaves
+        its column as it stands (the START default ``[]``) via ``COALESCE``, so the terminal write
+        never nulls the NOT NULL column. ``calls`` is nested calls' entries, added as
+        ``append_calls_in`` adds them.
         ``usage`` is the run's reported usage, added to ``cost_usd``, ``input_tokens`` and
         ``output_tokens`` as ``add_usage_in`` adds it; a figure no usage reported stays NULL. A run the
         index does not hold is refused: its outcome would be lost.
@@ -307,7 +313,6 @@ class PostgresRunIndexStore:
         resumed = Json(resumed_interactions) if resumed_interactions is not None else None
         recorded_attempts = Json(attempts) if attempts is not None else None
         recorded_connections = Json(connections) if connections is not None else None
-        recorded_calls = Json(calls) if calls is not None else None
         cur = await conn.execute(
             _OUTCOME_SQL,
             (
@@ -319,12 +324,12 @@ class PostgresRunIndexStore:
                 resumed,
                 recorded_attempts,
                 recorded_connections,
-                recorded_calls,
                 *_figures(usage),
                 run_id,
             ),
         )
         _refuse_missing_run(cur, run_id)
+        await self.append_calls_in(conn, run_id, calls or [])
 
     async def add_usage_in(self, conn: Any, run_id: str, usage: TokenUsage) -> None:
         """Add ``usage``'s figures to run ``run_id``'s in ``conn``'s transaction, before or after its terminal write.
@@ -335,14 +340,13 @@ class PostgresRunIndexStore:
         _refuse_missing_run(cur, run_id)
 
     async def append_calls_in(self, conn: Any, run_id: str, entries: list[dict[str, Any]]) -> None:
-        """Append nested calls' ``entries``, in order, to run ``run_id``'s ``calls`` in ``conn``'s transaction.
+        """Append nested calls' ``entries``, in order, to run ``run_id``'s in ``conn``'s transaction, a row each.
 
         Before or after the run's terminal write. A run the index does not hold is refused: the entries would be lost.
         """
-        cur = await conn.execute(
-            "UPDATE run_index SET calls = calls || %s::jsonb WHERE run_id = %s", (Json(entries), run_id)
-        )
-        _refuse_missing_run(cur, run_id)
+        for entry in entries:
+            cur = await conn.execute(_ADD_CALL_SQL, (Json(entry, dumps=entry_json), run_id))
+            _refuse_missing_run(cur, run_id)
 
     async def list(
         self, scope: RunScope, filter_: RunIndexFilter, *, limit: int, after: RunIndexCursor | None = None
@@ -369,7 +373,8 @@ class PostgresRunIndexStore:
         async with self._cursor() as cur:
             await cur.execute(_LIST_SQL, params)
             rows = await cur.fetchall()
-        page = [ScopedRunRow(row=_row(r[:-1]), whole=bool(r[-1])) for r in rows[:limit]]
+            calls = await _calls_of(cur, [r[0] for r in rows[:limit]])
+        page = [ScopedRunRow(row=_row(r[:-1], calls), whole=bool(r[-1])) for r in rows[:limit]]
         if len(rows) <= limit:
             return RunIndexPage(rows=page, next=None)
         last = page[-1].row
@@ -382,7 +387,9 @@ class PostgresRunIndexStore:
         async with self._cursor() as cur:
             await cur.execute(_GET_SQL, (run_id,))
             row = await cur.fetchone()
-        return _row(row) if row is not None else None
+            if row is None:
+                return None
+            return _row(row, await _calls_of(cur, [run_id]))
 
     async def reads_trace(self, scope: RunScope, trace_id: str) -> bool:
         """Whether a row naming ``trace_id`` is one ``scope`` reads whole."""
@@ -416,7 +423,16 @@ def _refuse_missing_run(cur: Any, run_id: str) -> None:
         raise LookupError(f"run {run_id} is not in the runs index")
 
 
-def _row(row: Any) -> RunRow:
+async def _calls_of(cur: Any, run_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """The nested calls' entries of each run of ``run_ids``, in the order they were written."""
+    await cur.execute(_CALLS_SQL, (run_ids,))
+    calls: dict[str, list[dict[str, Any]]] = {run_id: [] for run_id in run_ids}
+    for run_id, entry in await cur.fetchall():
+        calls[run_id].append(entry)
+    return calls
+
+
+def _row(row: Any, calls: dict[str, list[dict[str, Any]]]) -> RunRow:
     (
         run_id,
         kind,
@@ -438,7 +454,6 @@ def _row(row: Any) -> RunRow:
         input_tokens,
         output_tokens,
         attempts,
-        calls,
         connections,
         resumed_interactions,
         order_key,
@@ -464,7 +479,7 @@ def _row(row: Any) -> RunRow:
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         attempts=list(attempts),
-        calls=list(calls),
+        calls=calls[run_id],
         connections=list(connections),
         resumed_interactions=list(resumed_interactions),
         order_key=str(order_key),

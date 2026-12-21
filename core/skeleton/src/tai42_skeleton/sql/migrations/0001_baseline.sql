@@ -730,8 +730,8 @@ CREATE TABLE IF NOT EXISTS tool_meta (
 -- dispatched, NULL on a turn row. `preset_name`/`preset_version` are set for
 -- a dispatch of a registered preset. `session_id`/`turn` name a turn row's session
 -- and turn. `cost_usd`, `input_tokens` and `output_tokens` are the figures the run
--- reported; `attempts` each attempt's outcome; `calls` the nested entries of a turn;
--- `connections` the connections the run used. Single-tenant: no tenant column.
+-- reported; `attempts` each attempt's outcome; `connections` the connections the run
+-- used; its nested calls are the rows of `run_calls`. Single-tenant: no tenant column.
 -- Idempotent (`IF NOT EXISTS`) so a replay is inert.
 --
 -- `interaction_id` is the LIFECYCLE-CORRELATION key (nullable): a dispatch that
@@ -770,7 +770,6 @@ CREATE TABLE IF NOT EXISTS run_index (
     input_tokens   BIGINT,
     output_tokens  BIGINT,
     attempts       JSONB        NOT NULL DEFAULT '[]'::jsonb,
-    calls          JSONB        NOT NULL DEFAULT '[]'::jsonb,
     connections    JSONB        NOT NULL DEFAULT '[]'::jsonb,
     -- The parked interaction ids this run resumed or took across its dispatch span
     -- (nested inline resumes roll up here, as they open no row of their own). Written
@@ -808,3 +807,14 @@ CREATE INDEX IF NOT EXISTS run_index_interaction_idx
     ON run_index (interaction_id);
 CREATE INDEX IF NOT EXISTS run_index_trace_idx
     ON run_index (trace_id);
+
+-- The nested calls of a run, one row per call, removed with the run. `position` orders a
+-- run's entries as they were written; it numbers the table, so it has gaps within a run.
+-- `entry` is JSON, not JSONB: it is written and read whole, never queried inside, and a
+-- tool's result may hold what JSONB refuses (a NUL character).
+CREATE TABLE IF NOT EXISTS run_calls (
+    run_id    TEXT    NOT NULL REFERENCES run_index (run_id) ON DELETE CASCADE,
+    position  BIGINT  GENERATED ALWAYS AS IDENTITY,
+    entry     JSON    NOT NULL,
+    PRIMARY KEY (run_id, position)
+);

@@ -183,3 +183,19 @@ def test_the_mcp_edge_hands_the_servers_blocks_led_by_the_structured_value(envel
     lead = '{"n":1}' if not enveloped else "ok"
     assert result.content == [_text(lead), _IMAGE]
     assert result.structured_content == structured
+
+
+def test_a_presets_schema_over_a_servers_image_is_answered_with_the_image_and_its_json(preset_manager_restored):
+    schema = {"type": "object", "required": ["data"]}
+
+    async def body(name: str, _handles: dict[str, ClientTool]) -> tuple[Any, Any, Any]:
+        await app.preset_manager.register("described", name, {}, [], "d", output_schema=schema)
+        [handle] = await app.tools.get_client_tools(["described"])
+        async with Client(app._fast_mcp) as client:
+            wired = await client.call_tool("described", {})
+        return await app.tools.run_tool("described", {}), await handle.invoke({}), wired
+
+    value, handed, wired = _through_doors(_answer([_IMAGE], enveloped=False), body, enveloped=False)
+    assert value == to_jsonable_python(_IMAGE)
+    assert handed == [_IMAGE]
+    assert (wired.content, wired.structured_content) == ([_IMAGE], value)

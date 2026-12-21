@@ -1,14 +1,31 @@
-"""A tool body's refusal as the tool error of its words: raised so in a body, read so at a door."""
+"""A tool's refusal, its body's or its output stage's, as the tool error of its words: raised so, read so at a door."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
+import fastmcp
 from fastmcp.exceptions import ToolError
 from tai42_contract.errors import OperationError
+from tai42_contract.interactions import CallerAskNoLanding
+from tai42_contract.presets import PresetOutputStage
+from tai42_contract.tools import UndeclaredPauseError
+from tai42_kit.presets import PresetOutputError, run_output_stage
 
-__all__ = ["refusals_as_tool_errors", "tool_error_words"]
+from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.run_value import ToolResultEncodingError
+
+__all__ = [
+    "body_failure_words",
+    "framed_failure_words",
+    "is_body_failure",
+    "refusal_words",
+    "refusals_as_tool_errors",
+    "staged_value",
+]
 
 
 @contextmanager
@@ -20,14 +37,49 @@ def refusals_as_tool_errors() -> Iterator[None]:
         raise ToolError(exc.message) from exc
 
 
-def tool_error_words(exc: BaseException) -> str | None:
-    """The words a tool body's refusal answers its caller in, or ``None`` where ``exc`` is no refusal.
+async def staged_value(stage: PresetOutputStage, value: Any) -> Any:
+    """``value`` with a preset's output ``stage`` applied; its refusal is a tool error of its words, nothing chained."""
+    try:
+        return await run_output_stage(stage, value)
+    except PresetOutputError as exc:
+        words = str(exc)
+    raise ToolError(words)
 
-    A platform refusal the body raised answers the refusal's words; a tool error the body raised answers
-    its own words, whatever its cause. Any other failure is ``None``: the door frames it in its own form.
+
+def is_body_failure(exc: BaseException) -> bool:
+    """Whether ``exc``, raised out of a tool's body, is the body's own failure.
+
+    An undeclared park a dispatch inside the body refused and the ask park seam's refusal of a caller ask
+    are not: each ends the run that met it, never as a failure of the tool.
     """
+    return not isinstance(exc, (UndeclaredPauseError, CallerAskNoLanding))
+
+
+def refusal_words(name: str, exc: BaseException) -> str | None:
+    """The words the refusal ``exc`` that ``name``'s body met answers its caller in, or ``None`` where it is none.
+
+    A refusal of ``name``'s own arguments or answer, a platform refusal and a tool error answer their own
+    words, a tool error whatever its cause. Any other failure is ``None``: the door frames it.
+    """
+    if isinstance(exc, (ToolArgumentsRefusedError, ToolResultEncodingError)) and exc.tool_name == name:
+        return str(exc)
     if isinstance(exc, OperationError):
         return exc.message
     if isinstance(exc, ToolError):
         return str(exc)
     return None
+
+
+def body_failure_words(name: str, exc: BaseException) -> str:
+    """The words a model or a client reads of the failure ``exc`` of ``name``'s body, a refusal's or the frame."""
+    words = refusal_words(name, exc)
+    return words if words is not None else framed_failure_words(name, exc)
+
+
+def framed_failure_words(name: str, exc: BaseException) -> str:
+    """The words a model or a client reads of the failure ``exc`` of ``name``'s body, one that is no refusal.
+
+    ``exc``'s own text is left out where the deployment masks error details.
+    """
+    framed = f"Error calling tool {name!r}"
+    return framed if fastmcp.settings.mask_error_details else f"{framed}: {error_text(exc)}"

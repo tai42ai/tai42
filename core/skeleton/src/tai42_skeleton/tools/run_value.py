@@ -3,14 +3,15 @@
 Keeps ``SecretValue`` wrapped.
 """
 
+import base64
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 import orjson
-from fastmcp.tools.base import ToolResult
+from fastmcp.tools.base import ToolResult, resolve_serialize_by_alias
 from fastmcp.utilities.types import Audio, File, Image
-from mcp.types import TextContent
+from mcp.types import ContentBlock, TextContent
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.secrets import SecretValue
@@ -24,30 +25,33 @@ _SURROGATE_CEILING = 0xE000
 
 
 class ToolResultEncodingError(Exception):
-    """A tool's reduced result holds a lone UTF-16 surrogate no JSON encoder can render.
+    """A tool's result holds a place no JSON encoder can render.
 
-    Carries the ``tool_name`` that produced it and the ``json_path`` of the offending
-    string leaf, so each door refuses loudly — naming the tool and the location — without
-    ever putting the un-encodable value into the error (which would itself fail to encode).
-    A standalone exception rather than an ``OperationError``: this module
-    does not import ``operations``; each door maps it to its own edge error.
+    That place is a lone UTF-16 surrogate, an object no encoder writes, a model's or dataclass's
+    member its own JSON cannot write (bytes that are no text among them), a container that holds
+    itself, or a container nested past the encoder's depth bound. Carries the ``tool_name`` that
+    produced it and the ``json_path`` of that place, so each door refuses loudly — naming the tool
+    and the location — without ever putting the un-encodable value into the error (which would
+    itself fail to encode). A standalone exception rather than an ``OperationError``: this module
+    does not import ``operations``; each door answers it in its own form, in its words.
     """
 
     def __init__(self, tool_name: str, json_path: str) -> None:
-        """Record the ``tool_name`` and the ``json_path`` of the un-encodable string leaf."""
+        """Record the ``tool_name`` and the ``json_path`` of the un-encodable place."""
         super().__init__(f"tool {tool_name!r} produced a result that cannot be JSON-encoded at {json_path}")
         self.tool_name = tool_name
         self.json_path = json_path
 
 
 class UnencodableLeafError(Exception):
-    """Internal signal: a leaf ``to_jsonable_python`` cannot render, carrying the leaf's JSON path.
+    """Internal signal: a place of a result JSON cannot hold, carrying its JSON path.
 
-    Raised inside the fallback walk when a leaf (a pydantic model / dataclass holding a lone
-    surrogate in a dict key it owns, or another member JSON cannot encode) fails to reduce —
-    WITHOUT deep-reducing its internals. Never leaves ``run_value`` as itself: each reduction
-    point catches it and re-raises the door-appropriate named error (``ToolResultEncodingError``
-    / edge error) carrying the same path, so a bad leaf becomes the named refusal, never a 500.
+    Raised inside the walk when a leaf (a pydantic model / dataclass holding a lone surrogate in a
+    dict key it owns, or another member JSON cannot encode) fails to reduce — WITHOUT
+    deep-reducing its internals — and at a container that holds itself or lies past the depth
+    bound. Never leaves ``run_value`` as itself: each reduction point catches it and re-raises it
+    as the tool's :class:`ToolResultEncodingError` carrying the same path, so a bad leaf becomes
+    the named refusal, never a 500.
     """
 
     def __init__(self, path: str) -> None:
@@ -173,48 +177,6 @@ def _tool_result_value(result: ToolResult) -> Any:
     return values[0] if len(values) == 1 else values
 
 
-def _jsonable_keeping_secrets(value: Any, path: str = "$") -> Any:
-    """JSON-normalize ``value`` but keep any ``SecretValue`` wrapped, tracking each leaf's path.
-
-    The shared in-process seam keeps the wrapper so each door decides: the sync run-tool door
-    reveals it, the tool-run recorder masks it. Recursion mirrors the ``mask``/``unwrap`` walk
-    (dict/list/tuple), building the JSON ``path`` as it descends. A non-container, non-secret
-    leaf ``to_jsonable_python`` cannot render — a pydantic model / dataclass holding a lone
-    surrogate in a dict key it owns, or another unserializable member — raises
-    :class:`UnencodableLeafError` carrying that leaf's path (WITHOUT deep-reducing the leaf), so
-    the reduction point names it as the tool's un-encodable output rather than the walk failing
-    anonymously into a 500.
-    """
-    if isinstance(value, SecretValue):
-        return value
-    if isinstance(value, dict):
-        return {key: _jsonable_keeping_secrets(item, _child_path(path, key)) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable_keeping_secrets(item, f"{path}[{index}]") for index, item in enumerate(value)]
-    try:
-        return to_jsonable_python(value)
-    except (PydanticSerializationError, UnicodeEncodeError) as exc:
-        raise UnencodableLeafError(path) from exc
-
-
-def _jsonable_or_keep_walkable(value: Any, path: str = "$") -> Any:
-    """Reduce ``value`` to JSON-native, keeping a walkable structure when the encoder refuses.
-
-    ``to_jsonable_python`` raises on a ``SecretValue`` (``PydanticSerializationError``) and on a
-    lone surrogate in a dict KEY (``UnicodeEncodeError`` — unlike a surrogate in a VALUE, which it
-    passes straight through). In both cases fall back to the manual walk, which keeps
-    ``SecretValue`` wrapped and PRESERVES a surrogate key or value rather than dropping or
-    escaping it — so the shared detector at the seam names it and each door refuses loudly rather
-    than the reduction failing anonymously. A leaf the walk itself cannot render raises
-    :class:`UnencodableLeafError` (carrying its path from ``path``, ``value``'s own place) for the
-    reduction point to name.
-    """
-    try:
-        return to_jsonable_python(value)
-    except (PydanticSerializationError, UnicodeEncodeError):
-        return _jsonable_keeping_secrets(value, path)
-
-
 def _media_as_content(value: Any) -> Any:
     """``value``'s MCP content block where it is a fastmcp media object, else ``value`` itself."""
     if isinstance(value, Image):
@@ -226,27 +188,119 @@ def _media_as_content(value: Any) -> Any:
     return value
 
 
+def _media_or_refuse(value: Any) -> Any:
+    """The encoder's fallback: the JSON of a media object's content block; any other unknown type is refused."""
+    content = _media_as_content(value)
+    if content is value:
+        raise PydanticSerializationError(f"Unable to serialize unknown type: {type(value)}")
+    return to_jsonable_python(content)
+
+
+def _jsonable(value: Any, *, by_alias: bool) -> Any:
+    """``value`` as the encoder renders it, a media object at any depth as its content block's JSON."""
+    return to_jsonable_python(value, fallback=_media_or_refuse, by_alias=by_alias)
+
+
+def _base64(raw: bytes | bytearray) -> str:
+    """``raw`` as its standard base64 (RFC 4648 § 4)."""
+    return base64.b64encode(raw).decode("ascii")
+
+
+# The encoder's own depth bound: the 255th container of a value is refused.
+_MAX_DEPTH = 255
+
+# The types whose value is its own JSON.
+_JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def _json_key(key: Any, path: str, *, by_alias: bool) -> str:
+    """A mapping's ``key`` as the JSON object's; a text is kept as it is, a lone surrogate in it included."""
+    if type(key) is str:
+        return key
+    if isinstance(key, bytes):
+        return _base64(key)
+    try:
+        return next(iter(_jsonable({key: None}, by_alias=by_alias)))
+    except (PydanticSerializationError, UnicodeError) as exc:
+        raise UnencodableLeafError(_child_path(path, key)) from exc
+
+
+def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
+    """JSON-normalize ``value``, a ``SecretValue`` kept wrapped round its content's JSON, tracking each leaf's path.
+
+    The shared in-process seam keeps the wrapper so each door decides: the sync run-tool door
+    reveals it, the tool-run recorder masks it. The walk descends a dict, a list, a tuple and a set,
+    building the JSON ``path`` as it goes, and writes bytes itself, since the encoder writes them as
+    text. A lone surrogate in a key or a value of what it descends is PRESERVED rather than dropped or
+    escaped — so the shared detector at the seam names it and each door refuses loudly. Any other leaf
+    — a pydantic model or dataclass, written whole by the encoder in its own JSON — that the encoder
+    cannot render (a lone surrogate in a dict key it owns, bytes that are no text, another
+    unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path (WITHOUT
+    deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output rather
+    than the walk failing anonymously into a 500. A container that holds itself, and one at the
+    encoder's own depth bound, raise it too, at their path. A model's fields are named by its aliases
+    where ``by_alias``.
+    """
+    return _walk(value, path, by_alias, set())
+
+
+def _walk_container(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
+    """``value``, a dict, list, tuple or set, with each of its items walked."""
+    if isinstance(value, dict):
+        walked = {}
+        for key, item in value.items():
+            name = _json_key(key, path, by_alias=by_alias)
+            walked[name] = _walk(item, _child_path(path, name), by_alias, on_path)
+        return walked
+    return [_walk(item, f"{path}[{index}]", by_alias, on_path) for index, item in enumerate(value)]
+
+
+def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
+    """:func:`_jsonable_keeping_secrets` below ``path``, whose enclosing containers' ids are ``on_path``."""
+    if type(value) in _JSON_SCALARS:
+        return value
+    if isinstance(value, SecretValue):
+        # The wrapper says who may read the content, not what its JSON is; it is no level of the value.
+        return SecretValue(_walk(value.reveal(), path, by_alias, on_path))
+    if isinstance(value, (dict, list, tuple, set, frozenset)):
+        if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
+            raise UnencodableLeafError(path)
+        on_path.add(id(value))
+        try:
+            return _walk_container(value, path, by_alias, on_path)
+        finally:
+            on_path.discard(id(value))
+    if isinstance(value, (bytes, bytearray)):
+        return _base64(value)
+    # The encoder counts its depth bound from what it is handed: the leaf goes to it as deep as it sits.
+    depth = len(on_path)
+    for _ in range(depth):
+        value = [value]
+    try:
+        reduced = _jsonable(value, by_alias=by_alias)
+    except (PydanticSerializationError, ValueError) as exc:
+        raise UnencodableLeafError(path) from exc
+    for _ in range(depth):
+        reduced = reduced[0]
+    return reduced
+
+
 def serialize_tool_result(result: Any, path: str = "$") -> Any:
     """Reduce a direct tool-run return to a JSON-native value.
 
-    A live fastmcp media object (``Image`` / ``Audio`` / ``File``) is NOT
-    serializable by ``to_jsonable_python`` (it raises) — fastmcp's own
-    media-to-MCP-content conversion lives only in ``Tool.run``, which the direct
-    run path bypasses. Convert it to its MCP content first: ``Image`` / ``Audio``
-    become the media wire dict ``{"type": "image"|"audio", "data": <b64>,
-    "mimeType": <mime>}``; a ``File`` becomes an ``EmbeddedResource``
-    (``{"type": "resource", ...}``) — JSON-native, but NOT the media wire shape,
-    so the direct-run UI renders it as JSON rather than as media. Any other
-    result serializes directly via ``to_jsonable_python``.
+    A live fastmcp media object (``Image`` / ``Audio`` / ``File``), wherever it sits, is its MCP content's
+    JSON at its place: ``Image`` / ``Audio`` the media wire dict ``{"type": "image"|"audio", "data": <b64>,
+    "mimeType": <mime>}``; a ``File`` an ``EmbeddedResource`` (``{"type": "resource", ...}``) — JSON-native,
+    but NOT the media wire shape, so the direct-run UI renders it as JSON rather than as media. Bytes are
+    their base64. Any other result serializes via ``to_jsonable_python``.
 
     A returned ``ToolResult`` reduces as a transformed run's does (:func:`_tool_result_value`).
 
-    A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying
-    one keeps the wrapper through the seam (revealed at the sync door, masked by the
-    recorder). A lone surrogate (key or value) is likewise kept walkable rather than
-    raising here, so the seam's detector names it; every other unserializable type still
-    raises loudly. ``path`` is ``result``'s place in the whole return, the root of a path the
-    walk names.
+    A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying one keeps the wrapper
+    through the seam (revealed at the sync door, masked by the recorder). A lone surrogate (key or value) is
+    likewise kept walkable rather than raising here, so the seam's detector names it; every other
+    unserializable type, a cycle and a value nested past the encoder's depth bound still raise loudly.
+    ``path`` is ``result``'s place in the whole return, the root of a path the walk names.
     """
     if isinstance(result, ParkSignal):
         # An async ask parks the caller and returns a ``SuspendedInteraction`` sentinel; a resume
@@ -259,11 +313,11 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
         return result
     if isinstance(result, RunEnd):
         # The platform reads whose end this is by type; only the output it holds is reduced.
-        output = _return_value(result.result, _child_path(path, "result"))
+        output = serialize_tool_result(result.result, _child_path(path, "result"))
         return RunEnd(run_delivery_id=result.run_delivery_id, result=output)
     if isinstance(result, ToolResult):
         return _tool_result_value(result)
-    return _jsonable_or_keep_walkable(_media_as_content(result), path)
+    return _jsonable_keeping_secrets(result, path, by_alias=resolve_serialize_by_alias(result))
 
 
 @contextmanager
@@ -275,15 +329,15 @@ def naming_unencodable_leaf(tool_name: str) -> Iterator[None]:
         raise ToolResultEncodingError(tool_name, exc.path) from exc
 
 
-def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
+def refuse_unencodable(tool_name: str, value: Any) -> None:
     """Refuse a reduced run value no JSON encoder can render: a lone UTF-16 surrogate it kept walkable.
 
-    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path from ``path``,
-    ``value``'s place in the whole return. A park signal is a marker object, never a wire result,
-    and is not checked.
+    Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path. A park signal is a
+    marker object, never a wire result, and is not checked.
     """
     if isinstance(value, ParkSignal):
         return
+    path = "$"
     if isinstance(value, RunEnd):
         value, path = value.result, _child_path(path, "result")
     offending_path = find_lone_surrogate(value, path)
@@ -291,46 +345,32 @@ def refuse_unencodable(tool_name: str, value: Any, path: str = "$") -> None:
         raise ToolResultEncodingError(tool_name, offending_path)
 
 
-def tool_run_value(tool_name: str, result: Any, path: str = "$") -> Any:
-    """The run value of ``result``, what ``tool_name``'s callable body returned or a part of it.
+def tool_run_value(tool_name: str, result: Any) -> Any:
+    """The value ``run_tool`` returns for ``tool_name`` when its callable body's return is ``result``.
 
     ``result`` reduced by :func:`serialize_tool_result`, refused with the
     :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
     render it: a leaf the reduction cannot render, or a lone surrogate (:func:`refuse_unencodable`).
-    ``path`` is ``result``'s place in the whole return, the root of the path a refusal names.
     """
     with naming_unencodable_leaf(tool_name):
-        value = serialize_tool_result(result, path)
-    refuse_unencodable(tool_name, value, path)
+        value = serialize_tool_result(result)
+    refuse_unencodable(tool_name, value)
     return value
 
 
-def _holds_media_item(result: Any) -> bool:
-    """Whether ``result`` is a list or tuple with a fastmcp media object as an item.
+def _is_block(value: Any) -> bool:
+    """Whether ``value`` is a content block, or a media object a tool's conversion makes one of."""
+    return isinstance(value, ContentBlock | MediaBlock)
 
-    Each distinct item type is tested once, so a long list of plain items costs one pass in C.
+
+def content_form(returned: Any, value: Any) -> Any:
+    """What a tool's conversion makes MCP content of: ``value``, the run's value of a body's return ``returned``.
+
+    Each content block the body returned, alone or as an item of a list or tuple, stands as the block it is in place of
+    its JSON.
     """
-    return isinstance(result, (list, tuple)) and any(issubclass(kind, MediaBlock) for kind in set(map(type, result)))
-
-
-def _return_value(result: Any, path: str) -> Any:
-    """``result``, a callable body's whole return standing at ``path``, reduced: a list holding media item by item."""
-    if not _holds_media_item(result):
-        return serialize_tool_result(result, path)
-    return [
-        _jsonable_or_keep_walkable(_media_as_content(item), f"{path}[{index}]") for index, item in enumerate(result)
-    ]
-
-
-def tool_return_value(tool_name: str, result: Any) -> Any:
-    """The value ``run_tool`` returns for ``tool_name`` when its callable body's whole return is ``result``.
-
-    A list or tuple holding a fastmcp media object as an item is the list of its items' values: each
-    media item its MCP content block's JSON, each other item reduced as within the list, its
-    ``SecretValue`` kept wrapped. Any other return is :func:`tool_run_value`'s. A media object nested
-    deeper is refused with the :class:`ToolResultEncodingError` naming its path.
-    """
-    with naming_unencodable_leaf(tool_name):
-        value = _return_value(result, "$")
-    refuse_unencodable(tool_name, value)
+    if _is_block(returned):
+        return returned
+    if isinstance(returned, (list, tuple)) and any(_is_block(item) for item in returned):
+        return [item if _is_block(item) else reduced for item, reduced in zip(returned, value, strict=True)]
     return value

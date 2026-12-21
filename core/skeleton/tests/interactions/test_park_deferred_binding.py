@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
@@ -59,6 +59,7 @@ from tai42_skeleton.operations import interactions as ops
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.interactions_redis import FakeRedis
+from .._fakes.mcp_call import edge_call
 from .._fakes.mcp_surface import clean_server
 from .._fakes.states_facet_writes import RecordingStatesFacet
 from .._interactions_store import configure_interactions_store
@@ -199,10 +200,7 @@ async def test_in_process_park_defers_door_updates_to_the_real_terminal(monkeypa
 async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatch, fake_redis):
     # The SAME deferral holds for a run started at the MCP ``tools/call`` edge: the edge shares the
     # dispatch chokepoint, so a park there captures the binding and applies it at the terminal too.
-    from fastmcp.tools.base import ToolResult
-    from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
-
-    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
+    from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 
     wired = _wire(monkeypatch, fake_redis)
     fake_states = RecordingStatesFacet(record={"n": 4})
@@ -224,29 +222,9 @@ async def test_mcp_edge_park_defers_door_updates_to_the_real_terminal(monkeypatc
                 "pm", "parker", {}, [], "a parking preset", state_binding=_door_binding(), version=1
             )
 
-            mw = McpToolEdgeMiddleware(app, door="mcp")
-            message = SimpleNamespace(name="pm", arguments={"x": 5})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> ToolResult:
-                # The edge has already armed the dispatch scope (and injected into ``message.arguments``);
-                # run the bound tool here as the edge would, inside that armed scope, so its park
-                # captures the deferred binding off the edge's own dispatch. Surface the park as the
-                # wire marker the edge recognises.
-                suspended = await parker(**message.arguments)
-                return ToolResult(
-                    structured_content=suspended_interaction_marker(
-                        suspended.interaction_id,
-                        suspended.expiry_at,
-                        None,
-                        interaction_ids=[suspended.interaction_id],
-                        caller_interaction_ids=[],
-                    )
-                )
-
             tokens = _bind_driver()
             try:
-                result = await mw.on_call_tool(cast(Any, context), call_next)
+                result = await edge_call("pm", {"x": 5})
             finally:
                 _unbind_driver(tokens)
 

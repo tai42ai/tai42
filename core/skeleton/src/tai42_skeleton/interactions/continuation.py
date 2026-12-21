@@ -85,7 +85,7 @@ from tai42_skeleton.interactions.run_completion import (
 from tai42_skeleton.interactions.run_end import TakenEnd, answering_run, take_run_end
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.tools.run_value import tool_return_value
+from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
 # The out-of-band delivery address the platform captured on a resumed interaction: the door that
@@ -297,13 +297,13 @@ def giveup_drive_value(tool: str, handled: Any) -> Any:
     """What a give-up returned as the value a drive of the park through its continuation ``tool`` returns.
 
     A drive's value is what ``run_tool`` returns for ``tool``; a give-up's never passes ``run_tool``, so it takes the
-    same :func:`tool_return_value` here, and a value a drive would refuse raises the same
+    same :func:`tool_run_value` here, and a value a drive would refuse raises the same
     :class:`~tai42_skeleton.tools.run_value.ToolResultEncodingError`. A ``RunFailed`` is the run's failure, read by
     type, and passes as it is.
     """
     if isinstance(handled, RunFailed):
         return handled
-    return tool_return_value(tool, handled)
+    return tool_run_value(tool, handled)
 
 
 async def _deliver_receiverless_failure(

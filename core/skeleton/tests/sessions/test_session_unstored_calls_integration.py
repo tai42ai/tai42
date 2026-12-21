@@ -26,6 +26,7 @@ from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.sessions.actor.workers import hold_and_serve
 
+from .._nested_values import nested_list
 from .conftest import SessionWorld, holder_lost, taken_by_the_next_holder, turn_row
 
 pytestmark = pytest.mark.integration
@@ -37,6 +38,7 @@ _REFUSED = [
     pytest.param("cut\x00off", id="NUL"),
     pytest.param({"cut\x00off": 1}, id="NUL in a key"),
     pytest.param([float("inf")], id="not finite"),
+    pytest.param(nested_list(249), id="too deep"),
 ]
 
 #: Values the log refuses that no tool answers: a tool's dispatch ends on them with its own error.

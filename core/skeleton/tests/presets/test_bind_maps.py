@@ -7,10 +7,12 @@ then validates the base's result, refusing loudly with text that never quotes a 
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import mcp.types
 import pytest
+from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
@@ -24,10 +26,12 @@ from tai42_kit.utils.data import JqBudgetExceededError
 from tai42_skeleton.presets import bind as bind_module
 from tai42_skeleton.presets.bind import merge_fixed, preset_bind
 from tai42_skeleton.presets.maps import PresetMapError
+from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
-from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
 from tai42_skeleton.tools.run_value import _tool_result_value, serialize_tool_result
 
+from .._fakes.edge_run import edge_run
 from ._bind_app_fakes import OneToolTools
 
 
@@ -92,21 +96,14 @@ def _failing_connector() -> Tool:
 
 
 async def _in_process(tool: Tool, arguments: dict[str, Any]) -> Any:
-    """Run ``tool`` the way the in-process dispatch does: armed gate, then the stowed payload or the reduction."""
-    gate = InprocessRevealGate()
-    token = inprocess_reveal_gate.set(gate)
-    try:
-        result = await tool.run(arguments)
-    finally:
-        inprocess_reveal_gate.reset(token)
-    if gate.has_payload:
-        return gate.payload
-    return _tool_result_value(result)
+    """Run ``tool`` the way the in-process dispatch does: its body, then the answer made of its return."""
+    returned = await in_process_body(tool.name, tool, FastMCP("in-process"))(arguments)
+    return await in_process_answer(tool.name, tool, returned)
 
 
 async def _mcp_edge(tool: Tool, arguments: dict[str, Any]) -> mcp.types.CallToolResult:
-    """Run ``tool`` the way the MCP edge does: no gate, the result turned into the wire ``CallToolResult``."""
-    reply = (await tool.run(arguments)).to_mcp_result()
+    """Run ``tool`` the way the MCP edge does: the result turned into the wire ``CallToolResult``."""
+    reply = (await edge_run(tool, arguments)).to_mcp_result()
     if isinstance(reply, mcp.types.CallToolResult):
         return reply
     if isinstance(reply, tuple):
@@ -136,8 +133,27 @@ async def test_input_map_reshapes_the_caller_object_and_reads_fixed():
         input_map="{payload: {where: .place, img: $fixed.image}}",
     )
     assert tool.parameters == _PLACE_SCHEMA
-    out = await tool.run({"place": "xy"})
+    out = await edge_run(tool, {"place": "xy"})
     assert out.structured_content == {"payload": {"where": "xy", "img": "pinned"}, "image": "pinned"}
+
+
+@pytest.mark.parametrize("run", [_in_process, _mcp_edge])
+async def test_a_property_of_a_boolean_schema_may_be_left_out(run: Callable[[Tool, dict[str, Any]], Awaitable[Any]]):
+    tool = await preset_bind(
+        _app(_runner()),
+        "runner",
+        {},
+        name="p",
+        input_schema={"type": "object", "properties": {"any": True, "none": False}},
+        input_map="{payload: .}",
+    )
+    for given in ({}, {"any": 1}):
+        answered = await run(tool, given)
+        value = answered.structuredContent if isinstance(answered, mcp.types.CallToolResult) else answered
+        assert value == {"payload": given, "image": "x"}
+    with pytest.raises(ToolArgumentsRefusedError, match="does not match the preset's input_schema"):
+        await run(tool, {"none": 1})
+    assert tool.parameters["properties"] == {"any": {}, "none": {"not": {}}}
 
 
 async def test_input_map_reads_fixed_in_its_stored_form(monkeypatch: pytest.MonkeyPatch):
@@ -150,7 +166,7 @@ async def test_input_map_reads_fixed_in_its_stored_form(monkeypatch: pytest.Monk
         input_schema=_PLACE_SCHEMA,
         input_map="{payload: {img: $fixed.image}}",
     )
-    out = await tool.run({"place": "xy"})
+    out = await edge_run(tool, {"place": "xy"})
     assert out.structured_content == {"payload": {"img": "!ENV ${P_IMAGE}"}, "image": "resolved-image"}
 
 
@@ -159,7 +175,7 @@ async def test_input_map_validates_the_caller_object_first():
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
     )
     with pytest.raises(FastMCPValidationError, match="caller input does not match the preset's input_schema"):
-        await tool.run({"place": 3})
+        await edge_run(tool, {"place": 3})
 
 
 async def test_a_caller_object_s_refusal_names_the_place_and_the_rule_and_not_the_value():
@@ -167,7 +183,7 @@ async def test_a_caller_object_s_refusal_names_the_place_and_the_rule_and_not_th
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
     )
     with pytest.raises(FastMCPValidationError) as refused:
-        await tool.run({"place": ["a-value-of-the-caller"]})
+        await edge_run(tool, {"place": ["a-value-of-the-caller"]})
     text = str(refused.value)
     assert "does not match schema at $.place: breaks the schema's 'type' rule" in text
     assert "a-value-of-the-caller" not in text
@@ -176,7 +192,7 @@ async def test_a_caller_object_s_refusal_names_the_place_and_the_rule_and_not_th
 async def test_input_map_must_produce_an_object():
     tool = await preset_bind(_app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map=".place")
     with pytest.raises(ToolError) as caught:
-        await tool.run({"place": "xy"})
+        await edge_run(tool, {"place": "xy"})
     assert str(caught.value) == "preset 'p' input map must produce an object of the base tool's arguments, got str"
 
 
@@ -190,7 +206,7 @@ async def test_input_map_cannot_set_a_fixed_key():
         input_map='{payload: {}, image: "other"}',
     )
     with pytest.raises(ToolError) as caught:
-        await tool.run({"place": "xy"})
+        await edge_run(tool, {"place": "xy"})
     assert str(caught.value) == (
         "preset 'p' input map sets image, which the preset fixes; a fixed value cannot be overridden"
     )
@@ -206,7 +222,7 @@ async def test_input_map_deep_merges_nested_fixed_objects_and_refuses_a_nested_c
         input_schema=_PLACE_SCHEMA,
         input_map="{payload: {opts: {b: .place}, where: .place}}",
     )
-    out = await merged.run({"place": "xy"})
+    out = await edge_run(merged, {"place": "xy"})
     assert out.structured_content == {"payload": {"opts": {"a": 1, "b": "xy"}, "where": "xy"}, "image": "x"}
 
     clash = await preset_bind(
@@ -218,7 +234,7 @@ async def test_input_map_deep_merges_nested_fixed_objects_and_refuses_a_nested_c
         input_map="{payload: {opts: {a: .place}}}",
     )
     with pytest.raises(ToolError) as caught:
-        await clash.run({"place": "xy"})
+        await edge_run(clash, {"place": "xy"})
     assert str(caught.value) == (
         "preset 'p' input map sets payload.opts.a, which the preset fixes; a fixed value cannot be overridden"
     )
@@ -243,7 +259,7 @@ async def test_input_map_failure_names_the_preset_and_quotes_nothing(expression:
         input_map=expression,
     )
     with pytest.raises(ToolError) as caught:
-        await tool.run({"place": "xy"})
+        await edge_run(tool, {"place": "xy"})
     assert str(caught.value) == "preset 'p' input map failed"
     assert "pinned" not in repr(caught.value)
     assert caught.value.__cause__ is None
@@ -259,7 +275,7 @@ async def test_input_map_past_its_budget_is_a_tool_error(monkeypatch: pytest.Mon
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
     )
     with pytest.raises(ToolError, match=r"^preset 'p' input map failed$"):
-        await tool.run({"place": "xy"})
+        await edge_run(tool, {"place": "xy"})
 
 
 async def test_a_pool_fault_in_an_input_map_propagates(monkeypatch: pytest.MonkeyPatch):
@@ -271,7 +287,7 @@ async def test_a_pool_fault_in_an_input_map_propagates(monkeypatch: pytest.Monke
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"
     )
     with pytest.raises(ComputeWorkerLostError):
-        await tool.run({"place": "xy"})
+        await edge_run(tool, {"place": "xy"})
 
 
 async def test_an_input_map_without_an_input_schema_is_refused_at_bind():
@@ -284,7 +300,7 @@ async def test_an_input_map_needs_no_payload_support():
     tool = await preset_bind(
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: ., image: .place}"
     )
-    out = await tool.run({"place": "xy"})
+    out = await edge_run(tool, {"place": "xy"})
     assert out.structured_content == {"payload": {"place": "xy"}, "image": "xy"}
 
 
@@ -300,11 +316,12 @@ async def test_output_map_object_on_both_doors_and_no_advertised_schema():
     assert edge.structuredContent == {"place": "paris", "t": 20}
 
 
-async def test_output_map_scalar_rides_the_wrap_form_on_both_doors():
+async def test_a_mapped_scalar_is_content_alone_on_the_wire_as_the_preset_advertises_no_schema():
     tool = await preset_bind(_app(_report()), "report", {}, name="r", output_map=".temp")
     assert await _in_process(tool, {"city": "paris"}) == 20
     edge = await _mcp_edge(tool, {"city": "paris"})
-    assert edge.structuredContent == {"result": 20}
+    assert tool.output_schema is None
+    assert edge.structuredContent is None
     assert [block.text for block in edge.content if isinstance(block, mcp.types.TextContent)] == ["20"]
 
 
@@ -335,7 +352,7 @@ async def test_output_schema_judges_the_mapped_value():
 
 async def _mcp_edge_error(tool: Tool, arguments: dict[str, Any]) -> str:
     with pytest.raises(ToolError) as caught:
-        await tool.run(arguments)
+        await edge_run(tool, arguments)
     return str(caught.value)
 
 
@@ -343,7 +360,7 @@ async def test_plain_output_schema_mismatch_is_the_preset_refusal():
     schema = {"type": "object", "properties": {"temp": {"type": "integer", "minimum": 100}}, "required": ["temp"]}
     tool = await preset_bind(_app(_report()), "report", {}, name="r", output_schema=schema)
     with pytest.raises(ToolError, match=r"^preset 'r' output does not match its output_schema: "):
-        await tool.run({"city": "paris"})
+        await edge_run(tool, {"city": "paris"})
 
 
 async def test_output_map_past_its_budget_is_a_tool_error(monkeypatch: pytest.MonkeyPatch):
@@ -355,7 +372,7 @@ async def test_output_map_past_its_budget_is_a_tool_error(monkeypatch: pytest.Mo
     monkeypatch.setattr(kit_stage, "run_jq_first", _slow)
     tool = await preset_bind(_app(_report()), "report", {}, name="r", output_map=".temp")
     with pytest.raises(ToolError, match=r"^preset 'r' output map failed$"):
-        await tool.run({"city": "paris"})
+        await edge_run(tool, {"city": "paris"})
 
 
 async def test_a_pool_fault_in_an_output_map_propagates(monkeypatch: pytest.MonkeyPatch):
@@ -367,7 +384,7 @@ async def test_a_pool_fault_in_an_output_map_propagates(monkeypatch: pytest.Monk
     monkeypatch.setattr(kit_stage, "run_jq_first", _worker_lost)
     tool = await preset_bind(_app(_report()), "report", {}, name="r", output_map=".temp")
     with pytest.raises(ComputeWorkerLostError):
-        await tool.run({"city": "paris"})
+        await edge_run(tool, {"city": "paris"})
 
 
 async def test_output_map_over_a_secret_is_refused_on_both_doors():
@@ -378,7 +395,7 @@ async def test_output_map_over_a_secret_is_refused_on_both_doors():
     assert str(in_process.value) == expected
     assert "tok-x" not in repr(in_process.value)
     with pytest.raises(ToolError) as edge:
-        await tool.run({"account": "a"})
+        await edge_run(tool, {"account": "a"})
     assert str(edge.value) == expected
     assert "tok-x" not in repr(edge.value)
 
@@ -390,7 +407,7 @@ async def test_a_secret_result_that_breaks_its_schema_reads_value_free_text_on_b
         "preset 'v' output does not match its output_schema: value does not match schema at $.token: "
         "breaks the schema's 'minLength' rule: 6 (the value is not shown)"
     )
-    for run in (_in_process(tool, {"account": "a"}), tool.run({"account": "a"})):
+    for run in (_in_process(tool, {"account": "a"}), edge_run(tool, {"account": "a"})):
         with pytest.raises(ToolError) as caught:
             await run
         assert str(caught.value) == expected
@@ -412,7 +429,7 @@ async def test_an_error_result_passes_the_output_stage_untouched():
         tool = await preset_bind(
             _app(_failing_connector()), "connector", {}, name="c", output_map=output_map, output_schema=output_schema
         )
-        result = await tool.run({"query": "q"})
+        result = await edge_run(tool, {"query": "q"})
         assert result.is_error is True
         edge = cast("mcp.types.CallToolResult", result.to_mcp_result())
         assert edge.isError is True

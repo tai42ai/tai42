@@ -4,6 +4,7 @@ rules a route's method holds its operation's ``destructive`` declaration to."""
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 from collections.abc import Awaitable
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
 from tai42_skeleton.app.route_registry import route_registry
-from tai42_skeleton.operations import OperationRegistry, operation, register_operation_route
+from tai42_skeleton.operations import OperationRegistry, adapter, operation, register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
@@ -460,6 +461,13 @@ class _Measured(BaseModel):
     reading: Any
 
 
+class _Spelled(BaseModel):
+    """Renders a non-finite float as a text."""
+
+    model_config = ConfigDict(ser_json_inf_nan="strings")
+    reading: float
+
+
 @pytest.mark.parametrize(
     ("result", "value"),
     [
@@ -467,8 +475,10 @@ class _Measured(BaseModel):
         ([1.0, -math.inf], "-inf"),
         (_Measured(reading=math.nan), "nan"),
         ({"rows": [_Measured(reading={"x": math.inf})]}, "inf"),
+        (_Spelled(reading=-math.inf), "-inf"),
+        (_Spelled(reading=math.nan), "nan"),
     ],
-    ids=["dict", "list", "model", "nested-model"],
+    ids=["dict", "list", "model", "nested-model", "model-spelling-it-as-text", "model-spelling-a-nan-as-text"],
 )
 def test_a_result_holding_a_non_finite_float_is_refused_never_rendered_as_null(result: object, value: str):
     reg = OperationRegistry()
@@ -488,6 +498,17 @@ def test_a_result_holding_a_non_finite_float_is_refused_never_rendered_as_null(r
     )
     with pytest.raises(ValueError, match=rf"holds a number JSON cannot carry \({value}\)"):
         _run(handler(json_request("POST", "/api/things/measure", body={})))
+
+
+def test_a_result_whose_render_spells_no_non_finite_float_is_walked_by_the_render_alone(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    walked: list[object] = []
+    monkeypatch.setattr(adapter, "refuse_non_finite_floats", lambda rendered, _subject: walked.append(rendered))
+    assert json.loads(adapter._render_envelope({"rows": [1.5, "text"]})) == {"data": {"rows": [1.5, "text"]}}
+    assert walked == []
+    assert json.loads(adapter._render_envelope({"rows": [None, "NaN"]})) == {"data": {"rows": [None, "NaN"]}}
+    assert walked == [{"rows": [None, "NaN"]}]
 
 
 class _Part(BaseModel):

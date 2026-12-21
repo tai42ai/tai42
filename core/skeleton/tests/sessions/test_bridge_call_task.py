@@ -280,6 +280,27 @@ async def test_a_dispatch_that_returns_after_its_call_was_stopped_ends_it_stoppe
     assert entry["connection"] == {"connection_id": "conn-1", "shared": False}
 
 
+async def test_a_call_whose_costs_add_up_past_a_float_s_range_is_answered_with_no_cost(
+    log: _Log, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Tools:
+        async def run_tool(self, tool: str, arguments: dict[str, Any]) -> str:
+            report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+            report_dispatch_usage(TokenUsage(input_tokens=2, cost_usd=1e308))
+            return "answered"
+
+    async def bind() -> TurnBind:
+        return TurnBind(door="api:sessions", identity=DEPLOYMENT_IDENTITY, reach=["notes"])
+
+    monkeypatch.setattr(bridge_module, "tai42_app", SimpleNamespace(tools=_Tools()))
+    acting = ActingTurn(session_id="s", number=1, run_id="r", bind=bind, child_ended=log.child_ended)
+    result = await _bridge(log, acting).call("c-1", "notes", {})
+    assert (result.ok, result.result, result.cost_usd) == (True, "answered", None)
+    assert log.events == ["bridge.call", "bridge.result"]
+    (entry,) = log.entries
+    assert (entry["ok"], entry["cost_usd"]) == (True, None)
+
+
 async def test_a_call_stopped_after_its_tool_s_own_call_ended_is_written_with_that_call(
     log: _Log, monkeypatch: pytest.MonkeyPatch
 ) -> None:
