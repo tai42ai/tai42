@@ -226,6 +226,8 @@ class SandboxSessionSpec(BaseModel):
             raise ValueError("a spec names its image or its prepared_environment, one of the two")
         if self.durability == "persistent" and self.workspace_key is None:
             raise ValueError("workspace_key: a persistent spec names the workspace its disks are named from")
+        if self.durability != "persistent" and self.disk_class is not None:
+            raise ValueError("disk_class: a disk class names a persistent spec's saved disks")
         return self
 
 

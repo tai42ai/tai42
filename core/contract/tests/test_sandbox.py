@@ -45,10 +45,15 @@ def test_session_spec_minimal_defaults():
     assert spec.labels == {}
 
 
-def test_a_spec_names_a_disk_class_as_a_non_empty_name():
-    assert _spec(disk_class="fast").disk_class == "fast"
+def test_a_persistent_spec_names_a_disk_class_as_a_non_empty_name():
+    assert _spec(durability="persistent", disk_class="fast").disk_class == "fast"
     with pytest.raises(ValidationError, match="disk_class"):
-        _spec(disk_class="")
+        _spec(durability="persistent", disk_class="")
+
+
+def test_an_ephemeral_spec_naming_a_disk_class_is_refused():
+    with pytest.raises(ValidationError, match="disk_class: a disk class names a persistent spec's saved disks"):
+        _spec(durability="ephemeral", disk_class="fast")
 
 
 def test_ttl_seconds_must_be_positive():
