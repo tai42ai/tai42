@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-sandbox-local"
-version = "3.0.29"
+version = "3.0.30"
 description = "Host sandbox provider for the TAI ecosystem — runs each session on the host in namespaces of its own, its network tier enforced; no container, isolation none."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,13 +27,13 @@ dependencies = [
     # the session/stream models, SandboxPolicy, the error family, PluginItemKind.SANDBOX,
     # and the tai42_app.sandboxes facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=38.0,<39",
+    "tai42-contract>=39.0,<40",
     # ManagedSandbox / ManagedSandboxSession (the ledger, TTL, reap, orphan-recovery
     # and the session-create policy chokepoint), SandboxDispatchSettings, HostProcess /
     # HostExecHandle (the exec as a host child process, and its handle), and the
     # importable conformance suite. The release rewrites the kit floor, so it names
     # the kit release this provider was built against.
-    "tai42-kit[redis]>=35.1,<36",
+    "tai42-kit[redis]>=36.0,<37",
     # SettingsConfigDict / SecretStr for the settings model and the env credential
     # channel; imported directly, so declared directly rather than leaned on as a
     # transitive.

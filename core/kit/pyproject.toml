@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-kit"
-version = "35.1.1"
+version = "36.0.0"
 description = "Generic leaf helpers, settings primitives, pooled clients, and LLM/AI factories for the TAI ecosystem."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract — kit's only tai-* dependency (leaf rule).
     # The release rewrites the contract floor.
-    "tai42-contract>=38.0,<39",
+    "tai42-contract>=39.0,<40",
     "pydantic>=2.14",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.0",
