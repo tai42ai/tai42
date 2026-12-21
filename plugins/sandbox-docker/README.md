@@ -162,7 +162,7 @@ cache's hit; a failed build raises with its last output lines.
   `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): two chains per tier,
   reached by the tier's bridge, one from `DOCKER-USER` for what a session sends through the
   engine host and one from `INPUT` for what it sends to the engine host's own addresses. The
-  `INPUT` chain only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
+  chain `INPUT` jumps to only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
   the engine's resolvers and the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
   names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
   addresses. A reload rewrites the chains in one transaction per address family and reaches
