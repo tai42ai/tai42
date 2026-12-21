@@ -13,6 +13,7 @@ from tai42_contract.presets.errors import (
     PresetNameConflictError,
     PresetNotFoundError,
 )
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationRegistry, operation_metadata_of
@@ -69,7 +70,9 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
             self.tools = _Rec()
 
     app = _App()
-    project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     for name in destructive:
         annotations = app.tools.registered[name]
         assert annotations is not None

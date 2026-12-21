@@ -20,6 +20,7 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.states.errors import StateNotFoundError, StatesError, StatesNotConfiguredError
 from tai42_contract.template import TemplatedText
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy import policy_is_empty
@@ -339,7 +340,9 @@ def test_hook_mutations_project_with_destructive_hint() -> None:
     reg.register(operation_metadata_of(hooks_ops.list_hooks))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert set(names) == {"list_hooks"}
     # list_hooks is a read — no destructiveHint annotation.
     assert app.tools.registered["list_hooks"]["annotations"] is None
@@ -349,6 +352,7 @@ def test_hook_mutations_project_with_destructive_hint() -> None:
         included,
         ApiToolsConfig(expose_destructive=True, include=["register_hook", "set_topic_verifier"]),
         registry=reg,
+        routes=routes_serving_every_operation_of(reg),
     )
     assert {"register_hook", "set_topic_verifier"} <= set(names)
     assert included.tools.registered["register_hook"]["annotations"].destructiveHint is True
@@ -479,7 +483,9 @@ def test_mutating_trigger_ops_are_authority_changing_and_excluded_from_projectio
     reg.register(list_meta)
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "create_trigger_link" not in names
     assert "delete_trigger_link" not in names
     assert "list_trigger_links" in names  # an ordinary read tool

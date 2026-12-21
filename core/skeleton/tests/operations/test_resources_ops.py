@@ -15,6 +15,7 @@ import pytest
 from fastmcp.utilities.types import Image
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.template import TemplateBodyError
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.resources as resources_ops
 from tai42_skeleton.operations import (
@@ -231,7 +232,7 @@ def test_projects_as_a_read_tool() -> None:
     reg.register(operation_metadata_of(get_resource_by_id))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(), registry=reg)
+    names = project_operations(app, ApiToolsConfig(), registry=reg, routes=routes_serving_every_operation_of(reg))
 
     assert names == ["get_resource_by_id"]  # default-in read door
     assert app.tools.registered["get_resource_by_id"]["annotations"] is None  # not destructive

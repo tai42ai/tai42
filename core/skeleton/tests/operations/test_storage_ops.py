@@ -15,6 +15,7 @@ from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplateEviction
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
@@ -542,7 +543,9 @@ def test_projection_destructive_hints() -> None:
         reg.register(operation_metadata_of(op))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
 
     assert {"upload_resource", "delete_resource", "delete_dir", "list_resources", "storage_info"} == set(names)
     for name in ("upload_resource", "delete_resource", "delete_dir"):

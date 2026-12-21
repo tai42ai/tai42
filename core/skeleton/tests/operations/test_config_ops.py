@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.manifest import ApiToolsConfig
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
@@ -235,7 +236,9 @@ def test_reload_config_projects_with_destructive_hint() -> None:
     reg.register(operation_metadata_of(config_ops.reload_config))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "reload_config" in names  # default-in (not authority-changing), destructive
     assert app.tools.registered["reload_config"]["annotations"].destructiveHint is True
 

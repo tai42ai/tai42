@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import re
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations, refuse_curation_naming_no_face
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.served_routes import routes_serving, routes_serving_every_operation_of
 from .._operation_faces import faced_operation
 
 
@@ -34,9 +36,10 @@ def _reg_with(*ops) -> OperationRegistry:
     return reg
 
 
-def _project(reg, config):
+def _project(reg, config, routes=None):
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, config, registry=reg)
+    served = routes if routes is not None else routes_serving_every_operation_of(reg)
+    names = project_operations(app, config, registry=reg, routes=served)
     return app, names
 
 
@@ -121,7 +124,7 @@ def test_tier2_default_excluded_but_includable():
     assert names == ["update_manifest"]
 
 
-def test_tier2_by_the_access_control_tag_with_no_route():
+def test_tier2_by_the_access_control_tag_with_no_route_attached():
     reg = OperationRegistry()
 
     @operation(name="mint_key", summary="s", tags=["access-control"], registry=reg)
@@ -135,6 +138,42 @@ def test_tier2_by_the_access_control_tag_with_no_route():
     assert names == []
     _, names = _project(reg, ApiToolsConfig(include=["mint_key"]))
     assert names == ["mint_key"]
+
+
+def test_an_operation_whose_route_the_build_does_not_serve_is_not_projected(caplog):
+    reg = _reg_with(("alpha", {}), ("beta", {}))
+    with caplog.at_level(logging.INFO, logger="tai42_skeleton.operations.projection"):
+        _, names = _project(reg, ApiToolsConfig(), routes=routes_serving(faced_operation(reg, "alpha")))
+    assert names == ["alpha"]
+    assert any("'beta'" in m and "its route is not served" in m for m in caplog.messages)
+
+
+def test_an_include_naming_an_operation_whose_route_is_not_served_is_skipped_with_a_warning(caplog):
+    reg = _reg_with(("alpha", {}), ("beta", {}))
+    with caplog.at_level(logging.WARNING, logger="tai42_skeleton.operations.projection"):
+        _, names = _project(reg, ApiToolsConfig(include=["beta"]), routes=routes_serving(faced_operation(reg, "alpha")))
+    assert names == ["alpha"]
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("'beta'" in m and "api_tools.include" in m and "its route is not served" in m for m in warned)
+
+
+def test_a_route_attached_in_an_earlier_generation_and_not_served_now_is_not_projected():
+    reg = _reg_with(("alpha", {}))
+    routes_serving(faced_operation(reg, "alpha"))
+    assert faced_operation(reg, "alpha").route_template is not None
+    _, names = _project(reg, ApiToolsConfig(), routes=routes_serving())
+    assert names == []
+
+
+def test_the_projection_records_the_faces_it_projected_and_no_other():
+    reg = _reg_with(("alpha", {}), ("beta", {}), ("gamma", {}))
+    _project(reg, ApiToolsConfig(exclude=["gamma"]), routes=routes_serving(faced_operation(reg, "alpha")))
+    assert reg.projected_face("alpha") is faced_operation(reg, "alpha")
+    assert reg.projected_face("beta") is None
+    assert reg.projected_face("gamma") is None
+
+    _project(reg, ApiToolsConfig(enabled=False))
+    assert reg.projected_face("alpha") is None
 
 
 def test_destructive_hint_annotation_and_expose_gate():

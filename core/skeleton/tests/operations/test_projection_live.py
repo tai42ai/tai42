@@ -409,29 +409,25 @@ def test_tier2_absent_by_default_but_projects_when_included():
     asyncio.run(run())
 
 
-def test_tier2_holds_with_the_operations_routers_unmounted(monkeypatch):
-    """The tier is the operation's own: a deployment mounting none of their routers still keeps every tier-2
-    operation off the default surface, and an ``include`` still projects one."""
-    for op in operation_registry.all():
-        monkeypatch.setattr(op, "route_template", None)
+def test_an_include_of_an_operation_whose_router_is_not_mounted_is_skipped_with_a_warning(caplog):
+    """No router serving the operation is mounted, so its tool is not projected, even named in ``include``,
+    and the skip is a WARNING naming why."""
 
     def manifest(**api_tools: object) -> Manifest:
         return Manifest.model_validate({"api_tools": {"enabled": True, **api_tools}, "default_routers": "none"})
 
     async def run():
-        async with app.app_context(manifest()):
-            registered = {op.face_name: op for op in operation_registry.all()}
-            assert registered.keys() >= _TIER2_OPS
-            assert registered["create_api_key"].route_template is None
-            live = await app.tools.get_tools()
-            assert "list_system_kinds" in live
-            assert sorted(_TIER2_OPS & live.keys()) == []
-
-        async with app.app_context(manifest(include=["create_api_key"])):
-            live = await app.tools.get_tools()
-            assert sorted(_TIER2_OPS & live.keys()) == ["create_api_key"]
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.operations.projection"):
+            async with app.app_context(manifest(include=["create_api_key"])):
+                live = await app.tools.get_tools()
+                assert "create_api_key" not in live
+                assert "list_system_kinds" not in live
+                assert sorted(_TIER2_OPS & live.keys()) == []
 
     asyncio.run(run())
+
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("'create_api_key'" in m and "its route is not served" in m for m in warned)
 
 
 # -- tier-1 hardcode-blocked even when included -------------------

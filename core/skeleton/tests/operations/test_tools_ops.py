@@ -28,6 +28,7 @@ from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
@@ -706,7 +707,9 @@ def test_run_tool_is_tier1_never_projected() -> None:
     reg.register(operation_metadata_of(tools_ops.run_tool))
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
     # Even named in include, a tier-1 meta-executor is hardcode-blocked.
-    names = project_operations(app, ApiToolsConfig(include=["run_tool"]), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(include=["run_tool"]), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert names == []
     assert "run_tool" not in app.tools.registered
 
@@ -716,7 +719,9 @@ def test_reload_and_remove_tool_project_with_destructive_hint() -> None:
     reg.register(operation_metadata_of(tools_ops.reload_tool))
     reg.register(operation_metadata_of(tools_ops.remove_tool))
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert set(names) == {"reload_tool", "remove_tool"}
     assert app.tools.registered["reload_tool"]["annotations"].destructiveHint is True
     assert app.tools.registered["remove_tool"]["annotations"].destructiveHint is True

@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from tai42_contract.errors import OperationError
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.template import TemplatedText, TemplateEviction, TemplateNotFoundError
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.templates as templates_ops
 from tai42_skeleton.app import instance
@@ -818,7 +819,9 @@ def test_upload_and_delete_project_with_destructive_hint() -> None:
         reg.register(operation_metadata_of(op))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
 
     assert {"upload_template", "delete_template", "delete_template_dir", "get_template", "list_templates"} <= set(names)
     assert app.tools.registered["upload_template"]["annotations"].destructiveHint is True

@@ -14,7 +14,7 @@ synthesis and the fences' ``{"method", "path"}`` context need both.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -92,17 +92,19 @@ class OperationMetadata:
 
 @dataclass
 class _OperationGeneration:
-    """One generation's operations, by name and by the name of their tool face."""
+    """One generation's operations, by name and by the name of their tool face, and the faces projected as tools."""
 
     by_name: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
     by_face: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
+    projected: frozenset[str] = frozenset()
 
     def __copy__(self) -> _OperationGeneration:
-        return _OperationGeneration(dict(self.by_name), dict(self.by_face))
+        return _OperationGeneration(dict(self.by_name), dict(self.by_face), self.projected)
 
     def clear(self) -> None:
         self.by_name.clear()
         self.by_face.clear()
+        self.projected = frozenset()
 
 
 class OperationRegistry:
@@ -144,9 +146,14 @@ class OperationRegistry:
         target.by_name[metadata.name] = metadata
         target.by_face[metadata.face_name] = metadata
 
-    def face(self, name: str) -> OperationMetadata | None:
-        """The committed operation whose tool face is named ``name``, else ``None``."""
-        return self._generation.committed().by_face.get(name)
+    def record_projected(self, faces: Collection[str]) -> None:
+        """Record ``faces`` as the tool faces projected from the generation being built, replacing an earlier record."""
+        self._generation.write_target().projected = frozenset(faces)
+
+    def projected_face(self, name: str) -> OperationMetadata | None:
+        """The committed operation projected as the tool named ``name``, else ``None``."""
+        committed = self._generation.committed()
+        return committed.by_face.get(name) if name in committed.projected else None
 
     def all(self) -> list[OperationMetadata]:
         """Every COMMITTED operation, ordered by name — the request-path surface."""

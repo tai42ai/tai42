@@ -15,6 +15,7 @@ from tai42_contract.doors import DoorDeclaration, DoorMayNotStartError, DoorRunK
 from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_RUN_KIND, UndeclarableRunKindError
 from tai42_kit.doors import register_door
+from tests._fakes.served_routes import routes_serving_every_operation_of
 from tests.app._fixtures.replayed_runs import REPLAYED_RUNS
 
 from tai42_skeleton.app.instance import app
@@ -286,7 +287,12 @@ def test_an_operation_tool_face_carries_its_operations_declared_run_kind_after_p
 
     async def answers() -> dict[str, Any]:
         async with app.app_context(_manifest()):
-            project_operations(app, ApiToolsConfig(include=["call_model", "plain_op"]), registry=registry)
+            project_operations(
+                app,
+                ApiToolsConfig(include=["call_model", "plain_op"]),
+                registry=registry,
+                routes=routes_serving_every_operation_of(registry),
+            )
             listed = await app.tools.get_tools()
             return {
                 "meta": listed["call_model"].meta,

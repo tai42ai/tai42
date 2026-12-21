@@ -43,6 +43,7 @@ from tai42_contract.interactions.models import (
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.addressing_channels import NotifyRecordingChannel
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.operations import (
@@ -676,7 +677,9 @@ def test_notify_user_projects_with_destructive_hint() -> None:
             self.tools = ProjectedToolsRecorder()
 
     app = _App()
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "notify_user" in names
     assert app.tools.registered["notify_user"]["annotations"].destructiveHint is True
 

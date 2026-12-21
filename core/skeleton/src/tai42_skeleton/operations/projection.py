@@ -10,6 +10,11 @@ Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
 ``expose_destructive``), whose names are the faces'; it is registered ``force=True`` so
 the per-module ``tools[]`` gate never double-filters a projected tool.
 
+An operation is a tool only where the generation being built serves its route: the tool is a
+face of that route, decided under the route's own permission, so an operation whose router the
+deployment does not mount is not projected, even when named in ``include``. The faces projected
+are recorded on the operation generation they are built from.
+
 Two exclusion tiers guard the surface:
 
 * **Tier 1 — hardcoded, never projectable.** A meta-executor (``run_tool`` — a
@@ -21,8 +26,7 @@ Two exclusion tiers guard the surface:
   (one of the access-control feature, the backup-import op, ``update_manifest``, …) is
   off the default surface but projectable via an explicit ``api_tools.include``.
 
-Both tiers are read from the operation's own declaration, so they hold whichever routers
-the deployment mounts.
+Both tiers are read from the operation's own declaration, not from its route.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from mcp.types import ToolAnnotations
 from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
+from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
 
@@ -43,6 +48,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.manifest import ApiToolsConfig
 
+    from tai42_skeleton.app.route_registry import RouteRegistry
     from tai42_skeleton.operations.registry import OperationMetadata
 
 logger = logging.getLogger(__name__)
@@ -175,10 +181,21 @@ def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str
             )
 
 
-def _selected_operations(registry: OperationRegistry, config: ApiToolsConfig) -> list[OperationMetadata]:
-    """The operations to project, given ``config``.
+def _served_route_keys(routes: RouteRegistry) -> frozenset[tuple[str, str]]:
+    """Every ``(path, method)`` a handler route of the generation being built serves."""
+    return frozenset(
+        (route.path, method) for route in routes.pending_routes() if not route.mounted for method in route.methods
+    )
+
+
+def _selected_operations(
+    registry: OperationRegistry, config: ApiToolsConfig, served: frozenset[tuple[str, str]]
+) -> list[OperationMetadata]:
+    """The operations to project, given ``config`` and the ``served`` route keys of the generation being built.
 
     ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
+    An operation's attached route counts only where ``served`` holds it: a record keeps the route an
+    earlier generation attached.
     """
     include = set(config.include)
     exclude = set(config.exclude)
@@ -196,6 +213,16 @@ def _selected_operations(registry: OperationRegistry, config: ApiToolsConfig) ->
                     face,
                     reason,
                 )
+            continue
+        if (op.route_template, op.http_method) not in served:
+            if face in include:
+                logger.warning(
+                    "operations projection: %r is NOT projected despite appearing in api_tools.include: "
+                    "its route is not served; mount the router that serves it",
+                    face,
+                )
+            else:
+                logger.info("operations projection: %r is not projected: its route is not served", face)
             continue
         if face in exclude:
             logger.info("operations projection: %r excluded by api_tools.exclude", face)
@@ -231,17 +258,26 @@ def _face_meta(op: OperationMetadata) -> dict[str, Any] | None:
     return meta or None
 
 
-def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
+def project_operations(
+    app: Any,
+    config: ApiToolsConfig,
+    *,
+    registry: OperationRegistry | None = None,
+    routes: RouteRegistry | None = None,
+) -> list[str]:
     """Register every surviving operation as an MCP tool under its face name; return the projected names.
 
     ``config`` is the manifest's ``api_tools`` block. Its ``include`` and ``exclude`` are
     checked against the staged faces whatever ``enabled`` says — a manifest that curates a
     nonexistent op fails boot rather than silently doing nothing; the write gate runs the
     same rule before a manifest persists. With ``enabled=False`` nothing is projected.
+    An operation whose route the generation ``routes`` is building does not serve is not projected.
     Each projected tool is bound ``force=True`` (so ``api_tools`` is the only gate),
-    carries a ``destructiveHint`` annotation for a destructive op, and is logged.
+    carries a ``destructiveHint`` annotation for a destructive op, and is logged. The
+    projected faces are recorded on the generation ``registry`` builds.
     """
     reg = registry if registry is not None else operation_registry
+    route_reg = routes if routes is not None else route_registry
 
     # The hardcoded tier-1 block is always enforced and always logged — even when
     # projection is disabled — so the invariant "run_tool is never a tool" is
@@ -259,10 +295,11 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
     refuse_curation_naming_no_face(config, reg.face_names_staged())
 
     if not config.enabled:
+        reg.record_projected(())
         logger.info("operations projection: api_tools.enabled is false — no operations projected")
         return []
 
-    selected = _selected_operations(reg, config)
+    selected = _selected_operations(reg, config, _served_route_keys(route_reg))
 
     projected_names: list[str] = []
     for op in selected:
@@ -276,6 +313,7 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
             tool_refs=op.tool_refs,
         )(_make_tool(op))
         projected_names.append(op.face_name)
+    reg.record_projected(projected_names)
 
     if projected_names:
         logger.info("operations projection: projected %d tool(s): %s", len(projected_names), sorted(projected_names))

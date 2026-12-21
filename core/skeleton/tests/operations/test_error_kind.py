@@ -17,6 +17,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.errors import ErrorKind, OperationError, UnavailableError, error_kind
 from tai42_contract.manifest import ApiToolsConfig
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, TurnTimeoutError
 from tai42_skeleton.interactions.helper import InteractionLimitError, InteractionTimeoutError
@@ -83,7 +84,7 @@ def test_projected_tool_error_resolves_via_cause():
         raise ConflictError("nope")
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    project_operations(app, ApiToolsConfig(), registry=reg)
+    project_operations(app, ApiToolsConfig(), registry=reg, routes=routes_serving_every_operation_of(reg))
     wrapper = app.tools.registered["boom"]["function"]
 
     with pytest.raises(ToolError) as caught:

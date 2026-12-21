@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.time_testing import wait_reached
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus
@@ -68,7 +69,7 @@ def _project(reg: OperationRegistry, name: str) -> Callable[..., Any]:
 
     app = _App()
     app.tools = tools  # type: ignore[attr-defined]
-    project_operations(app, ApiToolsConfig(include=[name]), registry=reg)
+    project_operations(app, ApiToolsConfig(include=[name]), registry=reg, routes=routes_serving_every_operation_of(reg))
     return tools.registered[name]
 
 

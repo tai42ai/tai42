@@ -110,7 +110,8 @@ def test_disabled_api_tools_projects_empty_surface():
                 assert (tools[name].meta or {}).get("tai42/hidden") is True
             # The registry IS populated (the boot repopulate ran); the empty PROJECTION
             # surface is the ``enabled=False`` gate, not the absence of operations.
-            assert operation_registry.face("list_system_kinds") is not None
+            assert "list_system_kinds" in operation_registry.face_names()
+            assert operation_registry.projected_face("list_system_kinds") is None
 
     asyncio.run(run())
 
@@ -167,12 +168,12 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
 def _skeleton_manifest(**api_tools: Any) -> Manifest:
     """A manifest whose ONLY tool source is the operation projection: no builtin
     tool/agent/mcp modules named, ``api_tools`` enabled and curated by ``api_tools``, and the
-    real skeleton system-kinds router mounted so the projected op carries its route template."""
+    real skeleton system-kinds and tool-extensions routers mounted so the operations they serve project."""
     return Manifest.model_validate(
         {
-            "routers_modules": ["tai42_skeleton.routers.system_kinds"],
+            "routers_modules": ["tai42_skeleton.routers.system_kinds", "tai42_skeleton.routers.tool_extensions"],
             "api_tools": {"enabled": True, **api_tools},
-            # "none" keeps the surface to just the system-kinds router under test.
+            # "none" keeps the surface to just the routers under test.
             "default_routers": "none",
         }
     )

@@ -41,6 +41,7 @@ from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 from tai42_kit.llm.checkpoint.redis_search import CheckpointSearchIncompleteError
 from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, MemoryFinishedThreadLedger
 from tai42_kit.settings import reset_all_settings
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
@@ -361,7 +362,9 @@ def test_projects_as_a_schedulable_tool() -> None:
     reg.register(operation_metadata_of(checkpoints_ops.sweep_checkpoints))
 
     app = SimpleNamespace(tools=ProjectedToolsRecorder())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "sweep_checkpoints" in names  # projected → dispatchable by name
     assert app.tools.registered["sweep_checkpoints"]["annotations"].destructiveHint is True
 

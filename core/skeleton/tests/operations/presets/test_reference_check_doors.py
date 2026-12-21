@@ -17,6 +17,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.presets import PresetBody, PresetSeed
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
@@ -488,7 +489,9 @@ def test_the_projected_list_tool_answers_the_unreadable_row_as_a_tool_error(vers
     projected = SimpleNamespace(tools=_Tools())
     registry = OperationRegistry()
     registry.register(operation_metadata_of(preset_ops.list_presets))
-    project_operations(projected, ApiToolsConfig(), registry=registry)
+    project_operations(
+        projected, ApiToolsConfig(), registry=registry, routes=routes_serving_every_operation_of(registry)
+    )
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):

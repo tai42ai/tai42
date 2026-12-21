@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from tai42_contract.manifest import ApiToolsConfig
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.projection import project_operations
@@ -31,5 +32,7 @@ class ProjectedToolsRecorder:
 def projected_operation_tools(registry: OperationRegistry, config: ApiToolsConfig) -> dict[str, Any]:
     """Project ``registry``'s operations as ``config`` admits them and return each projected function by tool name."""
     recorder = ProjectedToolsRecorder()
-    project_operations(SimpleNamespace(tools=recorder), config, registry=registry)
+    project_operations(
+        SimpleNamespace(tools=recorder), config, registry=registry, routes=routes_serving_every_operation_of(registry)
+    )
     return {name: tool["function"] for name, tool in recorder.registered.items()}

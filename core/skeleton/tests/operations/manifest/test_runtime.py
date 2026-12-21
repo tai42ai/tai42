@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationRegistry, operation_metadata_of
@@ -256,7 +257,9 @@ def test_update_manifest_is_tier2_and_off_the_default_surface() -> None:
     app = SimpleNamespace(tools=_Rec())
     # Default surface: update_manifest is off (tier-2); reload_mcp projects with a
     # destructiveHint.
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "update_manifest" not in names
     assert "reload_mcp" in names
     assert app.tools.registered["reload_mcp"].destructiveHint is True

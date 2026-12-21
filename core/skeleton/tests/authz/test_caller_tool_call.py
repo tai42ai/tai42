@@ -63,6 +63,7 @@ def _op_registry() -> OperationRegistry:
     meta = operation_metadata_of(wipe)
     meta.route_template = "/api/things/wipe"
     meta.http_method = "POST"
+    reg.record_projected({"wipe"})
     return reg
 
 

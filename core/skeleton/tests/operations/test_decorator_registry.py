@@ -8,6 +8,8 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import NotFoundError
 
+from .._operation_faces import faced_operation
+
 
 def test_decorator_defaults_name_to_function_and_records_metadata():
     reg = OperationRegistry()
@@ -22,7 +24,7 @@ def test_decorator_defaults_name_to_function_and_records_metadata():
     assert meta.summary == "Do a thing"
     assert meta.tags == ("x",)
     assert meta.func is do_thing
-    assert reg.face("do_thing") is meta
+    assert faced_operation(reg, "do_thing") is meta
 
 
 def test_decorator_carries_all_declared_metadata():
@@ -43,7 +45,7 @@ def test_decorator_carries_all_declared_metadata():
         return None
 
     meta = operation_metadata_of(fn)
-    assert reg.face("renamed") is meta
+    assert faced_operation(reg, "renamed") is meta
     assert meta.destructive is True
     assert meta.reload_gated is True
     assert meta.meta_executor is True
@@ -158,8 +160,8 @@ def test_an_operation_declaring_a_tool_name_is_found_by_that_face_and_not_by_its
 
     meta = operation_metadata_of(do_thing)
     assert (meta.tool_name, meta.face_name) == ("thing_face", "thing_face")
-    assert reg.face("thing_face") is meta
-    assert reg.face("do_thing") is None
+    assert faced_operation(reg, "thing_face") is meta
+    assert "do_thing" not in reg.face_names()
 
 
 def test_an_operation_declaring_no_tool_name_faces_under_its_own_name():
@@ -171,7 +173,7 @@ def test_an_operation_declaring_no_tool_name_faces_under_its_own_name():
 
     meta = operation_metadata_of(do_thing)
     assert (meta.tool_name, meta.face_name) == (None, "do_thing")
-    assert reg.face("do_thing") is meta
+    assert faced_operation(reg, "do_thing") is meta
 
 
 def test_a_face_name_another_operation_already_faces_under_raises():
