@@ -20,6 +20,7 @@ from tai42_contract.states.models import (
     WriteOrigin,
 )
 from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
+from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
@@ -239,14 +240,14 @@ async def test_a_batch_staged_while_the_unit_is_saved_is_kept_for_the_commit(
 
     async def _slow(**row: Any) -> int:
         inserting.set()
-        await go_on.wait()
+        await park_until(go_on)
         return await insert(**row)
 
     monkeypatch.setattr(svc._store, "outbox_insert", _slow)
     async with svc.open_unit() as unit:
         await unit.stage([_set("n", 1)])
         saving = asyncio.create_task(svc.save_staged())
-        await inserting.wait()
+        await wait_reached(inserting, "the save's outbox insert")
         staging = asyncio.create_task(unit.stage([_set("note", "meanwhile")]))
         await asyncio.sleep(0)
         go_on.set()

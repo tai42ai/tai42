@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from tai42_kit.db import component_binding_declared, database_configured
 from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings, reset_all_settings
+from tai42_kit.time_testing import poll_until_blocking
 
 from .._deployment_settings import (
     deploy_with_no_database_and_no_env_file,
@@ -50,7 +51,7 @@ def _read_in_a_thread() -> tuple[bool, str | None, bool, str | None]:
     read: list[tuple[bool, str | None, bool, str | None]] = []
     thread = threading.Thread(target=lambda: read.append(_database_configuration()))
     thread.start()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     return read[0]
 
 
