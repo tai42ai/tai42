@@ -39,6 +39,7 @@ from .test_park_abort_driven import (
     test_a_run_on_calls_alone_that_is_driven_as_its_last_waiter_is_aborted_ends_by_the_redelivered_abort,
     test_a_run_on_calls_alone_that_parks_again_with_no_waiter_left_ends_by_the_redelivered_abort,
     test_a_step_aborted_while_driven_whose_run_parks_again_ends_the_new_step_and_tells_its_waiter,
+    test_the_step_a_run_stands_on_is_read_through_each_re_park,
 )
 from .test_park_index import test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits
 from .test_park_wait import (
@@ -193,6 +194,7 @@ __all__ = [
     "test_the_open_questions_behind_a_chained_call_are_named_through_two_indexes_with_their_latest_deadline",
     "test_the_replay_of_a_re_park_makes_up_a_growth_that_was_lost",
     "test_the_runs_ended_so_stop_at_the_first_another_still_waits_on",
+    "test_the_step_a_run_stands_on_is_read_through_each_re_park",
     "test_two_aborts_at_once_that_take_the_last_two_waiters_end_the_run_once",
     "test_two_runs_that_wait_on_each_others_calls_are_each_told_once",
     "test_what_a_driver_notes_on_an_end_reaches_the_runs_of_that_driver_alone",

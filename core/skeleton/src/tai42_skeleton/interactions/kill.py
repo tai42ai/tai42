@@ -53,7 +53,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_adoption import is_chained_park_key
 from tai42_kit.interactions.park_drivers import ParkKillNotReadyError
 from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.interactions.park_wait import WaiterNotParkedError, kill
+from tai42_kit.interactions.park_wait import WaiterNotParkedError, barrier_where_run_stands, kill
 from tai42_kit.interactions.park_waited import live_barrier
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -291,9 +291,12 @@ async def _abandon_unbound_terminal(store: InteractionStore, due: KillDue, refus
 
 
 async def _parks_reached(r: Redis, store: InteractionStore, due: KillDue) -> Sequence[str]:
-    """The parks ``due``'s kill reaches: every one of its run, or those of its park's own step for a step's abort."""
+    """The parks ``due``'s kill reaches: every one of its run, or those of its park's step for a step's abort.
+
+    That step is the one its run stands on now: where the run parked again since, the step it parked on next.
+    """
     if due.terminal is None:
-        barrier = await live_barrier(due.interaction_id)
+        barrier = await barrier_where_run_stands(due.interaction_id)
         return () if barrier is None else tuple(barrier.expected)
     return () if due.run_delivery_id is None else await store.run_members(r, due.run_delivery_id)
 

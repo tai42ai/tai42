@@ -60,6 +60,7 @@ from tai42_kit.interactions.park_waited import WaitedStep, waited_step
 
 __all__ = [
     "WaiterNotParkedError",
+    "barrier_where_run_stands",
     "bound_waiter",
     "buffer_answer",
     "deliver_end",
@@ -662,6 +663,26 @@ async def _taken_off(key: str) -> WaitedStep | None:
         waited = WaitedStep(index, *index.entry_coordinates(now[1]))
         left = await index.remove_waiter(waited.thread_id, waited.step, key)
     return waited if left == 0 else None
+
+
+async def barrier_where_run_stands(key: str) -> Barrier | None:
+    """The barrier of the live step the run parked with ``key`` among its members stands on now; ``None`` where none.
+
+    That step while it stands; where it ended ``suspended``, the step its run parked on next, through every re-park.
+    """
+    owned = await owner_of(key)
+    if owned is None:
+        return None
+    index, entry = owned[0].index, owned[1]
+    if index.tombstone_kind(entry) == "resolved":
+        record = await index.read_resolution(*index.tombstone_coordinates(entry))
+        now = None if record is None else await _where_run_stands(index, record)
+        if now is None:
+            return None
+        entry = now[1]
+    if index.tombstone_kind(entry) != "live":
+        return None
+    return await index.read_barrier(*index.entry_coordinates(entry))
 
 
 async def _where_run_stands(index: ParkIndex, record: ResolutionRecord) -> tuple[str, Mapping[str, Any]] | None:
