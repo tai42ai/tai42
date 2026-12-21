@@ -1,4 +1,4 @@
-"""A tool's refusal of its arguments, by its body or by its output stage, in its words: raised so, read so at a door."""
+"""A tool's refusal, its body's or its output stage's, as the tool error of its words: raised so, read so at a door."""
 
 from __future__ import annotations
 
