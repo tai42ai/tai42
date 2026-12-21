@@ -94,8 +94,8 @@ class EnvironmentTemplate:
 class SandboxConformanceConfig:
     """What a provider tells the suite about its own runtime.
 
-    ``image`` is any reference the provider accepts, ``home_path`` the home of its user, at which
-    every spec of the suite puts the session's home. ``make_peer`` builds a second instance of
+    ``image`` is any reference the provider accepts, ``home_path`` the home of its user, the
+    session's home of every spec that names no other. ``make_peer`` builds a second instance of
     the provider — a second worker —, whose ledger the suite puts on ``redis_url``, the Redis the
     provider under test keeps its own on. ``supports`` is what the provider's
     :meth:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives.capabilities` answer: the suite
