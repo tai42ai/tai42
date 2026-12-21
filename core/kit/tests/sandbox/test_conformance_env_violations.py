@@ -23,6 +23,7 @@ from tai42_contract.sandbox import (
     PreparedEnvironment,
     PreparedEnvironmentRef,
     SandboxError,
+    SandboxIsolation,
     SandboxSessionSpec,
 )
 
@@ -69,11 +70,13 @@ async def _keeping_last_used_at[T](ledger: EnvironmentLedger, cache_key: str, ac
 class _HitKeepingEnvironments(PreparedEnvironments):
     """A store whose prepare returns the cached ref with ``last_used_at`` unmoved."""
 
-    async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+    async def prepare(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+    ) -> PreparedEnvironmentRef:
         return await _keeping_last_used_at(
             self._ledger,
             environment.cache_key,
-            lambda: super(_HitKeepingEnvironments, self).prepare(sandbox, environment),
+            lambda: super(_HitKeepingEnvironments, self).prepare(sandbox, environment, isolation=isolation),
         )
 
 
@@ -107,9 +110,11 @@ async def test_a_create_that_does_not_move_the_last_used_at_of_its_environment_i
 class _AnewEnvironments(PreparedEnvironments):
     """A store whose prepare runs the provider's prepare on each call."""
 
-    async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        await sandbox._prepare_environment(environment, environment.cache_key, no_claim_to_lose)
-        return await super().prepare(sandbox, environment)
+    async def prepare(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+    ) -> PreparedEnvironmentRef:
+        await sandbox._prepare_environment(environment, environment.cache_key, no_claim_to_lose, isolation=isolation)
+        return await super().prepare(sandbox, environment, isolation=isolation)
 
 
 class _UnlistingEnvironments(PreparedEnvironments):
@@ -137,9 +142,11 @@ class _UnreportingEnvironments(PreparedEnvironments):
 class _FailureSwallowingEnvironments(PreparedEnvironments):
     """A store whose prepare reports done when its primitive raised."""
 
-    async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+    async def prepare(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+    ) -> PreparedEnvironmentRef:
         try:
-            return await super().prepare(sandbox, environment)
+            return await super().prepare(sandbox, environment, isolation=isolation)
         except SandboxError:
             return PreparedEnvironmentRef(cache_key=environment.cache_key)
 
@@ -147,9 +154,11 @@ class _FailureSwallowingEnvironments(PreparedEnvironments):
 class _FailureReplacingEnvironments(PreparedEnvironments):
     """A store whose prepare raises a failure of its own in place of its primitive's."""
 
-    async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+    async def prepare(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+    ) -> PreparedEnvironmentRef:
         try:
-            return await super().prepare(sandbox, environment)
+            return await super().prepare(sandbox, environment, isolation=isolation)
         except SandboxError as failed:
             raise SandboxError("the prepare failed") from failed
 
@@ -304,9 +313,9 @@ class _UnmountedSandbox(FakeSandbox):
     """A provider whose prepare reports nothing mounted, so no session finds the packages."""
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
-        made = await super()._prepare_environment(definition, cache_key, renew)
+        made = await super()._prepare_environment(definition, cache_key, renew, isolation=isolation)
         return ReadyEnvironment(mount=None, provider_ref=made.provider_ref)
 
 

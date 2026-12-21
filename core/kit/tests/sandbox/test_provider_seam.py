@@ -47,7 +47,9 @@ def test_a_provider_without_an_act_every_provider_has_cannot_be_built(act: str) 
         ("remove_workspace", lambda sandbox: sandbox._remove_disks("ws-1")),
         (
             "prepare_environment",
-            lambda sandbox: sandbox._prepare_environment(_DEFINITION, _DEFINITION.cache_key, no_claim_to_lose),
+            lambda sandbox: sandbox._prepare_environment(
+                _DEFINITION, _DEFINITION.cache_key, no_claim_to_lose, isolation="none"
+            ),
         ),
         ("the removal of a prepared environment", lambda sandbox: sandbox._remove_environment("sha256:abc")),
     ],

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef
+from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentRef, SandboxIsolation
 
 from tai42_kit.sandbox.claims import Claim, raising_renewal, run_under_claim
 from tai42_kit.sandbox.create_checks import check_prepare_reach
@@ -46,8 +46,13 @@ class PreparedEnvironments:
         self._sessions = sessions
         self._now = now
 
-    async def prepare(self, sandbox: ManagedSandbox, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
-        """Return the name of ``environment``, prepared once under its ``preparing`` claim."""
+    async def prepare(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, *, isolation: SandboxIsolation
+    ) -> PreparedEnvironmentRef:
+        """Return the name of ``environment``, prepared once under its ``preparing`` claim.
+
+        ``isolation`` is the level the provider's prepare is handed.
+        """
         cache_key = environment.cache_key
         settings = sandbox.sandbox_settings()
         while True:
@@ -58,11 +63,13 @@ class PreparedEnvironments:
                 check_prepare_reach(environment, reach_in_force())
                 claim = Claim.new(settings.prepare_timeout_seconds)
                 if await self._ledger.take_free(cache_key, claim):
-                    await self._build(sandbox, environment, claim)
+                    await self._build(sandbox, environment, claim, isolation=isolation)
                     return PreparedEnvironmentRef(cache_key=cache_key)
             await asyncio.sleep(settings.prepare_poll_seconds)
 
-    async def _build(self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim) -> None:
+    async def _build(
+        self, sandbox: ManagedSandbox, environment: PreparedEnvironment, claim: Claim, *, isolation: SandboxIsolation
+    ) -> None:
         cache_key = environment.cache_key
         what = f"the prepare of {cache_key}"
 
@@ -70,7 +77,9 @@ class PreparedEnvironments:
             return await self._ledger.renew(cache_key, claim)
 
         made = await run_under_claim(
-            lambda: sandbox._prepare_environment(environment, cache_key, raising_renewal(_renew, what=what)),
+            lambda: sandbox._prepare_environment(
+                environment, cache_key, raising_renewal(_renew, what=what), isolation=isolation
+            ),
             claim=claim,
             renew=_renew,
             release=lambda ready: self._ledger.write_ready(cache_key, claim, environment=ready),

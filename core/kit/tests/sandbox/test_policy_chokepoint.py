@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.sandbox import (
+    PreparedEnvironment,
     SandboxError,
     SandboxIsolation,
     SandboxNetwork,
@@ -19,6 +20,8 @@ from tai42_contract.sandbox import (
 )
 
 from .fakes import FakeSandbox, session_spec
+
+_DEFINITION = PreparedEnvironment(image="img:1", home_path="/home/user")
 
 
 def _policy(
@@ -63,6 +66,22 @@ async def test_unset_isolation_inherits_the_floor_as_a_concrete_level() -> None:
     sandbox.bind_policy(_policy(isolation="container"))
     await sandbox.create_session(session_spec(isolation=None))
     assert sandbox.created_specs[-1].isolation == "container"
+
+
+@pytest.mark.parametrize("floor", ["none", "container", "vm"])
+async def test_a_prepare_hands_the_provider_the_floor_of_the_bound_policy(floor: SandboxIsolation) -> None:
+    sandbox = FakeSandbox()
+    sandbox.bind_policy(_policy(isolation=floor))
+    await sandbox.prepare_environment(_DEFINITION)
+    assert sandbox.prepare_isolations == [floor]
+
+
+async def test_a_prepare_with_no_policy_bound_is_a_loud_programming_error_with_nothing_written() -> None:
+    sandbox = FakeSandbox()
+    with pytest.raises(SandboxError, match="no sandbox policy is bound") as raised:
+        await sandbox.prepare_environment(_DEFINITION)
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert await sandbox.environment_ledger.list_rows() == []
 
 
 async def test_isolation_at_or_above_the_floor_is_requested_verbatim() -> None:

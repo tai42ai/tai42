@@ -34,6 +34,7 @@ from tai42_contract.sandbox import (
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
     SandboxIsADirectoryError,
+    SandboxIsolation,
     SandboxNetwork,
     SandboxSessionInfo,
     SandboxSessionSpec,
@@ -761,6 +762,7 @@ class FakeSandbox(ManagedSandbox):
         self.created_environments: list[ReadyEnvironment | None] = []
         self.materialised_environments: list[ReadyEnvironment | None] = []
         self.prepare_calls = 0
+        self.prepare_isolations: list[SandboxIsolation] = []
         # Every reach applied, and the rows each apply answers did not take it.
         self.applied_reaches: list[ReachPolicy] = []
         self.untaken_rows: list[str] = []
@@ -946,9 +948,10 @@ class FakeSandbox(ManagedSandbox):
         self._disk_maps(disk).pop(workspace_key, None)
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         self.prepare_calls += 1
+        self.prepare_isolations.append(isolation)
         ref = f"fake-env-{len(self.prepared)}"
         self.prepared[cache_key] = ref
         mount = f"/opt/{ref}"

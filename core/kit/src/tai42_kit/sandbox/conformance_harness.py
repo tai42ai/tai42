@@ -540,10 +540,10 @@ def renewed_after(
     """
 
     def _wrap(original: Primitive) -> Primitive:
-        async def _run(*args: Any) -> Any:
+        async def _run(*args: Any, **kwargs: Any) -> Any:
             await act()
             await cast("ClaimRenewal", args[-1])()
-            return await original(*args)
+            return await original(*args, **kwargs)
 
         return _run
 

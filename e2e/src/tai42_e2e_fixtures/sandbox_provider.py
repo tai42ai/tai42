@@ -69,6 +69,7 @@ from tai42_contract.sandbox import (
     SandboxEnvironmentCapability,
     SandboxError,
     SandboxExecHandle,
+    SandboxIsolation,
     SandboxResourceReading,
     SandboxSessionSpec,
 )
@@ -633,7 +634,7 @@ class FakeSandbox(ManagedSandbox):
     # -- prepared environments --------------------------------------------------------------
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         check_prepare(definition.image)
         return make_prepared(self._root, definition, cache_key)

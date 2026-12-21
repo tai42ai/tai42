@@ -102,7 +102,9 @@ async def test_a_prepare_installs_each_list_in_a_preparation_namespace_on_the_eg
     stand_in_path: str,
     written_rules: list[RuleLists],
 ) -> None:
-    ready = await sandbox._prepare_environment(_definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose)
+    ready = await sandbox._prepare_environment(
+        _definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose, isolation="none"
+    )
 
     environment = _environment(local_root)
     assert ready == ReadyEnvironment(mount=str(environment), provider_ref={"dir": str(environment)})
@@ -134,7 +136,7 @@ async def test_a_base_path_holding_the_install_programs_alone_prepares_both_list
     monkeypatch.setenv("SANDBOX_LOCAL_BASE_PATH", str(fake_host.bin))
     reset_all_settings()
 
-    await sandbox._prepare_environment(_definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose)
+    await sandbox._prepare_environment(_definition(pip=["alpha"], npm=["beta"]), K1, no_claim_to_lose, isolation="none")
 
     environment = _environment(local_root)
     assert (environment / "venv" / "bin" / "alpha").is_file()
@@ -149,7 +151,7 @@ async def test_a_base_path_holding_the_install_programs_alone_prepares_both_list
 async def test_a_definition_with_no_package_is_an_empty_directory_with_no_namespace(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
-    ready = await sandbox._prepare_environment(_definition(), K1, no_claim_to_lose)
+    ready = await sandbox._prepare_environment(_definition(), K1, no_claim_to_lose, isolation="none")
 
     environment = _environment(local_root)
     assert ready == ReadyEnvironment(mount=str(environment), provider_ref={"dir": str(environment)})
@@ -177,7 +179,7 @@ async def test_a_prepare_removes_a_tree_and_a_stopped_preparer_standing_under_th
         standing_at_the_renewal.append(environment.is_dir() and stopped.is_dir() and unheld.is_dir())
 
     with caplog.at_level(logging.WARNING, logger=provider.__name__):
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew, isolation="none")
 
     assert standing_at_the_renewal[0] is True
     assert not stopped.exists()
@@ -200,7 +202,7 @@ async def test_a_prepare_renews_its_claim_before_each_command_and_for_no_removal
     async def renew() -> None:
         renewals.append("renewed")
 
-    await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
+    await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew, isolation="none")
     assert renewals == ["renewed", "renewed", "renewed"]
 
 
@@ -220,7 +222,7 @@ async def test_a_preparer_stopped_at_its_renewal_removes_nothing_standing_under_
         raise stop
 
     with pytest.raises(type(stop)) as stopped:
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew, isolation="none")
     assert stopped.value is stop
     assert (environment / "kept").read_text() == "kept"
     assert fake_host.unshare_calls() == []
@@ -234,7 +236,7 @@ async def test_a_command_that_fails_fails_the_prepare_with_its_stderr_and_nothin
     install = f"{venv / 'bin' / 'python3'} -m pip install --no-user --prefix {venv} --target ''"
     failure = f"^the prepare's command {install} broken exited 1: ERROR: no matching distribution found for broken$"
     with pytest.raises(SandboxError, match=failure):
-        await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
+        await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose, isolation="none")
     assert not environment.exists()
     assert _preparations(local_root) == []
     await all_ended(fake_host.holder_pids())
@@ -249,7 +251,7 @@ async def test_a_preparation_that_cannot_be_ended_after_a_failed_command_is_note
 ) -> None:
     monkeypatch.setattr(provider, "end_compute", _kept_by_the_host)
     with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
-        await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
+        await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose, isolation="none")
     assert raised.value.__notes__ == ["the host kept it"]
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []
@@ -262,7 +264,7 @@ async def test_a_tree_that_cannot_be_removed_after_a_failed_prepare_is_noted_on_
     with monkeypatch.context() as patch:
         patch.setattr(HostEnvironments, "remove", _kept_by_the_host)
         with pytest.raises(SandboxError, match=" broken exited 1: ") as raised:
-            await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose)
+            await sandbox._prepare_environment(_definition(pip=["broken"]), K1, no_claim_to_lose, isolation="none")
     assert raised.value.__notes__ == ["the host kept it"]
     assert _environment(local_root).is_dir()
     await sandbox._remove_environment(K1)
@@ -279,7 +281,7 @@ async def test_a_command_the_host_lacks_fails_the_prepare_with_what_was_said_of_
     with pytest.raises(
         SandboxError, match=rf"^the prepare's command python3 -m venv --system-site-packages \S+ {lacking}$"
     ):
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose, isolation="none")
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []
     await all_ended(fake_host.holder_pids())
@@ -291,7 +293,7 @@ async def test_a_prepare_whose_reach_lacks_an_entry_it_needs_is_refused_in_the_l
     unbuilt = ReachEntry("pypi.org", error="pypi.org did not resolve")
     put_reach_in_force(ReachPolicy(allow_list=(unbuilt,), engine_hosts=(), unread_kinds=()))
     with pytest.raises(SandboxRefusedError, match=r"pypi\.org did not resolve"):
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose, isolation="none")
     assert fake_host.python_calls() == []
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []
@@ -303,7 +305,7 @@ async def test_a_tool_the_host_lacks_is_refused_at_the_head_of_the_prepare_with_
 ) -> None:
     (fake_host.bin / "pasta").unlink()
     with pytest.raises(SandboxRefusedError, match=r"^the local provider needs pasta on the host for the egress tier$"):
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, no_claim_to_lose, isolation="none")
     assert list(local_root.iterdir()) == []
     assert fake_host.unshare_calls() == []
 
@@ -311,7 +313,9 @@ async def test_a_tool_the_host_lacks_is_refused_at_the_head_of_the_prepare_with_
 async def test_a_prepare_cancelled_during_a_command_kills_it_and_leaves_nothing(
     sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost
 ) -> None:
-    prepare = asyncio.create_task(sandbox._prepare_environment(_definition(pip=["hanging"]), K1, no_claim_to_lose))
+    prepare = asyncio.create_task(
+        sandbox._prepare_environment(_definition(pip=["hanging"]), K1, no_claim_to_lose, isolation="none")
+    )
     await poll_until(lambda: fake_host.hanging_install() is not None)
     prepare.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -335,7 +339,7 @@ async def test_a_claim_lost_between_two_commands_runs_no_more_and_leaves_nothing
             raise lost
 
     with pytest.raises(ClaimLostError) as raised:
-        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew)
+        await sandbox._prepare_environment(_definition(pip=["alpha"]), K1, renew, isolation="none")
     assert raised.value is lost
     assert not _environment(local_root).exists()
     assert _preparations(local_root) == []

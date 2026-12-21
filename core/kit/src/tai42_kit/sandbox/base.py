@@ -97,7 +97,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
     The held :class:`SandboxPolicy` is installed by the skeleton at registration via
     :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session`` enforces it on
-    EVERY create, before the provider primitive runs, for every consumer.
+    EVERY create, before the provider primitive runs, for every consumer, and
+    ``prepare_environment`` hands the provider its isolation floor.
     """
 
     def __init__(
@@ -120,7 +121,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     # -- policy binding ------------------------------------------------------
 
     def bind_policy(self, policy: SandboxPolicy) -> None:
-        """Install the resolved policy the create chokepoint enforces.
+        """Install the resolved policy the create chokepoint enforces and a prepare takes its isolation from.
 
         Called by the skeleton at provider registration with the ONE policy it resolved from its
         settings. The kit consumes it and never resolves a policy of its own.
@@ -132,7 +133,7 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
             # A programming error, not a spec rejection: the skeleton always binds a policy at
             # registration, so an unbound one is a wiring fault.
             raise RuntimeError(
-                "no sandbox policy is bound: create_session cannot enforce the operator policy "
+                "no sandbox policy is bound: the operator policy cannot be enforced "
                 "(the skeleton binds one at provider registration via bind_policy)"
             )
         return self._policy
@@ -277,10 +278,11 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
 
         A definition the provider's environment form does not honour is refused before anything is written.
         """
+        isolation = self._require_policy().isolation
         offered = (await self.capabilities()).environment
         if offered is not None:
             check_environment_offered(environment, offered)
-        return await self.prepared_environments.prepare(self, environment)
+        return await self.prepared_environments.prepare(self, environment, isolation=isolation)
 
     @failing_as_sandbox_error
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:

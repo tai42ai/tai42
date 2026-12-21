@@ -45,6 +45,7 @@ from tai42_contract.sandbox import (
     SandboxDurability,
     SandboxEnvironmentCapability,
     SandboxError,
+    SandboxIsolation,
     SandboxNetwork,
     SandboxResourceReading,
     SandboxSessionSpec,
@@ -330,7 +331,7 @@ class LocalSandbox(ManagedSandbox):
     # -- the prepared environments -------------------------------------------------
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         """Make the directory of ``cache_key`` afresh and install ``definition``'s packages in it."""
         tools = find_host_tools(_PREPARATION_TIER)

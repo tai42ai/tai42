@@ -33,6 +33,7 @@ from tai42_contract.sandbox import (
     ProviderCapabilities,
     SandboxEnvironmentCapability,
     SandboxError,
+    SandboxIsolation,
 )
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
@@ -150,7 +151,7 @@ class PreparingSandbox(InMemorySandbox):
         return (await super().capabilities()).model_copy(update={"environment": environment})
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         self.prepared.append(cache_key)
         return ReadyEnvironment(mount=None, provider_ref={"prepared": cache_key})

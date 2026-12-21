@@ -35,6 +35,7 @@ from tai42_contract.sandbox import (
     SandboxDisk,
     SandboxEnvironmentCapability,
     SandboxError,
+    SandboxIsolation,
     SandboxNetwork,
     SandboxResourceReading,
     SandboxSessionSpec,
@@ -411,7 +412,7 @@ class DockerSandbox(ManagedSandbox):
         return next((network for network in listed if network["Name"] == name), None)
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         """``definition``'s image as given, or the image built for ``cache_key`` where the engine holds none yet."""
         settings = self._settings()

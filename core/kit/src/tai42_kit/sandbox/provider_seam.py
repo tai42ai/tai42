@@ -19,6 +19,7 @@ from tai42_contract.sandbox import (
     SandboxDisk,
     SandboxDurability,
     SandboxError,
+    SandboxIsolation,
     SandboxResourceReading,
     SandboxSessionSpec,
     SandboxVerbNotSupportedError,
@@ -194,12 +195,15 @@ class ProviderPrimitives(ABC):
         """
 
     async def _prepare_environment(
-        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
         """Prepare ``definition`` under the name of ``cache_key`` and return what a create on it needs.
 
         ``renew`` renews the caller's claim on the key and raises once the claim is no longer the
         caller's; it is called as the preparation waits.
+
+        ``isolation`` is the operator policy's isolation floor, the level of a preparation, which has
+        no session's spec to name one.
         """
         raise SandboxVerbNotSupportedError("prepare_environment", type(self).__name__)
 

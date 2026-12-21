@@ -65,7 +65,7 @@ def _provider(fake_docker: FakeDocker) -> DockerSandbox:
 
 
 async def _prepare(sandbox: DockerSandbox, definition: PreparedEnvironment) -> ReadyEnvironment:
-    return await sandbox._prepare_environment(definition, _KEY, no_claim_to_lose)
+    return await sandbox._prepare_environment(definition, _KEY, no_claim_to_lose, isolation="container")
 
 
 async def _lines(*messages: dict[str, Any]) -> AsyncIterator[bytes]:
@@ -358,7 +358,7 @@ async def test_a_claim_lost_during_the_build_ends_it(fake_docker: FakeDocker) ->
         raise ClaimLostError("the claim of the prepare was lost at its renewal")
 
     with pytest.raises(ClaimLostError):
-        await sandbox._prepare_environment(_definition(pip=("six",)), _KEY, _lost)
+        await sandbox._prepare_environment(_definition(pip=("six",)), _KEY, _lost, isolation="container")
     assert fake_docker.builds[0].closed
     assert not fake_docker.builds[0].read
 
