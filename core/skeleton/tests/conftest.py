@@ -202,8 +202,8 @@ def ac_env(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[Any]:
-    """Collect a node with the host's database variables and the working directory's env file shut
-    out, and the process app bound, as the runtime imports every module under it.
+    """Collect a node with the process app bound, as the runtime imports every module under it, and
+    :func:`shut_out_host_database_and_env_file` in force.
 
     A sub-folder's conftest loads before this hook reaches the folder, so one importing such a
     module binds the process app around that import itself.

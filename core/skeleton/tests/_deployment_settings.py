@@ -1,7 +1,5 @@
 """Deployment settings a test sets: the public base URL and the default database it turns on through the environment,
-and the deployment a unit test runs as. The host's database variables and the working directory's env file are shut out
-of the test process while each skeleton test module is collected and while each test runs, in any context or thread; a
-child process inherits the environment without the database variables."""
+and the deployment a unit test runs as."""
 
 from __future__ import annotations
 
@@ -51,9 +49,9 @@ def deploy_with_no_database_and_no_env_file(monkeypatch: pytest.MonkeyPatch) -> 
 
 @contextmanager
 def shut_out_host_database_and_env_file() -> Iterator[None]:
-    """Inside the block the process reads neither the host's database variables nor the working directory's env
-    file, in any context or thread, and a child process inherits the environment without the database variables; on
-    exit both are as they were. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this changes nothing."""
+    """Inside the block the process is deployed with no database and no env file
+    (:func:`deploy_with_no_database_and_no_env_file`); on exit both are as they were. Under the live Postgres
+    ``TAI42_SKELETON_REAL_PG`` gives this changes nothing."""
     if real_pg_given():
         yield
         return

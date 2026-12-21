@@ -5,7 +5,8 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_kit.db import component_binding_declared, database_configured
@@ -17,6 +18,7 @@ from .._deployment_settings import (
     turn_env_file_reading_on,
 )
 from .._env_gated_tiers import real_pg_given
+from ..conftest import pytest_runtest_setup, pytest_runtest_teardown
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -86,6 +88,23 @@ def test_shutting_out_the_host_database_and_env_file_restores_the_process_exactl
 
     with pytest.raises(RuntimeError), shut_out_host_database_and_env_file():
         raise RuntimeError
+    assert (TaiBaseSettings.tai_env_file, _database_variables()) == before
+
+
+def test_a_tests_teardown_restores_the_deployment_its_setup_shut_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "host")
+    turn_env_file_reading_on(monkeypatch)
+    before = (TaiBaseSettings.tai_env_file, _database_variables())
+    item = cast(Any, SimpleNamespace(stash=pytest.Stash()))
+
+    pytest_runtest_setup(item)
+    during = (TaiBaseSettings.tai_env_file, _database_variables())
+    teardown = pytest_runtest_teardown(item)
+    next(teardown)
+    with pytest.raises(StopIteration):
+        next(teardown)
+
+    assert during == (before if real_pg_given() else (None, {}))
     assert (TaiBaseSettings.tai_env_file, _database_variables()) == before
 
 
