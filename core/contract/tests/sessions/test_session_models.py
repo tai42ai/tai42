@@ -42,6 +42,7 @@ def _record(**over: object) -> dict[str, object]:
         "state": "idle",
         "keep_running": False,
         "network": "none",
+        "disk_class": None,
         "sandbox_session_id": None,
         "opened_at": _NOW,
         "last_turn_at": None,
@@ -87,9 +88,16 @@ def test_a_record_reads_and_is_read_only() -> None:
         record.state = "running"  # type: ignore[misc]
 
 
-def test_a_record_s_disk_class_is_the_provider_s_own_default_unless_named() -> None:
+def test_a_record_s_disk_class_names_a_class_or_none_for_the_provider_s_own_default() -> None:
     assert SessionRecord.model_validate(_record()).disk_class is None
     assert SessionRecord.model_validate(_record(disk_class="fast")).disk_class == "fast"
+
+
+def test_a_record_without_its_disk_class_is_refused() -> None:
+    fields = _record()
+    del fields["disk_class"]
+    with pytest.raises(ValidationError, match="disk_class"):
+        SessionRecord.model_validate(fields)
 
 
 def test_a_record_reads_the_versions_whose_builds_started_oldest_first() -> None:

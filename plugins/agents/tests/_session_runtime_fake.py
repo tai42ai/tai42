@@ -535,6 +535,7 @@ def session_record(**changes: Any) -> SessionRecord:
         "state": "idle",
         "keep_running": False,
         "network": "egress",
+        "disk_class": None,
         "sandbox_session_id": "sandbox-1",
         "opened_at": NOW,
         "last_turn_at": None,

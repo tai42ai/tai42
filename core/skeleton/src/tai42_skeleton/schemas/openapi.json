@@ -19578,7 +19578,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Disk Class"
           },
           "enabled": {
@@ -19887,6 +19886,7 @@
           "state",
           "keep_running",
           "network",
+          "disk_class",
           "sandbox_session_id",
           "opened_at",
           "last_turn_at",
@@ -20232,7 +20232,6 @@
                 "type": "null"
               }
             ],
-            "default": null,
             "title": "Disk Class"
           },
           "enabled": {
@@ -20538,6 +20537,7 @@
           "state",
           "keep_running",
           "network",
+          "disk_class",
           "sandbox_session_id",
           "opened_at",
           "last_turn_at",

@@ -33,6 +33,7 @@ def _record(**over: Any) -> SessionRecord:
         "state": "idle",
         "keep_running": False,
         "network": "none",
+        "disk_class": None,
         "sandbox_session_id": None,
         "opened_at": _NOW - timedelta(hours=2),
         "last_turn_at": None,
