@@ -30,7 +30,7 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 209 (sub-protocol, member) pairs over 202
+# The frozen facade surface: the 210 (sub-protocol, member) pairs over 203
 # distinct flat names. This is the
 # contract's own source of truth — no external lookup needed. Three leaf names
 # are shared: ``store`` (versioning + presets + tool_meta), ``register``
@@ -222,7 +222,7 @@ EXPECTED_FACADE = {
     "used_by",
     # tool_meta (2) — `store` shared with versioning and presets above
     "patch",
-    # states (43)
+    # states (44)
     "list_declarations",
     "get_declaration",
     "put_declaration",
@@ -249,6 +249,7 @@ EXPECTED_FACADE = {
     "apply",
     "apply_batch",
     "open_unit",
+    "save_staged",
     "eval_template_jq",
     "eval_template_jq_batch",
     "apply_template_jq",
@@ -411,12 +412,12 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 209 (sub-protocol, member) pairs over 202 distinct names — ``store`` is exposed
+    # 210 (sub-protocol, member) pairs over 203 distinct names — ``store`` is exposed
     # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
     # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
     # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
-    assert len(union) == 202, f"union={len(union)}"
-    assert total == 209 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
+    assert len(union) == 203, f"union={len(union)}"
+    assert total == 210 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
 def test_taiapp_exposes_twenty_seven_namespaces():

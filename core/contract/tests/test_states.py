@@ -648,6 +648,7 @@ def test_appstates_enumerates_its_members():
         "apply",
         "apply_batch",
         "open_unit",
+        "save_staged",
         "eval_template_jq",
         "eval_template_jq_batch",
         "apply_template_jq",

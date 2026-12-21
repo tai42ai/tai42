@@ -1,4 +1,4 @@
-"""The unit of work over the states facet — staging, projection-served reads, one pending save.
+"""The unit of work over the states facet — staging, projection-served reads, pending saves.
 
 A caller opens a unit for a scope it owns and stages write sets against it. Each staged batch is
 projected with the SAME applier the persisted write path runs (the composing-shape refusal, the
@@ -26,12 +26,16 @@ records the key in that transaction, and writes nothing where the key is recorde
 validated projected document is written under a compare-and-set on the base ``seq`` and the
 declaration ``version`` it was staged under; a moved base, a moved version or a ledger conflict
 replays that subject's writes through the store's apply path instead, validated once per staged
-batch. ``discard`` drops the staging. A unit neither committed nor discarded when its scope ends
-is discarded at teardown and the discard is logged.
+batch. ``save_staged`` writes what is staged so far as a pending save of its own and leaves the unit
+open: its staging starts again from the store, whose next read of a saved subject waits for the save,
+and ``commit`` writes the rest. The deferred calls and what is held for the outcome stay on the unit
+until its commit. ``discard`` drops the staging. A unit neither committed nor discarded when its
+scope ends is discarded at teardown and the discard is logged.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -42,11 +46,12 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.states.errors import InvalidPathError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
 from tai42_contract.states.ops import validate_op
-from tai42_contract.states.unit import StateUnitClosedError
+from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
 from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import guard_skip_rows, partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
@@ -96,8 +101,9 @@ class _StateUnit:
     and its provisional sequence, the base committed views read once per touched subject, the
     per-state apply context (declaration version, subject kinds, entry), the ``op_id`` set that
     makes a staged replay answer ``applied=False``, the deferred calls and the writes held for the
-    reply's outcome. Not thread-safe: one unit belongs to one scope,
-    driven from one task.
+    reply's outcome. One unit belongs to one scope on one event loop. The scope's tasks may stage,
+    save and commit at once: each such act ends before the next starts, so a refused batch rolls
+    back itself alone and a save writes whole batches.
     """
 
     def __init__(self, service: _StatesServiceBase) -> None:
@@ -114,9 +120,20 @@ class _StateUnit:
         self._calls: list[OutboxCall] = []
         self._outcome = OutcomeHold(service)
         self._closed = False
+        self._save_failure: BaseException | None = None
+        self._saved_subject_keys: set[str] = set()
+        self._staging = asyncio.Lock()
 
     # -- lifecycle guards ----------------------------------------------------
+    def _ensure_no_failed_save(self) -> None:
+        if self._save_failure is not None:
+            raise StateUnitSaveFailedError(
+                "a save of this unit of work failed and ended it, its staging dropped: "
+                f"{named_error_text(self._save_failure)}"
+            ) from self._save_failure
+
     def _ensure_open(self) -> None:
+        self._ensure_no_failed_save()
         if self._closed:
             raise StateUnitClosedError("this unit of work is already committed or discarded")
 
@@ -151,45 +168,47 @@ class _StateUnit:
         Each touched subject's document is validated once. The hold runs last and changes nothing
         until every held write is validated, so a refused hold leaves only the projection to roll back.
         """
-        self._ensure_open()
-        snapshot = self._snapshot()
-        batch = self._next_batch()
-        try:
-            out: list[ApplyResult] = []
-            touched: dict[_SubjectKey, tuple[str, StateSubject]] = {}
-            for item in writes:
-                record = await self._stage_one(item, batch)
-                self._staged.append(item)
-                self._records.append(record)
-                out.append(record.provisional)
-                if record.applied_ops:
-                    touched[self._key(item.state, item.subject)] = (item.state, item.subject)
-            for key, (state, subject) in touched.items():
-                _version, _kinds, entry = await self._apply_context(state)
-                validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
-            if on_outcome:
-                await self._outcome.hold(list(on_outcome), self._apply_context)
-        except BaseException:
-            self._restore(snapshot)
-            raise
-        return out
+        async with self._staging:
+            self._ensure_open()
+            snapshot = self._snapshot()
+            batch = self._next_batch()
+            try:
+                out: list[ApplyResult] = []
+                touched: dict[_SubjectKey, tuple[str, StateSubject]] = {}
+                for item in writes:
+                    record = await self._stage_one(item, batch)
+                    self._staged.append(item)
+                    self._records.append(record)
+                    out.append(record.provisional)
+                    if record.applied_ops:
+                        touched[self._key(item.state, item.subject)] = (item.state, item.subject)
+                for key, (state, subject) in touched.items():
+                    _version, _kinds, entry = await self._apply_context(state)
+                    validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
+                if on_outcome:
+                    await self._outcome.hold(list(on_outcome), self._apply_context)
+            except BaseException:
+                self._restore(snapshot)
+                raise
+            return out
 
     async def stage_replace(
         self, state: str, subject: StateSubject, data: dict[str, Any], origin: WriteOrigin
     ) -> ApplyResult:
         """Stage a whole-document replace, projecting ``data`` as the subject's document for later reads."""
-        self._ensure_open()
-        snapshot = self._snapshot()
-        batch = self._next_batch()
-        item = StagedReplace(state=state, subject=subject, data=data, origin=origin)
-        try:
-            record = await self._project_replace(item, batch)
-        except BaseException:
-            self._restore(snapshot)
-            raise
-        self._staged.append(item)
-        self._records.append(record)
-        return record.provisional
+        async with self._staging:
+            self._ensure_open()
+            snapshot = self._snapshot()
+            batch = self._next_batch()
+            item = StagedReplace(state=state, subject=subject, data=data, origin=origin)
+            try:
+                record = await self._project_replace(item, batch)
+            except BaseException:
+                self._restore(snapshot)
+                raise
+            self._staged.append(item)
+            self._records.append(record)
+            return record.provisional
 
     def _next_batch(self) -> int:
         batch = self._batches
@@ -365,22 +384,31 @@ class _StateUnit:
         return items, list(subjects.values()), list(self._calls), [r.provisional for r in self._records]
 
     async def commit(self, *, set_key: str | None = None) -> UnitCommitResult:
-        """Write the staging as one pending save and what is held for the reply's outcome, in one transaction.
+        """Write the staging not saved yet as one pending save, and what is held for the outcome, in one transaction.
 
         ``set_key`` names the whole as one write set: recorded with it, and where it is recorded already nothing is
         written and every staged write answers unapplied.
         """
-        self._ensure_open()
         # The outbox imports the unit's staging shapes; the unit reaches it at commit.
         from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_pending_save
 
-        items, subjects, calls, provisional = self.pending_save()
-        held = self._outcome.sets
-        outcome_writes = self._outcome.write_count()
-        outcome_calls = self._outcome.call_count()
-        inserted = await insert_pending_save(self._service, items, subjects, calls, held=held, set_key=set_key)
-        self._closed = True
-        self._clear()
+        async with self._staging:
+            self._ensure_open()
+            items, subjects, calls, provisional = self.pending_save()
+            held = self._outcome.sets
+            outcome_writes = self._outcome.write_count()
+            outcome_calls = self._outcome.call_count()
+            inserted = await insert_pending_save(
+                self._service,
+                items,
+                subjects,
+                calls,
+                held=held,
+                set_key=set_key,
+                saved_before=self._saved_subject_keys,
+            )
+            self._closed = True
+            self._clear()
         if not inserted.written:
             logger.info("states unit of work: write set %s is already written; nothing of this commit is", set_key)
             return UnitCommitResult(
@@ -397,6 +425,34 @@ class _StateUnit:
             outcome_writes=outcome_writes,
             outcome_calls=outcome_calls,
         )
+
+    async def save_staged(self) -> UnitCommitResult:
+        """Write what is staged so far as one pending save and go on from the store; an empty result where none is.
+
+        The deferred calls and what is held for the reply's outcome stay for the commit, whose save is
+        ordered after this one on its subjects, so the calls run only once this save is applied. A save that
+        fails, a cancelled one included, may have landed, so it is never tried again: the unit ends
+        with it, and every later act on the unit raises :class:`StateUnitSaveFailedError` from its error.
+        """
+        # The outbox imports the unit's staging shapes; the unit reaches it at a save.
+        from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_staged_save
+
+        async with self._staging:
+            self._ensure_no_failed_save()
+            if self._closed or not self._staged:
+                return UnitCommitResult()
+            items, subjects, _calls, provisional = self.pending_save()
+            try:
+                saved = await insert_staged_save(self._service, items, subjects)
+            except BaseException as exc:
+                self._save_failure = exc
+                self._closed = True
+                self._clear()
+                raise
+            self._saved_subject_keys |= saved.subject_keys
+            self._clear_staging()
+        await dispatch_pending_save(self._service, saved.row_id, has_records=True, has_calls=False)
+        return UnitCommitResult(results=provisional, outbox_id=str(saved.row_id))
 
     async def discard(self) -> None:
         self._ensure_open()
@@ -426,11 +482,17 @@ class _StateUnit:
     def _clear(self) -> None:
         self._calls.clear()
         self._outcome.clear()
+        self._clear_staging()
+
+    def _clear_staging(self) -> None:
+        """Drop the staged writes with everything read and projected for them."""
         self._staged.clear()
         self._records.clear()
         self._staged_op_ids.clear()
         self._projected.clear()
         self._proj_seq.clear()
+        self._base.clear()
+        self._contexts.clear()
 
     # -- refused-batch rollback ----------------------------------------------
     def _snapshot(self) -> dict[str, Any]:
@@ -485,6 +547,11 @@ class _UnitMixin(_StatesServiceBase):
     def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]:
         self._ensure_available()
         return _open_unit(self)
+
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit has staged so far, the unit left open; an empty result where there is nothing."""
+        unit = current_state_unit()
+        return UnitCommitResult() if unit is None else await unit.save_staged()
 
     async def write_set_recorded(self, set_key: str) -> bool:
         """Whether the write set ``set_key`` names is recorded in the ledger, as written or as closed."""

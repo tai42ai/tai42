@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunEndRecord
 from tai42_kit.interactions.park_adoption import attach_chained_park, is_chained_park_key
 from tai42_kit.interactions.park_index import (
@@ -137,11 +138,13 @@ async def persist_pause(
 
     ``waiter`` is the run that waits for the step's end; ``replaces`` the step the run leaves for this one, whose
     waiters this one takes. The call passes the questions of every run it waits for to its caller.
-    Each chained key written is attached in the drive's claims ledger.
+    Each chained key written is attached in the drive's claims ledger. What the unit of work the call runs under has
+    staged is saved first: once the step is indexed it can be answered, and what is written from then on orders after.
 
     Raises:
         LeaseLostError: The lease of ``replaces`` no longer holds its step.
     """
+    await tai42_app.states.save_staged()
     interrupt_of = {
         interaction_id: interrupt_id for interrupt_id, interactions in parks for interaction_id in interactions
     }

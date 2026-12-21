@@ -17,6 +17,7 @@ from tai42_contract.states import TemplateJqReference
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 from tai42_contract.states.models import (
     CompletedOrigin,
+    StateBatchWrite,
     StateSubject,
     StateTemplateDocument,
     TemplateJqApplyResult,
@@ -277,10 +278,14 @@ class _TemplateJqMixin(_StatesServiceBase):
         :class:`ValueValidationError`.
         """
         self._ensure_available()
-        if conn is None and current_state_unit() is not None:
-            # A bound unit stages the program's ops through the ``apply`` door.
-            ops = await self._resolve_template_jq_ops(state, subject, name, input_)
-            applied = await self.apply(state, subject, ops, op_id=op_id, origin=origin)
+        unit = current_state_unit() if conn is None else None
+        if unit is not None:
+            # Staged as the program, which the unit runs over its projection as it stages, and the save runs again over
+            # the record a moved base leaves.
+            write = StateBatchWrite(
+                state=state, subject=subject, template_jq=name, input=input_, op_id=op_id, origin=origin
+            )
+            [applied] = await unit.stage([write])
             return TemplateJqApplyResult(
                 name=name, applied=applied.applied, data=applied.data, seq=applied.seq, skipped=applied.skipped
             )

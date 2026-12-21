@@ -27,7 +27,7 @@ from tai42_contract.interactions import (
     set_drive_redelivery,
 )
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateContext
+from tai42_contract.states import StateContext, UnitCommitResult
 from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
@@ -146,6 +146,13 @@ class RigInteractions:
 
     async def forget_waiter(self, chain_key: str) -> None:
         return None
+
+
+class RigStates:
+    """The states facet a pause reads where no unit of work is open: there is nothing staged to save."""
+
+    async def save_staged(self) -> UnitCommitResult:
+        return UnitCommitResult()
 
 
 class _LeaseRedis:
@@ -302,9 +309,12 @@ def without_pause_index_redis(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @contextlib.contextmanager
-def rig_bound(monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None = None) -> Iterator[Rig]:
-    """Bind the rig for one test, its app serving the ``stored`` texts by their ids; a resume inside is driven with
-    nobody waiting for it, as one the platform delivers itself."""
+def rig_bound(
+    monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None = None, *, states: Any = None
+) -> Iterator[Rig]:
+    """Bind the rig for one test, its app serving the ``stored`` texts by their ids and the states facet ``states``,
+    one with no unit open for ``None``; a resume inside is driven with nobody waiting for it, as one the platform
+    delivers itself."""
     rig = Rig()
 
     async def _in_reach(app: Any, selected: Any) -> list[str]:
@@ -315,6 +325,7 @@ def rig_bound(monkeypatch: pytest.MonkeyPatch, stored: Mapping[str, str] | None 
     app = SimpleNamespace(
         tools=rig.tools,
         interactions=RigInteractions(),
+        states=states if states is not None else RigStates(),
         monitoring=SimpleNamespace(active=NoOpMonitoring()),
         storage=SimpleNamespace(resource_manager=resource_manager_holding(dict(stored or {}))),
     )

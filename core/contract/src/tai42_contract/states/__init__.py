@@ -121,7 +121,7 @@ from tai42_contract.states.rendered import (
     ResolvedTemplateJq,
     TemplateJqReference,
 )
-from tai42_contract.states.unit import StateUnit, StateUnitClosedError
+from tai42_contract.states.unit import StateUnit, StateUnitClosedError, StateUnitSaveFailedError
 from tai42_contract.states.validation import (
     RecordCheckItem,
     RecordValidation,
@@ -204,6 +204,7 @@ __all__ = [
     "StateTemplateTrace",
     "StateUnit",
     "StateUnitClosedError",
+    "StateUnitSaveFailedError",
     "StateUpdate",
     "StatesError",
     "StatesNotConfiguredError",

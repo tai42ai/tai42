@@ -1,4 +1,4 @@
-"""The states facet's unit of work: a scope's writes staged and projected, committed once, or discarded."""
+"""The states facet's unit of work: a scope's writes staged and projected, saved early or committed, or discarded."""
 
 from __future__ import annotations
 
@@ -10,6 +10,13 @@ from tai42_contract.states.models import ApplyResult, StateBatchWrite, UnitCommi
 
 class StateUnitClosedError(RuntimeError):
     """The unit of work was already committed or discarded; it accepts no further staging or commit."""
+
+
+class StateUnitSaveFailedError(StateUnitClosedError):
+    """A save of the unit's staged writes failed before its commit; the unit ended there, its staging dropped.
+
+    Its cause is the error the save failed with, whose text the message carries.
+    """
 
 
 @runtime_checkable
@@ -30,6 +37,14 @@ class StateUnit(Protocol):
     ``commit`` writes the staged batches and calls durably as one pending save, applied after the
     caller returns in per-subject order, and what is held in the same transaction. ``discard``
     drops the staging.
+
+    A unit may be saved before its commit (:meth:`~tai42_contract.app.facets.AppStates.save_staged`):
+    what it has staged so far is written as a pending save of its own, which every other scope reads
+    from then on, and the unit stays open. A read or a stage after it starts from the store, and
+    ``commit`` writes what was staged since. The deferred calls and what is held for the reply stay
+    with the unit until its commit. A save that fails ends the unit: its staging is dropped, and
+    every later use of it raises :class:`StateUnitSaveFailedError`.
+
     A unit neither committed nor discarded by the end of its scope is discarded by the scope
     teardown, an error the caller logs.
     """
@@ -73,9 +88,10 @@ class StateUnit(Protocol):
         ...
 
     async def commit(self) -> UnitCommitResult:
-        """Write every staged batch and deferred call durably as ONE pending save in one store transaction.
+        """Write the staged batches and deferred calls durably as ONE pending save in one store transaction.
 
-        Returns the provisional results; the save is applied after the caller returns, in
+        The batches are those staged since the unit was last saved, or all of them. Returns their
+        provisional results; the save is applied after the caller returns, in
         per-subject order, and every later reader of its subjects waits for it. Validation already
         ran at stage. A committed or discarded unit raises :class:`StateUnitClosedError`.
         """
@@ -107,7 +123,7 @@ class StateUnit(Protocol):
         ...
 
     async def discard(self) -> None:
-        """Drop the unit's staging without writing.
+        """Drop the unit's staging without writing; what was saved before stays written.
 
         A committed or discarded unit raises :class:`StateUnitClosedError`.
         """

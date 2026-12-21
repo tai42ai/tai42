@@ -22,6 +22,7 @@ from tai42_contract.states.models import (
     TemplateJqApplyResult,
     TemplateJqCall,
     TemplateJqResult,
+    UnitCommitResult,
     WriteOrigin,
     WritesPage,
 )
@@ -417,6 +418,22 @@ class AppStates(Protocol):
         other scope). The caller ``commit``s or ``discard``s the unit; a unit left unresolved when
         the block exits (a clean exit or a raised exception) is discarded at teardown and the
         discard is logged.
+        """
+        ...
+
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit of work has staged so far as one pending save; the unit stays open.
+
+        For a run that pauses under a unit it does not own: its writes, and those staged before
+        them, are durable and ordered before anything may act on the pause. The result names the
+        save and the provisional results of its writes. The unit's deferred calls and what it holds
+        for the reply stay with it until its commit.
+
+        With no ambient unit, one already committed or discarded, or nothing staged, nothing is
+        written and the result is empty; it asks nothing of a deployment without the states
+        feature. A save that fails, a cancelled one included, raises its error and ends the unit:
+        the staging is dropped, and every later use of the unit, this one included, raises
+        :class:`~tai42_contract.states.StateUnitSaveFailedError`.
         """
         ...
 

@@ -38,7 +38,6 @@ from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure, ParkKillOwnerMissingError
 from tai42_kit.interactions.park_index import (
     BarrierFieldsUnreadError,
-    BarrierNotFoundError,
     DriveInProgressError,
     MemberAnsweredError,
     ResolutionMissingError,
@@ -495,101 +494,6 @@ async def test_two_runs_that_wait_on_each_others_calls_are_each_told_once(
 
     assert [key for key, _payload in platform.fired] == [K2, K3, K1]
     assert [end["run"] for end, _door in platform.delivered] == ["x"]
-
-
-# --- an answer of a question answered before ------------------------------------------------------
-
-
-async def test_a_second_answerer_of_a_step_whose_run_parked_again_waits_for_the_new_step(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver
-) -> None:
-    await two.park("w", [K1])
-    await one.park("s", ["q"])
-    wait = await one.park_again("s", "next", ["q2"], None)
-
-    with _waiting_inline(two.waiter(K1).routing):
-        assert await one.answer("q", "again") == wait
-
-    barrier = await one.index.read_barrier("s", "next")
-    assert barrier is not None
-    assert (barrier.waiters, barrier.outputs) == ((Waiter(two.waiter(K1).routing),), {})
-    assert await one.index.read_waited_step(K1) == ("s", "next")
-    await one.answer("q2", "a")
-    assert [(key, payload["result"]) for key, payload in platform.fired] == [(K1, {"run": "s", "got": {"q2": "a"}})]
-
-
-async def test_a_second_answerer_is_led_through_every_step_the_run_left_to_the_one_it_stands_on(
-    one: NeutralDriver, two: NeutralDriver
-) -> None:
-    await one.park("s", ["q"])
-    await one.park_again("s", "next", ["q2"], None)
-    wait = await one.park_again("s", "last", ["q3"], None, over="next")
-
-    with _waiting_inline(two.waiter(K1).routing):
-        assert await one.answer("q", "again") == wait
-    assert await one.index.read_waited_step(K1) == ("s", "last")
-
-
-async def test_a_second_answerer_of_a_run_that_ended_since_it_parked_again_reads_its_end(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver
-) -> None:
-    await one.park("s", ["q"])
-    await one.park_again("s", "next", ["q2"], None)
-    await end_of(one, "s", step="next")
-
-    with _waiting_inline(two.waiter(K1).routing):
-        assert await one.answer("q", "again") == "done"
-    assert (platform.fired, platform.doors) == ([], {})
-
-
-async def test_a_second_answerer_whose_step_ends_as_it_is_written_reads_the_end(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await one.park("s", ["q"])
-    await one.park_again("s", "next", ["q2"], None)
-    add_waiter = one.index.add_waiter
-
-    async def _too_late(thread_id: str, step: str, waiter: Waiter) -> None:
-        await end_of(one, thread_id, step=step)
-        await add_waiter(thread_id, step, waiter)
-
-    monkeypatch.setattr(one.index, "add_waiter", _too_late)
-
-    with _waiting_inline(two.waiter(K1).routing):
-        assert await one.answer("q", "again") == "done"
-    assert platform.fired == []
-
-
-async def test_a_second_answerer_nested_in_a_call_the_new_step_waits_for_is_refused_and_leaves_no_door(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver
-) -> None:
-    await one.park("s", ["q"])
-    await one.park_again("s", "next", [K2, "q2"], None)
-
-    with _nested_in(K2), _waiting_inline(two.waiter(K1).routing), pytest.raises(WaitCycleError, match=K2):
-        await one.answer("q", "again")
-
-    barrier = await one.index.read_barrier("s", "next")
-    assert barrier is not None
-    assert barrier.waiters == ()
-    assert await one.index.read_waited_step(K1) is None
-    assert platform.forgotten == [K1]
-
-
-@pytest.mark.usefixtures("platform")
-async def test_a_waiter_is_added_once_and_to_a_step_that_stands_alone(one: NeutralDriver, two: NeutralDriver) -> None:
-    await one.park("s", [K2, "q"])
-    await one.index.buffer("s", "s", K2, "ended")
-
-    with _nested_in(K2):
-        await one.index.add_waiter("s", "s", two.waiter(K1))
-        await one.index.add_waiter("s", "s", two.waiter(K1, run="run-other"))
-    with pytest.raises(BarrierNotFoundError):
-        await one.index.add_waiter("gone", "gone", two.waiter(K1))
-
-    barrier = await one.index.read_barrier("s", "s")
-    assert barrier is not None
-    assert barrier.waiters == (two.waiter(K1),)
 
 
 # --- a waiter whose identity is refused -----------------------------------------------------------

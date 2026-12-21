@@ -7,7 +7,9 @@ are the conversation targets of all of them. What the unit holds for its reply's
 inserted in the same transaction, as one row awaiting that outcome, and so is what the turn held
 before it parked, re-armed. A unit committed under a write set's key records the key in that
 transaction, and writes nothing where the key is recorded. After the insert commits, the save is
-applied by a root task on the serving loop, or inline when the caller runs off it.
+applied by a root task on the serving loop, or inline when the caller runs off it. A unit saved
+before its commit writes its staged records alone, in the save's own small transaction; its commit's
+save is keyed on every subject those earlier saves wrote too, so its calls run only once they are applied.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from .metrics import outbox_metrics
 from .models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
     from typing import Any
 
     from psycopg import AsyncConnection
@@ -33,6 +35,14 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.service.base import _StatesServiceBase
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class StagedSave:
+    """A unit's save before its commit: its row id, and the subject keys the unit's commit is ordered after."""
+
+    row_id: int
+    subject_keys: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +64,7 @@ async def insert_pending_save(
     *,
     held: Sequence[HeldOutcomeSet] = (),
     set_key: str | None = None,
+    saved_before: Collection[str] = (),
 ) -> InsertedSave:
     """Write the pending save, then one row awaiting each ``held`` set's reply outcome, in one transaction.
 
@@ -68,17 +79,18 @@ async def insert_pending_save(
     it held after. A staged or held ``person`` subject being erased refuses the save inside
     that transaction with :class:`~tai42_skeleton.conversations.persons.PersonErasingError`, nothing
     written. A unit outside a turn with nothing held and no set key writes its save in the save's own
-    small transaction.
+    small transaction. ``saved_before`` is the subject keys of the unit's saves before its commit: the save is keyed
+    on them too, so its calls wait for those saves as for its own records.
     """
     ctx = current_state_context()
     turn_id = ctx.turn_id if ctx is not None else None
     if not held and set_key is None and turn_id is None:
-        row_id = await _insert_save(service, items, subjects, calls, conn=None)
+        row_id = await _insert_save(service, items, subjects, calls, conn=None, saved_before=saved_before)
     else:
         async with service._store.begin() as conn:
             if set_key is not None and not await service._store.record_write_set(set_key, conn=conn):
                 return InsertedSave(written=False, row_id=None)
-            row_id = await _insert_save(service, items, subjects, calls, conn=conn)
+            row_id = await _insert_save(service, items, subjects, calls, conn=conn, saved_before=saved_before)
             if turn_id is not None:
                 await rearm_parked(service, turn_id, conn)
             for held_set in held:
@@ -86,6 +98,21 @@ async def insert_pending_save(
     if row_id is not None:
         outbox_metrics().enqueued.inc()
     return InsertedSave(written=True, row_id=row_id)
+
+
+async def insert_staged_save(
+    service: _StatesServiceBase, items: list[OutboxItem], subjects: list[OutboxSubject]
+) -> StagedSave:
+    """Write a unit's staged ``items`` as one pending save before the unit's commit.
+
+    What the turn or the unit holds for the reply's outcome is written by the unit's commit, so it
+    orders after this save too.
+    """
+    row_id = await _insert_save(service, items, subjects, [], conn=None)
+    if row_id is None:
+        raise AssertionError("a save of staged writes holds at least one")
+    outbox_metrics().enqueued.inc()
+    return StagedSave(row_id=row_id, subject_keys=frozenset(_staged_subject_keys(subjects)[1]))
 
 
 async def rearm_parked(service: _StatesServiceBase, turn_id: str, conn: AsyncConnection[Any]) -> int:
@@ -154,16 +181,13 @@ async def _insert_save(
     calls: list[OutboxCall],
     *,
     conn: AsyncConnection[Any] | None,
+    saved_before: Collection[str] = (),
 ) -> int | None:
     """Insert the pending save on ``conn`` (its own transaction when ``None``); ``None`` when nothing was staged."""
     if not items and not calls:
         return None
-    record_keys: set[str] = set()
-    subject_keys: set[str] = set()
-    for staged in subjects:
-        records, staged_subjects = fold_keys(staged.state, (staged.subject, staged.canonical, *staged.aliases))
-        record_keys |= records
-        subject_keys |= staged_subjects
+    record_keys, subject_keys = _staged_subject_keys(subjects)
+    subject_keys.update(saved_before)
     ctx = current_state_context()
     if ctx is not None:
         subject_keys.update(subject_keys_of(ctx.addressed_subjects()))
@@ -185,6 +209,17 @@ async def _insert_save(
         admit_persons_in_txn=service._refuse_erasing_persons,
         conn=conn,
     )
+
+
+def _staged_subject_keys(subjects: Sequence[OutboxSubject]) -> tuple[set[str], set[str]]:
+    """The record keys and subject keys of the staged ``subjects``, each with its canonical and aliases."""
+    record_keys: set[str] = set()
+    subject_keys: set[str] = set()
+    for staged in subjects:
+        records, staged_subjects = fold_keys(staged.state, (staged.subject, staged.canonical, *staged.aliases))
+        record_keys |= records
+        subject_keys |= staged_subjects
+    return record_keys, subject_keys
 
 
 async def dispatch_pending_save(

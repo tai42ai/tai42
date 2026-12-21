@@ -457,6 +457,14 @@ class StatesFacet(_Facet):
         """
         return self._app._states_service.open_unit()
 
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit has staged so far as one pending save; the unit stays open.
+
+        Nothing is written, and the result is empty, with no ambient unit, a committed or discarded one, or nothing
+        staged. A save that fails ends the unit.
+        """
+        return await self._app._states_service.save_staged()
+
     async def erase(self, state: str, subject: StateSubject, *, origin: WriteOrigin) -> None:
         """Erase ``subject``'s document under ``state``."""
         return await self._app._states_service.erase(state, subject, origin=origin)

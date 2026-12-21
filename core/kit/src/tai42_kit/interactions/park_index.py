@@ -34,7 +34,6 @@ from typing import Any, Final, cast
 from tai42_contract.interactions import chained_lineage
 
 from tai42_kit.interactions._park_scripts import (
-    ADD_WAITER_SCRIPT,
     BUFFER_SCRIPT,
     EXTEND_HORIZON_SCRIPT,
     EXTEND_STEP_SCRIPT,
@@ -187,7 +186,7 @@ def _step_pointer(thread_id: str, step: str) -> str:
     return json.dumps([thread_id, step])
 
 
-def _nested_in(members: Sequence[str], *, but: str | None = None) -> list[int]:
+def _nested_in(members: Sequence[str], *, but: str) -> list[int]:
     """The positions of the members the current context is nested in, ``but`` left out."""
     around = chained_lineage()
     return [at for at, member in enumerate(members) if member != but and member in around]
@@ -492,43 +491,10 @@ class ParkIndex(ResolvedSteps):
             present=len(expected) - len(remaining), total=len(expected), remaining=remaining, deadlines=deadlines
         )
 
-    async def add_waiter(self, thread_id: str, step: str, waiter: Waiter) -> None:
-        """Add ``waiter`` to the live step's waiters, with its pointer, as :meth:`buffer` does, with no answer.
-
-        Raises:
-            BarrierNotFoundError: The step stands no more.
-            WaitCycleError: ``waiter`` is nested in a call the step still waits for; nothing is written.
-        """
-        key = self.barrier_key(thread_id, step)
-        async with self._client() as client:
-            expected_raw = await cast("Awaitable[str | None]", client.hget(key, _EXPECTED_FIELD))
-            if expected_raw is None:
-                raise BarrierNotFoundError(thread_id, step)
-            members = list(json.loads(expected_raw))
-            added = await cast(
-                "Awaitable[int | None]",
-                client.eval(
-                    ADD_WAITER_SCRIPT,
-                    1,
-                    key,
-                    waiter.chain_key,
-                    waiter.encoded(),
-                    self.waited_by_prefix,
-                    _step_pointer(thread_id, step),
-                    json.dumps(_nested_in(members)),
-                    *(f"{_OUTPUT_PREFIX}{member}" for member in members),
-                ),
-            )
-        if added is None:
-            raise BarrierNotFoundError(thread_id, step)
-        if added < 0:
-            raise WaitCycleError(thread_id, step, members[-1 - added])
-
     async def remove_waiter(self, thread_id: str, step: str, chain_key: str) -> int | None:
         """Take the waiter of ``chain_key`` off the live step, with its pointer; how many waiters the step has left.
 
-        ``None``, with nothing written, where the step stands no more or lists no such waiter. Of removals made at the
-        same moment, only the one that takes the last waiter answers ``0``.
+        The count is the step's own, whether or not it listed this waiter; ``None`` where the step stands no more.
         """
         async with self._client() as client:
             return await cast(

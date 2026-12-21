@@ -295,44 +295,6 @@ async def _parked_again(index: ParkIndex, value: Any) -> None:
         await grow_waiters(index, thread_id, step, barrier.latest_deadline())
 
 
-async def _wait_on_with(index: ParkIndex, record: ResolutionRecord) -> ResolutionRecord:
-    """Write the run that waits inline, where one does, as a waiter of the step the run of ``record`` parked on since.
-
-    Answers the last record of the run read on the way: the one whose wait names that step, or that of its end.
-    """
-    if get_chained_resume() is None:
-        return record
-    while record.resolution == "suspended" and isinstance(record.value, SuspendedInteraction):
-        entry = await index.read_entry(record.value.interaction_id)
-        if entry is None or index.tombstone_kind(entry) == "detached":
-            return record
-        if index.tombstone_kind(entry) == "live":
-            try:
-                await _add_answerer(index, *index.entry_coordinates(entry))
-            except BarrierNotFoundError:
-                if await index.read_entry(record.value.interaction_id) == entry:
-                    raise
-                continue
-            return record
-        thread_id, step = index.tombstone_coordinates(entry)
-        later = await index.read_resolution(thread_id, step)
-        if later is None:
-            raise ResolutionMissingError(thread_id, step)
-        record = later
-    return record
-
-
-async def _add_answerer(index: ParkIndex, thread_id: str, step: str) -> None:
-    waiter = await _answering_waiter(index, thread_id, step)
-    if waiter is None:
-        return
-    try:
-        await index.add_waiter(thread_id, step, waiter)
-    except WaitCycleError:
-        await _drop_door(waiter)
-        raise
-
-
 async def deliver_end(index: ParkIndex, record: ResolutionRecord, *, abandoned: ParkGiveUpFailure | None = None) -> Any:
     """Deliver the end ``record`` holds to each of its waiters it has not reached; return what the caller hands on.
 
@@ -354,20 +316,16 @@ async def deliver_end(index: ParkIndex, record: ResolutionRecord, *, abandoned: 
     Returned: to a run that waits inline, the run's own end, or the result of the call made under the record's key as a
     ``RunEnd`` that names no run. To the platform, the run's own end; of a call, ``ResumeHandedOff`` where a
     waiter was told, else the call's end under its own key. The record keeps the platform's with its last mark. A step
-    whose run parked again returns its wait, its waiters grown as the re-park grows them; a run that waits inline and is
-    to wait on is written as a waiter of the step the run stands on now, and reads the run's end where it ended since.
+    whose run parked again returns its wait, its waiters grown as the re-park grows them.
 
     Raises:
-        WaitCycleError: The run that waits inline is nested in a call the step parked on since waits for.
         WaiterNotParkedError: A waiter has not parked yet, and nobody waits for the drive inline.
         ResolutionMissingError: ``record`` is gone from ``index``.
         RuntimeError: No drive of the platform is around the call.
     """
     if record.resolution == "suspended":
         await _parked_again(index, record.value)
-        record = await _wait_on_with(index, record)
-        if record.resolution == "suspended":
-            return record.value
+        return record.value
     received = not drive_is_redelivered()
     routing = get_chained_resume()
     if not received:

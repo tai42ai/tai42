@@ -251,44 +251,21 @@ redis.call('hset', KEYS[1], unpack(ARGV))
 return 1
 """
 
-# Add a waiter to the live step of `KEYS[1]` with its pointer, which lasts as long as the barrier, unless a member it
-# is nested in is open: the step would wait for the waiter and the waiter for it. `nested_in` holds the zero-based
-# positions (JSON) of the members it is nested in, whose answer fields start at `ARGV[fields_at]`. Returns the
-# position that refuses it, with nothing written, else nil.
-_ADD_WAITER: Final[str] = (
-    _WITH_WAITER
-    + _POINT_WAITERS
-    + """
-local function add_waiter(chain_key, waiter, prefix, step, nested_in, fields_at)
-    if chain_key == '' then
-        return nil
-    end
-    for _, position in ipairs(cjson.decode(nested_in)) do
-        if redis.call('hexists', KEYS[1], ARGV[fields_at + position]) == 0 then
-            return position
-        end
-    end
-    local listed = with_waiter(redis.call('hget', KEYS[1], 'waiters') or '[]', chain_key, waiter)
-    redis.call('hset', KEYS[1], 'waiters', listed)
-    point_waiters(listed, prefix, step, math.max(1, redis.call('ttl', KEYS[1])))
-    return nil
-end
-"""
-)
-
 # What a script that buffers an answer returns where the member holds a different one.
 MEMBER_ANSWERED: Final[int] = 0
 
 # Buffer one member's answer, unless it holds a different one, add whoever gives it and waits to the step's
-# waiters, and read which members are still open, all in one step: of concurrent answers only the last one written
-# sees the step complete. Writes only while the barrier still exists, and nothing where the waiter is refused.
-# ARGV: the member's answer field, its value, the waiter's chain key ('' for none), the waiter, the prefix of the
-# waiters' pointers, the step as a pointer names it, the zero-based positions of the other members it is nested in
-# (JSON), then every member's answer field. Returns the zero-based positions of the members still open, nil when the
-# barrier is gone, `MEMBER_ANSWERED`, or -1 less the position of the member that refuses the waiter; the last two
-# write nothing.
+# waiters, with a pointer that lasts as long as the barrier, unless a member that one is nested in is open: the step
+# would wait for the waiter and the waiter for it. Reads which members are still open, all in one step: of concurrent
+# answers only the last one written sees the step complete. Writes only while the barrier still exists, and nothing
+# where the waiter is refused. ARGV: the member's answer field, its value, the waiter's chain key ('' for none), the
+# waiter, the prefix of the waiters' pointers, the step as a pointer names it, the zero-based positions of the other
+# members it is nested in (JSON), then every member's answer field. Returns the zero-based positions of the members
+# still open, nil when the barrier is gone, `MEMBER_ANSWERED`, or -1 less the position of the member that refuses the
+# waiter; the last two write nothing.
 BUFFER_SCRIPT: Final[str] = (
-    _ADD_WAITER
+    _WITH_WAITER
+    + _POINT_WAITERS
     + f"""
 if redis.call('hexists', KEYS[1], 'expected') == 0 then
     return nil
@@ -297,9 +274,15 @@ local held = redis.call('hget', KEYS[1], ARGV[1])
 if held and held ~= ARGV[2] then
     return {MEMBER_ANSWERED}
 end
-local refused_by = add_waiter(ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], 8)
-if refused_by then
-    return -1 - refused_by
+if ARGV[3] ~= '' then
+    for _, position in ipairs(cjson.decode(ARGV[7])) do
+        if redis.call('hexists', KEYS[1], ARGV[8 + position]) == 0 then
+            return -1 - position
+        end
+    end
+    local listed = with_waiter(redis.call('hget', KEYS[1], 'waiters') or '[]', ARGV[3], ARGV[4])
+    redis.call('hset', KEYS[1], 'waiters', listed)
+    point_waiters(listed, ARGV[5], ARGV[6], math.max(1, redis.call('ttl', KEYS[1])))
 end
 redis.call('hset', KEYS[1], ARGV[1], ARGV[2])
 local open = {{}}
@@ -312,38 +295,18 @@ return open
 """
 )
 
-# Add a waiter to a live step with no answer. ARGV: the waiter's chain key, the waiter, the prefix of the waiters'
-# pointers, the step as a pointer names it, the zero-based positions of the members it is nested in (JSON), then every
-# member's answer field. Returns 0 on the write, nil when the barrier is gone, or -1 less the position of the member
-# that refuses the waiter.
-ADD_WAITER_SCRIPT: Final[str] = (
-    _ADD_WAITER
-    + """
-if redis.call('hexists', KEYS[1], 'expected') == 0 then
-    return nil
-end
-local refused_by = add_waiter(ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], 6)
-return refused_by and -1 - refused_by or 0
-"""
-)
-
 # Take a waiter off a live step, with its pointer. KEYS: barrier. ARGV: the waiter's chain key, the prefix of the
-# waiters' pointers. Returns how many waiters the step has left, or nil, with nothing written, where the barrier is gone
-# or lists no such waiter.
+# waiters' pointers. Returns how many waiters the step has left, whether or not it listed this one, or nil where the
+# barrier is gone.
 REMOVE_WAITER_SCRIPT: Final[str] = """
 if redis.call('hexists', KEYS[1], 'expected') == 0 then
     return nil
 end
-local left, found = {}, false
+local left = {}
 for _, each in ipairs(cjson.decode(redis.call('hget', KEYS[1], 'waiters') or '[]')) do
-    if cjson.decode(each).routing.chain_key == ARGV[1] then
-        found = true
-    else
+    if cjson.decode(each).routing.chain_key ~= ARGV[1] then
         left[#left + 1] = each
     end
-end
-if not found then
-    return nil
 end
 redis.call('hset', KEYS[1], 'waiters', #left == 0 and '[]' or cjson.encode(left))
 redis.call('del', ARGV[2] .. ARGV[1])

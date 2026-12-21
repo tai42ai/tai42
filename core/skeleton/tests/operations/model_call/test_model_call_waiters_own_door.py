@@ -11,11 +11,8 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CallerAskLanding,
-    SuspendedInteraction,
     current_caller_ask_landing,
     declare_caller_ask_landing,
-    reset_drive_redelivery,
-    set_drive_redelivery,
 )
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.park_index import ParkIndex
@@ -25,7 +22,6 @@ from tai42_kit.utils.state_context import current_state_context
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
-from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import (
@@ -107,32 +103,6 @@ async def test_a_waiter_whose_identity_is_refused_ends_failed_where_it_is_about_
     assert not await platform.store.continuation_due_present(platform.redis, persons)
     await platform.redeliver_due()
     assert len(await platform.ends("t")) == 1
-
-
-async def test_a_second_answerer_of_a_call_that_asked_again_is_told_the_end_it_comes_to(
-    platform: AskingPlatform,
-) -> None:
-    delivered = delivered_to(platform)
-    platform.stores.script(step(ask_call("q1")))
-    with declare_caller_ask_landing(DOOR_LANDS):
-        await platform.run(input={"text": "go"}, thread="c", checkpoint_provider=DURABLE, tools=["ask"])
-    [first] = await questions_of(platform, "q1?")
-    platform.stores.script(step(ask_call("q2")))
-    await platform.answer(first, "blue")
-    [second] = await questions_of(platform, "q2?")
-
-    async with a_run_of_another_driver() as routing:
-        redelivery = set_drive_redelivery(False)
-        try:
-            wait = await resume_model_call(first, "again")
-        finally:
-            reset_drive_redelivery(redelivery)
-    assert isinstance(wait, SuspendedInteraction)
-    assert wait.interaction_ids == [second]
-
-    platform.stores.script(answer("the call's end"))
-    await platform.answer(second, "round")
-    assert delivered == [(routing.chain_key, "succeeded", "the call's end")]
 
 
 async def test_an_end_a_receiver_took_is_told_a_late_waiter_and_not_the_door_of_the_call(
