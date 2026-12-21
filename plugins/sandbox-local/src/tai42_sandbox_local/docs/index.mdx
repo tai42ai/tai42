@@ -99,9 +99,9 @@ And the rest of the contract:
   request is rejected loudly — this provider never silently downgrades a stronger
   request. Because the operator isolation floor defaults to `container`, a
   deployment that installs this provider **must** set
-  `TAI_MCP_SANDBOX_ISOLATION=none`; otherwise every session create rejects. That
-  coupling is deliberate: dropping isolation is an explicit operator choice, never
-  reached by accident.
+  `TAI_MCP_SANDBOX_ISOLATION=none`; otherwise every prepare and every session create
+  rejects. That coupling is deliberate: dropping isolation is an explicit operator
+  choice, never reached by accident.
 - **`image` is inert.** The host itself is the runtime; the operator installs it on
   the host. The requested image is surfaced on `info()` / `list_sessions()` but never
   governs the runtime. A prepared environment naming a custom `image` or `apt`

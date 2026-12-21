@@ -8,6 +8,7 @@ from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
     SandboxEnvironmentCapability,
+    SandboxIsolation,
     SandboxPolicy,
     SandboxRefusedError,
     SandboxSessionSpec,
@@ -70,8 +71,7 @@ def check_offered(
         raise SandboxSpecRejectedError(
             "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated"
         )
-    if spec.isolation not in capabilities.isolation:
-        raise SandboxSpecRejectedError(f"this provider does not reach the isolation {spec.isolation}")
+    check_isolation_offered(spec.isolation, capabilities)
     caps = [name for name in ("cpu", "memory_mb") if getattr(spec, name) is not None]
     if caps and not capabilities.caps:
         raise SandboxSpecRejectedError(f"this provider does not enforce the resource caps {', '.join(caps)}")
@@ -81,6 +81,12 @@ def check_offered(
         raise SandboxSpecRejectedError("this provider runs one disk class; a disk class is not a facet it can honour")
     if spec.prepared_environment is not None and capabilities.environment is None:
         raise SandboxSpecRejectedError("provider cannot honor prepared_environment: it prepares no environment")
+
+
+def check_isolation_offered(isolation: SandboxIsolation | None, capabilities: ProviderCapabilities) -> None:
+    """Refuse an ``isolation`` the provider does not reach: a session's effective one, or a preparation's floor."""
+    if isolation not in capabilities.isolation:
+        raise SandboxSpecRejectedError(f"this provider does not reach the isolation {isolation}")
 
 
 def check_reach(spec: SandboxSessionSpec, reach: ReachPolicy) -> None:

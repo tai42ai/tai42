@@ -42,6 +42,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import durable_disks, recovery, session_create, session_lifecycle
 from tai42_kit.sandbox.create_checks import (
     check_environment_offered,
+    check_isolation_offered,
     check_offered,
     check_reach,
     resolve_spec,
@@ -98,7 +99,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     The held :class:`SandboxPolicy` is installed by the skeleton at registration via
     :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session`` enforces it on
     EVERY create, before the provider primitive runs, for every consumer, and
-    ``prepare_environment`` hands the provider its isolation floor.
+    ``prepare_environment`` refuses an isolation floor the provider does not reach and hands the
+    provider the floor otherwise.
     """
 
     def __init__(
@@ -276,12 +278,14 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         """Prepare ``environment`` once under its ``preparing`` claim and return its ref.
 
-        A definition the provider's environment form does not honour is refused before anything is written.
+        A floor the provider does not reach, or a definition its environment form does not honour, is refused
+        before anything is written.
         """
         isolation = self._require_policy().isolation
-        offered = (await self.capabilities()).environment
-        if offered is not None:
-            check_environment_offered(environment, offered)
+        capabilities = await self.capabilities()
+        if capabilities.environment is not None:
+            check_isolation_offered(isolation, capabilities)
+            check_environment_offered(environment, capabilities.environment)
         return await self.prepared_environments.prepare(self, environment, isolation=isolation)
 
     @failing_as_sandbox_error

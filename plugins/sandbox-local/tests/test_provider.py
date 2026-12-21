@@ -34,7 +34,7 @@ from tai42_kit.sandbox import (
     compute_directory_of,
     write_compute_record,
 )
-from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
+from tai42_kit.sandbox.conformance_harness import moved_clock, permissive_policy, runtime_of
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_sandbox_local.provider import LocalSandbox
@@ -266,6 +266,20 @@ async def test_unwritable_root_raises_naming_root(
 async def test_isolation_above_none_rejected(sandbox: LocalSandbox, isolation: str) -> None:
     with pytest.raises(SandboxSpecRejectedError):
         await sandbox.create_session(session_spec(isolation=isolation))
+
+
+async def test_a_prepare_at_a_floor_above_none_is_refused_with_no_package_installed(
+    sandbox: LocalSandbox, local_root: Path, fake_host: FakeHost, stand_in_path: str
+) -> None:
+    sandbox.bind_policy(permissive_policy().model_copy(update={"isolation": "container"}))
+    definition = PreparedEnvironment(
+        base_image="host", packages=PreparedEnvironmentPackages(pip=["alpha"]), home_path="/home/user"
+    )
+    with pytest.raises(SandboxSpecRejectedError, match=r"^this provider does not reach the isolation container$"):
+        await sandbox.prepare_environment(definition)
+    environments = local_root / ".tai-env"
+    assert not environments.exists() or list(environments.iterdir()) == []
+    assert fake_host.unshare_calls() == []
 
 
 async def test_isolation_none_accepted(sandbox: LocalSandbox) -> None:
