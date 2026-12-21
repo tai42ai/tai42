@@ -391,6 +391,10 @@ class _OpsFakeTools:
         # No tool in this registry carries extension branches.
         return []
 
+    def base_of(self, name: str) -> str:
+        # No name in this registry is a branch, so each is its own base.
+        return name
+
     def register_delete_referee(self, referee: Any) -> None:
         self._delete_referees.append(referee)
 

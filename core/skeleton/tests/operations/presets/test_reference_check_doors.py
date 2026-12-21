@@ -456,14 +456,18 @@ def test_a_malformed_stored_body_fails_every_read_that_walks_it(versioning_pg) -
             await _create("ok")
             await store_preset_body("bad", "plan_tool", {"plan": "x"})
             for read in (
-                preset_ops.list_presets(),
-                preset_ops.get_preset(name="bad"),
-                preset_ops.preset_referees(name="ok", action="rename"),
+                lambda: preset_ops.list_presets(),
+                lambda: preset_ops.get_preset(name="bad"),
+                lambda: preset_ops.preset_referees(name="ok", action="rename"),
+                lambda: preset_ops.rename_preset(name="ok", new_name="ok2"),
+                lambda: preset_ops.preset_referees(name="ok", action="delete"),
+                lambda: preset_ops.delete_preset(name="ok"),
             ):
                 with pytest.raises(OperationFailedError) as caught:
-                    await read
+                    await read()
                 assert caught.value.message == _BAD_TEXT
                 assert caught.value.extra == _BAD_EXTRA
+            assert instance.app.preset_manager.is_registered("ok")
             assert (await preset_ops.preset_referees(name="bad", action="delete"))["holders"] == []
 
     asyncio.run(run())

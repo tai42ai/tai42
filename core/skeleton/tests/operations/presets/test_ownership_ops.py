@@ -23,7 +23,6 @@ from tai42_skeleton.operations.presets import ownership as preset_ownership
 from tai42_skeleton.operations.tool_runs import ToolRunStore
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.tools import holder_kinds
 
 from ..._coroutine_running import run_within
 from ..._fakes.caller_identity import bound_caller_identity
@@ -367,14 +366,9 @@ def test_a_holder_outside_the_caller_s_reach_refuses_the_rename_as_a_count_that_
 
 @pytest.mark.usefixtures("versioning_pg", "gate_on")
 def test_a_holder_outside_the_caller_s_reach_refuses_the_delete_as_a_count_that_names_nothing() -> None:
-    async def held_by_carol(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
-        holder = holder_kinds.PRESET.holder(name="carol-secret", summary="preset 'carol-secret'")
-        return {"q": [holder]} if "q" in names and await _stored("carol-secret") else {}
-
     async def body() -> None:
         await _bob_shares_q_and_carol_composes_it_privately()
         await _as("bob", lambda: preset_ops.unshare_preset("q"))
-        instance.app.tools.register_delete_referee(held_by_carol)
 
         with pytest.raises(ConflictError) as caught:
             await _as("bob", lambda: preset_ops.delete_preset("q"))
@@ -386,16 +380,13 @@ def test_a_holder_outside_the_caller_s_reach_refuses_the_delete_as_a_count_that_
         assert caught.value.extra == {"holders": [_HIDDEN_COUNT.model_dump()]}
         preview = await _as("bob", lambda: preset_ops.preset_referees("q", "delete"))
         assert preview == {"action": "delete", "holders": [_HIDDEN_COUNT.model_dump()]}
+        assert "carol" not in repr(preview) + str(caught.value) + repr(caught.value.extra)
 
         await _as("carol", lambda: preset_ops.delete_preset("carol-secret"))
         await _as("bob", lambda: preset_ops.delete_preset("q"))
         assert await _listed("bob") == []
 
     run_within(instance.app.app_context(_manifest()), body)
-
-
-async def _stored(name: str) -> bool:
-    return name in dict(await instance.app.presets.store.list_preset_ownership())
 
 
 @pytest.mark.usefixtures("versioning_pg", "gate_on")

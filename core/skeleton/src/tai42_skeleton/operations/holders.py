@@ -2,13 +2,13 @@
 
 A gate refuses on exactly the holders its preview door reports, because both read the same
 gather. Every gather only reads: a referee answers holders and changes nothing. A gather judges
-one configuration (:class:`JudgedConfig`). A rename and a delete read one configuration holder
-set (:func:`configuration_holders`): the settings calling a tool and the tool-extensions map
-extending it — the gather's own legs over the configuration — then every referee registered on
-the action's seam. The rename alone adds the stored presets composing the tool. The refusal and
-the preview render the caller's view: a holder the caller may not read — under a feature tag the
-caller's role may not read, or a record of an owned kind outside the caller's reach — is shown as
-a count, never by name.
+one configuration (:class:`JudgedConfig`). A rename and a delete read one gather
+(:func:`_holders_by_tool`): the other stored presets composing the tool, then one configuration
+holder set (:func:`configuration_holders`) — the settings calling a tool and the tool-extensions
+map extending it, the gather's own legs over the configuration, then every referee registered on
+the action's seam. The refusal and the preview render the caller's view: a holder the caller may
+not read — under a feature tag the caller's role may not read, or a record of an owned kind
+outside the caller's reach — is shown as a count, never by name.
 """
 
 from __future__ import annotations
@@ -146,27 +146,43 @@ def _in_order(answers: Sequence[Mapping[str, list[ReferenceHolder]]], names: Seq
     return [holder for answer in answers for name in names for holder in answer.get(name, [])]
 
 
+async def _composer_holders(tool: str, presets: StoredPresets) -> list[ReferenceHolder]:
+    """One preset holder per OTHER stored preset composing ``tool`` or a branch of it (``compositions_of``)."""
+    return [
+        holder_kinds.PRESET.holder(
+            name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
+        )
+        for composer, composed in (await presets.compositions_of(tool)).items()
+    ]
+
+
+async def _holders_by_tool(
+    tools: Mapping[str, Sequence[str]], config: JudgedConfig, referees: Sequence[_ByNameReferee]
+) -> dict[str, list[ReferenceHolder]]:
+    """Every live holder in ``config`` of each tool in ``tools`` or one of its branches, keyed by that tool.
+
+    ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
+    OTHER presets in ``config`` whose active body composes the tool or one of its branches, then
+    the :func:`configuration_holders` of the tool and its branches over ``referees``, which are
+    asked once for every name together, even when ``tools`` is empty.
+    """
+    names = list(dict.fromkeys(name for tool, branches in tools.items() for name in (tool, *branches)))
+    answers = await configuration_holders(names, config, referees)
+    return {
+        tool: [*await _composer_holders(tool, config.presets), *_in_order(answers, [tool, *branches])]
+        for tool, branches in tools.items()
+    }
+
+
 async def rename_holders_by_tool(
     tools: Mapping[str, Sequence[str]], config: JudgedConfig
 ) -> dict[str, list[ReferenceHolder]]:
     """Every live holder a rename of each tool in ``tools`` would strand in ``config``, keyed by that tool.
 
-    ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
-    OTHER presets in ``config`` whose active body composes the tool or one of its branches, then
-    the :func:`configuration_holders` of the tool and its branches over the rename referees.
+    ``tools`` maps each tool to the extension branches bound off it; the gather is
+    :func:`_holders_by_tool` over the rename referees.
     """
-    names = list(dict.fromkeys(name for tool, branches in tools.items() for name in (tool, *branches)))
-    answers = await configuration_holders(names, config, instance.app.tools.rename_referees())
-    by_tool: dict[str, list[ReferenceHolder]] = {}
-    for tool, branches in tools.items():
-        composers = [
-            holder_kinds.PRESET.holder(
-                name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
-            )
-            for composer, composed in (await config.presets.compositions_of(tool)).items()
-        ]
-        by_tool[tool] = [*composers, *_in_order(answers, [tool, *branches])]
-    return by_tool
+    return await _holders_by_tool(tools, config, instance.app.tools.rename_referees())
 
 
 async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
@@ -174,12 +190,15 @@ async def rename_holders(name: str, branches: Sequence[str], config: JudgedConfi
     return (await rename_holders_by_tool({name: branches}, config))[name]
 
 
-async def delete_holders(names: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
-    """Every live holder a delete removing ``names`` would strand in ``config``.
+async def delete_holders(removed: Sequence[str], config: JudgedConfig) -> list[ReferenceHolder]:
+    """Every live holder a delete removing ``removed`` would strand in ``config``.
 
-    The :func:`configuration_holders` of ``names`` over the delete referees.
+    ``removed`` is what :func:`removed_by_delete` answers: empty, or the preset then each
+    extension branch bound off it. The gather is :func:`_holders_by_tool` over the delete referees.
     """
-    return _in_order(await configuration_holders(names, config, instance.app.tools.delete_referees()), names)
+    tools = {removed[0]: removed[1:]} if removed else {}
+    by_tool = await _holders_by_tool(tools, config, instance.app.tools.delete_referees())
+    return [holder for holders in by_tool.values() for holder in holders]
 
 
 async def detach_holders(state: str, template: str) -> list[ReferenceHolder]:

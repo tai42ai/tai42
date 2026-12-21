@@ -2331,6 +2331,32 @@ def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(versioning_
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize("composed", ["leaf", "leaf_exta"], ids=["the-preset", "a-branch"])
+def test_delete_is_refused_while_a_stored_preset_composes_a_name_it_removes(versioning_pg, emit, composed):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await _create_versioned("leaf", base_tool="weather", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+            composer = PresetBody(
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": [composed]}}, extensions=[]
+            )
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            data = response_data(await router.preset_referees(_referees_request("leaf", "delete")))
+            assert data == {"action": "delete", "holders": [_composer_holder(composed)]}
+
+            emit.clear()
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/leaf", name="leaf"))
+            assert resp.status_code == 409
+            assert response_json(resp)["holders"] == data["holders"]
+            assert f"- preset 'composer' composes {composed!r}\n" in response_error(resp)
+            assert "leaf_exta" in await instance.app.tools.get_tools()
+            assert emit == []
+
+    asyncio.run(run())
+
+
 # -- validate door: create mode ----------------------------------------------
 
 

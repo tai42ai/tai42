@@ -86,6 +86,12 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
     assert blocked.status_code == 409, blocked.text
     assert composer in blocked.json()["error"]
 
+    # A delete of the referenced preset is held the same way, its preview listing the same holder.
+    assert await api.get(f"/api/presets/{base}/referees?action=delete") == {**preview, "action": "delete"}
+    refused = await api.request_raw("DELETE", f"/api/presets/{base}")
+    assert refused.status_code == 409, refused.text
+    assert composer in refused.json()["error"]
+
 
 @pytest.mark.needs
 async def test_referees_unknown_preset_404(agents_stack: TaiStack, uniq: Callable[[str], str]) -> None:

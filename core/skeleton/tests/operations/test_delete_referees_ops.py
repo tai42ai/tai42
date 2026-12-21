@@ -6,7 +6,8 @@ the delete proceed; a referee that RAISES fails the delete loudly and the preset
 delete removes the preset and every extension branch tool bound off it, so every veto, every
 cascade and the overlay cleanup cover each of those names. The platform's own holders — a
 hook, a schedule, a parked interaction, state records, a tool-extensions entry, a conversation
-route, a setting — refuse the delete and show in its preview. Generic fixtures only (echo).
+route, a setting, another stored preset composing a removed name — refuse the delete and show in
+its preview. Generic fixtures only (echo).
 """
 
 from __future__ import annotations
@@ -31,11 +32,12 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.owned_records import FixtureRecord, registered_records
-from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS, store_preset_body
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
 from .._interactions_store import configure_interactions_store
@@ -49,7 +51,7 @@ pytestmark = [
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
-    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}],
+    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo", "plan_tool"]}],
 }
 
 
@@ -560,6 +562,33 @@ def test_a_setting_naming_the_preset_refuses_the_delete_and_the_preview_lists_it
 
     with prompted_settings_registered():
         asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize("composed", ["leaf", "leaf_exta"], ids=["the-preset", "a-branch"])
+def test_a_stored_preset_composing_a_removed_name_refuses_the_delete_and_the_preview_lists_it(
+    versioning_pg, composed: str
+) -> None:
+    composer = holder_kinds.PRESET.holder(name="composer", summary=f"preset 'composer' composes {composed!r}")
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("leaf", "weather", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+            await store_preset_body("composer", "plan_tool", {"plan": {"refs": [composed]}})
+            preview = await preset_ops.preset_referees(name="leaf", action="delete")
+            assert preview == {"action": "delete", "holders": [composer.model_dump()]}
+            with pytest.raises(ConflictError) as caught:
+                await preset_ops.delete_preset("leaf")
+            assert caught.value.message == (
+                "preset 'leaf' cannot be deleted — held by:\n"
+                f"- preset 'composer' composes {composed!r}\n"
+                "remove those references first"
+            )
+            assert caught.value.extra == {"holders": preview["holders"]}
+            assert instance.app.preset_manager.is_registered("leaf")
+            assert "leaf_exta" in await instance.app.tools.get_tools()
+
+    asyncio.run(run())
 
 
 @pytest.mark.usefixtures("admin_caller")
