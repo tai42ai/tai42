@@ -295,9 +295,8 @@ return open
 """
 )
 
-# Take a waiter off a live step, with its pointer. KEYS: barrier. ARGV: the waiter's chain key, the prefix of the
-# waiters' pointers. Returns how many waiters the step has left, whether or not it listed this one, or nil where the
-# barrier is gone.
+# Take a waiter off a live step; its pointer stands until its TTL runs out. KEYS: barrier. ARGV: the waiter's chain key.
+# Returns how many waiters the step has left, whether or not it listed this one, or nil where the barrier is gone.
 REMOVE_WAITER_SCRIPT: Final[str] = """
 if redis.call('hexists', KEYS[1], 'expected') == 0 then
     return nil
@@ -309,7 +308,6 @@ for _, each in ipairs(cjson.decode(redis.call('hget', KEYS[1], 'waiters') or '[]
     end
 end
 redis.call('hset', KEYS[1], 'waiters', #left == 0 and '[]' or cjson.encode(left))
-redis.call('del', ARGV[2] .. ARGV[1])
 return #left
 """
 

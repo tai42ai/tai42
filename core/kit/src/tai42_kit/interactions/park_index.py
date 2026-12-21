@@ -492,16 +492,15 @@ class ParkIndex(ResolvedSteps):
         )
 
     async def remove_waiter(self, thread_id: str, step: str, chain_key: str) -> int | None:
-        """Take the waiter of ``chain_key`` off the live step, with its pointer; how many waiters the step has left.
+        """Take the waiter of ``chain_key`` off the live step; how many waiters the step has left.
 
-        The count is the step's own, whether or not it listed this waiter; ``None`` where the step stands no more.
+        The count is the step's own, whether or not it listed this waiter; ``None`` where the step stands no more. The
+        waiter's pointer stands, so a redelivered abort finds the step again, and lapses with the TTL it has.
         """
         async with self._client() as client:
             return await cast(
                 "Awaitable[int | None]",
-                client.eval(
-                    REMOVE_WAITER_SCRIPT, 1, self.barrier_key(thread_id, step), chain_key, self.waited_by_prefix
-                ),
+                client.eval(REMOVE_WAITER_SCRIPT, 1, self.barrier_key(thread_id, step), chain_key),
             )
 
     def claim(self, thread_id: str, step: str) -> DriveLease:

@@ -25,12 +25,16 @@ from .test_park_abort import (
     test_a_run_taken_down_leaves_the_runs_it_waited_on_as_they_are,
     test_a_run_the_aborted_step_alone_waited_on_ends_with_its_question,
     test_a_run_whose_end_is_recorded_is_left_as_it_ended,
-    test_a_waiter_is_taken_off_with_its_pointer_and_the_write_says_how_many_are_left,
+    test_a_waiter_is_taken_off_its_pointer_standing_and_the_write_says_how_many_are_left,
     test_a_waiter_written_between_two_aborts_keeps_the_run,
     test_each_run_ended_so_leaves_those_it_waited_on_down_to_the_last,
     test_runs_that_wait_on_each_other_in_a_circle_are_each_ended_once,
     test_the_runs_ended_so_stop_at_the_first_another_still_waits_on,
     test_two_aborts_at_once_that_take_the_last_two_waiters_end_the_run_once,
+)
+from .test_park_abort_driven import (
+    test_a_process_that_dies_between_the_removal_and_the_end_leaves_an_abort_that_ends_the_run,
+    test_a_run_on_calls_alone_that_is_driven_as_its_last_waiter_is_aborted_ends_by_the_redelivered_abort,
 )
 from .test_park_index import test_a_different_answer_to_an_answered_member_is_refused_and_its_giver_never_waits
 from .test_park_wait import (
@@ -127,6 +131,7 @@ __all__ = [
     "test_a_park_on_a_call_whose_step_is_gone_keeps_the_deadline_it_was_given",
     "test_a_park_reads_the_deadline_of_the_step_it_waits_for_in_another_index",
     "test_a_pointer_lives_as_long_as_its_steps_barrier",
+    "test_a_process_that_dies_between_the_removal_and_the_end_leaves_an_abort_that_ends_the_run",
     "test_a_re_park_keeps_the_steps_waiters_and_its_record_lists_none",
     "test_a_receiver_its_end_never_reached_is_fired_by_what_its_key_says",
     "test_a_receiver_reads_the_end_while_a_waiter_not_parked_yet_is_left_owed_to_the_platform",
@@ -134,6 +139,7 @@ __all__ = [
     "test_a_released_waiter_is_served_untold_and_the_end_is_the_runs_own_under_its_key",
     "test_a_run_another_still_waits_on_goes_on_and_tells_that_one_alone",
     "test_a_run_driven_as_nobody_is_left_waiting_on_it_is_asked_to_stop_and_ends",
+    "test_a_run_on_calls_alone_that_is_driven_as_its_last_waiter_is_aborted_ends_by_the_redelivered_abort",
     "test_a_run_parked_on_a_call_alone_ends_with_nothing_of_the_platforms_to_revoke",
     "test_a_run_started_at_its_own_door_goes_on_for_that_door",
     "test_a_run_taken_down_leaves_the_runs_it_waited_on_as_they_are",
@@ -144,7 +150,7 @@ __all__ = [
     "test_a_step_that_parked_again_before_its_waiters_park_is_followed_by_the_waiters_second_read",
     "test_a_step_with_no_waiter_hands_back_its_own_end",
     "test_a_waiter_bound_now_is_the_run_of_the_innermost_routing",
-    "test_a_waiter_is_taken_off_with_its_pointer_and_the_write_says_how_many_are_left",
+    "test_a_waiter_is_taken_off_its_pointer_standing_and_the_write_says_how_many_are_left",
     "test_a_waiter_not_parked_yet_raises_and_the_next_attempt_delivers",
     "test_a_waiter_takes_the_deadline_of_the_step_it_waits_for_as_it_parks",
     "test_a_waiter_that_drives_now_turns_the_fire_away_and_the_next_delivery_lands",

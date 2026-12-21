@@ -56,7 +56,9 @@ async def test_a_run_another_still_waits_on_goes_on_and_tells_that_one_alone(
 
     await _abort(K1)
     assert (one.ended, platform.aborted) == ([], [])
-    assert await one.index.read_waited_step(K1) is None
+    barrier = await one.index.read_barrier("b", "b")
+    assert barrier is not None
+    assert [waiter.chain_key for waiter in barrier.waiters] == [K2]
 
     await one.answer("r", "yes")
     assert [key for key, _payload in platform.fired] == [K2]
@@ -191,7 +193,7 @@ async def test_a_waiter_written_between_two_aborts_keeps_the_run(
     assert [waiter.chain_key for waiter in barrier.waiters] == [K3]
 
 
-async def test_a_waiter_is_taken_off_with_its_pointer_and_the_write_says_how_many_are_left(
+async def test_a_waiter_is_taken_off_its_pointer_standing_and_the_write_says_how_many_are_left(
     platform: Platform, one: NeutralDriver, two: NeutralDriver
 ) -> None:
     await one.park("b", ["q", "r"], waiter=two.waiter(K1), under=K1)
@@ -200,7 +202,7 @@ async def test_a_waiter_is_taken_off_with_its_pointer_and_the_write_says_how_man
     assert await one.index.remove_waiter("b", "b", K3) == 2
     assert await one.index.remove_waiter("b", "b", K1) == 1
     assert await one.index.remove_waiter("b", "b", K1) == 1
-    assert await one.index.read_waited_step(K1) is None
+    assert await one.index.read_waited_step(K1) == ("b", "b")
     assert await one.index.read_waited_step(K2) == ("b", "b")
     assert await one.index.remove_waiter("b", "b", K2) == 0
     assert await one.index.remove_waiter("b", "b", K2) == 0
