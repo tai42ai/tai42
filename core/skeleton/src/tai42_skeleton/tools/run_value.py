@@ -226,7 +226,7 @@ def _json_key(key: Any, path: str, *, by_alias: bool) -> str:
 
 
 def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
-    """JSON-normalize ``value`` but keep any ``SecretValue`` wrapped, tracking each leaf's path.
+    """JSON-normalize ``value``, a ``SecretValue`` kept wrapped round its content's JSON, tracking each leaf's path.
 
     The shared in-process seam keeps the wrapper so each door decides: the sync run-tool door
     reveals it, the tool-run recorder masks it. The walk descends a dict, a list, a tuple and a set,
@@ -257,8 +257,11 @@ def _walk_container(value: Any, path: str, by_alias: bool, on_path: set[int]) ->
 
 def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
     """:func:`_jsonable_keeping_secrets` below ``path``, whose enclosing containers' ids are ``on_path``."""
-    if type(value) in _JSON_SCALARS or isinstance(value, SecretValue):
+    if type(value) in _JSON_SCALARS:
         return value
+    if isinstance(value, SecretValue):
+        # The wrapper says who may read the content, not what its JSON is; it is no level of the value.
+        return SecretValue(_walk(value.reveal(), path, by_alias, on_path))
     if isinstance(value, (dict, list, tuple, set, frozenset)):
         if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
             raise UnencodableLeafError(path)

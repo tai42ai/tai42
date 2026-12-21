@@ -1,6 +1,6 @@
 """The test-only tools: ``answer_probe`` gives a named answer, with no schema; ``named_probe``,
 ``raw_probe`` and ``encoded_probe`` a model each declares; ``self_calling_probe`` answers what a call of
-itself answers.
+itself answers; ``deep_mapping_probe`` a nesting as deep as asked, as the object it declares.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
-from tests.tools._answer_cases import CASES, RUNS, EncodedRaw, Named, Raw
+from tests.tools._answer_cases import CASES, RUNS, EncodedRaw, Named, Raw, nested
 
 from .conftest import retry_policy
 
@@ -45,3 +45,9 @@ async def self_calling_probe(inner: bool = False) -> Any:
     if inner:
         return {"k": "a\ud83d"}
     return await tai42_app.tools.run_tool("self_calling_probe", {"inner": True})
+
+
+@tai42_app.tools.tool
+def deep_mapping_probe(levels: int) -> dict:
+    """Answer ``levels`` mappings, each holding the next."""
+    return nested(levels)

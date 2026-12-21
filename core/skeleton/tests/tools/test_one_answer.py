@@ -27,6 +27,7 @@ from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_O
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.runs.recorded_values import row_json
 from tai42_skeleton.tools.binding.errors import ToolArgumentsRefusedError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
@@ -186,6 +187,8 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
         ("cycle_in_a_model", "$.m"),
         ("deep_in_a_model", "$.m"),
         ("deep_across_a_model", "$" + ".k" * 200),
+        ("secret_cycle", "$.s[0]"),
+        ("secret_deep", "$.s" + ".k" * 253),
     ],
 )
 def test_an_answer_json_cannot_write_is_refused_once_by_its_place_at_every_door(
@@ -265,6 +268,41 @@ def test_a_secret_beside_a_media_is_masked_to_a_model_and_revealed_to_a_client(w
             picture, text = content
             assert picture == BLOCK
             assert json.loads(text.text) == {"token": token, "img": _BLOCK_JSON, "raw": "/w=="}
+
+    _served(body)
+
+
+@pytest.mark.parametrize("way", _WAYS)
+@pytest.mark.parametrize(
+    ("case", "content"),
+    [("secret_text_bytes", "aGk="), ("secret_bytes", "/w=="), ("secret_image", _BLOCK_JSON), ("secret_plain", "plain")],
+)
+def test_a_secrets_content_is_its_json_revealed_to_a_client_and_masked_to_a_model(
+    way: str, case: str, content: Any
+) -> None:
+    async def body() -> None:
+        value = await _run_tool(way, case)
+        assert value["s"].reveal() == content
+        assert json.loads(row_json(value).encoded) == {"s": SECRET_PLACEHOLDER}
+        assert await _handle(way, case) == {"s": SECRET_PLACEHOLDER}
+        wired = await _edge(way, case)
+        [text] = wired.content
+        assert isinstance(text, TextContent)
+        assert (wired.structured_content, json.loads(text.text)) == ({"s": content}, {"s": content})
+
+    _served(body)
+
+
+@pytest.mark.parametrize("way", ["deep_mapping_probe", _TOOL])
+def test_a_mapping_as_deep_as_the_bound_is_answered_at_every_door(way: str) -> None:
+    arguments = {"levels": 254} if way == "deep_mapping_probe" else {"case": "deep_254"}
+
+    async def body() -> None:
+        assert await app.tools.run_tool(way, arguments) == nested(254)
+        assert await (await client_tool_handle(way)).invoke(arguments) == nested(254)
+        async with Client(app._fast_mcp) as client:
+            wired = await client.call_tool(way, arguments, raise_on_error=False)
+        assert (wired.is_error, wired.structured_content) == (False, nested(254))
 
     _served(body)
 
