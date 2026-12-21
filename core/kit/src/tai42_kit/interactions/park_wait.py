@@ -56,7 +56,7 @@ from tai42_kit.interactions.park_index import (
     Waiter,
 )
 from tai42_kit.interactions.park_nesting import nesting_of_key
-from tai42_kit.interactions.park_waited import waited_step
+from tai42_kit.interactions.park_waited import WaitedStep, waited_step
 
 __all__ = [
     "WaiterNotParkedError",
@@ -469,12 +469,14 @@ async def follow_waited_steps(index: ParkIndex, thread_id: str, step: str, *, ag
 async def give_up(key: str, failure: ParkGiveUpFailure) -> Any:
     """Give up on the step ``key`` is of with ``failure``, and deliver its end; ``None`` where no driver holds a step.
 
-    A resolved step delivers its recorded end. A live one is ended by its driver with ``failure`` and its failed end
-    delivered (:func:`deliver_end`, whose value this returns). A raise of a fire propagates, but where ``failure`` says
-    the platform has abandoned the answer: a waiter that cannot be told is then given up on in its turn.
+    A resolved step delivers its recorded end. A live one first leaves the runs it waits on, as a killed step does
+    (:func:`kill`), then is ended by its driver with ``failure`` and its failed end delivered (:func:`deliver_end`,
+    whose value this returns). A raise of a fire propagates, but where ``failure`` says the platform has abandoned
+    the answer: a waiter that cannot be told is then given up on in its turn.
 
     Raises:
-        DriveInProgressError: Another worker drives the step.
+        DriveInProgressError: Another worker drives the step, or a run it alone waited on, and that one's driver was
+            asked to stop the drive.
         BarrierNotFoundError: The step ended or expired since its entry was read.
         BarrierFieldsUnreadError: A consumer field was written onto the step's barrier as it was given up on.
         ResolutionMissingError: The step resolved and its record is gone.
@@ -498,6 +500,7 @@ async def give_up(key: str, failure: ParkGiveUpFailure) -> Any:
         barrier = await index.read_barrier(thread_id, step)
         if barrier is None:
             raise BarrierNotFoundError(thread_id, step)
+        await _leave_waited_runs(index, thread_id, step, barrier, failure.message, set())
         value = await driver.give_up_step(lease, barrier, failure)
         record = await index.finalize(
             lease,
@@ -519,10 +522,11 @@ async def kill(key: str, reason: str, *, continuation_tool: str | None, run_deli
     ``continuation_tool`` is the continuation of a park id, ``None`` for a chained call's key. ``run_delivery_id`` is
     the run taken down, ``None`` where the step alone is ended.
 
-    Where the step alone is ended, it first leaves the runs it waits on (:func:`_leave_waited_runs`). A live step is
-    ended by its driver and recorded aborted. Then each waiter the end did not reach is taken down by this same rule
-    where it is of the run taken down, and told the end where it is not: that run goes on, and its own end goes to its
-    own door. An aborted record stays, any other is dropped. Idempotent: a kill redelivered finds what it left. Called
+    A live step first leaves the runs it waits on (:func:`_leave_waited_runs`), then is ended by its driver and
+    recorded aborted; a step whose run parked again since is followed to the step it parked on next, ended so. Then
+    each waiter the end did not reach is taken down by this same rule where it is of the run taken down, and told the
+    end where it is not: that run goes on, and its own end goes to its own door. An aborted record stays, a suspended
+    one leads on, any other is dropped. Idempotent: a kill redelivered finds what it left. Called
     in the platform's frame of the kill.
 
     Raises:
@@ -556,22 +560,27 @@ async def _kill(
     if kind == "resolved":
         thread_id, step = index.tombstone_coordinates(entry)
         record = await index.read_resolution(thread_id, step)
+        if record is not None and record.resolution == "suspended":
+            parked_next = _parked_next(record)
+            if parked_next is not None and parked_next not in seen:
+                await _kill(parked_next, reason, continuation_tool, run_delivery_id, seen)
+            return
         if record is not None:
             await _end_waiting(index, record, reason, run_delivery_id, seen)
             if record.resolution == "aborted":
                 return
         await index.drop_resolution(thread_id, step, member_ids=[key])
         return
-    record = await _abort_live_step(driver, key, entry, reason, None if run_delivery_id is not None else seen)
+    record = await _abort_live_step(driver, key, entry, reason, seen)
     await _end_waiting(index, record, reason, run_delivery_id, seen)
 
 
 async def _abort_live_step(
-    driver: ParkDriver, key: str, entry: Mapping[str, Any], reason: str, leaving: set[str] | None
+    driver: ParkDriver, key: str, entry: Mapping[str, Any], reason: str, seen: set[str]
 ) -> ResolutionRecord:
-    """End the live step ``key`` is of by ``driver`` and record it aborted.
+    """End the live step ``key`` is of by ``driver`` and record it aborted, once it left the runs it waits on.
 
-    ``leaving``: the step alone is ended, and leaves the runs it waits on; the keys of the steps this walk has reached.
+    ``seen``: the keys of the steps this walk has reached.
     """
     index = driver.index
     thread_id, step = index.entry_coordinates(entry)
@@ -585,12 +594,7 @@ async def _abort_live_step(
         barrier = await index.read_barrier(thread_id, step)
         if barrier is None:
             raise ParkKillNotReadyError(key, "its step's barrier is gone while its entry is live")
-        if leaving is not None:
-            walked = _ending.set(_ending.get() | {index.barrier_key(thread_id, step)})
-            try:
-                await _leave_waited_runs(barrier, reason, leaving)
-            finally:
-                _ending.reset(walked)
+        await _leave_waited_runs(index, thread_id, step, barrier, reason, seen)
         value = await driver.end_step(lease, barrier, reason)
         return await index.finalize(
             lease,
@@ -603,22 +607,70 @@ async def _abort_live_step(
         await lease.close()
 
 
-async def _leave_waited_runs(barrier: Barrier, reason: str, seen: set[str]) -> None:
-    """Take the step of ``barrier`` off each run it still waits on, and end those with no waiter left.
+async def _leave_waited_runs(
+    index: ParkIndex, thread_id: str, step: str, barrier: Barrier, reason: str, seen: set[str]
+) -> None:
+    """Take the step being ended, of ``barrier``, off each run it still waits on, and end those with no waiter left.
 
     Each run ended so leaves the runs it waits on by this same rule; one of a circle, that this walk is ending already,
     is ended once. The outermost run of a tree goes on: its door still waits for its end.
     """
-    for key in filter(is_chained_park_key, barrier.open_members()):
-        waited = await waited_step(key)
-        if waited is None or await waited.index.remove_waiter(waited.thread_id, waited.step, key) != 0:
-            continue
-        if waited.index.barrier_key(waited.thread_id, waited.step) in _ending.get():
-            continue
-        left = await waited.index.read_barrier(waited.thread_id, waited.step)
-        if left is None or left.under is None:
-            continue
-        await _end_left_run(left, reason, seen)
+    walked = _ending.set(_ending.get() | {index.barrier_key(thread_id, step)})
+    try:
+        for key in filter(is_chained_park_key, barrier.open_members()):
+            waited = await _taken_off(key)
+            if waited is None or waited.index.barrier_key(waited.thread_id, waited.step) in _ending.get():
+                continue
+            left = await waited.index.read_barrier(waited.thread_id, waited.step)
+            if left is None or left.under is None:
+                continue
+            await _end_left_run(left, reason, seen)
+    finally:
+        _ending.reset(walked)
+
+
+async def _taken_off(key: str) -> WaitedStep | None:
+    """Take the waiter parked on ``key`` off the step it waits for; that step where no waiter is left on it.
+
+    Where the pointer names a step whose run parked again, the waiter is taken off the step it parked on next.
+    """
+    waited = await waited_step(key)
+    if waited is None:
+        return None
+    left = await waited.index.remove_waiter(waited.thread_id, waited.step, key)
+    if left is None:
+        waited = await _step_parked_on_now(waited)
+        if waited is None:
+            return None
+        left = await waited.index.remove_waiter(waited.thread_id, waited.step, key)
+    return waited if left == 0 else None
+
+
+async def _step_parked_on_now(ended: WaitedStep) -> WaitedStep | None:
+    """The live step the run of the step ``ended`` parked on after it, through each re-park; ``None`` where none."""
+    index, at = ended.index, (ended.thread_id, ended.step)
+    passed: set[tuple[str, str]] = set()
+    while at not in passed:
+        passed.add(at)
+        record = await index.read_resolution(*at)
+        parked_next = None if record is None else _parked_next(record)
+        entry = None if parked_next is None else await index.read_entry(parked_next)
+        if entry is None:
+            return None
+        kind = index.tombstone_kind(entry)
+        if kind == "live":
+            return WaitedStep(index, *index.entry_coordinates(entry))
+        if kind != "resolved":
+            return None
+        at = index.tombstone_coordinates(entry)
+    return None
+
+
+def _parked_next(record: ResolutionRecord) -> str | None:
+    """The id the run of a step ended ``suspended`` parked on next; ``None`` for any other end."""
+    if record.resolution != "suspended" or not isinstance(record.value, SuspendedInteraction):
+        return None
+    return record.value.interaction_id
 
 
 async def _end_left_run(barrier: Barrier, reason: str, seen: set[str]) -> None:

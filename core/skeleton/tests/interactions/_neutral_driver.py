@@ -22,6 +22,7 @@ from tai42_skeleton.authz.execution_identity import capture_fire_identity
 from tai42_skeleton.interactions import waiter_doors
 from tai42_skeleton.interactions.authorization import redelivery_horizon_seconds
 from tai42_skeleton.interactions.door_delivery import deliver_run_end
+from tai42_skeleton.interactions.kill import abort_parked_step
 from tai42_skeleton.interactions.owed_delivery import owe_delivery
 from tai42_skeleton.interactions.waiter_frame import waiter_frame
 
@@ -107,7 +108,8 @@ def fire_identity() -> tuple[str, str] | None:
 
 def park_seams() -> SimpleNamespace:
     """The interactions facet the kit's park acts read, for a test that stands the app in: the platform's horizon,
-    every chain key admitted as it is, and the platform's own keeping of the doors of the runs that wait."""
+    every chain key admitted as it is, the platform's own keeping of the doors of the runs that wait, and its own abort
+    of one parked step."""
     return SimpleNamespace(
         redelivery_horizon_seconds=redelivery_horizon_seconds,
         chain_keys_admitted=lambda _keys: contextlib.nullcontext(),
@@ -118,4 +120,5 @@ def park_seams() -> SimpleNamespace:
         forget_waiter=waiter_doors.forget_waiter,
         owe_delivery=owe_delivery,
         waiter_frame=waiter_frame,
+        abort_parked_step=abort_parked_step,
     )

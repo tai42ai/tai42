@@ -6,10 +6,10 @@ import asyncio
 
 import pytest
 
-from tai42_kit.interactions.park_wait import kill
+from tai42_kit.interactions.park_wait import give_up, kill
 
 from ._park_drivers_support import NeutralDriver, Platform
-from .test_park_wait import K1, K2, K3, K4, one, platform, two
+from .test_park_wait import K1, K2, K3, K4, _failure, one, platform, two
 
 
 async def _abort(key: str) -> None:
@@ -212,15 +212,52 @@ async def test_a_waiter_is_taken_off_its_pointer_standing_and_the_write_says_how
     assert await one.index.remove_waiter("gone", "gone", K1) is None
 
 
-async def test_a_run_taken_down_leaves_the_runs_it_waited_on_as_they_are(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver
+async def _waited_by_x_and_v(one: NeutralDriver, two: NeutralDriver, v_members: list[str]) -> None:
+    """B, a call, parks on two questions; X waits for it, and V, which answers one of them, waits for it too."""
+    await two.park("x", [K1])
+    await two.park("v", v_members)
+    await one.park("b", ["q", "r"], waiter=two.waiter(K1, run="run-x"), under=K1)
+    await one.index.buffer("b", "b", "q", "yes", waiter=two.waiter(K2, run="run-v"))
+
+
+async def _waiters(driver: NeutralDriver, step: str) -> list[str]:
+    barrier = await driver.index.read_barrier(step, step)
+    assert barrier is not None
+    return [waiter.chain_key for waiter in barrier.waiters]
+
+
+@pytest.mark.parametrize("death", ["its run's kill", "a give-up"])
+async def test_a_waiter_that_died_another_way_leaves_the_list_and_the_abort_of_the_last_live_one_ends_the_run(
+    platform: Platform, one: NeutralDriver, two: NeutralDriver, death: str
 ) -> None:
-    await two.park("a", [K1])
-    await one.park("b", ["q"], waiter=two.waiter(K1), under=K1)
+    if death == "a give-up":
+        await _waited_by_x_and_v(one, two, [K2, "vq"])
+        await give_up("vq", _failure())
+    else:
+        await _waited_by_x_and_v(one, two, [K2])
+        await kill(K2, "taken down", continuation_tool=None, run_delivery_id="run-v")
+    assert (await _waiters(one, "b"), one.ended) == ([K1], [])
 
-    await kill(K1, "taken down", continuation_tool=None, run_delivery_id="run-door")
+    await _abort(K1)
 
-    assert (two.ended, one.ended, platform.aborted) == ([("a", "taken down")], [], [])
+    assert (one.ended, platform.aborted) == ([("b", "aborted")], [("r", "aborted")])
+
+
+@pytest.mark.parametrize("death", ["its run's kill", "a give-up"])
+async def test_a_run_whose_waiters_all_died_another_way_ends_at_the_last_ones_death(
+    platform: Platform, one: NeutralDriver, two: NeutralDriver, death: str
+) -> None:
+    await two.park("v", [K2, "vq"])
+    await one.park("b", ["q"], waiter=two.waiter(K2, run="run-v"), under=K2)
+
+    if death == "a give-up":
+        await give_up("vq", _failure())
+    else:
+        await kill(K2, "taken down", continuation_tool=None, run_delivery_id="run-v")
+
+    reason = "gone" if death == "a give-up" else "taken down"
+    assert (one.ended, platform.aborted) == ([("b", reason)], [("q", reason)])
+    assert await _resolution(one, "b") == "aborted"
 
 
 __all__ = ["one", "platform", "two"]
